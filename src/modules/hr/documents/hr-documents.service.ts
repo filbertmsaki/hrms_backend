@@ -51,6 +51,7 @@ export class HrDocumentsService {
       verified_at: document.verified_at,
       expiry_date: document.expiry_date,
       created_at: document.created_at,
+      is_employee_letter: !!document.metadata?.letter_id,
     };
   }
 
@@ -59,6 +60,12 @@ export class HrDocumentsService {
     entityType: DocumentEntityTypeEnum,
     entityId: number,
   ) {
+    if (entityType === DocumentEntityTypeEnum.EMPLOYEE) {
+      const documents = await this.employeeDocumentsQuery(companyId, entityId)
+        .orderBy('document.created_at', 'DESC')
+        .getMany();
+      return documents.map((document) => this.map(document));
+    }
     const documents = await this.documentRepository.find({
       where: {
         company_id: companyId,
@@ -77,20 +84,42 @@ export class HrDocumentsService {
     entityId: number,
     documentId: number,
   ): Promise<Document> {
-    const document = await this.documentRepository.findOne({
-      where: {
-        id: documentId,
-        company_id: companyId,
-        entity_type: entityType,
-        entity_id: entityId,
-      },
-    });
+    const document =
+      entityType === DocumentEntityTypeEnum.EMPLOYEE
+        ? await this.employeeDocumentsQuery(companyId, entityId)
+            .andWhere('document.id = :documentId', { documentId })
+            .getOne()
+        : await this.documentRepository.findOne({
+            where: {
+              id: documentId,
+              company_id: companyId,
+              entity_type: entityType,
+              entity_id: entityId,
+            },
+          });
 
     if (!document) {
       throw new NotFoundException('Document not found');
     }
 
     return document;
+  }
+
+  /** Include issued letters stored under a probation case without copying files. */
+  private employeeDocumentsQuery(companyId: number, employeeId: number) {
+    return this.documentRepository
+      .createQueryBuilder('document')
+      .where('document.company_id = :companyId', { companyId })
+      .andWhere(
+        `((document.entity_type = :employeeType AND document.entity_id = :employeeId
+           AND document.metadata->>'letter_id' IS NULL)
+          OR document.id IN (
+            SELECT letter.document_id FROM employee_letters letter
+             WHERE letter.company_id = :companyId AND letter.employee_id = :employeeId
+               AND letter.status = 'ISSUED' AND letter.document_id IS NOT NULL
+          ))`,
+        { employeeType: DocumentEntityTypeEnum.EMPLOYEE, employeeId },
+      );
   }
 
   async upload(input: UploadDocumentInput) {

@@ -10,6 +10,7 @@ import { DocumentEntityTypeEnum } from '../../documents/enums/document-entity-ty
 import { DocumentModuleEnum } from '../../documents/enums/document-module.enum';
 import { ProbationCase } from '../entities/probation-case.entity';
 import { ProbationExtension } from '../entities/probation-extension.entity';
+import { ProbationLetterTemplate } from '../entities/probation-letter-template.entity';
 import { ProbationLetterTypeEnum } from '../enums/probation-letter-type.enum';
 import { UpsertProbationLetterTemplateDto } from '../dtos/upsert-probation-letter-template.dto';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
@@ -55,6 +56,8 @@ export class ProbationLetterService {
     private readonly documentRepository: Repository<Document>,
     private readonly letters: EmployeeLettersService,
     private readonly letterTemplates: LetterTemplatesService,
+    @InjectRepository(ProbationLetterTemplate)
+    private readonly legacyTemplates: Repository<ProbationLetterTemplate>,
   ) {}
 
   /**
@@ -83,6 +86,20 @@ export class ProbationLetterService {
       signatory_title: dto.signatory_title.trim(),
       is_default: true,
     });
+    // Keep the legacy-only letterhead field for callers of the old API and
+    // preserve the old table as a useful rollback copy.
+    await this.legacyTemplates.upsert(
+      {
+        companyId: actor.companyId,
+        letterType: dto.letter_type,
+        letterhead: dto.letterhead.trim(),
+        body: dto.body.trim(),
+        signatoryName: dto.signatory_name.trim(),
+        signatoryTitle: dto.signatory_title.trim(),
+        updatedByCompanyUserId: actor.companyMembershipId,
+      },
+      ['companyId', 'letterType'],
+    );
     const saved = await this.letterTemplates.find(actor.companyId, template.id);
     return this.legacyShape(saved, dto.letter_type, dto.letterhead.trim());
   }
@@ -91,13 +108,24 @@ export class ProbationLetterService {
     if (!actor.companyId)
       throw new BadRequestException('Company membership required');
     await this.letterTemplates.ensureDefaults(actor.companyId);
+    const legacyTemplates = await this.legacyTemplates.find({
+      where: { companyId: actor.companyId },
+    });
     const result: ReturnType<ProbationLetterService['legacyShape']>[] = [];
     for (const legacy of Object.values(ProbationLetterTypeEnum)) {
       const template = await this.letterTemplates.defaultFor(
         actor.companyId,
         PROBATION_TO_LETTER_TYPE[legacy],
       );
-      if (template) result.push(this.legacyShape(template, legacy));
+      if (template)
+        result.push(
+          this.legacyShape(
+            template,
+            legacy,
+            legacyTemplates.find((item) => item.letterType === legacy)
+              ?.letterhead,
+          ),
+        );
     }
     return result;
   }

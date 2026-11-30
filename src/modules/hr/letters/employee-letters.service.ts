@@ -234,7 +234,12 @@ export class EmployeeLettersService {
     });
     delete values.signatory_name;
     delete values.signatory_title;
-    if (!canSeeSalary(actor, ref.kind === 'employee' ? ref.id : null)) {
+    // The recipient-values endpoint requires an explicit salary-view grant,
+    // including when the selected recipient is the caller.
+    if (
+      !hasPermission(actor.permissions, 'employees:read-salary') &&
+      !canSeeSalary(actor, null)
+    ) {
       values = this.placeholders.maskConfidential(values);
     }
     const extras = new Set(EXTRA_FIELD_KEYS);
@@ -1546,7 +1551,7 @@ export class EmployeeLettersService {
     await this.notifyUser(letter, recipient.companyUserId, senderId, {
       title: `${letterTypeLabel(letter.letter_type)} issued`,
       message: `Your ${letterTypeLabel(letter.letter_type).toLowerCase()} (${letter.reference_no}) has been issued. You can download it from your documents.`,
-      actionUrl: '/dashboard/profile?tab=documents',
+      actionUrl: '/dashboard/me/profile?tab=records&section=documents',
     });
   }
 

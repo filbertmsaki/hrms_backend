@@ -136,7 +136,18 @@ export class LetterPdfService {
     }
 
     const draftNote = input.draftNote ?? 'DRAFT – not valid';
-    const measure = () => 104;
+    const measure = (availableWidth: number) => {
+      const infoWidth = issued ? availableWidth : availableWidth * 0.8 - 12;
+      doc.font('Helvetica-Bold').fontSize(BODY_SIZE);
+      const nameHeight = doc.heightOfString(input.signatoryName || '—', {
+        width: infoWidth,
+      });
+      doc.font('Helvetica').fontSize(BODY_SIZE - 0.5);
+      const titleHeight = doc.heightOfString(input.signatoryTitle || ' ', {
+        width: infoWidth,
+      });
+      return Math.max(104, nameHeight + titleHeight + 66);
+    };
     await drawHrAuthorizationWithQr(doc, {
       verificationUrl: input.verificationUrl ?? null,
       measure,
@@ -144,7 +155,17 @@ export class LetterPdfService {
         // Without a QR the box spans the full width: keep the signature in
         // the left 80% and put the draft note where the QR would be.
         const infoW = issued ? w : w * 0.8 - 12;
-        let cy = y + 34; // space for the wet signature
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(BODY_SIZE)
+          .fillColor(C.ink)
+          .text(input.signatoryName || '—', x, y, { width: infoW });
+        doc
+          .font('Helvetica')
+          .fontSize(BODY_SIZE - 0.5)
+          .fillColor(C.text)
+          .text(input.signatoryTitle || '', x, doc.y + 1, { width: infoW });
+        let cy = Math.max(doc.y + 20, y + 48);
         doc
           .moveTo(x, cy)
           .lineTo(x + SIGNATURE_LINE, cy)
@@ -159,18 +180,7 @@ export class LetterPdfService {
             width: SIGNATURE_LINE,
             lineBreak: false,
           });
-        cy += 14;
-        doc
-          .font('Helvetica-Bold')
-          .fontSize(BODY_SIZE)
-          .fillColor(C.ink)
-          .text(input.signatoryName || '—', x, cy, { width: infoW });
-        doc
-          .font('Helvetica')
-          .fontSize(BODY_SIZE - 0.5)
-          .fillColor(C.text)
-          .text(input.signatoryTitle || '', x, doc.y + 1, { width: infoW });
-        cy = doc.y + 18;
+        cy += 28;
         doc
           .font('Helvetica')
           .fontSize(8.5)

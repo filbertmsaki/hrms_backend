@@ -103,6 +103,7 @@ describe('LetterPdfService', () => {
     expect(text).toContain('LTR-2026-00042');
     expect(text).toContain('RE: OFFER OF EMPLOYMENT');
     expect(text).toContain('Neema Kileo');
+    expect(text.indexOf('Neema Kileo')).toBeLessThan(text.indexOf('Signature'));
     expect(text).toContain('Scan to Verify');
     expect(text).toContain('Letter reference: LTR-2026-00042');
     expect(text).toContain('Page 1 of 1');
@@ -156,6 +157,7 @@ describe('LetterPdfService', () => {
             employeeNo: null,
             addressLines: ['P.O. Box 55', 'Arusha'],
           },
+          salutation: 'Dear Baraka,',
         }),
       );
       const termination = await service.render(

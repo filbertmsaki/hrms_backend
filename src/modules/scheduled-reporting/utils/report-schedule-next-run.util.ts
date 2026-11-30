@@ -7,6 +7,8 @@ export type NextRunScheduleInput = {
   timezone?: string | null;
   dayOfMonth?: number | null;
   weekdays?: ReportWeekdayEnum[] | null;
+  startDate?: string | null;
+  endDate?: string | null;
 };
 
 const WEEKDAY_ORDER: ReportWeekdayEnum[] = [
@@ -185,9 +187,14 @@ export function computeNextScheduleRunAt(
       ? addDaysToDateOnly(fromDateOnly, 1)
       : fromDateOnly;
 
+  if (schedule.startDate && candidateDate < schedule.startDate) {
+    candidateDate = schedule.startDate;
+  }
+
   const maxIterations = 400;
 
   for (let i = 0; i < maxIterations; i += 1) {
+    if (schedule.endDate && candidateDate > schedule.endDate) return null;
     if (
       isValidOccurrence(
         schedule.scheduleType,

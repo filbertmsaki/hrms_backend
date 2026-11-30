@@ -75,13 +75,32 @@ describe('ReportScheduleDispatcherService', () => {
     );
   });
 
-  it('creates exactly one PENDING execution per due schedule per day (idempotent)', async () => {
+  it('does not dispatch an occurrence before the local start date', async () => {
+    const schedule: Partial<ReportSchedule> = {
+      id: 2,
+      companyId: 4,
+      templateId: 10,
+      scheduleType: ReportScheduleTypeEnum.DAILY,
+      executionTime: '09:00',
+      timezone: 'Africa/Dar_es_Salaam',
+      startDate: '2999-01-01',
+      nextRunAt: new Date('2026-08-19T06:00:00Z'),
+    };
+    scheduleRepository.find.mockResolvedValue([schedule]);
+    await service.dispatch();
+    expect(templateRepository.findOne).not.toHaveBeenCalled();
+    expect(executionRepository.save).not.toHaveBeenCalled();
+    expect(schedule.nextRunAt?.toISOString()).toBe('2999-01-01T06:00:00.000Z');
+  });
+
+  it('creates exactly one PENDING execution per scheduled occurrence', async () => {
     const schedule: Partial<ReportSchedule> = {
       id: 1,
       companyId: 4,
       templateId: 10,
       scheduleType: ReportScheduleTypeEnum.DAILY,
       maxRetryAttempts: 3,
+      nextRunAt: new Date('2026-08-19T06:00:00Z'),
     };
     scheduleRepository.find.mockResolvedValue([schedule]);
     templateRepository.findOne.mockResolvedValue({
@@ -102,12 +121,14 @@ describe('ReportScheduleDispatcherService', () => {
     expect(created.companyId).toBe(4);
     expect(created.templateId).toBe(10);
     expect(created.scheduleId).toBe(1);
+    expect(created.idempotencyKey).toBe('schedule-1-2026-08-19T06:00:00.000Z');
 
     executionRepository.findOne.mockResolvedValue({
       id: 99,
       idempotencyKey: created.idempotencyKey,
     });
 
+    schedule.nextRunAt = new Date('2026-08-19T06:00:00Z');
     await service.dispatch();
 
     expect(executionRepository.save).toHaveBeenCalledTimes(1);

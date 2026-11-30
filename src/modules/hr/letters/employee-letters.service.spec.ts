@@ -149,7 +149,7 @@ function setup(row: EmployeeLetter) {
     {} as never,
     securityEvents as never,
   );
-  return { service, events, saved, securityEvents };
+  return { service, events, saved, securityEvents, placeholders };
 }
 
 const ALL = [
@@ -161,6 +161,47 @@ const ALL = [
 ];
 
 describe('EmployeeLettersService state machine', () => {
+  it('requires a salary permission to expose confidential recipient values, including for the caller', async () => {
+    const { service, placeholders } = setup(letter());
+    jest.spyOn(placeholders, 'resolveRecipient').mockResolvedValue({
+      kind: 'employee',
+      id: 7,
+      name: 'Asha Mwinyi',
+      employeeNo: 'EMP-7',
+      email: null,
+      address: null,
+      companyUserId: null,
+      employee: null,
+      values: {
+        employee_name: 'Asha Mwinyi',
+        salary: 'TZS 1,000,000',
+        national_id: '123',
+      },
+      currency: 'TZS',
+    });
+    const self = { ...actor(5, ALL), employeeId: 7 };
+    const hidden = await service.recipientValues(self, 'employee', 7);
+    expect(hidden.values).not.toHaveProperty('salary');
+    expect(hidden.values).not.toHaveProperty('national_id');
+    const authorized = await service.recipientValues(
+      { ...self, permissions: [...ALL, 'payroll:profiles-read'] },
+      'employee',
+      7,
+    );
+    expect(authorized.values).toMatchObject({
+      salary: 'TZS 1,000,000',
+      national_id: '123',
+    });
+    const employeeSalaryGrant = await service.recipientValues(
+      { ...self, permissions: [...ALL, 'employees:read-salary'] },
+      'employee',
+      7,
+    );
+    expect(employeeSalaryGrant.values).toMatchObject({
+      salary: 'TZS 1,000,000',
+      national_id: '123',
+    });
+  });
   it('submits a complete letter, snapshots values and waits for approval', async () => {
     const { service, events, saved, securityEvents } = setup(letter());
     const result = await service.submit(actor(5, ALL), 11);

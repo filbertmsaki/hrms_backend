@@ -3,6 +3,24 @@ import { ReportWeekdayEnum } from '../enums/report-weekday.enum';
 import { computeNextScheduleRunAt } from './report-schedule-next-run.util';
 
 describe('computeNextScheduleRunAt', () => {
+  it('respects the local schedule start and end dates', () => {
+    const input = {
+      scheduleType: ReportScheduleTypeEnum.DAILY,
+      executionTime: '09:00',
+      timezone: 'Africa/Dar_es_Salaam',
+      startDate: '2026-08-20',
+      endDate: '2026-08-21',
+    };
+    expect(
+      computeNextScheduleRunAt(
+        input,
+        new Date('2026-08-18T05:00:00Z'),
+      )?.toISOString(),
+    ).toBe('2026-08-20T06:00:00.000Z');
+    expect(
+      computeNextScheduleRunAt(input, new Date('2026-08-21T06:00:00Z')),
+    ).toBeNull();
+  });
   it('schedules DAILY for later today when the execution time has not passed (UTC)', () => {
     const from = new Date('2026-08-18T05:00:00.000Z');
     const next = computeNextScheduleRunAt(
