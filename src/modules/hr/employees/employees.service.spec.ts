@@ -1005,7 +1005,11 @@ describe('EmployeesService.removeExperienceDetail', () => {
 
 describe('EmployeesService.replaceMyDocument', () => {
   const selfActor: AuthenticatedUser = { ...actor, companyMembershipId: 44 };
-  const file = { file_name: 'new.pdf', mime_type: 'application/pdf', base64: 'AA==' };
+  const file = {
+    file_name: 'new.pdf',
+    mime_type: 'application/pdf',
+    base64: 'AA==',
+  };
 
   function buildService(previous: Record<string, unknown>) {
     return {
@@ -1018,7 +1022,9 @@ describe('EmployeesService.replaceMyDocument', () => {
         save: jest.fn().mockImplementation(async (value) => value),
         findOneOrFail: jest.fn().mockResolvedValue({ id: 31 }),
       },
-      mapMyDocument: jest.fn().mockImplementation((doc) => ({ ...doc, can_modify: true })),
+      mapMyDocument: jest
+        .fn()
+        .mockImplementation((doc) => ({ ...doc, can_modify: true })),
     };
   }
 
@@ -1059,7 +1065,9 @@ describe('EmployeesService.replaceMyDocument', () => {
     expect(service.employeeDocumentRepository.save).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 9,
-        notes: expect.stringMatching(/^\[ARCHIVED_DOCUMENT\] replaced_by_document_id=31/),
+        notes: expect.stringMatching(
+          /^\[ARCHIVED_DOCUMENT\] replaced_by_document_id=31/,
+        ),
       }),
     );
     expect(result).toEqual(expect.objectContaining({ id: 31 }));
