@@ -34,9 +34,11 @@ import {
 import { PaginationDto } from '../../../../common/dto/pagination.dto';
 import {
   PayrollApprovalStageEnum,
+  UnpaidLeaveTreatment,
   PayrollCalculationMethodEnum,
   PayrollComponentFrequencyEnum,
   PayrollComponentTypeEnum,
+  PayrollPaymentDayAdjustment,
   PayrollInputStatusEnum,
   PayrollRunTypeEnum,
   PayrollTaxTreatmentEnum,
@@ -420,6 +422,10 @@ export class CreatePayrollCalendarDto {
   payment_day?: number;
 
   @IsOptional()
+  @IsEnum(PayrollPaymentDayAdjustment)
+  payment_day_adjustment?: PayrollPaymentDayAdjustment;
+
+  @IsOptional()
   @IsString()
   timezone?: string;
 
@@ -455,6 +461,10 @@ export class UpdatePayrollCalendarDto {
   payment_day?: number;
 
   @IsOptional()
+  @IsEnum(PayrollPaymentDayAdjustment)
+  payment_day_adjustment?: PayrollPaymentDayAdjustment;
+
+  @IsOptional()
   @IsString()
   @MaxLength(100)
   timezone?: string;
@@ -475,17 +485,57 @@ export class UpdatePayrollCalendarDto {
   reason: string;
 }
 
+export class SavePayrollSetupDto {
+  @IsInt()
+  @Min(1)
+  @Max(12)
+  step: number;
+}
+
+export class RecordStatutoryRemittanceDto {
+  @IsString()
+  @Matches(/^[A-Z0-9_-]{1,80}$/)
+  component_code: string;
+
+  @IsString()
+  @Matches(/^\d{1,18}(\.\d{1,2})?$/)
+  amount: string;
+
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  paid_on: string;
+
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(150)
+  reference: string;
+}
+
+export class ActivatePayrollSetupDto {
+  @IsInt()
+  @Min(1)
+  run_id: number;
+
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  calculation_hash: string;
+}
+
 export class GeneratePayrollPeriodDto {
   @Type(() => Number)
   @IsNumber()
   payroll_calendar_id: number;
 
   @Type(() => Number)
-  @IsNumber()
+  @IsInt()
+  @Min(1000)
+  @Max(9998)
   year: number;
 
   @Type(() => Number)
-  @IsNumber()
+  @IsInt()
+  @Min(1)
+  @Max(12)
   month: number;
 }
 
@@ -582,6 +632,10 @@ export class CreateStatutoryRuleDto {
   @IsOptional()
   @IsString()
   employer_rate?: string;
+
+  @IsOptional()
+  @IsString()
+  minimum_basis?: string;
 
   @IsOptional()
   @IsString()
@@ -869,6 +923,10 @@ export class CreatePayrollLeaveRuleDto {
   leave_type_code: string;
 
   @IsOptional()
+  @IsEnum(UnpaidLeaveTreatment)
+  unpaid_treatment?: UnpaidLeaveTreatment;
+
+  @IsOptional()
   @IsString()
   paid_percentage?: string;
 
@@ -941,6 +999,10 @@ export class CreatePayrollBonusSchemeDto {
 }
 
 export class CreatePayrollAdjustmentDto {
+  @IsOptional()
+  @IsBoolean()
+  automatic_statutory?: boolean;
+
   /** Run type that pays this item; omitted = the regular run. */
   @IsOptional()
   @IsEnum(PayrollRunTypeEnum)
@@ -1225,29 +1287,6 @@ export class ReconcilePayrollPaymentDto {
   snapshot?: Record<string, unknown>;
 }
 
-export enum PayrollDemoPaymentOutcome {
-  SUCCESS = 'SUCCESS',
-  PENDING = 'PENDING',
-  FAILED = 'FAILED',
-}
-
-export class SimulatePayrollPaymentDto {
-  @IsEnum(PayrollDemoPaymentOutcome)
-  outcome: PayrollDemoPaymentOutcome;
-
-  @IsOptional()
-  @IsArray()
-  @Type(() => Number)
-  @IsInt({ each: true })
-  failed_employee_ids?: number[];
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  attempt?: number;
-}
-
 export enum PayrollFinalSettlementDecision {
   APPROVE = 'APPROVE',
   REJECT = 'REJECT',
@@ -1261,17 +1300,6 @@ export class DecidePayrollFinalSettlementDto {
   @IsString()
   @MaxLength(1000)
   comments?: string;
-}
-
-export class SimulateFinalSettlementPaymentDto {
-  @IsEnum(PayrollDemoPaymentOutcome)
-  outcome: PayrollDemoPaymentOutcome;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  attempt?: number;
 }
 
 export class ImportPayrollBankStatementRowDto {

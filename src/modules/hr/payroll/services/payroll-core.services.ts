@@ -21,6 +21,19 @@ import {
   createCipheriv,
 } from 'crypto';
 import PDFDocument from 'pdfkit';
+import {
+  contributionBasis,
+  correctionTaxDelta,
+  type ContributionBasis,
+  type CorrectionTaxContext,
+} from './payroll-correction-tax';
+import { statutoryLiabilities } from './payroll-statutory-liabilities';
+import { recurringComponentPolicy } from './payroll-component-policy';
+import {
+  payrollLineTotals,
+  snapshotComponentInclusion,
+} from './payroll-line-totals';
+import { PayrollSetupService } from './payroll-setup.service';
 import { Inject, Optional, forwardRef } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
@@ -53,7 +66,11 @@ import { Employee } from '../../employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
 import { LeaveRequest } from '../../leave/entities/leave-request.entity';
 import { dayBefore, splitLeaveByPayBands } from './payroll-leave-bands.util';
-import { leaveDaysInWindow } from '../../leave/utils/leave-period-allocation.util';
+import {
+  leaveDaysInWindow,
+  hasIncludedDates,
+  dateRange,
+} from '../../leave/utils/leave-period-allocation.util';
 import { LeaveStatusEnum } from '../../leave/enums/leave-status.enum';
 import { OffboardingRequest } from '../../offboarding/entities/offboarding-request.entity';
 import { OffboardingSettlementItem } from '../../offboarding/entities/offboarding-settlement-item.entity';
@@ -128,15 +145,13 @@ import {
   GeneratePayrollPeriodDto,
   PayrollOvertimeApprovalQueryDto,
   PayrollReportQueryDto,
+  RecordStatutoryRemittanceDto,
   ReviewPayrollVarianceDto,
   PayrollQueryDto,
   PostPayrollJournalDto,
   ReconcilePayrollPaymentDto,
-  SimulatePayrollPaymentDto,
-  PayrollDemoPaymentOutcome,
   DecidePayrollFinalSettlementDto,
   PayrollFinalSettlementDecision,
-  SimulateFinalSettlementPaymentDto,
   UpsertEmployeePayrollProfileDto,
 } from '../dto/payroll.dto';
 import { EmployeePayrollProfile } from '../entities/employee-payroll-profile.entity';
@@ -185,6 +200,8 @@ import {
   PayrollApprovalStageEnum,
   PayrollCalculationMethodEnum,
   PayrollComponentTypeEnum,
+  PayrollPaymentDayAdjustment,
+  UnpaidLeaveTreatment,
   PayrollComponentFrequencyEnum,
   PayrollInputStatusEnum,
   PayrollOutputStatusEnum,
@@ -197,7 +214,8 @@ import {
 import { TwoFaService } from '../../../auth/2fa/2fa.service';
 import { PayrollMoney } from './payroll-money.util';
 import {
-  allocateUnpaidDaysToSegments,
+  valueUnpaidLeave,
+  type UnpaidLeaveSpan,
   buildSalarySegments,
 } from './payroll-salary-segments.util';
 import {
@@ -756,6 +774,11 @@ export class PayrollConfigurationService {
     dto: CreatePayrollComponentDto,
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const policy = recurringComponentPolicy(dto.calculation_configuration);
+    if (policy.base_component === dto.code.trim().toUpperCase())
+      throw new BadRequestException(
+        'A salary component cannot depend on itself.',
+      );
     const component = await this.componentRepository.save(
       this.componentRepository.create({
         companyId,
@@ -1310,8 +1333,23 @@ export class PayrollConfigurationService {
         `Unknown payroll component id(s): ${missing.join(', ')}.`,
       );
     }
-    for (const line of lines) {
+    const preceding = new Set(['BASIC']);
+    for (const line of [...lines].sort(
+      (left, right) =>
+        (left.calculation_order ?? 100) - (right.calculation_order ?? 100),
+    )) {
       const component = found.get(line.component_id)!;
+      const dependency = recurringComponentPolicy(
+        component.calculationConfiguration,
+      ).base_component;
+      if (dependency && !preceding.has(dependency))
+        throw new BadRequestException(
+          component.code +
+            ' requires ' +
+            dependency +
+            ' earlier in the structure.',
+        );
+      preceding.add(component.code);
       if (
         line.default_amount !== undefined &&
         PayrollMoney.toCents(line.default_amount) < 0n &&
@@ -1399,6 +1437,8 @@ export class PayrollConfigurationService {
             name: dto.name.trim(),
             cutoffDay,
             paymentDay,
+            paymentDayAdjustment:
+              dto.payment_day_adjustment ?? PayrollPaymentDayAdjustment.NONE,
             timezone,
             currency: currency.toUpperCase(),
             isDefault: dto.is_default ?? false,
@@ -1433,6 +1473,7 @@ export class PayrollConfigurationService {
       dto.name === undefined &&
       dto.cutoff_day === undefined &&
       dto.payment_day === undefined &&
+      dto.payment_day_adjustment === undefined &&
       dto.timezone === undefined &&
       dto.currency === undefined &&
       dto.is_default === undefined
@@ -1471,6 +1512,8 @@ export class PayrollConfigurationService {
         if (dto.name !== undefined) current.name = dto.name.trim();
         if (dto.cutoff_day !== undefined) current.cutoffDay = dto.cutoff_day;
         if (dto.payment_day !== undefined) current.paymentDay = dto.payment_day;
+        if (dto.payment_day_adjustment !== undefined)
+          current.paymentDayAdjustment = dto.payment_day_adjustment;
         if (dto.timezone !== undefined) current.timezone = dto.timezone.trim();
         if (dto.currency !== undefined)
           current.currency = dto.currency.trim().toUpperCase();
@@ -1535,6 +1578,7 @@ export class PayrollConfigurationService {
       frequency: calendar.frequency,
       cutoff_day: calendar.cutoffDay,
       payment_day: calendar.paymentDay,
+      payment_day_adjustment: calendar.paymentDayAdjustment,
       timezone: calendar.timezone,
       currency: calendar.currency,
       is_default: calendar.isDefault,
@@ -1567,6 +1611,46 @@ export class PayrollConfigurationService {
     const payment = new Date(
       Date.UTC(dto.year, dto.month - 1, calendar.paymentDay),
     );
+    const cutoffDate = dateString(cutoff > end ? end : cutoff);
+    const paymentDate = new Date(Math.min(payment.getTime(), end.getTime()));
+    const adjustment = calendar.paymentDayAdjustment;
+    if (adjustment && adjustment !== PayrollPaymentDayAdjustment.NONE) {
+      const step =
+        adjustment === PayrollPaymentDayAdjustment.NEXT_WORKDAY ? 1 : -1;
+      const holidays = await this.calendarRepository.manager
+        .getRepository(AttendanceHoliday)
+        .find({
+          where: {
+            companyId,
+            branchId: IsNull(),
+            countsAsWorkingDay: false,
+            isProvisional: false,
+          },
+          select: ['date', 'isRecurring'],
+        });
+      const once = new Set(holidays.map((holiday) => holiday.date));
+      const recurring = new Set(
+        holidays
+          .filter((holiday) => holiday.isRecurring)
+          .map((holiday) => holiday.date.slice(5)),
+      );
+      let skipped = 0;
+      while (
+        [0, 6].includes(paymentDate.getUTCDay()) ||
+        once.has(dateString(paymentDate)) ||
+        recurring.has(dateString(paymentDate).slice(5))
+      ) {
+        paymentDate.setUTCDate(paymentDate.getUTCDate() + step);
+        if (++skipped > 366 || dateString(paymentDate) < cutoffDate)
+          throw new BadRequestException(
+            'No permitted payday is available on or after the cutoff. Adjust the calendar cutoff or payday policy.',
+          );
+      }
+    }
+    if (dateString(paymentDate) < cutoffDate)
+      throw new BadRequestException(
+        'Payment date must be on or after the cutoff.',
+      );
     const periodCode = `${calendar.code}-${dto.year}${String(dto.month).padStart(2, '0')}`;
 
     return this.periodRepository.save(
@@ -1578,8 +1662,8 @@ export class PayrollConfigurationService {
         periodMonth: dto.month,
         startDate: dateString(start),
         endDate: dateString(end),
-        cutoffDate: dateString(cutoff > end ? end : cutoff),
-        paymentDate: dateString(payment > end ? end : payment),
+        cutoffDate,
+        paymentDate: dateString(paymentDate),
       }),
     );
   }
@@ -1836,6 +1920,38 @@ export class PayrollConfigurationService {
       where: { id: dto.scheme_id, companyId },
     });
     if (!scheme) throw new NotFoundException('Statutory scheme not found.');
+    if (dto.effective_to && dto.effective_to < dto.effective_from)
+      throw new BadRequestException(
+        'The end date must follow the effective date.',
+      );
+    for (const value of [
+      dto.minimum_basis,
+      dto.maximum_basis,
+      dto.employee_rate,
+      dto.employer_rate,
+    ]) {
+      if (value != null && !/^\d+(?:\.\d+)?$/.test(value))
+        throw new BadRequestException(
+          'Rates and contribution limits must be nonnegative decimal values.',
+        );
+    }
+    if (
+      [dto.employee_rate, dto.employer_rate].some(
+        (rate) => Number(rate ?? 0) > 100,
+      )
+    )
+      throw new BadRequestException(
+        'Contribution rates cannot exceed 100 percent.',
+      );
+    if (
+      dto.minimum_basis &&
+      dto.maximum_basis &&
+      PayrollMoney.toCents(dto.minimum_basis) >
+        PayrollMoney.toCents(dto.maximum_basis)
+    )
+      throw new BadRequestException(
+        'The minimum contribution basis exceeds the maximum.',
+      );
     const rule = await this.ruleRepository.manager.transaction(
       async (manager) => {
         const ruleRepository = manager.getRepository(StatutoryRuleVersion);
@@ -1848,6 +1964,7 @@ export class PayrollConfigurationService {
             calculationMethod: dto.calculation_method,
             employeeRate: dto.employee_rate ?? null,
             employerRate: dto.employer_rate ?? null,
+            minimumBasis: dto.minimum_basis ?? null,
             maximumBasis: dto.maximum_basis ?? null,
             deductEmployeeBeforeTax: dto.deduct_employee_before_tax ?? false,
             effectiveFrom: dto.effective_from,
@@ -2131,12 +2248,19 @@ export class PayrollConfigurationService {
     dto: CreatePayrollLeaveRuleDto,
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    if (dto.effective_to && dto.effective_to < dto.effective_from) {
+      throw new BadRequestException(
+        'The end date must be on or after the effective date.',
+      );
+    }
     const rule = await this.leaveRuleRepository.save(
       this.leaveRuleRepository.create({
         companyId,
         code: dto.code.trim().toUpperCase(),
         name: dto.name.trim(),
         leaveTypeCode: dto.leave_type_code.trim().toUpperCase(),
+        unpaidTreatment:
+          dto.unpaid_treatment ?? UnpaidLeaveTreatment.AFTER_TAX_DEDUCTION,
         paidPercentage: dto.paid_percentage ?? '100',
         paidDaysCap: dto.paid_days_cap ?? null,
         halfPayAfterDays: dto.half_pay_after_days ?? null,
@@ -2152,7 +2276,13 @@ export class PayrollConfigurationService {
       action: 'payroll.leave_rule.created',
       entityType: 'PAYROLL_LEAVE_RULE',
       entityId: rule.id,
-      summary: { code: rule.code, leave_type_code: rule.leaveTypeCode },
+      summary: {
+        code: rule.code,
+        leave_type_code: rule.leaveTypeCode,
+        unpaid_treatment: rule.unpaidTreatment,
+        effective_from: rule.effectiveFrom,
+        effective_to: rule.effectiveTo,
+      },
     });
     return rule;
   }
@@ -2440,7 +2570,9 @@ export class EmployeeSalaryService {
             effective_to: resolved.structure.effectiveTo,
           }
         : null,
-      breakdown: current ? this.buildBreakdown(current, resolved) : null,
+      breakdown: current
+        ? this.buildBreakdown(current, resolved, employee, onDate)
+        : null,
       warnings,
       history: history.map((item) => ({
         ...item,
@@ -2775,6 +2907,8 @@ export class EmployeeSalaryService {
   private buildBreakdown(
     compensation: EmployeeCompensationVersion,
     resolved: ResolvedSalaryStructure | null,
+    employee?: Employee,
+    onDate = dateString(new Date()),
   ) {
     const structureLines = resolved
       ? buildSalaryStructureLines({
@@ -2783,6 +2917,8 @@ export class EmployeeSalaryService {
           componentsById: resolved.componentsById,
           baseSalary: compensation.baseSalary,
           overrides: compensation.componentOverrides,
+          employee,
+          window: { start: onDate, end: onDate },
         })
       : { lines: [], skipped: [] };
     const basic = {
@@ -2796,40 +2932,24 @@ export class EmployeeSalaryService {
       sourceType: 'COMPENSATION',
     };
     const lines = [basic, ...structureLines.lines];
-    const sum = (
-      types: PayrollComponentTypeEnum[],
-      field: 'amount' | 'employerAmount' = 'amount',
-    ) =>
-      PayrollMoney.add(
-        ...lines
-          .filter((line) => types.includes(line.componentType))
-          .map((line) => line[field]),
-      );
-    const gross = sum([
-      PayrollComponentTypeEnum.EARNING,
-      PayrollComponentTypeEnum.REIMBURSEMENT,
-      PayrollComponentTypeEnum.TAXABLE_BENEFIT,
-    ]);
-    const deductions = sum([PayrollComponentTypeEnum.DEDUCTION]);
-    const employerContributions = sum(
-      [
-        PayrollComponentTypeEnum.EMPLOYER_CONTRIBUTION,
-        PayrollComponentTypeEnum.EMPLOYER_LEVY,
-      ],
-      'employerAmount',
+    const components = new Map(
+      [...(resolved?.componentsById.values() ?? [])].map((item) => [
+        item.code,
+        item,
+      ]),
     );
+    snapshotComponentInclusion(lines, components);
+    const { gross, deductions, netPay, employerContributions, employerCost } =
+      payrollLineTotals(lines);
     return {
       note: 'Monthly amounts before proration, payroll inputs and statutory deductions.',
       lines,
       skipped: structureLines.skipped,
       gross_pay: gross,
       recurring_deductions: deductions,
-      net_before_statutory: PayrollMoney.add(
-        gross,
-        PayrollMoney.fromCents(-PayrollMoney.toCents(deductions)),
-      ),
+      net_before_statutory: netPay,
       employer_contributions: employerContributions,
-      employer_cost: PayrollMoney.add(gross, employerContributions),
+      employer_cost: employerCost,
     };
   }
 
@@ -3030,6 +3150,10 @@ export class PayrollInputService {
     dto: CreatePayrollAdjustmentDto,
   ) {
     let correctionOf: Record<string, unknown> = {};
+    if (dto.automatic_statutory && !dto.correction_of_run_id)
+      throw new BadRequestException(
+        'Choose the original paid payroll for an automatic correction.',
+      );
     if (dto.correction_of_run_id) {
       const companyId = this.hrAccessService.ensureActorCompanyId(actor);
       const parent = await this.repository.manager
@@ -3052,9 +3176,22 @@ export class PayrollInputService {
           'A correction input must name the employee being corrected.',
         );
       }
+      if (
+        !(await this.repository.manager
+          .getRepository(EmployeePayrollResult)
+          .existsBy({
+            companyId,
+            employeeId: dto.employee_id,
+            payrollRunId: parent.id,
+          }))
+      )
+        throw new BadRequestException(
+          'The employee must have a result in the original paid payroll.',
+        );
       correctionOf = {
         correction_of_run_id: parent.id,
         correction_of_period_id: parent.payrollPeriodId,
+        automatic_statutory: dto.automatic_statutory === true,
       };
     }
     return this.create(actor, {
@@ -4043,13 +4180,52 @@ export class EmployeePayrollCalculationService {
     };
   }
 
-  /**
-   * Correction run (ADJUSTMENT with a parent run): pays or deducts only the
-   * approved correction inputs tagged for the parent run. Salary, leave,
-   * overtime, loans and statutory amounts are not recalculated: statutory
-   * corrections (e.g. a PAYE difference) are explicit, reviewed inputs, so the
-   * original paid payroll is never recomputed or modified.
-   */
+  private async historicalCorrectionContext(
+    companyId: number,
+    employeeId: number,
+    run: PayrollRun,
+  ) {
+    const manager = this.employeeRepository.manager;
+    const previous: {
+      id: number;
+      period_id: number;
+      context: CorrectionTaxContext | null;
+    }[] = await manager.query(
+      `SELECT r.id,r.payroll_period_id period_id,e.calculation_snapshot->'correction_tax_context' context
+       FROM payroll_runs r JOIN employee_payroll_results e ON e.payroll_run_id=r.id AND e.company_id=r.company_id
+       WHERE r.company_id=$1 AND e.employee_id=$2 AND (r.id=$3 OR r.parent_run_id=$3)
+       AND r.status IN ('PAID','CLOSED') ORDER BY CASE WHEN r.id=$3 THEN 0 ELSE 1 END,r.calculated_at,r.id`,
+      [companyId, employeeId, run.parentRunId],
+    );
+    const first = previous[0],
+      current = previous[previous.length - 1]?.context;
+    if (
+      first?.id !== run.parentRunId ||
+      !current ||
+      previous.some((row) => !row.context)
+    )
+      throw new ConflictException(
+        'Historical statutory facts are unavailable for this payroll or a previous correction. Enter independently reviewed statutory differences.',
+      );
+    const changes: { id: number }[] = await manager.query(
+      `SELECT r.id FROM payroll_runs r JOIN employee_payroll_results e ON e.payroll_run_id=r.id AND e.company_id=r.company_id
+      WHERE r.company_id=$1 AND e.employee_id=$2 AND r.payroll_period_id=$3 AND r.run_type<>'PARALLEL_TEST'
+      AND r.id<>ALL($4::int[]) AND r.status NOT IN ('DRAFT','VALIDATION_FAILED','CANCELLED','REVERSED') LIMIT 1`,
+      [
+        companyId,
+        employeeId,
+        first.period_id,
+        [run.id, ...previous.map((row) => row.id), ...current.includedRunIds],
+      ],
+    );
+    if (changes.length)
+      throw new ConflictException(
+        'Another payroll affects this historical tax period. Use independently reviewed statutory differences.',
+      );
+    return current;
+  }
+
+  /** Calculate approved differences while preserving the original paid result. */
   private async calculateCorrectionRun(
     companyId: number,
     period: PayrollPeriod,
@@ -4065,6 +4241,16 @@ export class EmployeePayrollCalculationService {
       .andWhere("input.payload ->> 'correction_of_run_id' = :parent", {
         parent: String(run.parentRunId),
       })
+      .andWhere(
+        `NOT EXISTS (
+        SELECT 1 FROM employee_payroll_results posted
+        JOIN payroll_runs previous ON previous.id=posted.payroll_run_id AND previous.company_id=posted.company_id
+        WHERE posted.company_id=input.company_id AND posted.employee_id=input.employee_id
+          AND previous.parent_run_id=:parentId AND previous.status IN ('PAID','CLOSED')
+          AND previous.id<>:currentRun AND posted.input_snapshot->'input_ids' @> jsonb_build_array(input.id)
+      )`,
+        { currentRun: run.id, parentId: run.parentRunId },
+      )
       .andWhere('input.employeeId IS NOT NULL')
       .orderBy('input.employeeId', 'ASC')
       .addOrderBy('input.id', 'ASC')
@@ -4116,8 +4302,45 @@ export class EmployeePayrollCalculationService {
         : await this.bankRepository.findOne({
             where: { employee_id: employee.id, is_primary: true },
           });
+      const previousStatutory = await this.employeeRepository.manager
+        .getRepository(EmployeePayrollLineItem)
+        .find({
+          where: {
+            companyId,
+            employeeId,
+            payrollRunId: run.parentRunId!,
+            sourceType: 'STATUTORY',
+          },
+        });
+      const statutoryByCode = new Map(
+        previousStatutory.map((line) => [line.componentCode, line]),
+      );
       const lineItems: Array<Partial<EmployeePayrollLineItem>> =
         employeeInputs.map((input, index) => {
+          const originalStatutory = statutoryByCode.get(input.componentCode);
+          if (originalStatutory && !input.payload?.automatic_statutory) {
+            const employer = originalStatutory.componentType !== 'DEDUCTION';
+            return {
+              componentCode: input.componentCode,
+              componentName: originalStatutory.componentName,
+              componentType: originalStatutory.componentType,
+              amount: employer ? '0.00' : input.amount,
+              employerAmount: employer ? input.amount : '0.00',
+              taxableAmount: '0.00',
+              calculationOrder: 900,
+              sourceType: 'STATUTORY',
+              sourceReference: originalStatutory.sourceReference,
+              calculationSnapshot: {
+                correction_of_run_id: run.parentRunId,
+                input_id: input.id,
+                reviewed_difference: true,
+                ...(originalStatutory.calculationSnapshot?.taxable_income !==
+                undefined
+                  ? { taxable_income: '0.00' }
+                  : {}),
+              },
+            };
+          }
           const component = componentMap.get(input.componentCode);
           const type =
             component?.componentType ?? PayrollComponentTypeEnum.EARNING;
@@ -4149,34 +4372,49 @@ export class EmployeePayrollCalculationService {
             },
           };
         });
-      const gross = this.sumLines(lineItems, (item) =>
-        [
-          PayrollComponentTypeEnum.EARNING,
-          PayrollComponentTypeEnum.REIMBURSEMENT,
-          PayrollComponentTypeEnum.TAXABLE_BENEFIT,
-        ].includes(item.componentType as PayrollComponentTypeEnum),
+      const automatic = employeeInputs.some(
+        (input) => input.payload?.automatic_statutory === true,
       );
-      const deductions = this.sumLines(
-        lineItems,
-        (item) => item.componentType === PayrollComponentTypeEnum.DEDUCTION,
-      );
-      const taxable = this.sumLines(
-        lineItems,
-        (item) => PayrollMoney.toCents(item.taxableAmount ?? '0') > 0n,
-      );
-      const employerContributions = this.sumLines(
-        lineItems,
-        (item) =>
-          [
-            PayrollComponentTypeEnum.EMPLOYER_CONTRIBUTION,
-            PayrollComponentTypeEnum.EMPLOYER_LEVY,
-          ].includes(item.componentType as PayrollComponentTypeEnum),
-        'employerAmount',
-      );
-      const netPay = PayrollMoney.add(
+      let updatedContext: CorrectionTaxContext | undefined;
+      let taxableAdjustment: string | undefined;
+      let inclusion = componentMap;
+      if (automatic) {
+        if (
+          !employeeInputs.every(
+            (input) => input.payload?.automatic_statutory === true,
+          )
+        )
+          throw new ConflictException(
+            'Choose one statutory treatment per employee in a correction run.',
+          );
+        const context = await this.historicalCorrectionContext(
+          companyId,
+          employeeId,
+          run,
+        );
+        const delta = correctionTaxDelta(
+          context,
+          lineItems,
+          (amount, rule, bands) =>
+            this.statutoryService.calculateTax(amount, rule, bands),
+        );
+        updatedContext = delta.context;
+        taxableAdjustment = delta.taxableDelta;
+        lineItems.push(...delta.statutory);
+        inclusion = new Map(Object.entries(context.components)) as Map<
+          string,
+          PayrollComponent
+        >;
+      }
+      snapshotComponentInclusion(lineItems, inclusion);
+      const {
         gross,
-        PayrollMoney.fromCents(-PayrollMoney.toCents(deductions)),
-      );
+        deductions,
+        taxable,
+        employerContributions,
+        employerCost,
+        netPay,
+      } = payrollLineTotals(lineItems);
       const errors: Record<string, unknown>[] = [];
       if (PayrollMoney.toCents(netPay) < 0n) {
         errors.push({
@@ -4195,11 +4433,16 @@ export class EmployeePayrollCalculationService {
         period: period.periodCode,
         mode: 'CORRECTION',
         correction_of_run_id: run.parentRunId,
-        statutory_mode: 'EXPLICIT_INPUTS',
+        statutory_mode: automatic ? 'HISTORICAL_DIFFERENCE' : 'EXPLICIT_INPUTS',
+        ...(updatedContext
+          ? {
+              correction_tax_context: updatedContext,
+              taxable_income_for_paye: taxableAdjustment,
+            }
+          : {}),
         line_count: lineItems.length,
       };
       const inputSnapshot = { input_ids: employeeInputs.map((i) => i.id) };
-      const employerCost = PayrollMoney.add(gross, employerContributions);
       const calculationHash = hashSnapshot({
         employee_id: employee.id,
         gross,
@@ -4383,7 +4626,11 @@ export class EmployeePayrollCalculationService {
       }
       outputs.push(result);
     }
-    if (run.runType === PayrollRunTypeEnum.REGULAR) {
+    if (
+      [PayrollRunTypeEnum.REGULAR, PayrollRunTypeEnum.PARALLEL_TEST].includes(
+        run.runType,
+      )
+    ) {
       const eligibility = await this.buildEligibility(companyId, period, run);
       const missingProfiles = eligibility.rows.filter(
         (row) => row.reason_code === 'PAYROLL_PROFILE_MISSING',
@@ -4575,14 +4822,21 @@ export class EmployeePayrollCalculationService {
         },
       )
       .getMany();
+    const parallelTest = args.run.runType === PayrollRunTypeEnum.PARALLEL_TEST;
     const financeInstructions = isSupplementalRun
       ? []
-      : await this.employeeFinancePayrollInstructionService.reserveForPayrollRun(
-          companyId,
-          period.id,
-          args.run.id,
-          employee.id,
-        );
+      : parallelTest
+        ? await this.employeeFinancePayrollInstructionService.generateForPeriod(
+            companyId,
+            period.id,
+            employee.id,
+          )
+        : await this.employeeFinancePayrollInstructionService.reserveForPayrollRun(
+            companyId,
+            period.id,
+            args.run.id,
+            employee.id,
+          );
 
     const overtimePolicy = await this.activeOvertimePolicy(
       companyId,
@@ -4601,28 +4855,17 @@ export class EmployeePayrollCalculationService {
     // Unpaid leave is charged at the salary in force on the leave days, only
     // inside the employment window, with the configured proration divisor,
     // and never more than the basic pay actually earned.
-    const unpaidBySegment = allocateUnpaidDaysToSegments(
+    const unpaidLeave = valueUnpaidLeave(
       salarySegments,
       leaveSummary.unpaidSpans,
+      isSupplementalRun ? '0.00' : basicPay,
     );
-    const leaveWithoutPayDays = Number(
-      unpaidBySegment.reduce((sum, days) => sum + days, 0).toFixed(4),
+    const earnedBasic = PayrollMoney.fromCents(
+      PayrollMoney.toCents(basicPay) -
+        PayrollMoney.toCents(unpaidLeave.basicReduction),
     );
-    const lwpUncapped = PayrollMoney.add(
-      '0.00',
-      ...salarySegments.map((segment, index) =>
-        unpaidBySegment[index] > 0
-          ? PayrollMoney.multiplyRatio(
-              segment.compensation.baseSalary,
-              Number(unpaidBySegment[index].toFixed(6)),
-              segment.denominator,
-            )
-          : '0.00',
-      ),
-    );
-    const lwpDeduction = isSupplementalRun
-      ? '0.00'
-      : PayrollMoney.min(lwpUncapped, basicPay);
+    const leaveWithoutPayDays = unpaidLeave.days;
+    const lwpDeduction = unpaidLeave.deduction;
 
     // Supplementary, bonus and off-cycle runs never pay basic salary
     // automatically; only their approved inputs and bonus schemes.
@@ -4633,8 +4876,8 @@ export class EmployeePayrollCalculationService {
             componentCode: 'BASIC',
             componentName: 'Basic salary',
             componentType: PayrollComponentTypeEnum.EARNING,
-            amount: basicPay,
-            taxableAmount: basicPay,
+            amount: earnedBasic,
+            taxableAmount: earnedBasic,
             employerAmount: '0.00',
             calculationOrder: 1,
             sourceType: 'COMPENSATION',
@@ -4642,6 +4885,12 @@ export class EmployeePayrollCalculationService {
             calculationSnapshot: {
               factor,
               base_salary: compensation.baseSalary,
+              ...(PayrollMoney.toCents(unpaidLeave.basicReduction) > 0n
+                ? {
+                    basic_before_unpaid_leave: basicPay,
+                    unpaid_leave_reduction: unpaidLeave.basicReduction,
+                  }
+                : {}),
               ...(isSplitSalary
                 ? { salary_segments: salarySegmentSnapshot }
                 : {}),
@@ -4663,11 +4912,21 @@ export class EmployeePayrollCalculationService {
               denominator: segment.denominator,
             },
             structureDate: segment.end,
+            window: { start: segment.start, end: segment.end },
+            unproratedShare: {
+              numerator: segment.days,
+              denominator: salarySegments.reduce((sum, s) => sum + s.days, 0),
+            },
           }))
         : [
             {
               compensation,
               proration: prorationRatio,
+              window: {
+                start: salarySegments[0]?.start ?? period.startDate,
+                end: salarySegments[0]?.end ?? period.endDate,
+              },
+              unproratedShare: undefined,
               structureDate: [
                 period.endDate,
                 compensation.effectiveTo,
@@ -4684,6 +4943,17 @@ export class EmployeePayrollCalculationService {
         .filter((input) => input.employeeId === employee.id)
         .map((input) => input.componentCode),
     );
+    const replacementAmounts = new Map<string, string>();
+    for (const input of inputs.filter(
+      (item) => item.employeeId === employee.id,
+    ))
+      replacementAmounts.set(
+        input.componentCode,
+        PayrollMoney.add(
+          replacementAmounts.get(input.componentCode),
+          input.amount,
+        ),
+      );
     const mergedStructureLines = new Map<
       string,
       Partial<EmployeePayrollLineItem>
@@ -4720,6 +4990,10 @@ export class EmployeePayrollCalculationService {
         overrides: passCompensation.componentOverrides,
         proration: pass.proration,
         replacedComponentCodes,
+        replacementAmounts,
+        employee,
+        window: pass.window,
+        unproratedShare: pass.unproratedShare,
       });
       for (const line of built.lines) {
         const existing = mergedStructureLines.get(line.componentCode);
@@ -4822,7 +5096,7 @@ export class EmployeePayrollCalculationService {
         segments: salarySegments,
         basicPay: PayrollMoney.add(
           basicPay,
-          PayrollMoney.fromCents(-PayrollMoney.toCents(lwpDeduction)),
+          PayrollMoney.fromCents(-PayrollMoney.toCents(unpaidLeave.total)),
         ),
       });
       for (const line of attendanceLines) {
@@ -4987,7 +5261,13 @@ export class EmployeePayrollCalculationService {
       const component = args.componentMap.get(input.componentCode);
       const componentType =
         component?.componentType ?? PayrollComponentTypeEnum.EARNING;
-      const taxableAmount = this.taxableAmount(input.amount, component);
+      const taxableAmount = [
+        PayrollComponentTypeEnum.EARNING,
+        PayrollComponentTypeEnum.TAXABLE_BENEFIT,
+        PayrollComponentTypeEnum.REIMBURSEMENT,
+      ].includes(componentType)
+        ? this.taxableAmount(input.amount, component)
+        : '0.00';
       lineItems.push({
         componentCode: input.componentCode,
         componentName: component?.name ?? input.componentCode,
@@ -5041,6 +5321,43 @@ export class EmployeePayrollCalculationService {
     });
 
     let pretaxDeductions = '0.00';
+    const contributionHistory: ContributionBasis[] = [];
+    const membershipErrors: Record<string, unknown>[] = [];
+    const selectedSchemes = new Map<
+      StatutorySchemeTypeEnum,
+      string | undefined
+    >();
+    for (const [type, memberCode] of [
+      [StatutorySchemeTypeEnum.PENSION, profile.socialSecuritySchemeCode],
+      [
+        StatutorySchemeTypeEnum.HEALTH_INSURANCE,
+        profile.healthInsuranceSchemeCode,
+      ],
+    ] as const) {
+      const choices = args.rules.filter(
+        (item) => item.scheme.schemeType === type,
+      );
+      const assigned = memberCode?.trim().toUpperCase();
+      const selected =
+        assigned ??
+        (choices.length === 1
+          ? choices[0].scheme.code.toUpperCase()
+          : undefined);
+      if (
+        (assigned &&
+          !choices.some(
+            (item) => item.scheme.code.toUpperCase() === assigned,
+          )) ||
+        (!assigned && choices.length > 1)
+      )
+        membershipErrors.push({
+          code: 'STATUTORY_SCHEME_MEMBERSHIP_REQUIRED',
+          severity: 'BLOCKER',
+          scheme_type: type,
+          assigned_code: assigned ?? null,
+        });
+      selectedSchemes.set(type, selected);
+    }
     for (const statutory of args.rules) {
       if (
         statutory.scheme.schemeType !== StatutorySchemeTypeEnum.PENSION &&
@@ -5052,6 +5369,11 @@ export class EmployeePayrollCalculationService {
       }
       const configuration = statutory.rule.configuration ?? {};
       const schemeCode = statutory.scheme.code.toUpperCase();
+      if (
+        selectedSchemes.has(statutory.scheme.schemeType) &&
+        selectedSchemes.get(statutory.scheme.schemeType) !== schemeCode
+      )
+        continue;
       if (
         statutory.scheme.schemeType === StatutorySchemeTypeEnum.EMPLOYER_LEVY
       ) {
@@ -5089,9 +5411,25 @@ export class EmployeePayrollCalculationService {
             : basisCode === 'HEALTH_INSURANCE_GROSS'
               ? healthGross
               : pensionableGross;
-      const basis = statutory.rule.maximumBasis
-        ? PayrollMoney.min(rawBasis, statutory.rule.maximumBasis)
-        : rawBasis;
+      const basis = contributionBasis(
+        rawBasis,
+        statutory.rule.minimumBasis,
+        statutory.rule.maximumBasis,
+      );
+      contributionHistory.push({
+        id: statutory.rule.id,
+        code: statutory.scheme.code,
+        name: statutory.scheme.name,
+        levy:
+          statutory.scheme.schemeType === StatutorySchemeTypeEnum.EMPLOYER_LEVY,
+        basisCode,
+        raw: rawBasis,
+        minimum: statutory.rule.minimumBasis,
+        maximum: statutory.rule.maximumBasis,
+        employeeRate: statutory.rule.employeeRate,
+        employerRate: statutory.rule.employerRate,
+        pretax: statutory.rule.deductEmployeeBeforeTax,
+      });
       const employeeAmount = statutory.rule.employeeRate
         ? PayrollMoney.multiplyPercent(basis, statutory.rule.employeeRate)
         : '0.00';
@@ -5148,16 +5486,20 @@ export class EmployeePayrollCalculationService {
     }
 
     const taxableBeforeTax = PayrollMoney.add(
-      this.sumLines(
-        lineItems,
-        (item) => PayrollMoney.toCents(item.taxableAmount ?? '0') > 0n,
-      ),
+      payrollLineTotals(lineItems).taxable,
       PayrollMoney.fromCents(-PayrollMoney.toCents(pretaxDeductions)),
     );
     const payeRule = args.rules.find(
       (item) => item.scheme.schemeType === StatutorySchemeTypeEnum.PAYE,
     );
-    let payeSnapshot: Record<string, unknown> | null = null;
+    let payeSnapshot: {
+      taxable_income: string;
+      prior_period_taxable_income: string;
+      prior_period_paye: string;
+      period_paye: string;
+      prior_run_ids: number[];
+      pending_run_ids: number[];
+    } | null = null;
     if (payeRule) {
       // PAYE is assessed on the period's total taxable income: income and
       // PAYE already settled by committed runs of the same period (e.g. the
@@ -5210,20 +5552,12 @@ export class EmployeePayrollCalculationService {
       }
     }
 
-    const gross = this.sumLines(lineItems, (item) =>
-      [
-        PayrollComponentTypeEnum.EARNING,
-        PayrollComponentTypeEnum.REIMBURSEMENT,
-        PayrollComponentTypeEnum.TAXABLE_BENEFIT,
-      ].includes(item.componentType as PayrollComponentTypeEnum),
-    );
-    const statutoryAndInputDeductions = this.sumLines(
-      lineItems,
-      (item) => item.componentType === PayrollComponentTypeEnum.DEDUCTION,
-    );
+    snapshotComponentInclusion(lineItems, args.componentMap);
+    const beforeFinance = payrollLineTotals(lineItems);
     const financeAllocation = await this.applyFinanceDeductionCapacity({
-      gross,
-      deductionsBeforeFinance: statutoryAndInputDeductions,
+      gross: beforeFinance.cashEarnings,
+      deductionsBeforeFinance: beforeFinance.deductions,
+      preview: parallelTest,
       financeInstructions,
     });
     for (const allocation of financeAllocation.applied) {
@@ -5240,7 +5574,9 @@ export class EmployeePayrollCalculationService {
         calculationOrder:
           allocation.instruction.componentCode === 'SALARY_ADVANCE' ? 940 : 950,
         sourceType: 'EMPLOYEE_FINANCE',
-        sourceReference: String(allocation.instruction.id),
+        sourceReference: allocation.instruction.id
+          ? String(allocation.instruction.id)
+          : 'installment:' + allocation.instruction.installmentId,
         calculationSnapshot: allocation.instruction.snapshot,
       });
     }
@@ -5249,21 +5585,16 @@ export class EmployeePayrollCalculationService {
     const recoveryWarnings: Record<string, unknown>[] = [];
     if (
       this.recoveryService &&
-      args.run.runType === PayrollRunTypeEnum.REGULAR
+      (args.run.runType === PayrollRunTypeEnum.REGULAR || parallelTest)
     ) {
       const planned = await this.recoveryService.plannedDeductions(
         companyId,
         employee.id,
         args.run.id,
       );
+      snapshotComponentInclusion(lineItems, args.componentMap);
       let available =
-        PayrollMoney.toCents(gross) -
-        PayrollMoney.toCents(
-          this.sumLines(
-            lineItems,
-            (item) => item.componentType === PayrollComponentTypeEnum.DEDUCTION,
-          ),
-        ) -
+        PayrollMoney.toCents(payrollLineTotals(lineItems).netPay) -
         PayrollMoney.toCents(financeAllocation.minimumNetPay);
       for (const plan of planned) {
         const wanted = PayrollMoney.toCents(plan.amount);
@@ -5298,28 +5629,15 @@ export class EmployeePayrollCalculationService {
         }
       }
     }
-    const taxable = this.sumLines(
-      lineItems,
-      (item) => PayrollMoney.toCents(item.taxableAmount ?? '0') > 0n,
-    );
-    const deductions = this.sumLines(
-      lineItems,
-      (item) => item.componentType === PayrollComponentTypeEnum.DEDUCTION,
-    );
-    const employerContributions = this.sumLines(
-      lineItems,
-      (item) =>
-        [
-          PayrollComponentTypeEnum.EMPLOYER_CONTRIBUTION,
-          PayrollComponentTypeEnum.EMPLOYER_LEVY,
-        ].includes(item.componentType as PayrollComponentTypeEnum),
-      'employerAmount',
-    );
-    const netPay = PayrollMoney.add(
+    snapshotComponentInclusion(lineItems, args.componentMap);
+    const {
       gross,
-      PayrollMoney.fromCents(-PayrollMoney.toCents(deductions)),
-    );
-    const employerCost = PayrollMoney.add(gross, employerContributions);
+      taxable,
+      deductions,
+      employerContributions,
+      netPay,
+      employerCost,
+    } = payrollLineTotals(lineItems);
     const warnings = await this.buildWarnings(
       companyId,
       employee.id,
@@ -5345,6 +5663,7 @@ export class EmployeePayrollCalculationService {
       netPay,
       periodStart: period.startDate,
     });
+    errors.push(...membershipErrors);
     if (
       employee.exit_date &&
       String(employee.exit_date).slice(0, 10) >=
@@ -5363,6 +5682,8 @@ export class EmployeePayrollCalculationService {
       leave: leaveSummary,
       monthly_leave_summary: {
         period_code: period.periodCode,
+        basic_reduction_before_tax: unpaidLeave.basicReduction,
+        deduction_after_tax: lwpDeduction,
         approved_leave_request_ids: leaveSummary.leaveRequestIds,
         paid_days: leaveSummary.paidDays,
         unpaid_days: leaveSummary.unpaidDays,
@@ -5374,6 +5695,55 @@ export class EmployeePayrollCalculationService {
       leave_without_pay_days: leaveWithoutPayDays,
       line_count: lineItems.length,
       statutory_rule_ids: args.rules.map((item) => item.rule.id),
+      ...(payeRule && args.run.runType === PayrollRunTypeEnum.REGULAR
+        ? {
+            correction_tax_context: {
+              components: Object.fromEntries(
+                args.components.map(
+                  ({
+                    code,
+                    componentType,
+                    taxTreatment,
+                    taxablePercentage,
+                    pensionable,
+                    healthInsuranceApplicable,
+                    frequency,
+                    calculationMethod,
+                    includedInGross,
+                    includedInNet,
+                    includedInEmployerCost,
+                  }) => [
+                    code,
+                    {
+                      componentType,
+                      taxTreatment,
+                      taxablePercentage,
+                      pensionable,
+                      healthInsuranceApplicable,
+                      frequency,
+                      calculationMethod,
+                      includedInGross,
+                      includedInNet,
+                      includedInEmployerCost,
+                    },
+                  ],
+                ),
+              ),
+              contributions: contributionHistory,
+              taxable: PayrollMoney.add(
+                taxableBeforeTax,
+                payeSnapshot?.prior_period_taxable_income ?? '0',
+              ),
+              paye: {
+                code: payeRule.scheme.code,
+                name: payeRule.scheme.name,
+                rule: payeRule.rule,
+                bands: payeRule.bands,
+              },
+              includedRunIds: payeSnapshot?.prior_run_ids ?? [],
+            },
+          }
+        : {}),
       minimum_net_pay: financeAllocation.minimumNetPay,
       finance_deduction_capacity: financeAllocation.capacity,
       salary_structure: structureSnapshot,
@@ -5673,10 +6043,8 @@ export class EmployeePayrollCalculationService {
         },
       )
       .orderBy('rule.effectiveFrom', 'DESC')
+      .addOrderBy('rule.id', 'DESC')
       .getMany();
-    const rulesByType = new Map(
-      rules.map((rule) => [rule.leaveTypeCode.toUpperCase(), rule]),
-    );
     return leaves.reduce(
       (summary, leave) => {
         const type = leave.leave_type as unknown as {
@@ -5694,30 +6062,64 @@ export class EmployeePayrollCalculationService {
         const end =
           leave.end_date < period.endDate ? leave.end_date : period.endDate;
         const days = this.leaveDaysWithinPeriod(leave, start, end);
-        const rule = type?.code
-          ? rulesByType.get(String(type.code).toUpperCase())
-          : undefined;
-        // Statutory pay bands recorded at approval take precedence over the
-        // payroll leave rule, so the same request is never banded twice.
+        const typeRules = rules.filter(
+          (rule) =>
+            rule.leaveTypeCode.toUpperCase() === type?.code?.toUpperCase(),
+        );
         const bands = leave.pay_breakdown?.bands;
         const useBands = Array.isArray(bands) && bands.length > 0;
-        const split = useBands
-          ? splitLeaveByPayBands(
-              bands,
-              String(leave.start_date) < String(start)
-                ? this.leaveDaysWithinPeriod(
-                    leave,
-                    String(leave.start_date),
-                    dayBefore(String(start)),
-                  )
-                : 0,
-              days,
-            )
-          : this.leavePayrollSplit(days, type, rule);
-        const paidPercentage =
-          days > 0 ? (split.paidEquivalentDays / days) * 100 : 0;
-        const paidEquivalent = split.paidEquivalentDays;
-        const unpaidEquivalent = split.unpaidEquivalentDays;
+        const bandOffset =
+          useBands && leave.start_date < start
+            ? this.leaveDaysWithinPeriod(
+                leave,
+                leave.start_date,
+                dayBefore(start),
+              )
+            : 0;
+        const dated = hasIncludedDates(leave);
+        const ruleIds = new Set<number>();
+        let elapsed = 0;
+        let paidEquivalent = 0;
+        let unpaidEquivalent = 0;
+        for (const date of dated ? dateRange(start, end) : [start]) {
+          // A cumulative count respects the recorded total, holidays and partial
+          // days. Older requests without included dates keep their existing span.
+          const through = dated
+            ? this.leaveDaysWithinPeriod(leave, start, date)
+            : days;
+          const sliceDays = through - elapsed;
+          if (sliceDays <= 0) continue;
+          const rule = typeRules.find(
+            (candidate) =>
+              candidate.effectiveFrom <= date &&
+              (!candidate.effectiveTo || candidate.effectiveTo >= date),
+          );
+          if (rule) ruleIds.add(rule.id);
+          // Approved statutory bands determine the paid fraction. The payroll
+          // rule independently determines where the unpaid portion is charged.
+          const paid = useBands
+            ? splitLeaveByPayBands(bands, bandOffset + elapsed, sliceDays)
+                .paidEquivalentDays
+            : this.leavePayrollSplit(through, type, rule).paidEquivalentDays -
+              this.leavePayrollSplit(elapsed, type, rule).paidEquivalentDays;
+          const unpaid = Math.max(0, sliceDays - paid);
+          paidEquivalent += paid;
+          unpaidEquivalent += unpaid;
+          elapsed = through;
+          if (unpaid > 0) {
+            summary.unpaidSpans.push({
+              start: date,
+              end: dated ? date : end,
+              unpaidEquivalentDays: unpaid,
+              treatment:
+                rule?.unpaidTreatment ??
+                UnpaidLeaveTreatment.AFTER_TAX_DEDUCTION,
+              ruleId: rule?.id ?? null,
+              leaveRequestId: leave.id,
+            });
+          }
+        }
+        const paidPercentage = days > 0 ? (paidEquivalent / days) * 100 : 0;
         summary.paidDays += paidPercentage > 0 ? days : 0;
         summary.unpaidDays += paidPercentage <= 0 ? days : 0;
         summary.paidEquivalentDays += paidEquivalent;
@@ -5727,13 +6129,6 @@ export class EmployeePayrollCalculationService {
           start: String(start).slice(0, 10),
           end: String(end).slice(0, 10),
         });
-        if (unpaidEquivalent > 0) {
-          summary.unpaidSpans.push({
-            start: String(start).slice(0, 10),
-            end: String(end).slice(0, 10),
-            unpaidEquivalentDays: unpaidEquivalent,
-          });
-        }
         if (type?.code) {
           summary.byType[type.code] = (summary.byType[type.code] ?? 0) + days;
           summary.policyBreakdown[type.code] = {
@@ -5741,10 +6136,10 @@ export class EmployeePayrollCalculationService {
             name: type.name ?? type.code,
             days: (summary.policyBreakdown[type.code]?.days ?? 0) + days,
             paid_percentage: paidPercentage,
-            rule_id: useBands ? null : (rule?.id ?? null),
+            rule_id: !useBands && ruleIds.size === 1 ? [...ruleIds][0] : null,
             pay_source: useBands
               ? 'statutory_pay_bands'
-              : rule
+              : ruleIds.size
                 ? 'payroll_leave_rule'
                 : 'leave_type',
             paid_equivalent_days:
@@ -5764,11 +6159,9 @@ export class EmployeePayrollCalculationService {
         unpaidEquivalentDays: 0,
         leaveRequestIds: [] as number[],
         leaveSpans: [] as Array<{ start: string; end: string }>,
-        unpaidSpans: [] as Array<{
-          start: string;
-          end: string;
-          unpaidEquivalentDays: number;
-        }>,
+        unpaidSpans: [] as Array<
+          UnpaidLeaveSpan & { ruleId: number | null; leaveRequestId: number }
+        >,
         byType: {} as Record<string, number>,
         policyBreakdown: {} as Record<
           string,
@@ -5926,6 +6319,9 @@ export class EmployeePayrollCalculationService {
           AND result.employee_id = $2
           AND run.payroll_period_id = $3
           AND run.id <> $4
+          AND run.run_type <> 'PARALLEL_TEST'
+          AND (result.calculation_snapshot->>'mode' IS DISTINCT FROM 'CORRECTION'
+               OR run.configuration_snapshot->'correction_of'->>'period_id' = run.payroll_period_id::text)
           AND result.status <> 'REVERSED'
           AND run.status NOT IN ('CANCELLED', 'REVERSED', 'DRAFT', 'VALIDATION_FAILED')`,
       [companyId, employeeId, periodId, runId],
@@ -6140,6 +6536,7 @@ export class EmployeePayrollCalculationService {
   }
 
   private async applyFinanceDeductionCapacity(args: {
+    preview?: boolean;
     gross: string;
     deductionsBeforeFinance: string;
     financeInstructions: Awaited<
@@ -6182,11 +6579,12 @@ export class EmployeePayrollCalculationService {
       const deferredAmount = PayrollMoney.fromCents(
         requestedCents - appliedCents,
       );
-      const updatedInstruction =
-        await this.employeeFinancePayrollInstructionService.setReservedAmount(
-          instruction,
-          appliedAmount,
-        );
+      const updatedInstruction = args.preview
+        ? instruction
+        : await this.employeeFinancePayrollInstructionService.setReservedAmount(
+            instruction,
+            appliedAmount,
+          );
 
       if (appliedCents > 0n) {
         applied.push({ instruction: updatedInstruction, appliedAmount });
@@ -6197,7 +6595,9 @@ export class EmployeePayrollCalculationService {
           requestedAmount: instruction.amount,
           appliedAmount,
           deferredAmount,
-          sourceReference: String(instruction.id),
+          sourceReference: instruction.id
+            ? String(instruction.id)
+            : 'installment:' + instruction.installmentId,
         });
       }
     }
@@ -6359,6 +6759,13 @@ export class EmployeePayrollCalculationService {
   }
 }
 
+function requirePayableRun(run: PayrollRun) {
+  if (run.runType === PayrollRunTypeEnum.PARALLEL_TEST)
+    throw new ConflictException(
+      'Parallel tests are simulations and cannot authorize payment or publish payroll outputs.',
+    );
+}
+
 @Injectable()
 export class PayrollRunService {
   private readonly logger = new Logger(PayrollRunService.name);
@@ -6396,6 +6803,7 @@ export class PayrollRunService {
     private readonly recoveryService?: PayrollRecoveryService,
     @Optional()
     private readonly obligationService?: PayrollObligationService,
+    @Optional() private readonly setupService?: PayrollSetupService,
   ) {}
 
   async create(actor: AuthenticatedUser, dto: CreatePayrollRunDto) {
@@ -6473,9 +6881,22 @@ export class PayrollRunService {
       const max = sequenceRows[0]?.max ?? 0;
       const runNo = `PR-${companyId}-${String(Number(max) + 1 + attempt).padStart(6, '0')}`;
       try {
-        run = await this.runRepository.save(
-          this.runRepository.create({ ...runDraft, runNo }),
-        );
+        run = await this.runRepository.manager.transaction(async (manager) => {
+          const target = await manager.getRepository(PayrollPeriod).findOne({
+            where: { id: period.id, companyId },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!target) throw new NotFoundException('Payroll period not found.');
+          if (
+            target.status === PayrollPeriodStatusEnum.CLOSED &&
+            runDraft.runType !== PayrollRunTypeEnum.PARALLEL_TEST
+          )
+            throw new ConflictException(
+              'Choose an open posting period. This payroll period is closed.',
+            );
+          const runs = manager.getRepository(PayrollRun);
+          return runs.save(runs.create({ ...runDraft, runNo }));
+        });
       } catch (error) {
         const code =
           (error as { code?: string; driverError?: { code?: string } })
@@ -6537,6 +6958,8 @@ export class PayrollRunService {
         'Payroll run cannot be processed in its current status.',
       );
     }
+    if (run.runType !== PayrollRunTypeEnum.PARALLEL_TEST)
+      await this.setupService?.assertOperational(companyId);
     await this.assertGenerationAuthentication(actor, companyId, run.id, dto);
     const period = await this.periodRepository.findOne({
       where: { id: run.payrollPeriodId, companyId },
@@ -6571,6 +6994,27 @@ export class PayrollRunService {
     run.approvedAt = null;
 
     try {
+      if (run.runType === PayrollRunTypeEnum.ADJUSTMENT && run.parentRunId) {
+        const pending = await this.runRepository.existsBy({
+          companyId,
+          parentRunId: run.parentRunId,
+          id: Not(run.id),
+          status: Not(
+            In([
+              PayrollRunStatusEnum.DRAFT,
+              PayrollRunStatusEnum.VALIDATION_FAILED,
+              PayrollRunStatusEnum.CANCELLED,
+              PayrollRunStatusEnum.REVERSED,
+              PayrollRunStatusEnum.PAID,
+              PayrollRunStatusEnum.CLOSED,
+            ]),
+          ),
+        });
+        if (pending)
+          throw new ConflictException(
+            'Finish the previous correction for the original payroll before calculating this one.',
+          );
+      }
       const previousResults = await this.resultRepository.find({
         where: { payrollRunId: run.id, companyId },
         select: ['id', 'employeeId', 'netPay', 'grossPay', 'calculationHash'],
@@ -6595,16 +7039,17 @@ export class PayrollRunService {
       );
       // Claim every earning this run pays; refuses anything already paid or
       // being paid by another run (any run type) for the same period.
-      await this.obligationService?.reserveForRun({
-        companyId,
-        payrollPeriodId: period.id,
-        payrollRunId: run.id,
-        runType: run.runType,
-        employees: calculated.map((item) => ({
-          employeeId: item.employee.id,
-          lines: item.lineItems,
-        })),
-      });
+      if (run.runType !== PayrollRunTypeEnum.PARALLEL_TEST)
+        await this.obligationService?.reserveForRun({
+          companyId,
+          payrollPeriodId: period.id,
+          payrollRunId: run.id,
+          runType: run.runType,
+          employees: calculated.map((item) => ({
+            employeeId: item.employee.id,
+            lines: item.lineItems,
+          })),
+        });
       let gross = '0.00';
       let taxable = '0.00';
       let deductions = '0.00';
@@ -6718,7 +7163,9 @@ export class PayrollRunService {
       run.status =
         validationErrorCount > 0
           ? PayrollRunStatusEnum.VALIDATION_FAILED
-          : pendingStatusForStage(approvalWorkflow.stages[0].stage);
+          : run.runType === PayrollRunTypeEnum.PARALLEL_TEST
+            ? PayrollRunStatusEnum.CALCULATED
+            : pendingStatusForStage(approvalWorkflow.stages[0].stage);
       // Recalculation leaves a record of what changed against the previous
       // calculation (after a rejection or late adjustment).
       let revision: Record<string, unknown> | null = null;
@@ -6967,6 +7414,7 @@ export class PayrollRunService {
         .where('run.id = :id AND run.companyId = :companyId', { id, companyId })
         .getOne();
       if (!run) throw new NotFoundException('Payroll run not found.');
+      requirePayableRun(run);
       if (
         !run.calculationHash ||
         run.calculationHash !== dto.calculation_hash
@@ -7339,9 +7787,32 @@ export class PayrollRunService {
       );
     }
     const previousStatus = run.status;
-    const claim = await this.runRepository.update(
-      { id: run.id, companyId, status: In(cancellable) },
-      { status: PayrollRunStatusEnum.CANCELLED },
+    const claim = await this.runRepository.manager.transaction(
+      async (manager) => {
+        await manager.getRepository(PayrollPeriod).findOneOrFail({
+          where: { id: run.payrollPeriodId, companyId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        const runs = manager.getRepository(PayrollRun);
+        const claim = await runs.update(
+          { id: run.id, companyId, status: In(cancellable) },
+          { status: PayrollRunStatusEnum.CANCELLED },
+        );
+        if (
+          claim.affected &&
+          (await runs.existsBy({
+            companyId,
+            payrollPeriodId: run.payrollPeriodId,
+            status: PayrollRunStatusEnum.CLOSED,
+          }))
+        )
+          await this.closeFinishedPeriod(
+            manager,
+            companyId,
+            run.payrollPeriodId,
+          );
+        return claim;
+      },
     );
     if (!claim.affected) {
       throw new ConflictException(
@@ -7369,6 +7840,7 @@ export class PayrollRunService {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const run = await this.runRepository.findOne({ where: { id, companyId } });
     if (!run) throw new NotFoundException('Payroll run not found.');
+    requirePayableRun(run);
     if (run.status !== PayrollRunStatusEnum.APPROVED) {
       throw new ConflictException('Only approved payroll can be locked.');
     }
@@ -7503,6 +7975,7 @@ export class PayrollRunService {
     ];
     const run = await this.runRepository.findOne({ where: { id, companyId } });
     if (!run) throw new NotFoundException('Payroll run not found.');
+    requirePayableRun(run);
     if (!payable.includes(run.status)) {
       throw new ConflictException('Only locked payroll can be marked paid.');
     }
@@ -7605,25 +8078,177 @@ export class PayrollRunService {
     return this.runRepository.findOne({ where: { id: run.id, companyId } });
   }
 
+  /** Caller holds the period lock so creation and closure cannot cross. */
+  private async closeFinishedPeriod(
+    manager: EntityManager,
+    companyId: number,
+    periodId: number,
+  ) {
+    const unfinished = await manager.getRepository(PayrollRun).existsBy({
+      companyId,
+      payrollPeriodId: periodId,
+      runType: Not(PayrollRunTypeEnum.PARALLEL_TEST),
+      status: Not(
+        In([
+          PayrollRunStatusEnum.CLOSED,
+          PayrollRunStatusEnum.CANCELLED,
+          PayrollRunStatusEnum.REVERSED,
+        ]),
+      ),
+    });
+    if (!unfinished)
+      await manager
+        .getRepository(PayrollPeriod)
+        .update(
+          { id: periodId, companyId },
+          { status: PayrollPeriodStatusEnum.CLOSED },
+        );
+    return !unfinished;
+  }
+
   async close(actor: AuthenticatedUser, id: number) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
-    const run = await this.runRepository.findOne({ where: { id, companyId } });
-    if (!run) throw new NotFoundException('Payroll run not found.');
-    if (run.status !== PayrollRunStatusEnum.PAID) {
-      throw new ConflictException('Only paid payroll can be closed.');
-    }
-    run.status = PayrollRunStatusEnum.CLOSED;
-    await this.periodRepository.update(
-      { id: run.payrollPeriodId, companyId },
-      { status: PayrollPeriodStatusEnum.CLOSED },
-    );
-    await this.auditService.log({
-      actor,
-      action: 'payroll.run.closed',
-      entityType: 'PAYROLL_RUN',
-      entityId: run.id,
+    return this.runRepository.manager.transaction(async (manager) => {
+      const runs = manager.getRepository(PayrollRun);
+      const periods = manager.getRepository(PayrollPeriod);
+      const identity = await runs.findOne({
+        where: { id, companyId },
+        select: { payrollPeriodId: true },
+      });
+      if (!identity) throw new NotFoundException('Payroll run not found.');
+      await periods.findOneOrFail({
+        where: { id: identity.payrollPeriodId, companyId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      const run = await runs.findOneOrFail({
+        where: { id, companyId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      requirePayableRun(run);
+      if (run.status === PayrollRunStatusEnum.CLOSED) {
+        await this.closeFinishedPeriod(manager, companyId, run.payrollPeriodId);
+        return run;
+      }
+      if (run.status !== PayrollRunStatusEnum.PAID) {
+        throw new ConflictException('Only paid payroll can be closed.');
+      }
+      const [results, journal, payslips] = await Promise.all([
+        manager
+          .getRepository(EmployeePayrollResult)
+          .find({ where: { companyId, payrollRunId: id } }),
+        manager.getRepository(PayrollJournalBatch).findOne({
+          where: { companyId, payrollRunId: id },
+        }),
+        manager.getRepository(Payslip).find({
+          where: { companyId, payrollRunId: id },
+        }),
+      ]);
+      const issues: string[] = [];
+      if (
+        !results.length ||
+        results.some(
+          (result) => result.status !== EmployeePayrollResultStatusEnum.PAID,
+        )
+      ) {
+        issues.push('All employee payroll results must be confirmed paid.');
+      }
+      const resultNet = results.reduce(
+        (sum, result) => PayrollMoney.add(sum, result.netPay),
+        '0.00',
+      );
+      if (
+        PayrollMoney.toCents(resultNet) !==
+        PayrollMoney.toCents(run.netPayTotal)
+      ) {
+        issues.push('Employee net pay must match the payroll run total.');
+      }
+      if (
+        !journal ||
+        journal.status !== PayrollOutputStatusEnum.POSTED ||
+        PayrollMoney.toCents(journal.debitTotal) !==
+          PayrollMoney.toCents(journal.creditTotal)
+      ) {
+        issues.push('A balanced, posted payroll journal is required.');
+      }
+      const publishedResults = new Set(
+        payslips
+          .filter(
+            (payslip) =>
+              payslip.status === PayrollOutputStatusEnum.PUBLISHED &&
+              payslip.publishedAt &&
+              payslip.documentId,
+          )
+          .map((payslip) => payslip.employeePayrollResultId),
+      );
+      if (results.some((result) => !publishedResults.has(result.id))) {
+        issues.push(
+          'A published payslip document is required for each employee.',
+        );
+      }
+      if (issues.length) {
+        throw new ConflictException({
+          message: 'Payroll is not ready to close.',
+          issues,
+        });
+      }
+      const liabilities = await statutoryLiabilities(manager, companyId, [id]);
+      for (const liability of liabilities) {
+        const matching = journal!.entries.filter(
+          (entry) => entry.component_code === liability.component_code,
+        );
+        const posted = PayrollMoney.add(
+          ...matching.map((entry) => String(entry.amount)),
+        );
+        if (
+          PayrollMoney.toCents(posted) !==
+          PayrollMoney.toCents(liability.liability_amount)
+        )
+          throw new ConflictException(
+            'Posted journal does not reconcile with ' +
+              liability.component_code +
+              '.',
+          );
+      }
+      const archive = {
+        closed_at: new Date().toISOString(),
+        calculation_hash: run.calculationHash,
+        gross: run.grossTotal,
+        deductions: run.deductionTotal,
+        net_pay: run.netPayTotal,
+        employer_cost: run.totalEmployerCost,
+        journal_batch: journal!.batchNo,
+        statutory_liabilities: liabilities,
+        employees: results.map((result) => ({
+          employee_id: result.employeeId,
+          result_id: result.id,
+          net_pay: result.netPay,
+          payslip_id: payslips.find(
+            (slip) => slip.employeePayrollResultId === result.id,
+          )?.id,
+        })),
+      };
+      await manager.query(
+        'INSERT INTO payroll_closure_archives(company_id,payroll_run_id,snapshot) VALUES ($1,$2,$3::jsonb)',
+        [companyId, id, JSON.stringify(archive)],
+      );
+      run.status = PayrollRunStatusEnum.CLOSED;
+      await runs.save(run);
+      const periodClosed = await this.closeFinishedPeriod(
+        manager,
+        companyId,
+        run.payrollPeriodId,
+      );
+      await manager.getRepository(PayrollAuditLog).save({
+        companyId,
+        actorCompanyUserId: actor.companyMembershipId ?? null,
+        action: 'payroll.run.closed',
+        entityType: 'PAYROLL_RUN',
+        entityId: String(id),
+        summary: { period_closed: periodClosed },
+        ipAddress: getRequestAuditContext().ipAddress?.slice(0, 64) ?? null,
+      });
+      return run;
     });
-    return this.runRepository.save(run);
   }
 
   private assertApprovalStage(
@@ -7711,6 +8336,7 @@ export class PayslipService {
       where: { id: payrollRunId, companyId },
     });
     if (!run) throw new NotFoundException('Payroll run not found.');
+    requirePayableRun(run);
     if (
       ![
         PayrollRunStatusEnum.LOCKED,
@@ -7732,14 +8358,6 @@ export class PayslipService {
         where: { id: result.payrollPeriodId, companyId },
       });
       const ytd = await this.finalizedYtd(companyId, result.employeeId, period);
-      const demoMode = this.configService.get<boolean | string>(
-        'PAYROLL_DEMO_MODE',
-        false,
-      );
-      const demoData =
-        demoMode === true ||
-        (typeof demoMode === 'string' &&
-          demoMode.trim().toLowerCase() === 'true');
       const existing = await this.payslipRepository.findOne({
         where: { employeePayrollResultId: result.id },
       });
@@ -7762,7 +8380,6 @@ export class PayslipService {
         lines,
         period,
         ytd,
-        demo_data: demoData,
       };
       const payslip = await this.payslipRepository.save(
         this.payslipRepository.create({
@@ -7992,6 +8609,8 @@ export class PayslipService {
             `${currency} ${typeof amount === 'string' || typeof amount === 'number' ? amount : '0.00'}`,
             { align: 'right' },
           );
+          const leaveNote = this.unpaidLeaveNote(line, currency);
+          if (leaveNote) document.text(leaveNote, { align: 'left' });
         }
       };
       renderLines(
@@ -8184,6 +8803,15 @@ export class PayslipService {
     return payslip;
   }
 
+  private unpaidLeaveNote(line: Record<string, unknown>, currency: string) {
+    if (line.componentCode !== 'BASIC') return null;
+    const details = recordFromUnknown(line.calculationSnapshot);
+    const reduction = stringFromUnknown(details.unpaid_leave_reduction);
+    const originalBasic = stringFromUnknown(details.basic_before_unpaid_leave);
+    if (!reduction || !originalBasic) return null;
+    return `Basic pay of ${currency} ${originalBasic} reduced by ${currency} ${reduction} for unpaid leave before pension and tax.`;
+  }
+
   private toEmployeeView(payslip: Payslip) {
     const snapshot = recordFromUnknown(payslip.snapshot);
     const result = recordFromUnknown(snapshot['result']);
@@ -8198,7 +8826,11 @@ export class PayslipService {
       name: line['componentName'] ?? line['componentCode'],
       component_code: line['componentCode'],
       component_name: line['componentName'],
-      description: line['sourceType'],
+      description:
+        this.unpaidLeaveNote(
+          line,
+          stringFromUnknown(compensation.currency) ?? 'TZS',
+        ) ?? line['sourceType'],
       amount: line['amount'],
       employer_amount: line['employerAmount'],
       type: line['componentType'],
@@ -8572,6 +9204,7 @@ export class PayrollBankService {
       where: { id: payrollRunId, companyId },
     });
     if (!run) throw new NotFoundException('Payroll run not found.');
+    requirePayableRun(run);
     if (
       ![
         PayrollRunStatusEnum.LOCKED,
@@ -8758,6 +9391,7 @@ export class PayrollBankService {
       where: { id: payrollRunId, companyId },
     });
     if (!run) throw new NotFoundException('Payroll run not found.');
+    requirePayableRun(run);
     if (run.status !== PayrollRunStatusEnum.PAYMENT_FILE_GENERATED) {
       throw new ConflictException(
         'Retries are only for runs whose payment file was sent and not fully confirmed.',
@@ -8866,6 +9500,7 @@ export class PayrollBankService {
       where: { id: payrollRunId, companyId },
     });
     if (!run) throw new NotFoundException('Payroll run not found.');
+    requirePayableRun(run);
     if (
       run.status !== PayrollRunStatusEnum.LOCKED &&
       !(
@@ -9133,126 +9768,6 @@ export class PayrollBankService {
     return `"${text.replace(/"/g, '""')}"`;
   }
 
-  async simulateDemoPayment(
-    actor: AuthenticatedUser,
-    payrollRunId: number,
-    dto: SimulatePayrollPaymentDto,
-  ) {
-    const demoMode = this.configService.get<boolean | string>(
-      'PAYROLL_DEMO_MODE',
-      false,
-    );
-    if (
-      demoMode !== true &&
-      !(
-        typeof demoMode === 'string' && demoMode.trim().toLowerCase() === 'true'
-      )
-    ) {
-      throw new ConflictException(
-        'Simulated payroll payments are disabled. Enable PAYROLL_DEMO_MODE only in an isolated demo environment.',
-      );
-    }
-    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
-    const run = await this.runRepository.findOne({
-      where: { id: payrollRunId, companyId },
-    });
-    if (!run) throw new NotFoundException('Payroll run not found.');
-    const attempt = dto.attempt ?? 1;
-    const paymentReference = `DEMO-PAY-${run.id}-ATTEMPT-${attempt}`;
-    const existing = await this.paymentImportRepository.findOne({
-      where: { companyId, payrollRunId: run.id, paymentReference },
-    });
-    if (existing) {
-      return {
-        import: existing,
-        reconciliation: await this.reconciliationRepository.findOne({
-          where: { companyId, payrollRunId: run.id, paymentReference },
-        }),
-        lines: await this.paymentImportLineRepository.find({
-          where: { companyId, paymentImportId: existing.id },
-          order: { id: 'ASC' },
-        }),
-        idempotent_replay: true,
-        demo_only: true,
-      };
-    }
-    if (attempt > 1) {
-      const previousAttempt = await this.paymentImportRepository.findOne({
-        where: {
-          companyId,
-          payrollRunId: run.id,
-          paymentReference: `DEMO-PAY-${run.id}-ATTEMPT-${attempt - 1}`,
-        },
-      });
-      if (
-        !previousAttempt ||
-        !['EXCEPTIONS', 'VARIANCE'].includes(previousAttempt.status)
-      ) {
-        throw new ConflictException(
-          'A retry must follow a failed, pending, or partial demo attempt.',
-        );
-      }
-    }
-    if (
-      ![
-        PayrollRunStatusEnum.LOCKED,
-        PayrollRunStatusEnum.PAYMENT_FILE_GENERATED,
-      ].includes(run.status)
-    ) {
-      throw new ConflictException(
-        'Demo payment requires an approved and locked payroll run.',
-      );
-    }
-    const batch = await this.generate(actor, run.id);
-    const results = await this.resultRepository.find({
-      where: { companyId, payrollRunId: run.id },
-      order: { employeeId: 'ASC' },
-    });
-    const failedEmployees = new Set(dto.failed_employee_ids ?? []);
-    const runEmployeeIds = new Set(results.map((result) => result.employeeId));
-    if (
-      [...failedEmployees].some((employeeId) => !runEmployeeIds.has(employeeId))
-    ) {
-      throw new BadRequestException(
-        'Failed employee IDs must belong to this payroll run.',
-      );
-    }
-    const rows = results.map((result) => {
-      const status = failedEmployees.has(result.employeeId)
-        ? PayrollDemoPaymentOutcome.FAILED
-        : dto.outcome;
-      return {
-        employee_id: result.employeeId,
-        amount:
-          status === PayrollDemoPaymentOutcome.FAILED ? '0.00' : result.netPay,
-        status,
-        reference: `${paymentReference}-EMP-${result.employeeId}`,
-      };
-    });
-    const imported = await this.importStatement(actor, {
-      payroll_run_id: run.id,
-      bank_batch_id: batch.id,
-      provider_key: 'HRMS_DEMO_SIMULATED',
-      payment_reference: paymentReference,
-      payment_date: dateString(new Date()),
-      rows,
-    });
-    await this.auditService.log({
-      actor,
-      action: 'payroll.demo_payment.simulated',
-      entityType: 'PAYROLL_RUN',
-      entityId: run.id,
-      summary: {
-        payment_reference: paymentReference,
-        outcome: dto.outcome,
-        attempt,
-        failed_employee_ids: [...failedEmployees],
-        external_transfer: false,
-      },
-    });
-    return { ...imported, idempotent_replay: false, demo_only: true };
-  }
-
   async reconcile(
     actor: AuthenticatedUser,
     payrollRunId: number,
@@ -9263,6 +9778,7 @@ export class PayrollBankService {
       where: { id: payrollRunId, companyId },
     });
     if (!run) throw new NotFoundException('Payroll run not found.');
+    requirePayableRun(run);
     const expectedAmount = run.netPayTotal;
     const varianceAmount = PayrollMoney.add(
       dto.paid_amount,
@@ -9309,6 +9825,7 @@ export class PayrollBankService {
       where: { id: dto.payroll_run_id, companyId },
     });
     if (!run) throw new NotFoundException('Payroll run not found.');
+    requirePayableRun(run);
     // Payments can only be confirmed for approved, locked payroll. Without
     // this, a statement could mark an unapproved (e.g. rejected, DRAFT) run
     // as PAID and let payslips, journals and closure follow.
@@ -9788,6 +10305,7 @@ export class PayrollAccountingService {
       where: { id: payrollRunId, companyId },
     });
     if (!run) throw new NotFoundException('Payroll run not found.');
+    requirePayableRun(run);
     if (
       ![
         PayrollRunStatusEnum.LOCKED,
@@ -9965,6 +10483,90 @@ export class PayrollAccountingService {
           dimensions: { internal_default: true },
         };
     }
+  }
+
+  async recordRemittance(
+    actor: AuthenticatedUser,
+    runId: number,
+    dto: RecordStatutoryRemittanceDto,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const reference = dto.reference.trim();
+    if (PayrollMoney.toCents(dto.amount) <= 0n || !reference)
+      throw new BadRequestException(
+        'A positive amount and payment reference are required.',
+      );
+    return this.runRepository.manager.transaction(async (manager) => {
+      const run = await manager.getRepository(PayrollRun).findOne({
+        where: { id: runId, companyId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!run) throw new NotFoundException('Payroll run not found.');
+      requirePayableRun(run);
+      if (
+        ![PayrollRunStatusEnum.PAID, PayrollRunStatusEnum.CLOSED].includes(
+          run.status,
+        )
+      )
+        throw new ConflictException(
+          'Confirm salary payment before recording a statutory remittance.',
+        );
+      const [existing] = await manager.query<
+        { id: number; amount: string; paid_on: string }[]
+      >(
+        'SELECT id,amount,paid_on::text FROM payroll_statutory_remittances WHERE company_id=$1 AND payroll_run_id=$2 AND component_code=$3 AND reference=$4',
+        [companyId, runId, dto.component_code, reference],
+      );
+      if (existing) {
+        if (
+          PayrollMoney.toCents(existing.amount) !==
+            PayrollMoney.toCents(dto.amount) ||
+          existing.paid_on !== dto.paid_on
+        )
+          throw new ConflictException(
+            'This payment reference already has different details.',
+          );
+        return { id: existing.id };
+      }
+      const due = (
+        await statutoryLiabilities(manager, companyId, [runId])
+      ).find((item) => item.component_code === dto.component_code);
+      if (
+        !due ||
+        PayrollMoney.toCents(dto.amount) >
+          PayrollMoney.toCents(due.outstanding_amount)
+      )
+        throw new ConflictException(
+          'The remittance exceeds the outstanding statutory liability.',
+        );
+      const [receipt] = await manager.query<{ id: number }[]>(
+        'INSERT INTO payroll_statutory_remittances(company_id,payroll_run_id,component_code,amount,paid_on,reference,recorded_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
+        [
+          companyId,
+          runId,
+          dto.component_code,
+          dto.amount,
+          dto.paid_on,
+          reference,
+          actor.companyMembershipId ?? actor.id,
+        ],
+      );
+      await manager.getRepository(PayrollAuditLog).save({
+        companyId,
+        actorCompanyUserId: actor.companyMembershipId,
+        action: 'payroll.statutory.remittance_recorded',
+        entityType: 'PAYROLL_RUN',
+        entityId: String(runId),
+        summary: {
+          receipt_id: receipt.id,
+          component_code: dto.component_code,
+          amount: dto.amount,
+          paid_on: dto.paid_on,
+          reference,
+        },
+      });
+      return { id: receipt.id };
+    });
   }
 
   async exportJournal(
@@ -10448,7 +11050,7 @@ export class PayrollReportsService {
       totalPeriods,
     ] = await Promise.all([
       this.runRepository.findOne({
-        where: { companyId },
+        where: { companyId, runType: Not(PayrollRunTypeEnum.PARALLEL_TEST) },
         order: { id: 'DESC' },
       }),
       this.runRepository.count({
@@ -10457,6 +11059,7 @@ export class PayrollReportsService {
       this.runRepository.count({
         where: {
           companyId,
+          runType: Not(PayrollRunTypeEnum.PARALLEL_TEST),
           status: In([
             PayrollRunStatusEnum.INPUT_VALIDATION,
             PayrollRunStatusEnum.READY_TO_PROCESS,
@@ -10817,6 +11420,8 @@ export class PayrollReportsService {
       ['loan', 'liability-drilldown'],
       ['advance', 'liability-drilldown'],
       ['payroll-run-reconciliation', 'approval-reconciliation'],
+      ['statutory-liabilities', 'statutory'],
+      ['closure-archive', 'archive'],
       ['payroll-variance', 'period-variance'],
       ['employer-contributions', 'statutory'],
       ['tax', 'statutory'],
@@ -10835,7 +11440,7 @@ export class PayrollReportsService {
       code,
       layout,
       name: code.replace(/-/g, ' '),
-      export_formats: ['csv', 'json'],
+      export_formats: ['csv', 'json', 'xlsx', 'pdf'],
     }));
   }
 
@@ -11128,6 +11733,32 @@ export class PayrollReportsService {
         })
       : [];
     const normalizedCode = code.trim().toLowerCase();
+    if (
+      normalizedCode === 'statutory-liabilities' ||
+      normalizedCode === 'closure-archive'
+    ) {
+      const rows =
+        normalizedCode === 'statutory-liabilities'
+          ? await statutoryLiabilities(
+              this.runRepository.manager,
+              companyId,
+              runIds,
+            )
+          : (
+              await this.runRepository.manager.query<
+                { run_no: string; snapshot: Record<string, unknown> }[]
+              >(
+                `SELECT r.run_no,a.snapshot FROM payroll_closure_archives a
+           JOIN payroll_runs r ON r.id=a.payroll_run_id AND r.company_id=a.company_id
+           WHERE a.company_id=$1 AND a.payroll_run_id=ANY($2::int[]) ORDER BY r.id DESC`,
+                [companyId, runIds],
+              )
+            ).map((item) => ({ run_no: item.run_no, ...item.snapshot }));
+      return this.paginateReportResponse(
+        { code: normalizedCode, rows, row_count: rows.length, run_ids: runIds },
+        query,
+      );
+    }
     if (normalizedCode === 'payroll-run-reconciliation') {
       return this.paginateReportResponse(
         await this.buildRunReconciliationDetail(companyId, runIds),
@@ -11148,19 +11779,18 @@ export class PayrollReportsService {
         query,
       );
     }
-    let rows: Array<Record<string, unknown>> =
-      normalizedCode.includes('ytd') || query.year
-        ? await this.buildYtdRows(companyId, normalizedCode, query)
-        : ['sdl', 'health-insurance'].includes(normalizedCode)
-          ? await this.buildStatutorySchemeRows(
-              companyId,
-              normalizedCode === 'sdl'
-                ? StatutorySchemeTypeEnum.EMPLOYER_LEVY
-                : StatutorySchemeTypeEnum.HEALTH_INSURANCE,
-              results,
-              lines,
-            )
-          : this.buildReportRows(normalizedCode, results, lines);
+    let rows: Array<Record<string, unknown>> = normalizedCode.startsWith('ytd-')
+      ? await this.buildYtdRows(companyId, normalizedCode, query)
+      : ['sdl', 'health-insurance'].includes(normalizedCode)
+        ? await this.buildStatutorySchemeRows(
+            companyId,
+            normalizedCode === 'sdl'
+              ? StatutorySchemeTypeEnum.EMPLOYER_LEVY
+              : StatutorySchemeTypeEnum.HEALTH_INSURANCE,
+            results,
+            lines,
+          )
+        : this.buildReportRows(normalizedCode, results, lines);
     if (
       ['department-payroll', 'branch-payroll', 'cost-centre-payroll'].includes(
         normalizedCode,
@@ -11912,6 +12542,7 @@ export class PayrollReportsService {
       where: {
         companyId,
         payrollPeriodId: In(periodIds),
+        runType: Not(PayrollRunTypeEnum.PARALLEL_TEST),
         status: In([PayrollRunStatusEnum.PAID, PayrollRunStatusEnum.CLOSED]),
       },
       select: { id: true },
@@ -11978,15 +12609,26 @@ export class PayrollReportsService {
     query: PayrollReportQueryDto,
   ) {
     if (query.payroll_run_id) return [query.payroll_run_id];
+    const yearPeriods =
+      query.year && !query.payroll_period_id
+        ? await this.periodRepository.find({
+            where: { companyId, periodYear: query.year },
+            select: { id: true },
+          })
+        : undefined;
+    if (yearPeriods && !yearPeriods.length) return [];
     const runs = await this.runRepository.find({
       where: {
         companyId,
+        runType: Not(PayrollRunTypeEnum.PARALLEL_TEST),
         ...(query.payroll_period_id
           ? { payrollPeriodId: query.payroll_period_id }
-          : {}),
+          : yearPeriods
+            ? { payrollPeriodId: In(yearPeriods.map((p) => p.id)) }
+            : {}),
       },
       order: { id: 'DESC' },
-      take: query.payroll_period_id ? 20 : 1,
+      take: query.payroll_period_id || query.year ? undefined : 1,
     });
     return runs.map((run) => run.id);
   }
@@ -12149,6 +12791,7 @@ export class PayrollReconciliationService {
     const recentRuns = await this.runRepository.find({
       where: {
         companyId,
+        runType: Not(PayrollRunTypeEnum.PARALLEL_TEST),
         status: In([
           PayrollRunStatusEnum.CALCULATED,
           PayrollRunStatusEnum.PENDING_HR_APPROVAL,
@@ -12185,15 +12828,7 @@ export class PayrollReconciliationService {
         const lines = await this.lineRepository.find({
           where: { companyId, employeePayrollResultId: result.id },
         });
-        const gross = lines
-          .filter((line) =>
-            [
-              PayrollComponentTypeEnum.EARNING,
-              PayrollComponentTypeEnum.REIMBURSEMENT,
-              PayrollComponentTypeEnum.TAXABLE_BENEFIT,
-            ].includes(line.componentType as PayrollComponentTypeEnum),
-          )
-          .reduce((sum, line) => PayrollMoney.add(sum, line.amount), '0.00');
+        const { gross, deductions, netPay: net } = payrollLineTotals(lines);
         if (
           PayrollMoney.toCents(gross) !== PayrollMoney.toCents(result.grossPay)
         ) {
@@ -12202,9 +12837,6 @@ export class PayrollReconciliationService {
             payroll_result_id: result.id,
           });
         }
-        const deductions = lines
-          .filter((line) => String(line.componentType) === 'DEDUCTION')
-          .reduce((sum, line) => PayrollMoney.add(sum, line.amount), '0.00');
         if (
           PayrollMoney.toCents(deductions) !==
           PayrollMoney.toCents(result.employeeDeductions)
@@ -12214,10 +12846,6 @@ export class PayrollReconciliationService {
             payroll_result_id: result.id,
           });
         }
-        const net = PayrollMoney.add(
-          gross,
-          PayrollMoney.fromCents(-PayrollMoney.toCents(deductions)),
-        );
         if (PayrollMoney.toCents(net) !== PayrollMoney.toCents(result.netPay)) {
           issues.push({
             code: 'EMPLOYEE_NET_DIFFERS_FROM_LINE_ITEMS',
@@ -12801,7 +13429,6 @@ export class PayrollFinalSettlementService {
             }),
           ),
           unrecovered_employee_finance_total: unrecoveredFinanceTotal,
-          demo_data: this.isDemoMode(),
           workflow_history: [
             ...((existing?.snapshot?.workflow_history as unknown[]) ?? []),
             {
@@ -12881,95 +13508,6 @@ export class PayrollFinalSettlementService {
     });
   }
 
-  async simulatePayment(
-    actor: AuthenticatedUser,
-    id: number,
-    dto: SimulateFinalSettlementPaymentDto,
-  ) {
-    if (!this.isDemoMode()) {
-      throw new ConflictException(
-        'Final-settlement simulation requires PAYROLL_DEMO_MODE=true.',
-      );
-    }
-    const settlement = await this.get(actor, id);
-    const attempt = dto.attempt ?? 1;
-    const history = this.workflowHistory(settlement);
-    const latestPayment = [...history]
-      .reverse()
-      .find((entry) => recordFromUnknown(entry).action === 'PAYMENT');
-    if (
-      settlement.status === 'PAID' ||
-      settlement.status === 'RECONCILED' ||
-      settlement.status === 'CLOSED'
-    ) {
-      return { settlement, idempotent_replay: true, demo_only: true };
-    }
-    if (
-      !['APPROVED', 'PAYMENT_FAILED', 'PAYMENT_PENDING'].includes(
-        settlement.status,
-      )
-    ) {
-      throw new ConflictException(
-        'Settlement must be approved before payment.',
-      );
-    }
-    if (attempt > 1 && !latestPayment) {
-      throw new ConflictException('A retry requires a prior payment attempt.');
-    }
-    const paymentReference = `DEMO-SETTLE-${settlement.id}-ATTEMPT-${attempt}`;
-    if (
-      history.some(
-        (entry) =>
-          recordFromUnknown(entry).payment_reference === paymentReference,
-      )
-    ) {
-      return { settlement, idempotent_replay: true, demo_only: true };
-    }
-    const status =
-      dto.outcome === PayrollDemoPaymentOutcome.SUCCESS
-        ? 'PAID'
-        : dto.outcome === PayrollDemoPaymentOutcome.PENDING
-          ? 'PAYMENT_PENDING'
-          : 'PAYMENT_FAILED';
-    history.push({
-      action: 'PAYMENT',
-      outcome: dto.outcome,
-      status,
-      payment_reference: paymentReference,
-      attempt,
-      amount: settlement.netSettlement,
-      actor_company_user_id: actor.companyMembershipId ?? actor.id,
-      external_transfer: false,
-      at: new Date().toISOString(),
-    });
-    settlement.status = status;
-    settlement.snapshot = { ...settlement.snapshot, workflow_history: history };
-    const saved = await this.repository.save(settlement);
-    if (status === 'PAID') {
-      // Leave marks the matching encashment day records as paid.
-      this.eventEmitter?.emit('payroll.final_settlement.paid', {
-        companyId: saved.companyId,
-        settlementId: saved.id,
-        itemIds:
-          (saved.snapshot?.['settlement_item_ids'] as number[] | undefined) ??
-          [],
-        paymentReference,
-      });
-    }
-    await this.auditService.log({
-      actor,
-      action: 'payroll.final_settlement.demo_payment',
-      entityType: 'PAYROLL_FINAL_SETTLEMENT',
-      entityId: saved.id,
-      summary: {
-        outcome: dto.outcome,
-        payment_reference: paymentReference,
-        external_transfer: false,
-      },
-    });
-    return { settlement: saved, idempotent_replay: false, demo_only: true };
-  }
-
   async close(actor: AuthenticatedUser, id: number) {
     const settlement = await this.get(actor, id);
     if (settlement.status !== 'RECONCILED') {
@@ -12998,7 +13536,7 @@ export class PayrollFinalSettlementService {
         ? String(paymentRecord.amount)
         : '0';
     if (
-      paymentRecord.outcome !== PayrollDemoPaymentOutcome.SUCCESS ||
+      paymentRecord.outcome !== 'SUCCESS' ||
       PayrollMoney.toCents(paymentAmount) !==
         PayrollMoney.toCents(settlement.netSettlement)
     ) {
@@ -13072,10 +13610,6 @@ export class PayrollFinalSettlementService {
       mime_type: 'application/pdf',
       content,
     };
-  }
-
-  private isDemoMode() {
-    return process.env.PAYROLL_DEMO_MODE?.trim().toLowerCase() === 'true';
   }
 
   private workflowHistory(settlement: PayrollFinalSettlement) {

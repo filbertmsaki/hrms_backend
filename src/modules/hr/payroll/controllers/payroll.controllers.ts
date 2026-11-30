@@ -2,6 +2,7 @@ import { PayrollAttendanceDeductionPolicyService } from '../services/payroll-att
 import { PayrollApprovalWorkflowService } from '../services/payroll-approval-workflow.service';
 import { PayrollRecoveryService } from '../services/payroll-recovery.service';
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -19,6 +20,13 @@ import { AuthGuard } from '@nestjs/passport';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Request as ExpressRequest } from 'express';
 import type { Response as ExpressResponse } from 'express';
+import { PayrollSetupService } from '../services/payroll-setup.service';
+import {
+  SavePayrollSetupDto,
+  ActivatePayrollSetupDto,
+  RecordStatutoryRemittanceDto,
+} from '../dto/payroll.dto';
+import { payrollReportFile } from '../services/payroll-report-file';
 import {
   Permissions,
   PermissionsAny,
@@ -75,9 +83,7 @@ import {
   PayrollQueryDto,
   PostPayrollJournalDto,
   ReconcilePayrollPaymentDto,
-  SimulatePayrollPaymentDto,
   DecidePayrollFinalSettlementDto,
-  SimulateFinalSettlementPaymentDto,
   UpsertEmployeePayrollProfileDto,
 } from '../dto/payroll.dto';
 import {
@@ -168,7 +174,31 @@ export class PayrollApprovalWorkflowsController {
 @Controller('payroll/configuration')
 @UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
 export class PayrollConfigurationController {
-  constructor(private readonly service: PayrollConfigurationService) {}
+  constructor(
+    private readonly service: PayrollConfigurationService,
+    private readonly setup: PayrollSetupService,
+  ) {}
+
+  @Get('setup')
+  @Permissions('payroll:config-read')
+  inspectSetup(@Req() req: AuthedRequest) {
+    return this.setup.inspect(req.user);
+  }
+
+  @Patch('setup')
+  @Permissions('payroll:config')
+  saveSetup(@Req() req: AuthedRequest, @Body() dto: SavePayrollSetupDto) {
+    return this.setup.save(req.user, dto.step);
+  }
+
+  @Post('setup/activate')
+  @Permissions('payroll:config')
+  activateSetup(
+    @Req() req: AuthedRequest,
+    @Body() dto: ActivatePayrollSetupDto,
+  ) {
+    return this.setup.activate(req.user, dto.run_id, dto.calculation_hash);
+  }
 
   @Get('security-policy')
   @Permissions('payroll:config-read')
@@ -1038,16 +1068,6 @@ export class PayrollBankingController {
     return this.service.reconcile(req.user, runId, dto);
   }
 
-  @Post('runs/:runId/simulate-payment')
-  @Permissions('payroll:banking')
-  simulatePayment(
-    @Req() req: AuthedRequest,
-    @Param('runId', ParseIntPipe) runId: number,
-    @Body() dto: SimulatePayrollPaymentDto,
-  ) {
-    return this.service.simulateDemoPayment(req.user, runId, dto);
-  }
-
   @Post('imports')
   @Permissions('payroll:banking')
   importStatement(
@@ -1106,6 +1126,16 @@ export class PayrollAccountingController {
     @Query('format') format?: string,
   ) {
     return this.service.exportJournal(req.user, batchId, format ?? 'csv');
+  }
+
+  @Post('runs/:runId/statutory-remittances')
+  @Permissions('payroll:accounting')
+  recordRemittance(
+    @Req() req: AuthedRequest,
+    @Param('runId', ParseIntPipe) runId: number,
+    @Body() dto: RecordStatutoryRemittanceDto,
+  ) {
+    return this.service.recordRemittance(req.user, runId, dto);
   }
 
   @Post('journals/:batchId/post')
@@ -1209,6 +1239,37 @@ export class PayrollReportsController {
     return this.reportsService.deploymentReadiness();
   }
 
+  @Get(':code/export/:format')
+  @Permissions('payroll:reports')
+  async exportReport(
+    @Req() req: AuthedRequest,
+    @Param('code') code: string,
+    @Param('format') format: string,
+    @Query() query: PayrollReportQueryDto,
+    @Res() res: ExpressResponse,
+  ) {
+    if (format !== 'xlsx' && format !== 'pdf')
+      throw new BadRequestException('Choose an Excel or PDF export.');
+    const definition = this.reportsService
+      .catalog()
+      .find((item) => item.code === code);
+    if (!definition) throw new BadRequestException('Unknown payroll report.');
+    const result = await this.reportsService.report(req.user, code, {
+      ...query,
+      export_all: true,
+    });
+    const bytes = await payrollReportFile(format, definition.name, result.rows);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.attachment('payroll-' + code + '.' + format);
+    res
+      .type(
+        format === 'pdf'
+          ? 'application/pdf'
+          : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      )
+      .send(bytes);
+  }
+
   @Get(':code')
   @Permissions('payroll:reports')
   report(
@@ -1269,16 +1330,6 @@ export class PayrollReportsController {
     @Body() dto: DecidePayrollFinalSettlementDto,
   ) {
     return this.finalSettlementService.decide(req.user, id, dto);
-  }
-
-  @Post('final-settlements/:id/simulate-payment')
-  @Permissions('payroll:final-settlements')
-  simulateFinalSettlementPayment(
-    @Req() req: AuthedRequest,
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: SimulateFinalSettlementPaymentDto,
-  ) {
-    return this.finalSettlementService.simulatePayment(req.user, id, dto);
   }
 
   @Post('final-settlements/:id/reconcile')

@@ -1,3 +1,6 @@
+import { PayrollMoney } from './payroll-money.util';
+import { UnpaidLeaveTreatment } from '../payroll.enums';
+
 /**
  * Mid-period salary segmentation.
  *
@@ -150,4 +153,55 @@ export function allocateUnpaidDaysToSegments<T extends CompensationLike>(
     });
   }
   return allocation;
+}
+
+export type UnpaidLeaveSpan = {
+  start: string;
+  end: string;
+  unpaidEquivalentDays: number;
+  treatment: UnpaidLeaveTreatment;
+};
+
+export function valueUnpaidLeave<T extends CompensationLike>(
+  segments: SalarySegment<T>[],
+  spans: UnpaidLeaveSpan[],
+  basicPay: string,
+) {
+  const days = allocateUnpaidDaysToSegments(segments, spans);
+  const beforeTaxDays = allocateUnpaidDaysToSegments(
+    segments,
+    spans.filter(
+      (span) => span.treatment === UnpaidLeaveTreatment.REDUCE_BASIC_BEFORE_TAX,
+    ),
+  );
+  const value = (allocation: number[]) =>
+    PayrollMoney.add(
+      ...segments.map((segment, index) =>
+        PayrollMoney.multiplyRatio(
+          segment.compensation.baseSalary,
+          Number(allocation[index].toFixed(6)),
+          segment.denominator,
+        ),
+      ),
+    );
+  const fullValue = PayrollMoney.toCents(value(days));
+  const total = PayrollMoney.min(PayrollMoney.fromCents(fullValue), basicPay);
+  // Apportion a cap across both treatments. Allocate rounding residue to the
+  // after-tax deduction so the two parts always add back to the same total.
+  const basicReduction =
+    fullValue > 0n
+      ? PayrollMoney.multiplyRatio(
+          total,
+          PayrollMoney.toCents(value(beforeTaxDays)),
+          fullValue,
+        )
+      : '0.00';
+  return {
+    days: Number(days.reduce((sum, count) => sum + count, 0).toFixed(4)),
+    total,
+    basicReduction,
+    deduction: PayrollMoney.fromCents(
+      PayrollMoney.toCents(total) - PayrollMoney.toCents(basicReduction),
+    ),
+  };
 }

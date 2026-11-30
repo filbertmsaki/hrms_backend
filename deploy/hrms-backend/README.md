@@ -63,7 +63,6 @@ the deployed code uses compiled files and the environment-specific
 `shared/.env`. Available commands are:
 
 ```bash
-npm run seed:employee-finance-demo:built
 npm run seed:payroll-baseline:built
 npm run seed:alliance-employees:built
 npm run seed:avatars:built

@@ -286,7 +286,6 @@ jobs:
             'kpi:uat-metadata:built',
             'migration:revert:built',
             'seed:run:built',
-            'seed:employee-finance-demo:built',
             'seed:payroll-baseline:built',
             'seed:alliance-employees:built',
             'seed:avatars:built',
@@ -366,7 +365,6 @@ jobs:
             dist/scripts/encrypt-employee-access-pins.js
             dist/scripts/encrypt-bank-accounts.js
             dist/database/seeds/run-seed.js
-            dist/database/seeds/run-employee-finance-demo-seed.js
             dist/database/seeds/run-payroll-baseline.js
             dist/database/seeds/run-alliance-employees.js
             dist/database/seeds/run-default-avatars.js

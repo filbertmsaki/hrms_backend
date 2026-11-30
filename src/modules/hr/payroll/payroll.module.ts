@@ -119,6 +119,8 @@ import {
   StatutoryCalculationService,
 } from './services/payroll-core.services';
 
+import { PayrollSetupService } from './services/payroll-setup.service';
+
 @Module({
   imports: [
     ContractPayrollModule,
@@ -210,6 +212,7 @@ import {
     PayrollReportsController,
   ],
   providers: [
+    PayrollSetupService,
     PayrollAuditService,
     SalaryStructureResolver,
     EmployeePayrollProfileService,
