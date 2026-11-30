@@ -22,6 +22,7 @@ import {
   AssignmentUpdateDto,
   CreateKpiFromTemplateDto,
   DefinitionDto,
+  EmployeeKpiProposalDto,
   PeriodDto,
   PeriodTimezoneDto,
   TargetRevisionDto,
@@ -46,6 +47,35 @@ export class KpiController {
     private readonly service: KpiService,
     private readonly workflow: KpiWorkflowService,
   ) {}
+  @Post('me/proposals')
+  @KpiRoles('EMPLOYEE')
+  createMyProposal(
+    @Req() req: SessionRequest,
+    @Body() dto: EmployeeKpiProposalDto,
+  ) {
+    return this.service.createEmployeeProposal(req.user, dto);
+  }
+  @Get('proposals')
+  @KpiRoles(...assign)
+  listProposals(@Req() req: SessionRequest) {
+    return this.service.listEmployeeProposals(req.user);
+  }
+  @Post('proposals/:id/approve')
+  @KpiRoles(...assign)
+  approveProposal(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.service.reviewEmployeeProposal(req.user, id, true);
+  }
+  @Post('proposals/:id/reject')
+  @KpiRoles(...assign)
+  rejectProposal(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.service.reviewEmployeeProposal(req.user, id, false);
+  }
   @Post('definitions')
   @KpiRoles(...assign)
   @KpiPermissions('kpi_definitions:create')
@@ -176,7 +206,7 @@ export class KpiController {
   }
   @Get('periods')
   @KpiPermissions('kpi_assignments:read', 'kpi_definitions:create')
-  @KpiRoles(...read)
+  @KpiRoles('EMPLOYEE', ...read)
   listPeriods(@Req() req: SessionRequest) {
     return this.service.listPeriods(req.user);
   }

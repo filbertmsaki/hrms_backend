@@ -23,6 +23,7 @@ import {
   AssignmentDto,
   AssignmentUpdateDto,
   DefinitionDto,
+  EmployeeKpiProposalDto,
   PeriodDto,
   PeriodTimezoneDto,
   TargetRevisionDto,
@@ -157,9 +158,14 @@ export class KpiService {
   }
   private normalizeCode(code: string): string {
     const normalized = code?.trim().toUpperCase();
-    if (!normalized || !/^[A-Z][A-Z0-9_-]{1,79}$/.test(normalized))
+    if (
+      !normalized ||
+      !(
+        /^[A-Z][A-Z0-9_-]{1,79}$/.test(normalized) || /^\d{5}$/.test(normalized)
+      )
+    )
       throw new BadRequestException(
-        'KPI identifier must use 2–80 letters, digits, _ or -',
+        'KPI identifier must be five digits or use 2–80 letters, digits, _ or -',
       );
     return normalized;
   }
@@ -237,6 +243,202 @@ export class KpiService {
       throw error;
     }
   }
+
+  async createEmployeeProposal(
+    actor: AuthenticatedUser,
+    dto: EmployeeKpiProposalDto,
+  ) {
+    const companyId = this.company(actor);
+    if (!actor.employeeId)
+      throw new ForbiddenException('Employee identity required');
+    const employee = await this.employees.findOneBy({
+      id: actor.employeeId,
+      company_id: companyId,
+    });
+    if (!employee?.reports_to)
+      throw new BadRequestException(
+        'A reporting manager is required before proposing a KPI',
+      );
+    const period = await this.periods.findOneBy({
+      id: dto.periodId,
+      companyId,
+    });
+    if (!period || period.frequency !== dto.frequency)
+      throw new BadRequestException('Choose a matching reporting period');
+    validateMeasurement(
+      dto.measurementType,
+      dto.measurementUnit,
+      dto.direction,
+    );
+    validateTarget(dto.measurementType, dto.direction, dto.target);
+    const code = this.normalizeCode(dto.code);
+    try {
+      const proposal = await this.db.transaction(async (manager) => {
+        const definition = await manager.save(
+          KpiDefinition,
+          manager.create(KpiDefinition, {
+            companyId,
+            code,
+            status: 'draft',
+            createdBy: actor.id,
+          }),
+        );
+        const version = await manager.save(
+          KpiDefinitionVersion,
+          manager.create(KpiDefinitionVersion, {
+            ...this.versionPayload(
+              { ...dto, preferredPeriodId: period.id },
+              employee.id,
+            ),
+            companyId,
+            definitionId: definition.id,
+            version: 1,
+            createdBy: actor.id,
+          }),
+        );
+        const assignment = await manager.save(
+          KpiAssignment,
+          manager.create(KpiAssignment, {
+            companyId,
+            definitionVersionId: version.id,
+            periodId: period.id,
+            subjectType: 'employee',
+            subjectId: employee.id,
+            managerEmployeeId: employee.reports_to,
+            organizationSnapshot: {
+              employeeId: employee.id,
+              departmentId: employee.primary_department_id,
+              branchId: employee.primary_branch_id,
+              managerEmployeeId: employee.reports_to,
+            },
+            status: 'pending_approval',
+            createdBy: actor.id,
+          }),
+        );
+        const target = await manager.save(
+          KpiTargetRevision,
+          manager.create(KpiTargetRevision, {
+            companyId,
+            assignmentId: assignment.id,
+            revision: 1,
+            target: dto.target,
+            reason: 'Employee proposal',
+            changedBy: actor.id,
+          }),
+        );
+        return {
+          ...assignment,
+          definitionVersion: version,
+          period,
+          currentTarget: target,
+        };
+      });
+      void this.assignmentNotifications.notifyProposal(proposal, dto.name);
+      return proposal;
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505')
+        throw new ConflictException(
+          'KPI code already exists. Change the code and try again.',
+        );
+      throw error;
+    }
+  }
+
+  async listEmployeeProposals(actor: AuthenticatedUser) {
+    this.requireAssignmentPermission(actor, 'kpi_assignments:read');
+    const companyWide =
+      actor.roles.some((role) => administrators.includes(role)) &&
+      this.access.hasCompanyScope(actor);
+    const rows = await this.assignments.find({
+      where: {
+        companyId: this.company(actor),
+        status: 'pending_approval',
+        ...(companyWide ? {} : { managerEmployeeId: actor.employeeId ?? -1 }),
+      },
+      order: { createdAt: 'DESC' },
+      take: 200,
+    });
+    return Promise.all(
+      rows.map(async (row) => {
+        const employee = await this.employees.findOne({
+          where: { id: row.subjectId, company_id: row.companyId },
+          relations: { company_user: { user: true } },
+        });
+        const name = employee
+          ? `${employee.first_name} ${employee.last_name}`.trim()
+          : `Employee #${row.subjectId}`;
+        const email = employee?.company_user?.user?.email;
+        return {
+          ...(await this.decorateAssignment(row)),
+          employeeName: email ? `${name} (${email})` : name,
+        };
+      }),
+    );
+  }
+
+  async reviewEmployeeProposal(
+    actor: AuthenticatedUser,
+    id: number,
+    approve: boolean,
+  ) {
+    this.requireAssignmentPermission(actor, 'kpi_assignments:update');
+    const companyId = this.company(actor);
+    const proposal = await this.assignments.findOneBy({
+      id,
+      companyId,
+      status: 'pending_approval',
+    });
+    if (!proposal)
+      throw new NotFoundException('Pending KPI proposal not found');
+    if (
+      proposal.managerEmployeeId !== actor.employeeId &&
+      !(
+        actor.roles.some((role) => administrators.includes(role)) &&
+        this.access.hasCompanyScope(actor)
+      )
+    )
+      throw new ForbiddenException(
+        'Only the responsible manager may review this KPI proposal',
+      );
+    const version = await this.versions.findOneBy({
+      id: proposal.definitionVersionId,
+      companyId,
+    });
+    if (!version || version.publishedAt)
+      throw new ConflictException('KPI proposal has already changed');
+    await this.db.transaction(async (manager) => {
+      const update = await manager.update(
+        KpiAssignment,
+        { id, companyId, status: 'pending_approval' },
+        { status: approve ? 'active' : 'rejected' },
+      );
+      if (!update.affected)
+        throw new ConflictException(
+          'KPI proposal was reviewed by someone else',
+        );
+      if (approve) {
+        await manager.update(
+          KpiDefinitionVersion,
+          { id: version.id, companyId, publishedAt: IsNull() },
+          { publishedAt: new Date() },
+        );
+        await manager.update(
+          KpiDefinition,
+          { id: version.definitionId, companyId, status: 'draft' },
+          { status: 'published' },
+        );
+      }
+    });
+    void this.assignmentNotifications.notifyProposalDecision(
+      proposal,
+      version.name,
+      approve,
+    );
+    return this.decorateAssignment({
+      ...proposal,
+      status: approve ? 'active' : 'rejected',
+    });
+  }
   async listDefinitions(
     actor: AuthenticatedUser,
     search?: string,
@@ -259,7 +461,14 @@ export class KpiService {
     ) {
       qb.andWhere("d.status = 'published'");
     } else if (!canSeeAll) {
-      qb.andWhere('d.createdBy = :creatorId', { creatorId: actor.id });
+      qb.andWhere(
+        `(d.createdBy = :creatorId OR EXISTS (
+        SELECT 1 FROM phase1a_kpi_assignments a
+        INNER JOIN phase1a_kpi_definition_versions v ON v.id = a.definition_version_id
+        WHERE v.definition_id = d.id AND a.company_id = :companyId AND a.manager_employee_id = :managerEmployeeId
+      ))`,
+        { creatorId: actor.id, managerEmployeeId: actor.employeeId ?? -1 },
+      );
     }
     if (
       !actor.roles.some((role) => readers.includes(role)) &&
@@ -302,8 +511,26 @@ export class KpiService {
       actor.roles.some((role) =>
         ['COMPANY_ADMIN', 'MANAGEMENT'].includes(role),
       ) && this.access.hasCompanyScope(actor);
-    if (definition && !canSeeAll && definition.createdBy !== actor.id)
-      throw new ForbiddenException('KPI definition belongs to another creator');
+    if (definition && !canSeeAll && definition.createdBy !== actor.id) {
+      const managesAssignment = actor.employeeId
+        ? await this.assignments
+            .createQueryBuilder('a')
+            .innerJoin(
+              KpiDefinitionVersion,
+              'v',
+              'v.id = a.definitionVersionId',
+            )
+            .where(
+              'a.companyId = :companyId AND a.managerEmployeeId = :managerId AND v.definitionId = :definitionId',
+              { companyId, managerId: actor.employeeId, definitionId: id },
+            )
+            .getExists()
+        : false;
+      if (!managesAssignment)
+        throw new ForbiddenException(
+          'KPI definition belongs to another creator',
+        );
+    }
     if (
       definition &&
       !actor.roles.some((role) => readers.includes(role)) &&
@@ -415,6 +642,27 @@ export class KpiService {
       { id, companyId: definition.companyId },
       { status: 'published' },
     );
+    const assignedVersions = await this.versions.find({
+      where: { companyId: definition.companyId, definitionId: id },
+      select: ['id'],
+    });
+    const holders = assignedVersions.length
+      ? await this.assignments.find({
+          where: {
+            companyId: definition.companyId,
+            definitionVersionId: In(assignedVersions.map((row) => row.id)),
+            subjectType: 'employee',
+          },
+          select: ['subjectId'],
+        })
+      : [];
+    if (holders.length)
+      void this.assignmentNotifications.notifyDefinitionPublished(
+        definition.companyId,
+        draft.id,
+        draft.name,
+        holders.map((row) => row.subjectId),
+      );
     return this.getDefinition(actor, id);
   }
   async archiveDefinition(actor: AuthenticatedUser, id: number) {
@@ -425,6 +673,24 @@ export class KpiService {
       { id, companyId: definition.companyId },
       { status: 'archived' },
     );
+    const versionIds = definition.versions.map((version) => version.id);
+    const holders = versionIds.length
+      ? await this.assignments.find({
+          where: {
+            companyId: definition.companyId,
+            definitionVersionId: In(versionIds),
+            subjectType: 'employee',
+          },
+          select: ['subjectId'],
+        })
+      : [];
+    if (holders.length)
+      void this.assignmentNotifications.notifyDefinitionArchived(
+        definition.companyId,
+        id,
+        definition.versions[0]?.name ?? definition.code,
+        holders.map((row) => row.subjectId),
+      );
     return this.getDefinition(actor, id);
   }
   async deleteUnassignedDefinition(actor: AuthenticatedUser, id: number) {
@@ -638,7 +904,7 @@ export class KpiService {
     }
   }
   async listPeriods(actor: AuthenticatedUser) {
-    this.requireDefinitionRead(actor);
+    if (!actor.roles.includes('EMPLOYEE')) this.requireDefinitionRead(actor);
     return this.periods.find({
       where: { companyId: this.company(actor) },
       order: { startDate: 'DESC' },
@@ -1049,7 +1315,17 @@ export class KpiService {
         ...(dto.status ? { status: dto.status } : {}),
       },
     );
-    return this.getAssignment(actor, id);
+    const updated = await this.getAssignment(actor, id);
+    if (
+      updated.status !== assignment.status ||
+      updated.managerEmployeeId !== assignment.managerEmployeeId
+    )
+      void this.assignmentNotifications.notifyAssignmentUpdated(
+        updated,
+        updated.status !== assignment.status,
+        updated.managerEmployeeId !== assignment.managerEmployeeId,
+      );
+    return updated;
   }
   async reviseTarget(
     actor: AuthenticatedUser,

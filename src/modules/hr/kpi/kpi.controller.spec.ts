@@ -20,7 +20,13 @@ describe('KPI HTTP authorization and personal identity', () => {
     createDefinition: jest.fn(async () => ({ id: 10 })),
     publishDefinition: jest.fn(async () => ({ id: 10, status: 'published' })),
     createAssignment: jest.fn(async () => ({ id: 11 })),
+    createEmployeeProposal: jest.fn(async () => ({
+      id: 12,
+      status: 'pending_approval',
+    })),
+    reviewEmployeeProposal: jest.fn(async () => ({ id: 12, status: 'active' })),
     personalAssignments: jest.fn(async () => [{ id: 8 }]),
+    listPeriods: jest.fn(async () => [{ id: 9, label: 'November 2026' }]),
   };
   beforeAll(async () => {
     const module = await Test.createTestingModule({
@@ -62,7 +68,10 @@ describe('KPI HTTP authorization and personal identity', () => {
     service.createDefinition.mockClear();
     service.publishDefinition.mockClear();
     service.createAssignment.mockClear();
+    service.createEmployeeProposal.mockClear();
+    service.reviewEmployeeProposal.mockClear();
     service.personalAssignments.mockClear();
+    service.listPeriods.mockClear();
   });
   const base = {
     id: 1,
@@ -195,6 +204,62 @@ describe('KPI HTTP authorization and personal identity', () => {
       .expect(200);
     expect(service.personalAssignments).toHaveBeenCalledWith(
       expect.objectContaining({ employeeId: 12 }),
+    );
+  });
+  it('allows an employee to read reporting periods for a KPI proposal', async () => {
+    actor = {
+      ...base,
+      roles: ['EMPLOYEE'],
+      systemRoles: ['EMPLOYEE'],
+      employeeId: 12,
+    };
+    await request(app.getHttpServer()).get('/api/hr/kpi/periods').expect(200);
+    expect(service.listPeriods).toHaveBeenCalledWith(
+      expect.objectContaining({ employeeId: 12, companyId: 3 }),
+    );
+  });
+  it('accepts a self KPI proposal only through the employee route and restricts review to managers', async () => {
+    const payload = {
+      code: '12345',
+      name: 'IT tickets resolved',
+      category: 'IT',
+      measurementType: 'numeric',
+      measurementUnit: 'tickets',
+      direction: 'higher',
+      frequency: 'monthly',
+      periodId: 8,
+      target: { value: 20 },
+    };
+    actor = {
+      ...base,
+      roles: ['EMPLOYEE'],
+      systemRoles: ['EMPLOYEE'],
+      employeeId: 12,
+    };
+    await request(app.getHttpServer())
+      .post('/api/hr/kpi/me/proposals')
+      .send(payload)
+      .expect(201);
+    expect(service.createEmployeeProposal).toHaveBeenCalledWith(
+      expect.objectContaining({ employeeId: 12 }),
+      expect.objectContaining({ code: '12345' }),
+    );
+    await request(app.getHttpServer())
+      .post('/api/hr/kpi/proposals/12/approve')
+      .expect(403);
+    actor = {
+      ...base,
+      roles: ['DEPARTMENT_MANAGER'],
+      systemRoles: ['DEPARTMENT_MANAGER'],
+      employeeId: 5,
+    };
+    await request(app.getHttpServer())
+      .post('/api/hr/kpi/proposals/12/approve')
+      .expect(201);
+    expect(service.reviewEmployeeProposal).toHaveBeenCalledWith(
+      expect.objectContaining({ employeeId: 5 }),
+      12,
+      true,
     );
   });
 });
