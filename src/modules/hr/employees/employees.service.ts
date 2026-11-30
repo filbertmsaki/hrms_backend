@@ -59,7 +59,10 @@ import { HrAccessService } from '../shared/hr-access.service';
 import { PositionAvailabilityService } from '../shared/position-availability.service';
 import { buildPaginationMeta, formatDateOnly } from '../shared/hr.utils';
 import { AddEmployeeDocumentDto } from './dtos/add-employee-document.dto';
-import { UpdateMyEmployeeDocumentDto } from './dtos/update-my-employee-document.dto';
+import {
+  ReplaceMyEmployeeDocumentDto,
+  UpdateMyEmployeeDocumentDto,
+} from './dtos/update-my-employee-document.dto';
 import { ChangeEmployeeStatusDto } from './dtos/change-employee-status.dto';
 import { CreateEmployeeAddressDto } from './dtos/create-employee-address.dto';
 import { CreateEmployeeAcademicQualificationDto } from './dtos/create-employee-academic-qualification.dto';
@@ -3980,6 +3983,54 @@ export class EmployeesService {
     await this.employeeDocumentRepository.save(document);
     const reloaded = await this.employeeDocumentRepository.findOneOrFail({
       where: { id: document.id },
+      relations: { uploaded_by: { user: true } },
+    });
+    return this.mapMyDocument(reloaded, actor);
+  }
+
+  /**
+   * Replaces the file of a document the employee uploaded: a new document
+   * row carries the new file (same title/type/notes/expiry) and the old row
+   * is archived, so the previous file stays in the record history.
+   */
+  async replaceMyDocument(
+    companyId: number,
+    userId: number,
+    documentId: number,
+    dto: ReplaceMyEmployeeDocumentDto,
+    actor: AuthenticatedUser,
+    context: AuditRequestContext = EMPTY_AUDIT_CONTEXT,
+  ) {
+    const previous = await this.findMyDocumentOrFail(
+      companyId,
+      userId,
+      documentId,
+    );
+    this.assertUploadedByMe(previous, actor);
+    const saved = await this.addMyDocument(
+      companyId,
+      userId,
+      {
+        type: previous.type ?? undefined,
+        title: previous.title ?? undefined,
+        notes: previous.notes ?? undefined,
+        metadata: {
+          ...(previous.metadata ?? {}),
+          replaces_document_id: previous.id,
+        },
+        file: dto.file,
+      } as AddEmployeeDocumentDto,
+      actor,
+      context,
+    );
+    previous.notes = this.buildArchiveAuditNote(
+      `${ARCHIVED_DOCUMENT_NOTE_PREFIX} replaced_by_document_id=${saved.id}`,
+      actor,
+      previous.notes,
+    );
+    await this.employeeDocumentRepository.save(previous);
+    const reloaded = await this.employeeDocumentRepository.findOneOrFail({
+      where: { id: saved.id },
       relations: { uploaded_by: { user: true } },
     });
     return this.mapMyDocument(reloaded, actor);

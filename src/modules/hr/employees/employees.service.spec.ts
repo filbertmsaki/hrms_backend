@@ -1002,3 +1002,84 @@ describe('EmployeesService.removeExperienceDetail', () => {
     });
   });
 });
+
+describe('EmployeesService.replaceMyDocument', () => {
+  const selfActor: AuthenticatedUser = { ...actor, companyMembershipId: 44 };
+  const file = { file_name: 'new.pdf', mime_type: 'application/pdf', base64: 'AA==' };
+
+  function buildService(previous: Record<string, unknown>) {
+    return {
+      findMyDocumentOrFail: jest.fn().mockResolvedValue(previous),
+      assertUploadedByMe: EmployeesService.prototype['assertUploadedByMe'],
+      addMyDocument: jest.fn().mockResolvedValue({ id: 31 }),
+      buildArchiveAuditNote:
+        EmployeesService.prototype['buildArchiveAuditNote'],
+      employeeDocumentRepository: {
+        save: jest.fn().mockImplementation(async (value) => value),
+        findOneOrFail: jest.fn().mockResolvedValue({ id: 31 }),
+      },
+      mapMyDocument: jest.fn().mockImplementation((doc) => ({ ...doc, can_modify: true })),
+    };
+  }
+
+  it('uploads the new file with the old details and archives the old document', async () => {
+    const previous = {
+      id: 9,
+      employee_id: 15,
+      type: 'certificate',
+      title: 'CPA',
+      notes: 'scan',
+      metadata: { expiry_date: '2027-01-01' },
+      uploaded_by_company_user_id: 44,
+    };
+    const service = buildService(previous);
+
+    const result = await EmployeesService.prototype.replaceMyDocument.call(
+      service,
+      12,
+      7,
+      9,
+      { file } as never,
+      selfActor,
+      context,
+    );
+
+    expect(service.addMyDocument).toHaveBeenCalledWith(
+      12,
+      7,
+      expect.objectContaining({
+        type: 'certificate',
+        title: 'CPA',
+        file,
+        metadata: { expiry_date: '2027-01-01', replaces_document_id: 9 },
+      }),
+      selfActor,
+      context,
+    );
+    expect(service.employeeDocumentRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 9,
+        notes: expect.stringMatching(/^\[ARCHIVED_DOCUMENT\] replaced_by_document_id=31/),
+      }),
+    );
+    expect(result).toEqual(expect.objectContaining({ id: 31 }));
+  });
+
+  it('refuses to replace a document HR added', async () => {
+    const service = buildService({ id: 9, uploaded_by_company_user_id: 99 });
+
+    await expect(
+      EmployeesService.prototype.replaceMyDocument.call(
+        service,
+        12,
+        7,
+        9,
+        { file } as never,
+        selfActor,
+        context,
+      ),
+    ).rejects.toThrow('Documents added by HR can only be changed by HR');
+    expect(service.addMyDocument).not.toHaveBeenCalled();
+    expect(service.employeeDocumentRepository.save).not.toHaveBeenCalled();
+  });
+});
