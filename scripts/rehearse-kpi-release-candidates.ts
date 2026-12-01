@@ -1,19 +1,11 @@
-import { DataSource, MigrationInterface } from 'typeorm';
+import { DataSource } from 'typeorm';
 import { createAppDataSourceOptions } from '../src/database/typeorm-options';
 import { loadCommandEnv } from '../src/database/load-command-env';
-import { KpiFoundation1797900000000 } from '../src/database/migrations/1797900000000-KpiFoundation';
-import { KpiScorecards1797900001000 } from '../src/database/migrations/1797900001000-KpiScorecards';
-import { KpiAchievements1797900002000 } from '../src/database/migrations/1797900002000-KpiAchievements';
-import { KpiEvaluations1797900003000 } from '../src/database/migrations/1797900003000-KpiEvaluations';
-import { KpiEvaluationDeadlines1797900004000 } from '../src/database/migrations/1797900004000-KpiEvaluationDeadlines';
-
-const candidates: (new () => MigrationInterface)[] = [
-  KpiFoundation1797900000000,
-  KpiScorecards1797900001000,
-  KpiAchievements1797900002000,
-  KpiEvaluations1797900003000,
-  KpiEvaluationDeadlines1797900004000,
-];
+import {
+  KPI_RELEASE_MIGRATIONS,
+  KPI_RELEASE_TABLES,
+  KPI_RELEASE_TRIGGERS,
+} from '../src/database/kpi-uat-preflight';
 
 async function main(): Promise<void> {
   const env = loadCommandEnv(process.env);
@@ -32,69 +24,69 @@ async function main(): Promise<void> {
   }
 
   const options = createAppDataSourceOptions({ ...env, NODE_ENV: 'test' });
-  const baseline = new DataSource({ ...options, migrationsRun: false });
-  await baseline.initialize();
+  const db = new DataSource({ ...options, migrationsRun: false });
+  await db.initialize();
   try {
-    const existing = await baseline.query<Array<{ count: number }>>(
+    const existing = await db.query<Array<{ count: number }>>(
       `SELECT count(*)::int AS count FROM information_schema.tables
        WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`,
     );
     if (existing[0].count !== 0) {
       throw new Error('Fresh-install rehearsal database must be empty');
     }
-    const applied = await baseline.runMigrations({ transaction: 'all' });
-    console.log(`Normal baseline migrations applied: ${applied.length}`);
-  } finally {
-    await baseline.destroy();
-  }
-
-  const candidateDb = new DataSource({
-    ...options,
-    migrations: candidates,
-    migrationsRun: false,
-  });
-  await candidateDb.initialize();
-  try {
-    const applied = await candidateDb.runMigrations({ transaction: 'all' });
-    if (applied.length !== candidates.length) {
+    const applied = await db.runMigrations({ transaction: 'all' });
+    for (const [timestamp, name] of KPI_RELEASE_MIGRATIONS) {
+      if (
+        !applied.some(
+          (m) => m.name === name && m.timestamp === Number(timestamp),
+        )
+      ) {
+        throw new Error(`Fresh install did not apply ${name}`);
+      }
+    }
+    const repeated = await db.runMigrations({ transaction: 'all' });
+    if (repeated.length) {
       throw new Error(
-        `Expected ${candidates.length} candidate migrations, got ${applied.length}`,
+        `Second pass unexpectedly applied: ${repeated.map((m) => m.name).join(', ')}`,
       );
     }
-    const tables = await candidateDb.query<Array<{ count: number }>>(
+    const tables = await db.query<Array<{ count: number }>>(
       `SELECT count(*)::int AS count FROM information_schema.tables
        WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
-       AND table_name ~ '^phase(1a|2|3|4)'`,
+       AND table_name = ANY($1)`,
+      [KPI_RELEASE_TABLES],
     );
-    const constraints = await candidateDb.query<Array<{ count: number }>>(
+    const constraints = await db.query<Array<{ count: number }>>(
       `SELECT count(*)::int AS count FROM pg_constraint c
        JOIN pg_class t ON t.oid = c.conrelid
        WHERE t.relnamespace = 'public'::regnamespace
-       AND t.relname ~ '^phase(1a|2|3|4)'`,
+       AND t.relname = ANY($1)`,
+      [KPI_RELEASE_TABLES],
     );
-    const triggers = await candidateDb.query<Array<{ count: number }>>(
-      `SELECT count(*)::int AS count FROM pg_trigger g
+    const triggers = await db.query<Array<{ count: number }>>(
+      `SELECT count(DISTINCT g.tgname)::int AS count FROM pg_trigger g
        JOIN pg_class t ON t.oid = g.tgrelid
        WHERE t.relnamespace = 'public'::regnamespace
-       AND t.relname ~ '^phase(1a|2|3|4)' AND NOT g.tgisinternal`,
+       AND t.relname = ANY($1) AND g.tgname = ANY($2) AND NOT g.tgisinternal`,
+      [KPI_RELEASE_TABLES, KPI_RELEASE_TRIGGERS],
     );
     if (
-      tables[0].count !== 23 ||
+      tables[0].count !== KPI_RELEASE_TABLES.length ||
       constraints[0].count < 50 ||
-      triggers[0].count !== 8
+      triggers[0].count !== KPI_RELEASE_TRIGGERS.length
     ) {
       throw new Error(
         `Unexpected KPI schema shape: ${tables[0].count} tables, ${constraints[0].count} constraints, ${triggers[0].count} triggers`,
       );
     }
     console.log(
-      `Candidate migrations applied: ${applied.map((m) => m.name).join(', ')}`,
+      `Fresh install applied ${applied.length} migrations, including all ${KPI_RELEASE_MIGRATIONS.length} reviewed KPI migrations. Second pass applied none.`,
     );
     console.log(
       `KPI schema: ${tables[0].count} tables, ${constraints[0].count} constraints, ${triggers[0].count} triggers`,
     );
   } finally {
-    await candidateDb.destroy();
+    await db.destroy();
   }
 }
 

@@ -186,7 +186,6 @@ import { PayrollSetupService } from './services/payroll-setup.service';
       EmployeeFinanceAccount,
       EmployeeFinancePayrollInstruction,
       EmployeeFinanceLedgerEntry,
-      EmployeePayrollProfile,
     ]),
     HrSharedModule,
     HrDocumentsModule,

@@ -40,6 +40,18 @@ const TEMPLATE_KEYS = [
   'issue_date',
 ] as const;
 
+type PersonTemplateValues = Record<
+  Exclude<(typeof TEMPLATE_KEYS)[number], 'company_name' | 'issue_date'>,
+  string
+>;
+
+const LETTER_DOCUMENT_TYPES = [
+  'OFFER_LETTER',
+  'APPOINTMENT_LETTER',
+  'JOINING_FORM_LETTER',
+  'OTHER_LETTER',
+];
+
 export function renderEmploymentLetterBody(
   template: string,
   values: Record<string, string>,
@@ -158,15 +170,15 @@ export class EmploymentLettersService {
     const values = await this.values(
       companyId,
       {
-        employeeName:
+        employee_name:
           `${candidate.firstName ?? ''} ${candidate.lastName ?? ''}`.trim(),
-        employeeNumber: 'Assigned after registration',
+        employee_number: 'Assigned after registration',
         position: position?.name ?? request.jobTitle,
         department: department?.name ?? 'N/A',
-        hireDate: candidate.offerStartDate,
+        hire_date: candidate.offerStartDate,
         salary: candidate.offerSalary,
         currency: '',
-        payFrequency: '',
+        pay_frequency: '',
       },
       EmploymentLetterType.OFFER,
     );
@@ -249,14 +261,14 @@ export class EmploymentLettersService {
     const values = await this.values(
       companyId,
       {
-        employeeName: `${employee.first_name} ${employee.last_name}`.trim(),
-        employeeNumber: employee.employee_no,
+        employee_name: `${employee.first_name} ${employee.last_name}`.trim(),
+        employee_number: employee.employee_no,
         position: employee.primary_position?.name ?? 'N/A',
         department: employee.primary_department?.name ?? 'N/A',
-        hireDate: employee.hire_date ?? 'N/A',
+        hire_date: employee.hire_date ?? 'N/A',
         salary: compensation?.baseSalary ?? '',
         currency: compensation?.currency ?? '',
-        payFrequency: compensation?.payFrequency ?? '',
+        pay_frequency: compensation?.payFrequency ?? '',
       },
       type,
     );
@@ -276,6 +288,7 @@ export class EmploymentLettersService {
         entity_type: DocumentEntityTypeEnum.EMPLOYEE,
         entity_id: employeeId,
         module: DocumentModuleEnum.CONTRACT,
+        document_type: In(LETTER_DOCUMENT_TYPES),
       },
       order: { created_at: 'DESC' },
       take: 100,
@@ -290,12 +303,7 @@ export class EmploymentLettersService {
         id: documentId,
         company_id: companyId,
         module: DocumentModuleEnum.CONTRACT,
-        document_type: In([
-          'OFFER_LETTER',
-          'APPOINTMENT_LETTER',
-          'JOINING_FORM_LETTER',
-          'OTHER_LETTER',
-        ]),
+        document_type: In(LETTER_DOCUMENT_TYPES),
       },
     });
     if (!document) throw new NotFoundException('Employment letter not found');
@@ -311,7 +319,7 @@ export class EmploymentLettersService {
 
   private async values(
     companyId: number,
-    person: Record<string, string>,
+    person: PersonTemplateValues,
     type: EmploymentLetterType,
   ) {
     const template = await this.templateRepository.findOneBy({
@@ -332,7 +340,6 @@ export class EmploymentLettersService {
         issue_date: new Date().toISOString().slice(0, 10),
       }),
       companyName: company?.name ?? '',
-      person,
     };
   }
 

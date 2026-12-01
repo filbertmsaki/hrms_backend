@@ -2,7 +2,17 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { FilesModule } from '../../files/files.module';
 import { MailModule } from '../../mail/mail.module';
+import { Company } from '../../companies/entities/company.entity';
 import { Document } from '../documents/entities/document.entity';
+import { Employee } from '../employees/entities/employee.entity';
+import { EmployeeCompensationVersion } from '../employee-movements/entities/employee-compensation-version.entity';
+import { RecruitmentCandidate } from '../recruitment/entities/recruitment-candidate.entity';
+import { RecruitmentRequest } from '../recruitment/entities/recruitment-request.entity';
+import { Position } from '../positions/entities/position.entity';
+import { Department } from '../departments/entities/department.entity';
+import { EmploymentLetterTemplate } from '../contracts/entities/employment-letter-template.entity';
+import { EmploymentLettersController } from '../contracts/employment-letters.controller';
+import { EmploymentLettersService } from '../contracts/employment-letters.service';
 import { HrSharedModule } from '../shared/hr-shared.module';
 import { EmployeeLettersService } from './employee-letters.service';
 import { EmployeeLetter } from './entities/employee-letter.entity';
@@ -29,6 +39,14 @@ import {
       EmployeeLetterEvent,
       LetterReferenceSequence,
       Document,
+      EmploymentLetterTemplate,
+      RecruitmentCandidate,
+      RecruitmentRequest,
+      Employee,
+      EmployeeCompensationVersion,
+      Company,
+      Position,
+      Department,
     ]),
     HrSharedModule,
     FilesModule,
@@ -40,6 +58,7 @@ import {
     LetterVerificationController,
     LetterTemplatesController,
     EmployeeLettersController,
+    EmploymentLettersController,
   ],
   providers: [
     LetterPlaceholdersService,
@@ -47,7 +66,12 @@ import {
     LetterPdfService,
     LetterVerificationService,
     EmployeeLettersService,
+    EmploymentLettersService,
   ],
-  exports: [EmployeeLettersService, LetterTemplatesService],
+  exports: [
+    EmployeeLettersService,
+    LetterTemplatesService,
+    EmploymentLettersService,
+  ],
 })
 export class LettersModule {}

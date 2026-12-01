@@ -8,6 +8,7 @@ import { join, resolve } from 'path';
 import { DataSource } from 'typeorm';
 
 import { AppModule } from './app.module';
+import { compatibilityUsage } from './common/middleware/compatibility-usage.middleware';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { CorrelationIdMiddleware } from './common/middleware/correlation-id.middleware';
 import { isOriginAllowed } from './common/utils/allowed-origin.util';
@@ -64,6 +65,14 @@ async function bootstrap(): Promise<void> {
   }
 
   const globalPrefix = configService.get<string>('APP_GLOBAL_PREFIX') ?? 'api';
+  if (configService.get<boolean>('APP_LOG_COMPATIBILITY_USAGE')) {
+    const usageLogger = new Logger('CompatibilityUsage');
+    app.use(
+      '/' + globalPrefix.replace(/^\/+|\/+$/g, ''),
+      compatibilityUsage((message) => usageLogger.log(message)),
+    );
+    usageLogger.log('Observation enabled');
+  }
   const allowedOrigins =
     configService.get<string[]>('APP_ALLOWED_ORIGINS') ?? [];
   const trustProxy = configService.get<boolean>('APP_TRUST_PROXY') ?? false;

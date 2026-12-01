@@ -6,6 +6,7 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
+    "audit:source-usage": "node scripts/audit-source-usage.cjs --write",
     "build": "nest build && tsc -p tsconfig.build.json --outDir dist --incremental false",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",

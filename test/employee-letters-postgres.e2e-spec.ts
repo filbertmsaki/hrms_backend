@@ -25,6 +25,10 @@ import { NotificationsService } from '../src/modules/notifications/notifications
 import { AppNotification } from '../src/modules/notifications/entities/app-notification.entity';
 import { createLetterSmtpSink } from './helpers/letter-smtp-sink';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
+import {
+  PERMISSION_SEEDS,
+  resolvePermissionScope,
+} from '../src/database/seeds/001-permissions.seed';
 import { CompanyUserPermission } from '../src/modules/companies/entities/company-user-permission.entity';
 import { hashPassword } from '../src/common/utils/hash.util';
 import { execFile, spawnSync } from 'child_process';
@@ -42,6 +46,11 @@ import {
   RecruitmentCandidateStatus,
 } from '../src/modules/hr/recruitment/entities/recruitment-candidate.entity';
 import { ProbationLetterService } from '../src/modules/hr/probation/services/probation-letter.service';
+import { EmploymentLettersService } from '../src/modules/hr/contracts/employment-letters.service';
+import {
+  EmploymentLetterTemplate,
+  EmploymentLetterType,
+} from '../src/modules/hr/contracts/entities/employment-letter-template.entity';
 import { ProbationLetterTypeEnum } from '../src/modules/hr/probation/enums/probation-letter-type.enum';
 import { ProbationLetterTemplate } from '../src/modules/hr/probation/entities/probation-letter-template.entity';
 
@@ -115,6 +124,25 @@ if (!databaseReachable)
       try {
         await new EmployeeLettersModule1798000100000().up(runner);
         await new AddCandidateDocumentEntityType1798000200000().up(runner);
+        // A migrated test DB may not have run the base employee permission seeder.
+        const grants = PERMISSION_SEEDS.filter(({ name }) =>
+          ['employees:read', 'employees:update'].includes(name),
+        );
+        await db
+          .createQueryBuilder()
+          .insert()
+          .into(Permission)
+          .values(
+            grants.map(({ name, displayName, description }) => ({
+              name,
+              display_name: displayName,
+              description,
+              scope: resolvePermissionScope(name),
+              is_system_generated: true,
+            })),
+          )
+          .orIgnore()
+          .execute();
       } finally {
         await runner.release();
       }
@@ -131,6 +159,9 @@ if (!databaseReachable)
           await db.getRepository(RecruitmentCandidate).delete({ companyId });
           await db.getRepository(RecruitmentRequest).delete({ companyId });
           await db.getRepository(ProbationLetterTemplate).delete({ companyId });
+          await db
+            .getRepository(EmploymentLetterTemplate)
+            .delete({ companyId });
           await db.getRepository(Company).delete(companyId);
           if (userIds.length) await db.getRepository(User).delete(userIds);
         }
@@ -223,6 +254,8 @@ if (!databaseReachable)
       };
       const submitterToken = await login(submitter, [
         'data_scope:company',
+        'employees:read',
+        'employees:update',
         'employee_letters:read',
         'employee_letters:create',
         'employee_letters:approve',
@@ -238,6 +271,13 @@ if (!databaseReachable)
       const restrictedToken = await login(restricted, [
         'employee_letters:read',
       ]);
+      await request(app.getHttpServer() as App)
+        .get('/api/employment-letters/templates')
+        .set('Authorization', `Bearer ${restrictedToken}`)
+        .expect(403);
+      expect(
+        await app.get(EmploymentLettersService).listTemplates(submitter),
+      ).toEqual([]);
       const notify = jest.spyOn(app.get(NotificationsService), 'createAndPush');
       const employee = await db.getRepository(Employee).save({
         company_id: companyId,
@@ -351,6 +391,10 @@ if (!databaseReachable)
             'test',
             'e2e/letters-live.spec.ts',
             '--project=chromium',
+            '--reporter=list',
+            ...(process.env.LETTERS_UI_OUTPUT_DIR
+              ? ['--output', process.env.LETTERS_UI_OUTPUT_DIR]
+              : []),
           ],
           {
             cwd: frontend,
@@ -604,7 +648,108 @@ if (!databaseReachable)
         lastName: 'Mushi',
         email: 'baraka@example.test',
         status: RecruitmentCandidateStatus.OFFER_DRAFT,
+        offerSalary: '1000',
+        offerStartDate: '2026-12-01',
       });
+      // Exercise both recipient types and the stored link before issuing a modern offer.
+      const legacyApi = request(app.getHttpServer() as App);
+      const authorization = `Bearer ${submitterToken}`;
+      for (const type of ['OFFER', 'APPOINTMENT']) {
+        await legacyApi
+          .put('/api/employment-letters/templates')
+          .set('Authorization', authorization)
+          .send({
+            letter_type: type,
+            title: 'Archived letter',
+            body: '{{employee_name}} / {{employee_number}} / {{hire_date}}',
+            signatory_name: 'Test signatory',
+            signatory_title: 'HR',
+          })
+          .expect(200);
+      }
+      const legacyOffer = await legacyApi
+        .post(`/api/employment-letters/candidates/${candidate.id}/offer`)
+        .set('Authorization', authorization)
+        .expect(201);
+      expect(
+        (
+          await db
+            .getRepository(RecruitmentCandidate)
+            .findOneByOrFail({ id: candidate.id })
+        ).offerDocumentId,
+      ).toBe(legacyOffer.body.id);
+      const appointment = await legacyApi
+        .post(`/api/employment-letters/employees/${employee.id}/appointment`)
+        .set('Authorization', authorization)
+        .expect(201);
+      const legacyDocument = await db
+        .getRepository(Document)
+        .findOneByOrFail({ id: appointment.body.id });
+      // A contract attachment can use the same module and employee as the letter.
+      const attachment = await db.getRepository(Document).save({
+        company_id: companyId,
+        entity_type: legacyDocument.entity_type,
+        entity_id: employee.id,
+        module: legacyDocument.module,
+        document_type: 'EMPLOYMENT_CONTRACT',
+        title: 'Contract',
+        file_name: 'contract.pdf',
+        original_file_name: 'contract.pdf',
+        file_path: `test-missing-contract-${suffix}.pdf`,
+      });
+      const history = await legacyApi
+        .get(`/api/employment-letters/employees/${employee.id}/history`)
+        .set('Authorization', authorization)
+        .expect(200);
+      expect(history.body.map((entry: { id: number }) => entry.id)).toEqual([
+        appointment.body.id,
+      ]);
+      const download = await legacyApi
+        .get(appointment.body.download_url)
+        .set('Authorization', authorization)
+        .expect(200);
+      expect((download.body as Buffer).subarray(0, 5).toString()).toBe('%PDF-');
+      await legacyApi
+        .get(`/api/employment-letters/documents/${attachment.id}/download`)
+        .set('Authorization', authorization)
+        .expect(404);
+      // Rehearse moving the wording of a tenant's appointment template. The
+      // old PDF and its link must continue to work through the transfer.
+      const sourceTemplate = await db
+        .getRepository(EmploymentLetterTemplate)
+        .findOneByOrFail({
+          companyId,
+          letterType: EmploymentLetterType.APPOINTMENT,
+        });
+      const staged = await legacyApi
+        .post('/api/letters/templates')
+        .set('Authorization', authorization)
+        .send({
+          letter_type: 'APPOINTMENT',
+          name: sourceTemplate.title,
+          subject: sourceTemplate.title,
+          body: sourceTemplate.body,
+          salutation: '',
+          closing: '',
+          signatory_name: sourceTemplate.signatoryName,
+          signatory_title: sourceTemplate.signatoryTitle,
+          is_active: false,
+          is_default: false,
+          requires_approval: true,
+        })
+        .expect(201);
+      expect(staged.body).toMatchObject({
+        current_version: 1,
+        is_active: false,
+        is_default: false,
+        requires_approval: true,
+        body: sourceTemplate.body,
+      });
+      const preserved = await legacyApi
+        .get(appointment.body.download_url)
+        .set('Authorization', authorization)
+        .expect(200);
+      expect(preserved.body).toEqual(download.body);
       const offerTemplate = await templates.create(submitter, {
         letter_type: LetterTypeEnum.OFFER,
         name: 'Offer test',

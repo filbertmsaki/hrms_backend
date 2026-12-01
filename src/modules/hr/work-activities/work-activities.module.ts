@@ -49,7 +49,6 @@ import {
 import { ManagerActivitiesController } from './controllers/manager-activities.controller';
 import { ManagerFieldVisitsController } from './controllers/manager-field-visits.controller';
 import { MyDailyActivitiesController } from './controllers/my-daily-activities.controller';
-import { MyFieldVisitsCompatController } from './controllers/my-field-visits-compat.controller';
 import { MyFieldVisitsController } from './controllers/my-field-visits.controller';
 import { WorkActivitiesAdminController } from './controllers/work-activities-admin.controller';
 import { ActivityPolicyService } from './services/activity-policy.service';
@@ -117,7 +116,6 @@ import { FilesModule } from '../../files/files.module';
   controllers: [
     MyDailyActivitiesController,
     MyFieldVisitsController,
-    MyFieldVisitsCompatController,
     ManagerActivitiesController,
     ManagerFieldVisitsController,
     WorkActivitiesAdminController,

@@ -205,6 +205,68 @@ describe('Work activity endpoints (e2e)', () => {
     await app.close();
   });
 
+  it('keeps field sync and follow-up compatibility routes aligned with canonical routes', async () => {
+    for (const path of [
+      '/me/field-sync/sync-1',
+      '/me/field-visits/sync/sync-1',
+    ]) {
+      await request(app.getHttpServer() as App)
+        .get(path)
+        .expect(403);
+    }
+    currentUser = {
+      ...currentUser,
+      permissions: [
+        'field_visits:self-service-read',
+        'field_visits:self-service-update',
+      ],
+    };
+    for (const path of [
+      '/me/field-sync/sync-1',
+      '/me/field-visits/sync/sync-1',
+    ]) {
+      const response = await request(app.getHttpServer() as App)
+        .get(path)
+        .expect(200);
+      expect(response.body).toEqual({ sync_request_id: 'sync-1' });
+    }
+    for (const path of [
+      '/me/field-follow-ups',
+      '/me/field-visits/follow-ups/list',
+    ]) {
+      const response = await request(app.getHttpServer() as App)
+        .get(path)
+        .expect(200);
+      expect(response.body).toEqual([{ id: 801 }]);
+    }
+    const payload = {
+      sync_request_id: '11111111-1111-4111-8111-111111111121',
+      device_identifier: 'test-device',
+      items: [],
+    };
+    for (const path of ['/me/field-sync', '/me/field-visits/sync']) {
+      const response = await request(app.getHttpServer() as App)
+        .post(path)
+        .send(payload)
+        .expect(201);
+      expect(response.body).toEqual({ sync_request_id: 'sync-1' });
+    }
+    for (const path of [
+      '/me/field-follow-ups/801/complete',
+      '/me/field-visits/follow-ups/801/complete',
+    ]) {
+      const response = await request(app.getHttpServer() as App)
+        .post(path)
+        .send({ completion_note: 'done' })
+        .expect(201);
+      expect(response.body).toEqual({ id: 801 });
+    }
+    expect(syncService.getStatus).toHaveBeenCalledTimes(2);
+    expect(syncService.sync).toHaveBeenCalledTimes(2);
+    expect(fieldVisitService.listMyFollowUps).toHaveBeenCalledTimes(2);
+    expect(fieldVisitService.completeMyFollowUp).toHaveBeenCalledTimes(2);
+  });
+
   it('protects my daily activities behind the self-service read permission', async () => {
     await request(app.getHttpServer() as App)
       .get('/me/activities')

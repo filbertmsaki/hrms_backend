@@ -170,6 +170,11 @@ export function validateEnv(env: Env) {
     'APP_TRUST_PROXY',
     APP_ENV === 'production',
   );
+  const APP_LOG_COMPATIBILITY_USAGE = optionalBool(
+    env,
+    'APP_LOG_COMPATIBILITY_USAGE',
+    false,
+  );
   const DEBUG = resolveDebugMode(env.DEBUG);
   const APP_PUBLIC_STORAGE_PATH = optionalString(
     env,
@@ -1814,6 +1819,7 @@ export function validateEnv(env: Env) {
     APP_FRONTEND_URL,
     APP_ALLOWED_ORIGINS,
     APP_ENABLE_API_DOCS,
+    APP_LOG_COMPATIBILITY_USAGE,
     APP_TRUST_PROXY,
     DEBUG,
     APP_PUBLIC_STORAGE_PATH,

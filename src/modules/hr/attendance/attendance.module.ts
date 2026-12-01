@@ -86,7 +86,6 @@ import { AppNotification } from '../../notifications/entities/app-notification.e
       AttendanceMobileDeviceRegistrationAudit,
       AttendanceLocationAccessLog,
       Employee,
-      AttendancePolicy,
       AttendanceDevice,
       AttendanceDeviceSyncLog,
       Branch,
