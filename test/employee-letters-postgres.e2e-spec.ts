@@ -226,7 +226,7 @@ if (!databaseReachable)
             'employee_letters:cancel',
             'letter_templates:manage',
           ],
-        } as AuthenticatedUser;
+        };
       };
       const submitter = await makeActor('submitter');
       const approver = await makeActor('approver');

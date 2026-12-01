@@ -99,7 +99,7 @@ export class EmployeeImportOutboxDispatcher {
           status: EmployeeImportOutboxStatus.FAILED,
           lastError:
             error instanceof Error ? error.message : 'Outbox publish failed',
-        } as never)
+        })
         .where('id = :id', { id })
         .execute();
     }

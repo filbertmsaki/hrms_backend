@@ -82,7 +82,7 @@ export class ProbationReminderService implements OnApplicationBootstrap {
       .set({
         lastReminderAt: new Date(),
         reminderCount: () => '"reminder_count" + 1',
-      } as never)
+      })
       .where('id = :id', { id })
       .andWhere('(last_reminder_at IS NULL OR last_reminder_at < :cutoff)', {
         cutoff,

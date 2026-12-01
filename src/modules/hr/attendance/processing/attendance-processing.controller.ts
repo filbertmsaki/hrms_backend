@@ -415,7 +415,7 @@ export class AttendanceProcessingController {
             : undefined),
       device_id: dto.device_id ?? this.toPositiveInteger(dto.deviceId),
       employee_id: dto.employee_id ?? this.toPositiveInteger(dto.employeeId),
-    } as RefreshAttendanceDailySummariesDto;
+    };
   }
 
   private toPositiveInteger(value: number | string | undefined) {

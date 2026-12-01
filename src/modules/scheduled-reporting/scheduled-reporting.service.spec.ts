@@ -167,7 +167,7 @@ describe('ScheduledReportingService', () => {
           connectionTimeoutMs: 5000,
           isActive: true,
           isDefault: true,
-        } as never,
+        },
       ),
     ).resolves.toEqual(expect.objectContaining({ id: 1 }));
 
@@ -209,7 +209,7 @@ describe('ScheduledReportingService', () => {
           senderEmail: 'sender@example.com',
           isActive: true,
           isDefault: false,
-        } as never,
+        },
       ),
     ).resolves.toEqual(expect.objectContaining({ id: 2 }));
 
@@ -238,7 +238,7 @@ describe('ScheduledReportingService', () => {
         password: 'secret',
         senderEmail: 'sender@example.com',
         toEmail: 'recipient@example.com',
-      } as never,
+      },
     );
 
     expect(reportSmtpService.testDraftConfiguration).toHaveBeenCalledWith(
@@ -275,7 +275,7 @@ describe('ScheduledReportingService', () => {
       4,
       {
         testRecipientEmail: 'recipient@example.com',
-      } as never,
+      },
     );
 
     expect(reportSmtpService.testDraftConfiguration).toHaveBeenCalledWith(
@@ -319,7 +319,7 @@ describe('ScheduledReportingService', () => {
         5,
         {
           toEmail: 'recipient@example.com',
-        } as never,
+        },
       ),
     ).rejects.toThrow(BadRequestException);
 
@@ -352,7 +352,7 @@ describe('ScheduledReportingService', () => {
           reportDefinitionId: 5,
           name: 'Detailed report',
           isActive: false,
-        } as never,
+        },
       ),
     ).rejects.toThrow(
       'The selected report "ATTENDANCE_DETAILED" is not registered or implemented and cannot be scheduled.',

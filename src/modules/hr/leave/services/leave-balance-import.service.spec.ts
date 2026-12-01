@@ -631,9 +631,7 @@ async function editTemplate(
     }
   });
   if (duplicateSource) {
-    const copy = sheet.addRow(
-      (duplicateSource as ExcelJS.Row).values as ExcelJS.CellValue[],
-    );
+    const copy = sheet.addRow((duplicateSource as ExcelJS.Row).values);
     apply(copy, options.duplicate!);
   }
   if (options.append) {
@@ -1018,7 +1016,7 @@ describe('LeaveBalanceImportService', () => {
         'LEAVE_YEAR_MISMATCH',
       ],
     ])('rejects %j with %s', async (edit, code) => {
-      const batch = await uploadEdits(harness, [edit as Edit]);
+      const batch = await uploadEdits(harness, [edit]);
       const row = harness
         .rows(batch.batch_id)
         .find((item) => item.row_number === 2)!;

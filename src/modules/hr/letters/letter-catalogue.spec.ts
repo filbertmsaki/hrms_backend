@@ -74,7 +74,7 @@ describe('letter placeholders', () => {
       renderEmploymentLetterBody(template, {
         employeeName: 'Asha',
         employeeNumber: 'AIC-0042',
-      } as Record<string, string>),
+      }),
     ).toThrow(BadRequestException);
 
     const service = new LetterPlaceholdersService({} as never);

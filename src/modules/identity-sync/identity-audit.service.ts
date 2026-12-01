@@ -60,7 +60,8 @@ export class IdentityAuditService {
             ? value.join(' ')
             : value === null || value === undefined
               ? ''
-              : String(value as string | number | boolean);
+              : // eslint-disable-next-line @typescript-eslint/no-base-to-string
+                String(value);
       // Neutralize spreadsheet formula injection.
       const safe = /^[=+\-@]/.test(text) ? `'${text}` : text;
       return `"${safe.replace(/"/g, '""')}"`;

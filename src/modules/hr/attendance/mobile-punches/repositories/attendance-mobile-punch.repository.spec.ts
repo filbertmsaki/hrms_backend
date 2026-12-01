@@ -12,11 +12,7 @@ describe('AttendanceMobilePunchRepository scoped listing', () => {
   });
 
   it('constrains a manager query to the authorized employee IDs', async () => {
-    await repository.findPaginated(
-      17,
-      { page: 1, limit: 20 } as never,
-      [41, 42],
-    );
+    await repository.findPaginated(17, { page: 1, limit: 20 }, [41, 42]);
 
     const options = findAndCount.mock.calls[0][0] as {
       where: { companyId: number; employeeId: ReturnType<typeof In> };
@@ -28,7 +24,7 @@ describe('AttendanceMobilePunchRepository scoped listing', () => {
   it('keeps an explicitly requested employee within the supplied scope', async () => {
     await repository.findPaginated(
       17,
-      { page: 1, limit: 20, employeeId: 42 } as never,
+      { page: 1, limit: 20, employeeId: 42 },
       [41, 42],
     );
 
@@ -37,7 +33,7 @@ describe('AttendanceMobilePunchRepository scoped listing', () => {
 
   it('returns an empty page without querying when the authorized scope is empty', async () => {
     await expect(
-      repository.findPaginated(17, { page: 1, limit: 20 } as never, []),
+      repository.findPaginated(17, { page: 1, limit: 20 }, []),
     ).resolves.toEqual({
       items: [],
       meta: { page: 1, limit: 20, total: 0, totalPages: 0 },

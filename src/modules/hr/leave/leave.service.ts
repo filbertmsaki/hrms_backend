@@ -5650,7 +5650,7 @@ export class LeaveService {
             item.daily_rate = calc.daily_rate.toFixed(4);
             item.calculated_amount = calc.amount.toFixed(2);
             item.currency = calc.currency;
-            item.calculation = calc as unknown as Record<string, unknown>;
+            item.calculation = calc;
           } catch (error) {
             item.calculated_amount = null;
             item.calculation = {
@@ -7509,7 +7509,7 @@ export class LeaveService {
           returned_dates: removed,
           reason: dto.reason?.trim() || null,
         },
-      } as LeaveRequest['calculation_snapshot'];
+      };
       request.calculation_version = (request.calculation_version ?? 0) + 1;
       const saved = await repository.save(request);
 
@@ -7890,7 +7890,7 @@ export class LeaveService {
           ...query,
           view: 'pending_my_approval',
           status: undefined,
-        } as LeaveRequestQueryDto,
+        },
         actor,
         { withRelations: false, ignoreStatus: true },
       );

@@ -16,13 +16,22 @@ import { isIP } from 'node:net';
 type Env = Record<string, string | undefined>;
 
 export function trustedProxyAddresses(value: string | undefined): string[] {
-  const entries = (value ?? '127.0.0.1,::1').split(',').map(entry => entry.trim());
+  const entries = (value ?? '127.0.0.1,::1')
+    .split(',')
+    .map((entry) => entry.trim());
   for (const entry of entries) {
     const [address, prefix, ...extra] = entry.split('/');
     const family = isIP(address);
-    if (!family || extra.length || (prefix !== undefined &&
-      (!/^[1-9]\d*$/.test(prefix) || Number(prefix) > (family === 4 ? 32 : 128)))) {
-      throw new Error('APP_TRUSTED_PROXY_ADDRESSES requires IP addresses or explicit nonzero CIDR ranges.');
+    if (
+      !family ||
+      extra.length ||
+      (prefix !== undefined &&
+        (!/^[1-9]\d*$/.test(prefix) ||
+          Number(prefix) > (family === 4 ? 32 : 128)))
+    ) {
+      throw new Error(
+        'APP_TRUSTED_PROXY_ADDRESSES requires IP addresses or explicit nonzero CIDR ranges.',
+      );
     }
   }
   return entries;
@@ -219,10 +228,17 @@ export function validateEnv(env: Env) {
 
   if (APP_ENV === 'production') {
     if (DEBUG || APP_ENABLE_API_DOCS) {
-      throw new Error('Production requires DEBUG=false and APP_ENABLE_API_DOCS=false.');
+      throw new Error(
+        'Production requires DEBUG=false and APP_ENABLE_API_DOCS=false.',
+      );
     }
-    if (JWT_RESET_SECRET.length < 48 || [JWT_ACCESS_SECRET, JWT_REFRESH_SECRET].includes(JWT_RESET_SECRET)) {
-      throw new Error('JWT_RESET_SECRET must be distinct and at least 48 characters in production.');
+    if (
+      JWT_RESET_SECRET.length < 48 ||
+      [JWT_ACCESS_SECRET, JWT_REFRESH_SECRET].includes(JWT_RESET_SECRET)
+    ) {
+      throw new Error(
+        'JWT_RESET_SECRET must be distinct and at least 48 characters in production.',
+      );
     }
     if (JWT_ACCESS_SECRET.length < 48) {
       throw new Error(
@@ -1841,7 +1857,9 @@ export function validateEnv(env: Env) {
     APP_ENABLE_API_DOCS,
     APP_LOG_COMPATIBILITY_USAGE,
     APP_TRUST_PROXY,
-    APP_TRUSTED_PROXY_ADDRESSES: trustedProxyAddresses(env.APP_TRUSTED_PROXY_ADDRESSES),
+    APP_TRUSTED_PROXY_ADDRESSES: trustedProxyAddresses(
+      env.APP_TRUSTED_PROXY_ADDRESSES,
+    ),
     DEBUG,
     APP_PUBLIC_STORAGE_PATH,
     APP_PRIVATE_STORAGE_PATH,

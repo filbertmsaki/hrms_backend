@@ -769,7 +769,7 @@ class MemoryRepository<T extends Record<string, any> = Record<string, any>> {
 
   async update(where: Record<string, unknown>, partial: Partial<T>) {
     this.rows = this.rows.map((row) =>
-      this.matches(row, where) ? ({ ...row, ...partial } as T) : row,
+      this.matches(row, where) ? { ...row, ...partial } : row,
     );
     return { affected: 1 };
   }

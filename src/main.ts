@@ -9,7 +9,10 @@ import { join, resolve } from 'path';
 import { DataSource } from 'typeorm';
 
 import { AppModule } from './app.module';
-import { browserSessionTransport, BrowserSessionInterceptor } from './common/middleware/browser-session';
+import {
+  browserSessionTransport,
+  BrowserSessionInterceptor,
+} from './common/middleware/browser-session';
 import { compatibilityUsage } from './common/middleware/compatibility-usage.middleware';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { CorrelationIdMiddleware } from './common/middleware/correlation-id.middleware';
@@ -99,7 +102,10 @@ async function bootstrap(): Promise<void> {
     const expressApplication = app.getHttpAdapter().getInstance() as {
       set(setting: string, value: string[]): void;
     };
-    expressApplication.set('trust proxy', configService.getOrThrow<string[]>('APP_TRUSTED_PROXY_ADDRESSES'));
+    expressApplication.set(
+      'trust proxy',
+      configService.getOrThrow<string[]>('APP_TRUSTED_PROXY_ADDRESSES'),
+    );
   }
 
   app.setGlobalPrefix(globalPrefix, {
@@ -120,7 +126,9 @@ async function bootstrap(): Promise<void> {
   app.useGlobalFilters(new HttpExceptionFilter());
   app.use(
     '/' + globalPrefix.replace(/^\/+|\/+$/g, ''),
-    browserSessionTransport(configService.getOrThrow<string>('APP_FRONTEND_URL')),
+    browserSessionTransport(
+      configService.getOrThrow<string>('APP_FRONTEND_URL'),
+    ),
   );
   app.useGlobalInterceptors(new BrowserSessionInterceptor());
   app.useGlobalPipes(

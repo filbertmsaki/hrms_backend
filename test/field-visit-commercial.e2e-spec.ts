@@ -174,12 +174,12 @@ describe('Field visit opportunity commercial values (e2e, real Postgres)', () =>
       repo(FieldVisitCommercialPolicy),
       {} as never,
     );
-    visit = (await service.createUnplannedVisit(actor(), {
+    visit = await service.createUnplannedVisit(actor(), {
       visit_date: new Date().toISOString().slice(0, 10),
       visit_type: 'CUSTOMER_VISIT' as never,
       purpose: 'Commercial field visit',
       unplanned_reason: 'Customer requested meeting',
-    })) as FieldVisit;
+    });
   });
 
   afterAll(async () => {

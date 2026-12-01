@@ -94,7 +94,8 @@ export class LeaveReportService {
             ? ''
             : typeof value === 'object'
               ? JSON.stringify(value)
-              : String(value as string | number | boolean);
+              : // eslint-disable-next-line @typescript-eslint/no-base-to-string
+                String(value);
         // Neutralise spreadsheet formula injection.
         const safe = /^[=+\-@]/.test(text) ? `'${text}` : text;
         return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;

@@ -253,7 +253,7 @@ export function readLeaveBalanceCellText(
   }
   if (typeof value === 'object') {
     if ('result' in value) {
-      return readLeaveBalanceCellText(value.result as ExcelJS.CellValue);
+      return readLeaveBalanceCellText(value.result);
     }
     if ('richText' in value && Array.isArray(value.richText)) {
       return value.richText

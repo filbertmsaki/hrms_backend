@@ -176,18 +176,13 @@ describe('leave medical detail writes', () => {
       },
     });
     await expect(
-      svc.upsertMedicalDetail(
-        1,
-        5,
-        { sickness_nature: 'x' } as never,
-        {
-          userId: 1,
-          companyId: 1,
-          companyMembershipId: 700,
-          employeeId: 70,
-          permissions: ['data_scope:team', 'leave_requests:update'],
-        } as never,
-      ),
+      svc.upsertMedicalDetail(1, 5, { sickness_nature: 'x' }, {
+        userId: 1,
+        companyId: 1,
+        companyMembershipId: 700,
+        employeeId: 70,
+        permissions: ['data_scope:team', 'leave_requests:update'],
+      } as never),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 });

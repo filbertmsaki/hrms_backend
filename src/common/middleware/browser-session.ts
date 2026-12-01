@@ -69,7 +69,7 @@ function jwtClaims(token: string): Record<string, unknown> {
     !Number.isSafeInteger(claims.exp)
   )
     throw new Error('Invalid session expiry');
-  return claims as Record<string, unknown>;
+  return claims;
 }
 
 export function browserAccessToken(
@@ -130,7 +130,8 @@ export function browserSessionTransport(frontendUrl: string): RequestHandler {
     }
     res.locals.webSession = true;
     res.setHeader('Cache-Control', 'private, no-store');
-    const logout = req.method === 'POST' && /^\/auth\/logout(?:-all)?\/?$/i.test(req.path);
+    const logout =
+      req.method === 'POST' && /^\/auth\/logout(?:-all)?\/?$/i.test(req.path);
     let boundRefresh = false;
     if (
       typeof refresh === 'string' &&

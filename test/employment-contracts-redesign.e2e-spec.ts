@@ -168,7 +168,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
         'contract_signatories:manage',
         'payroll:profiles-read',
       ],
-    } as AuthenticatedUser;
+    };
     self = {
       id: staffUser.user.id,
       email: staffUser.user.email,
@@ -179,7 +179,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
       employeeId: employee.id,
       roles: ['EMPLOYEE'],
       permissions: ['data_scope:self', 'employment_contracts:self'],
-    } as AuthenticatedUser;
+    };
 
     const settings = app.get(ContractSettingsService);
     await settings.updateLegal(hr, {
@@ -326,7 +326,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
       expected_updated_at: draft.updatedAt.toISOString(),
       hours_of_work: '08:00-17:00',
       field_overrides: { company_tin: '999-888-777' },
-    } as never);
+    });
     const events = await source.getRepository(SecurityEvent).find({
       where: {
         company_id: companyId,
@@ -635,7 +635,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
       permissions: hr.permissions.filter(
         (permission) => !permission.startsWith('payroll:'),
       ),
-    } as AuthenticatedUser;
+    };
     const detail = await service.detail(noPayroll, legacy.id);
     expect(detail.salaryAmount).toBeNull();
     expect(detail.sections).toEqual([]);
@@ -645,7 +645,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     );
     const listed = await service.listAll(noPayroll, {
       employee_id: employee.id,
-    } as never);
+    });
     expect(
       listed.data.find((row) => row.id === legacy.id)?.salaryAmount,
     ).toBeNull();
@@ -691,7 +691,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     await service.updateDraft(hr, draft.id, {
       expected_updated_at: draft.updatedAt.toISOString(),
       hours_of_work: '08:00-17:00',
-    } as never);
+    });
     await service.cancel(hr, draft.id, { reason: 'Wrong employee' });
 
     const { items } = await service.activity(hr, draft.id);
@@ -946,7 +946,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
       permissions: hr.permissions.filter(
         (permission) => !permission.startsWith('payroll:'),
       ),
-    } as AuthenticatedUser;
+    };
     expect(
       (await service.detail(masked, draft.id)).effective_draft_sections,
     ).toBeUndefined();
@@ -1350,7 +1350,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     const salaryReader = {
       ...maskedReader,
       permissions: [...maskedReader.permissions, 'payroll:profiles-read'],
-    } as AuthenticatedUser;
+    };
     const crossTenant = {
       ...maskedReader,
       companyId: companyId + 999999,

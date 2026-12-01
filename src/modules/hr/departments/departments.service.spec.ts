@@ -166,7 +166,7 @@ describe('DepartmentsService', () => {
 
       await service.create(
         companyId,
-        { name: 'Claims', position_ids: [3, 4] } as never,
+        { name: 'Claims', position_ids: [3, 4] },
         actor,
       );
 
@@ -188,11 +188,7 @@ describe('DepartmentsService', () => {
       ]);
 
       await expect(
-        service.create(
-          companyId,
-          { name: 'Claims', position_ids: [3] } as never,
-          actor,
-        ),
+        service.create(companyId, { name: 'Claims', position_ids: [3] }, actor),
       ).rejects.toThrow(BadRequestException);
       expect(departmentRepository.save).not.toHaveBeenCalled();
     });
@@ -212,7 +208,7 @@ describe('DepartmentsService', () => {
       employeeRepository.count.mockResolvedValue(1);
 
       await expect(
-        service.update(companyId, 7, { position_ids: [] } as never, actor),
+        service.update(companyId, 7, { position_ids: [] }, actor),
       ).rejects.toThrow(BadRequestException);
       expect(departmentPositionRepository.remove).not.toHaveBeenCalled();
     });
@@ -226,7 +222,7 @@ describe('DepartmentsService', () => {
       const saved = { id: 7, company_id: companyId, branch_id: null };
       departmentRepository.save.mockResolvedValue(saved);
 
-      await service.update(companyId, 7, { name: 'Claims' } as never, actor);
+      await service.update(companyId, 7, { name: 'Claims' }, actor);
 
       expect(positionRepository.find).not.toHaveBeenCalled();
       expect(departmentPositionRepository.find).not.toHaveBeenCalled();

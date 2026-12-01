@@ -685,7 +685,7 @@ export class EmployeeSelfServiceService {
       }),
       this.leaveService.findMyLeaveRequests(
         companyId,
-        { page: 1, limit: 5, sortBy: 'created_at' } as LeaveRequestQueryDto,
+        { page: 1, limit: 5, sortBy: 'created_at' },
         actor,
       ),
       this.buildLeaveCounts(companyId, employeeId),

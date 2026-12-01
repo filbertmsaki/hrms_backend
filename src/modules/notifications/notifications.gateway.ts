@@ -1,7 +1,10 @@
 import { OnEvent } from '@nestjs/event-emitter';
 import { Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { browserAccessToken, browserOriginAllowed } from '../../common/middleware/browser-session';
+import {
+  browserAccessToken,
+  browserOriginAllowed,
+} from '../../common/middleware/browser-session';
 import { JwtService } from '@nestjs/jwt';
 import {
   OnGatewayConnection,

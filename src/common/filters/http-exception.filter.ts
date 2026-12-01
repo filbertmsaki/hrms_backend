@@ -111,7 +111,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       typeof raw === 'object' &&
       raw !== null &&
       'message' in raw &&
-      Array.isArray((raw as { message: unknown }).message)
+      Array.isArray(raw.message)
     ) {
       const messages = (raw as { message: string[] }).message;
       return {
@@ -146,7 +146,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       typeof raw === 'object' &&
       raw !== null &&
       'code' in raw &&
-      typeof (raw as { code: unknown }).code === 'string'
+      typeof raw.code === 'string'
         ? (raw as { code: string }).code
         : undefined;
 
@@ -154,7 +154,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       typeof raw === 'string'
         ? raw
         : typeof raw === 'object' && raw !== null && 'message' in raw
-          ? String((raw as { message: unknown }).message)
+          ? String(raw.message)
           : exception.message;
 
     return { status, message, code, body };

@@ -861,7 +861,7 @@ export class LeaveBalanceImportService implements OnApplicationShutdown {
     const evaluation = this.evaluateRow(
       {
         rowNumber: row.row_number,
-        values: row.raw_data as ParsedLeaveBalanceRow['values'],
+        values: row.raw_data,
       },
       context,
       null,

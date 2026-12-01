@@ -685,9 +685,7 @@ export class MailService {
       },
     };
 
-    const result = (await this.mailerService.sendMail(
-      safeOptions as ISendMailOptions,
-    )) as
+    const result = (await this.mailerService.sendMail(safeOptions)) as
       | {
           messageId?: string;
           response?: string;
@@ -733,9 +731,7 @@ export class MailService {
       },
     };
 
-    const result = (await this.mailerService.sendMail(
-      safeOptions as ISendMailOptions,
-    )) as
+    const result = (await this.mailerService.sendMail(safeOptions)) as
       | {
           messageId?: string;
           response?: string;
@@ -867,9 +863,9 @@ export class MailService {
       },
     };
 
-    const result = (await this.mailerService.sendMail(
-      safeOptions as ISendMailOptions,
-    )) as { messageId?: string; response?: string } | undefined;
+    const result = (await this.mailerService.sendMail(safeOptions)) as
+      | { messageId?: string; response?: string }
+      | undefined;
 
     return {
       messageId: result?.messageId ?? null,
@@ -926,9 +922,9 @@ export class MailService {
       },
     };
 
-    const result = (await this.mailerService.sendMail(
-      safeOptions as ISendMailOptions,
-    )) as { messageId?: string; response?: string } | undefined;
+    const result = (await this.mailerService.sendMail(safeOptions)) as
+      | { messageId?: string; response?: string }
+      | undefined;
 
     if (result?.messageId || result?.response) {
       this.logger.log(
