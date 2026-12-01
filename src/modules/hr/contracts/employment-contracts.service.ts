@@ -53,7 +53,6 @@ import {
   pruneOverrideReasons,
 } from './contract-draft-rules';
 import {
-  ContractSection,
   EmploymentContract,
   EmploymentContractStatus,
   EmploymentContractType,

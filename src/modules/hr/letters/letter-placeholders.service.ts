@@ -129,8 +129,9 @@ const SAMPLE_VALUES: Record<string, string> = {
 function clean(value: unknown): string {
   if (value === null || value === undefined) return '';
   return (
-    typeof value === 'object' ? JSON.stringify(value) : String(value)
-  ).trim();
+    // eslint-disable-next-line @typescript-eslint/no-base-to-string
+    (typeof value === 'object' ? JSON.stringify(value) : String(value)).trim()
+  );
 }
 
 function fullName(...parts: Array<string | null | undefined>): string {

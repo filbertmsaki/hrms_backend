@@ -1,6 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ActivityPolicyService } from './activity-policy.service';
-import { ActivityCategory } from '../entities/activity-config.entities';
 
 describe('ActivityPolicyService category applicability', () => {
   const categoryRepository = {

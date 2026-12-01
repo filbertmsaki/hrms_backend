@@ -6160,8 +6160,22 @@ export class EmployeePayrollCalculationService {
         unpaidSpans: [] as Array<
           UnpaidLeaveSpan & { ruleId: number | null; leaveRequestId: number }
         >,
-        byType: {},
-        policyBreakdown: {},
+        /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
+        byType: {} as Record<string, number>,
+        policyBreakdown: {} as Record<
+          string,
+          {
+            code: string;
+            name: string;
+            days: number;
+            paid_percentage: number;
+            rule_id: number | null;
+            pay_source: string;
+            paid_equivalent_days: number;
+            unpaid_equivalent_days: number;
+          }
+        >,
+        /* eslint-enable @typescript-eslint/no-unnecessary-type-assertion */
       },
     );
   }

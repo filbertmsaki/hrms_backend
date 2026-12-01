@@ -9,7 +9,8 @@ export function safeSpreadsheetText(value: unknown): string {
       ? ''
       : typeof value === 'object'
         ? JSON.stringify(value)
-        : String(value);
+        : // eslint-disable-next-line @typescript-eslint/no-base-to-string
+          String(value);
   return /^\s*[=+@-]/.test(text) ? `'${text}` : text;
 }
 

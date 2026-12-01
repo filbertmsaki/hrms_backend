@@ -16,7 +16,6 @@ import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import {
-  LeaveReportFormat,
   LeaveReportService,
   LeaveReportType,
 } from './services/leave-report.service';
