@@ -14,6 +14,10 @@ import { Company } from '../../companies/entities/company.entity';
 import { Branch } from '../branches/entities/branch.entity';
 import { Department } from '../departments/entities/department.entity';
 import { Employee } from '../employees/entities/employee.entity';
+import {
+  DailyActivityEntry,
+  DailyActivityReport,
+} from '../work-activities/entities/daily-activity.entities';
 import { User } from '../../users/entities/user.entity';
 import { HrAccessService } from '../shared/hr-access.service';
 import { KpiPeriodNotificationService } from './kpi-period-notification.service';
@@ -1293,6 +1297,57 @@ export class KpiService {
         where: { assignmentId: id, companyId: row.companyId },
         order: { revision: 'DESC' },
       }),
+    };
+  }
+  async dailyWorkSummary(actor: AuthenticatedUser, assignmentId: number) {
+    const assignment = await this.getAssignment(actor, assignmentId);
+    const base = () =>
+      this.db
+        .getRepository(DailyActivityEntry)
+        .createQueryBuilder('entry')
+        .innerJoin(
+          DailyActivityReport,
+          'report',
+          'report.id = entry.dailyActivityReportId AND report.companyId = entry.companyId',
+        )
+        .where('entry.companyId = :companyId', {
+          companyId: assignment.companyId,
+        })
+        .andWhere('entry.kpiAssignmentId = :assignmentId', { assignmentId })
+        .andWhere('report.employeeId = :employeeId', {
+          employeeId: assignment.subjectId,
+        })
+        .andWhere('report.status != :draft', { draft: 'DRAFT' });
+    const [statusRows, recent] = await Promise.all([
+      base()
+        .select('report.status', 'status')
+        .addSelect('COUNT(entry.id)', 'count')
+        .groupBy('report.status')
+        .getRawMany<{ status: string; count: string }>(),
+      base()
+        .select('entry.id', 'id')
+        .addSelect('entry.title', 'title')
+        .addSelect('report.id', 'reportId')
+        .addSelect('report.activityDate', 'activityDate')
+        .addSelect('report.status', 'reportStatus')
+        .orderBy('report.activityDate', 'DESC')
+        .addOrderBy('entry.id', 'DESC')
+        .limit(5)
+        .getRawMany<{
+          id: number;
+          title: string;
+          reportId: number;
+          activityDate: string;
+          reportStatus: string;
+        }>(),
+    ]);
+    return {
+      assignmentId,
+      total: statusRows.reduce((sum, row) => sum + Number(row.count), 0),
+      byReportStatus: Object.fromEntries(
+        statusRows.map((row) => [row.status, Number(row.count)]),
+      ),
+      recent,
     };
   }
   async updateAssignment(

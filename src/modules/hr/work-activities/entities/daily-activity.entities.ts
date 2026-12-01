@@ -130,6 +130,9 @@ export class DailyActivityEntry {
   @Column({ name: 'daily_activity_report_id', type: 'int' })
   dailyActivityReportId: number;
 
+  @Column({ name: 'kpi_assignment_id', type: 'int', nullable: true })
+  kpiAssignmentId: number | null;
+
   @Column({ name: 'activity_category_id', type: 'int' })
   activityCategoryId: number;
 

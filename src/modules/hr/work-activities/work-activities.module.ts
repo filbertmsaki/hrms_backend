@@ -7,6 +7,11 @@ import { AttendanceBusinessTrip } from '../attendance/processing/entities/attend
 import { AttendanceProcessingModule } from '../attendance/processing/attendance-processing.module';
 import { AttendanceModule } from '../attendance/attendance.module';
 import { Employee } from '../employees/entities/employee.entity';
+import {
+  KpiAssignment,
+  KpiDefinitionVersion,
+  KpiPeriod,
+} from '../kpi/kpi.entities';
 import { EmployeeDepartmentAssignmentHistory } from '../employees/entities/employee-department-assignment-history.entity';
 import { Position } from '../positions/entities/position.entity';
 import { EmployeeGrade } from '../grades/entities/employee-grade.entity';
@@ -74,6 +79,9 @@ import { FilesModule } from '../../files/files.module';
     FilesModule,
     TypeOrmModule.forFeature([
       Employee,
+      KpiAssignment,
+      KpiDefinitionVersion,
+      KpiPeriod,
       EmployeeDepartmentAssignmentHistory,
       Department,
       Position,

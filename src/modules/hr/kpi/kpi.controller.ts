@@ -252,6 +252,14 @@ export class KpiController {
   ) {
     return this.service.getAssignment(req.user, id);
   }
+  @Get('assignments/:id/daily-work-summary')
+  @KpiRoles(...read)
+  dailyWorkSummary(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.service.dailyWorkSummary(req.user, id);
+  }
   @Patch('assignments/:id')
   @KpiPermissions('kpi_assignments:update')
   @KpiRoles(...assign)
