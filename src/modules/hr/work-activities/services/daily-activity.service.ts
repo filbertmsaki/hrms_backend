@@ -14,11 +14,16 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { ActionItemTypeEnum } from '../../action-inbox/enums/action-item-type.enum';
 import { ActionItemsService } from '../../action-inbox/action-items.service';
 import { AttendanceDailySummary } from '../../attendance/processing/entities/attendance-daily-summary.entity';
 import { Employee } from '../../employees/entities/employee.entity';
+import {
+  KpiAssignment,
+  KpiDefinitionVersion,
+  KpiPeriod,
+} from '../../kpi/kpi.entities';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
 import { HrAccessService } from '../../shared/hr-access.service';
 import {
@@ -76,6 +81,12 @@ export class DailyActivityService {
     private readonly defaultAvatarsService: DefaultAvatarsService,
     @InjectRepository(Employee)
     private readonly employeeRepository: Repository<Employee>,
+    @InjectRepository(KpiAssignment)
+    private readonly kpiAssignmentRepository: Repository<KpiAssignment>,
+    @InjectRepository(KpiDefinitionVersion)
+    private readonly kpiVersionRepository: Repository<KpiDefinitionVersion>,
+    @InjectRepository(KpiPeriod)
+    private readonly kpiPeriodRepository: Repository<KpiPeriod>,
     @InjectRepository(ActivityCategory)
     private readonly categoryRepository: Repository<ActivityCategory>,
     @InjectRepository(DailyActivityReport)
@@ -99,6 +110,145 @@ export class DailyActivityService {
       throw new ForbiddenException('Employee profile is required.');
     }
     return actor.employeeId;
+  }
+
+  async listMyKpiAssignments(actor: AuthenticatedUser, activityDate: string) {
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(activityDate) ||
+      Number.isNaN(Date.parse(`${activityDate}T00:00:00Z`))
+    ) {
+      throw new BadRequestException('Enter a valid activity date.');
+    }
+    const companyId = this.getCompanyId(actor);
+    const employeeId = this.getEmployeeId(actor);
+    const assignments = await this.kpiAssignmentRepository.find({
+      where: {
+        companyId,
+        subjectType: 'employee',
+        subjectId: employeeId,
+        status: 'active',
+      },
+      order: { id: 'DESC' },
+    });
+    const periodIds = [
+      ...new Set(assignments.map((assignment) => assignment.periodId)),
+    ];
+    const versionIds = [
+      ...new Set(
+        assignments.map((assignment) => assignment.definitionVersionId),
+      ),
+    ];
+    const periods: KpiPeriod[] = periodIds.length
+      ? await this.kpiPeriodRepository.find({
+          where: { id: In(periodIds), companyId },
+        })
+      : [];
+    const versions: KpiDefinitionVersion[] = versionIds.length
+      ? await this.kpiVersionRepository.find({
+          where: { id: In(versionIds), companyId },
+        })
+      : [];
+    const periodById = new Map<number, KpiPeriod>(
+      periods.map((period) => [period.id, period]),
+    );
+    const versionById = new Map<number, KpiDefinitionVersion>(
+      versions.map((version) => [version.id, version]),
+    );
+    return assignments.flatMap((assignment) => {
+      const period = periodById.get(assignment.periodId);
+      const version = versionById.get(assignment.definitionVersionId);
+      if (
+        !period ||
+        !version ||
+        activityDate < period.startDate ||
+        activityDate > period.endDate
+      )
+        return [];
+      return [
+        {
+          id: assignment.id,
+          name: version.name,
+          periodId: period.id,
+          periodLabel: period.label,
+          startDate: period.startDate,
+          endDate: period.endDate,
+        },
+      ];
+    });
+  }
+
+  private async assertKpiAssignmentForReport(
+    report: DailyActivityReport,
+    assignmentId: number | null | undefined,
+  ) {
+    if (assignmentId == null) return;
+    const assignment = await this.kpiAssignmentRepository.findOne({
+      where: {
+        id: assignmentId,
+        companyId: report.companyId,
+        subjectType: 'employee',
+        subjectId: report.employeeId,
+        status: 'active',
+      },
+    });
+    if (!assignment)
+      throw new BadRequestException('Choose an active KPI assigned to you.');
+    const period = await this.kpiPeriodRepository.findOne({
+      where: { id: assignment.periodId, companyId: report.companyId },
+    });
+    if (
+      !period ||
+      report.activityDate < period.startDate ||
+      report.activityDate > period.endDate
+    ) {
+      throw new BadRequestException(
+        'The KPI reporting period must include the activity date.',
+      );
+    }
+  }
+
+  async listMyKpiLinkedEntries(actor: AuthenticatedUser, assignmentId: number) {
+    const companyId = this.getCompanyId(actor);
+    const employeeId = this.getEmployeeId(actor);
+    const assignment = await this.kpiAssignmentRepository.findOne({
+      where: {
+        id: assignmentId,
+        companyId,
+        subjectType: 'employee',
+        subjectId: employeeId,
+      },
+    });
+    if (!assignment) throw new NotFoundException('KPI assignment not found.');
+    return this.entryRepository
+      .createQueryBuilder('entry')
+      .innerJoin(
+        DailyActivityReport,
+        'report',
+        'report.id = entry.dailyActivityReportId AND report.companyId = entry.companyId',
+      )
+      .select('entry.id', 'id')
+      .addSelect('entry.title', 'title')
+      .addSelect('entry.description', 'description')
+      .addSelect('entry.status', 'status')
+      .addSelect('entry.reviewStatus', 'reviewStatus')
+      .addSelect('report.id', 'reportId')
+      .addSelect('report.activityDate', 'activityDate')
+      .addSelect('report.status', 'reportStatus')
+      .where('entry.companyId = :companyId', { companyId })
+      .andWhere('entry.kpiAssignmentId = :assignmentId', { assignmentId })
+      .andWhere('report.employeeId = :employeeId', { employeeId })
+      .orderBy('report.activityDate', 'DESC')
+      .addOrderBy('entry.id', 'DESC')
+      .getRawMany<{
+        id: number;
+        title: string;
+        description: string;
+        status: string;
+        reviewStatus: string;
+        reportId: number;
+        activityDate: string;
+        reportStatus: string;
+      }>();
   }
 
   async listMyCategories(actor: AuthenticatedUser) {
@@ -965,6 +1115,7 @@ export class DailyActivityService {
     );
 
     this.validateEntry(dto, category);
+    await this.assertKpiAssignmentForReport(report, dto.kpi_assignment_id);
 
     const existingByRequest =
       dto.client_request_id &&
@@ -984,6 +1135,7 @@ export class DailyActivityService {
       this.entryRepository.create({
         companyId: report.companyId,
         dailyActivityReportId: report.id,
+        kpiAssignmentId: dto.kpi_assignment_id ?? null,
         activityCategoryId: dto.activity_category_id,
         projectReference: dto.project_reference?.trim() ?? null,
         taskReference: dto.task_reference?.trim() ?? null,
@@ -1097,6 +1249,10 @@ export class DailyActivityService {
     } as unknown as CreateDailyActivityEntryDto;
 
     this.validateEntry(merged, category);
+    if (dto.kpi_assignment_id !== undefined) {
+      await this.assertKpiAssignmentForReport(report, dto.kpi_assignment_id);
+      entry.kpiAssignmentId = dto.kpi_assignment_id ?? null;
+    }
     assertDateRange(
       report.activityDate,
       merged.due_date?.slice(0, 10),
@@ -2362,6 +2518,34 @@ export class DailyActivityService {
     const categoryById = new Map(
       categories.map((category) => [category.id, category]),
     );
+    const linkedAssignmentIds = [
+      ...new Set(
+        entries
+          .map((entry) => entry.kpiAssignmentId)
+          .filter((id): id is number => id !== null),
+      ),
+    ];
+    const linkedAssignments = linkedAssignmentIds.length
+      ? await manager
+          .getRepository(KpiAssignment)
+          .findBy({ id: In(linkedAssignmentIds), companyId: report.companyId })
+      : [];
+    const linkedVersionIds = [
+      ...new Set(
+        linkedAssignments.map((assignment) => assignment.definitionVersionId),
+      ),
+    ];
+    const linkedVersions = linkedVersionIds.length
+      ? await manager
+          .getRepository(KpiDefinitionVersion)
+          .findBy({ id: In(linkedVersionIds), companyId: report.companyId })
+      : [];
+    const linkedVersionById = new Map(
+      linkedVersions.map((version) => [version.id, version]),
+    );
+    const linkedAssignmentById = new Map(
+      linkedAssignments.map((assignment) => [assignment.id, assignment]),
+    );
 
     const evidence = entries.length
       ? await evidenceRepository.find({
@@ -2399,6 +2583,13 @@ export class DailyActivityService {
       ...report,
       entries: entries.map((entry) => ({
         ...entry,
+        kpi_assignment_name:
+          entry.kpiAssignmentId == null
+            ? null
+            : (linkedVersionById.get(
+                linkedAssignmentById.get(entry.kpiAssignmentId)
+                  ?.definitionVersionId ?? -1,
+              )?.name ?? null),
         activity_category: categoryById.get(entry.activityCategoryId) ?? null,
         activity_category_name:
           categoryById.get(entry.activityCategoryId)?.name ?? null,
