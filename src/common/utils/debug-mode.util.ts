@@ -1,7 +1,5 @@
 /**
- * When DEBUG=true, real server-side error messages are surfaced in API
- * responses even in production. Use only for temporary troubleshooting -
- * it can leak internal details (query fragments, file paths) to clients.
+ * Parse boolean diagnostic flags without treating namespace filters as enabled.
  */
 export function resolveDebugMode(value: string | undefined): boolean {
   if (!value || value.trim() === '') {

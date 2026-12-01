@@ -929,10 +929,8 @@ export class DailyActivityService {
         action_url: `/dashboard/me/activities/today?task=${entry.id}`,
         dedupe_key: `activity-assigned:${entry.id}`,
       });
-    } catch (error) {
-      this.logger.warn(
-        `Activity ${entry.id} was assigned, but notification failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+    } catch {
+      this.logger.warn('Daily activity assignment notification failed.');
     }
   }
 
@@ -2451,13 +2449,11 @@ export class DailyActivityService {
         related_module: 'WORK_ACTIVITIES',
         entity_type: 'DAILY_ACTIVITY_REPORT',
         entity_id: report.id,
-        action_url: `/dashboard/activities/reviews?report=${report.id}`,
+        action_url: `/dashboard/activities/team?report=${report.id}`,
         dedupe_key: `daily-activity-submitted:${report.id}:${report.version}`,
       });
-    } catch (error) {
-      this.logger.warn(
-        `Activity report ${report.id} was submitted, but notification failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+    } catch {
+      this.logger.warn('Daily activity submission notification failed.');
     }
   }
 
@@ -2487,10 +2483,8 @@ export class DailyActivityService {
         action_url: `/dashboard/me/activities/reports?report=${report.id}`,
         dedupe_key: `daily-activity-reviewed:${report.id}:${report.version}`,
       });
-    } catch (error) {
-      this.logger.warn(
-        `Activity report ${report.id} was reviewed, but notification failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+    } catch {
+      this.logger.warn('Daily activity review notification failed.');
     }
   }
 

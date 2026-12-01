@@ -9,7 +9,6 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import type { CorrelatedRequest } from '../middleware/correlation-id.middleware';
-import { isDebugModeEnabled } from '../utils/debug-mode.util';
 
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {
@@ -21,8 +20,18 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const request = ctx.getRequest<Request>();
     const correlationId = (request as CorrelatedRequest).correlationId ?? null;
 
+    const protectedEnvironment = [
+      process.env.NODE_ENV,
+      process.env.APP_ENV,
+    ].some((value) =>
+      ['production', 'uat', 'staging'].includes(
+        value?.trim().toLowerCase() ?? '',
+      ),
+    );
     const { status, message, errors, code, body } =
       this.extractError(exception);
+    const path =
+      typeof request.route?.path === 'string' ? request.route.path : undefined;
 
     if (status >= 500) {
       this.logger.error(
@@ -30,13 +39,21 @@ export class HttpExceptionFilter implements ExceptionFilter {
           event: 'http.request.failed',
           request_id: correlationId,
           method: request.method,
-          path: request.url,
+          path,
           status_code: status,
-          error:
-            exception instanceof Error ? exception.message : String(exception),
         }),
-        exception instanceof Error ? exception.stack : undefined,
       );
+      if (protectedEnvironment) {
+        response.status(status).json({
+          statusCode: status,
+          message:
+            status === 503
+              ? 'Service temporarily unavailable'
+              : 'Internal server error',
+          requestId: correlationId,
+        });
+        return;
+      }
     }
 
     if (body && typeof body.success === 'boolean') {
@@ -50,7 +67,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
       ...(errors ? { errors } : {}),
       ...(code ? { code } : {}),
       ...(body ?? {}),
-      path: request.url,
+      path,
       requestId: correlationId,
       timestamp: new Date().toISOString(),
     });
@@ -80,16 +97,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
         };
     }
     if (!(exception instanceof HttpException)) {
-      const isProduction = process.env.APP_ENV === 'production';
-      const showRealError =
-        (!isProduction || isDebugModeEnabled()) && exception instanceof Error;
-      const message = showRealError
-        ? exception.message
-        : 'Internal server error';
-
       return {
         status: HttpStatus.INTERNAL_SERVER_ERROR,
-        message,
+        message: 'Internal server error',
       };
     }
 
@@ -115,7 +125,16 @@ export class HttpExceptionFilter implements ExceptionFilter {
       typeof raw === 'object' && raw !== null
         ? Object.fromEntries(
             Object.entries(raw).filter(
-              ([key]) => !['statusCode', 'error'].includes(key),
+              ([key]) =>
+                ![
+                  'statusCode',
+                  'error',
+                  'stack',
+                  'query',
+                  'parameters',
+                  'driverError',
+                  'cause',
+                ].includes(key),
             ),
           )
         : undefined;

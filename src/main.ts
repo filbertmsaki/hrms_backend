@@ -2,6 +2,7 @@ import { Logger, RequestMethod, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { json, urlencoded } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import { static as expressStatic } from 'express';
 import helmet from 'helmet';
 import { join, resolve } from 'path';
@@ -107,6 +108,14 @@ async function bootstrap(): Promise<void> {
   const correlationIdMiddleware = new CorrelationIdMiddleware();
 
   app.use(correlationIdMiddleware.use.bind(correlationIdMiddleware));
+  app.use(
+    `/${globalPrefix}`,
+    (_req: Request, res: Response, next: NextFunction) => {
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      next();
+    },
+  );
   app.useGlobalFilters(new HttpExceptionFilter());
   app.useGlobalPipes(
     new ValidationPipe({
@@ -173,7 +182,13 @@ async function bootstrap(): Promise<void> {
 
   app.use(
     '/uploads/profile-photos',
-    expressStatic(join(publicStorageRoot, 'profile-photos'), staticOptions),
+    expressStatic(join(publicStorageRoot, 'profile-photos'), {
+      ...staticOptions,
+      setHeaders: (res) => {
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      },
+    }),
   );
   app.use(
     '/uploads/default-avatars',

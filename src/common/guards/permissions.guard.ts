@@ -57,7 +57,7 @@ export class PermissionsGuard implements CanActivate {
           required_permissions: requiredPermissions,
           match_mode: matchMode,
           method: request.method,
-          path: request.originalUrl ?? request.url,
+          path: request.route?.path,
         },
       });
 
@@ -98,7 +98,7 @@ export class PermissionsGuard implements CanActivate {
         outcome: SecurityEventOutcome.DENIED,
         actor: user,
         reason: 'Employee-only role cannot access management endpoints',
-        metadata: { method: request.method, path },
+        metadata: { method: request.method, path: request.route?.path },
       });
       throw new ForbiddenException('Use the employee self-service workspace');
     }
@@ -123,7 +123,7 @@ export class PermissionsGuard implements CanActivate {
           missing_permissions: missingPermissions,
           match_mode: matchMode,
           method: request.method,
-          path: request.originalUrl ?? request.url,
+          path: request.route?.path,
         },
       });
 

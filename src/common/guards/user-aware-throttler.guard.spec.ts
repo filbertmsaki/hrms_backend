@@ -1,29 +1,42 @@
-import { Request } from 'express';
-import { isHttpsRequest } from './user-aware-throttler.guard';
+import { Controller, Get, INestApplication } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { Test } from '@nestjs/testing';
+import { Throttle, ThrottlerModule } from '@nestjs/throttler';
+import request from 'supertest';
+import { UserAwareThrottlerGuard } from './user-aware-throttler.guard';
 
-const request = (secure: boolean, proto?: string | string[]) =>
-  ({
-    secure,
-    headers: proto === undefined ? {} : { 'x-forwarded-proto': proto },
-  }) as unknown as Request;
+@Controller()
+class TestController {
+  @Get('login')
+  @Throttle({ default: { limit: 2, ttl: 60000 } })
+  login() {
+    return 'ok';
+  }
+}
 
-describe('isHttpsRequest', () => {
-  it('is true for a direct HTTPS request', () => {
-    expect(isHttpsRequest(request(true))).toBe(true);
+describe('anonymous rate limiting', () => {
+  let app: INestApplication;
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
+      imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 100 }])],
+      controllers: [TestController],
+      providers: [{ provide: APP_GUARD, useClass: UserAwareThrottlerGuard }],
+    }).compile();
+    app = module.createNestApplication();
+    await app.init();
   });
-
-  it('is false for plain HTTP by IP (e.g. production on :8888)', () => {
-    expect(isHttpsRequest(request(false))).toBe(false);
-    expect(isHttpsRequest(request(false, 'http'))).toBe(false);
+  afterAll(async () => {
+    await app.close();
   });
-
-  it('uses the browser-facing hop behind Nginx -> Next.js', () => {
-    expect(isHttpsRequest(request(false, 'https,http'))).toBe(true);
-    expect(isHttpsRequest(request(false, 'HTTPS'))).toBe(true);
-    expect(isHttpsRequest(request(false, ['https', 'http']))).toBe(true);
-  });
-
-  it('is false when the browser-facing hop was HTTP', () => {
-    expect(isHttpsRequest(request(false, 'http,https'))).toBe(false);
+  it('enforces one IP bucket even when cookies are changed or omitted', async () => {
+    await request(app.getHttpServer())
+      .get('/login')
+      .set('Cookie', 'hrms_throttle_id=first')
+      .expect(200);
+    await request(app.getHttpServer())
+      .get('/login')
+      .set('Cookie', 'hrms_throttle_id=second')
+      .expect(200);
+    await request(app.getHttpServer()).get('/login').expect(429);
   });
 });
