@@ -722,16 +722,68 @@ jobs:
             --output "$BASE_DIR/shared/kpi-uat-metadata-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
           echo 'Metadata saved in protected UAT shared storage for authorized review.'
 
+  production-security:
+    name: Review production source and dependencies
+    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version: '22' }
+      - name: Audit runtime dependencies
+        run: npm audit --omit=dev --audit-level=high
+      - name: Scan Git history for secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o scanner.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  scanner.tgz' | sha256sum --check --status
+          tar -xzf scanner.tgz gitleaks
+          ./gitleaks git --config "$GITHUB_WORKSPACE/.gitleaks.toml" --gitleaks-ignore-path "$GITHUB_WORKSPACE/.gitleaksignore" --log-opts=--all --redact=100 "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/secret-scan.log" 2>&1 || { echo "Secret scan requires private review."; exit 1; }
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934
+        with:
+          languages: javascript-typescript
+          queries: security-extended
+          build-mode: none
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934
+        with:
+          upload: never
+          upload-database: false
+          output: ${{ runner.temp }}/security-results
+      - name: Check static analysis findings
+        shell: python
+        run: |
+          import json, os, pathlib
+          files = (pathlib.Path(os.environ["RUNNER_TEMP"]) / "security-results").rglob("*.sarif")
+          runs = [run for file in files for run in json.loads(file.read_text())["runs"]]
+          if not runs:
+              raise SystemExit("Missing static analysis results.")
+          for run in runs:
+              tool = run["tool"]
+              rules = {r["id"]: r for group in [tool["driver"], *tool.get("extensions", [])] for r in group.get("rules", [])}
+              for finding in run["results"]:
+                  score = rules[finding["ruleId"]].get("properties", {}).get("security-severity")
+                  if (score is not None and float(score) >= 7) or finding.get("level") == "error":
+                      raise SystemExit("Static analysis requires private review.")
+
   deploy:
     name: Deploy HRMS backend
 
     needs:
+      - production-security
       - static-checks
       - validate-and-package
       - e2e-tests
       - publish-release
 
     if: >-
+      !cancelled() &&
+      (inputs.environment != 'production' || needs.production-security.result == 'success') &&
       needs.static-checks.result == 'success' &&
       needs.validate-and-package.result == 'success' &&
       needs.e2e-tests.result == 'success' &&

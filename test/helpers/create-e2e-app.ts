@@ -1,5 +1,8 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { ConfigService } from '@nestjs/config';
+import { json } from 'express';
+import { BrowserSessionInterceptor, browserSessionTransport } from '../../src/common/middleware/browser-session';
 import { AppModule } from '../../src/app.module';
 import { HttpExceptionFilter } from '../../src/common/filters/http-exception.filter';
 import { CorrelationIdMiddleware } from '../../src/common/middleware/correlation-id.middleware';
@@ -20,6 +23,10 @@ export async function createE2eApp(): Promise<INestApplication> {
   const correlationIdMiddleware = new CorrelationIdMiddleware();
 
   app.setGlobalPrefix('api');
+  // Match production ordering so refresh and logout see the parsed request.
+  app.use(json());
+  app.use('/api', browserSessionTransport(app.get(ConfigService).getOrThrow<string>('APP_FRONTEND_URL')));
+  app.useGlobalInterceptors(new BrowserSessionInterceptor());
   app.use(correlationIdMiddleware.use.bind(correlationIdMiddleware));
   app.useGlobalFilters(new HttpExceptionFilter());
   app.useGlobalPipes(

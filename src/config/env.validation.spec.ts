@@ -1,4 +1,17 @@
-import { validateEnv } from './env.validation';
+import { trustedProxyAddresses, validateEnv } from './env.validation';
+
+describe('trusted proxy networks', () => {
+  it('defaults to loopback and accepts explicit proxy addresses and CIDRs', () => {
+    expect(trustedProxyAddresses(undefined)).toEqual(['127.0.0.1', '::1']);
+    expect(trustedProxyAddresses('192.0.2.8, 2001:db8::/64')).toEqual([
+      '192.0.2.8', '2001:db8::/64',
+    ]);
+  });
+  it.each(['0.0.0.0/0', '::/0', 'true', 'example.test', '192.0.2.1/33', '::1/129', ''])(
+    'rejects invalid or unrestricted network %s',
+    value => expect(() => trustedProxyAddresses(value)).toThrow(),
+  );
+});
 
 function buildEnv(
   overrides: Record<string, string | undefined> = {},
@@ -170,6 +183,18 @@ describe('validateEnv', () => {
       ).not.toThrow();
     },
   );
+
+  it.each([
+    { DEBUG: 'true' },
+    { APP_ENABLE_API_DOCS: 'true' },
+    { JWT_RESET_SECRET: 'short' },
+    { JWT_RESET_SECRET: buildEnv().JWT_ACCESS_SECRET },
+    { JWT_RESET_SECRET: buildEnv().JWT_REFRESH_SECRET },
+  ])('rejects unsafe production settings', overrides => {
+    expect(() => validateEnv(buildEnv({
+      ...productionRequirements('production'), NODE_ENV: 'production', APP_ENV: 'production', ...overrides,
+    }))).toThrow(/DEBUG|JWT_RESET_SECRET/);
+  });
 
   it('normalizes the production wildcard-port IP origins', () => {
     const config = validateEnv(

@@ -1,6 +1,7 @@
 import { OnEvent } from '@nestjs/event-emitter';
 import { Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { browserAccessToken, browserOriginAllowed } from '../../common/middleware/browser-session';
 import { JwtService } from '@nestjs/jwt';
 import {
   OnGatewayConnection,
@@ -436,6 +437,12 @@ export class NotificationsGateway
     const authToken = client.handshake.auth?.token as unknown;
 
     if (typeof authToken === 'string' && authToken.trim()) {
+      if (authToken.startsWith('web.')) {
+        const origin = this.configService.get<string>('APP_FRONTEND_URL') ?? '';
+        return browserOriginAllowed(client.handshake.headers.origin, origin)
+          ? browserAccessToken(authToken, client.handshake.headers.cookie)
+          : null;
+      }
       return authToken.trim();
     }
 

@@ -30,13 +30,13 @@ type TransportPlugin = (
 
 type MailTransporter = {
   use(step: 'stream' | 'compile', plugin: TransportPlugin): void;
-};
+} & ReturnType<MailerTransportFactory['createTransport']>;
 
 type TransportType = NonNullable<MailerOptions['transport']>;
 
 type NodemailerModule = {
   createTransport(
-    transport: TransportType,
+    transport: MailerOptions['transport'],
     defaults?: MailerOptions['defaults'],
   ): MailTransporter;
 };

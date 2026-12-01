@@ -5,6 +5,18 @@
   "author": "",
   "private": true,
   "license": "UNLICENSED",
+  "overrides": {
+    "@nestjs-modules/mailer": {
+      "glob": "14.0.7",
+      "minimatch@^10": "11.0.5"
+    },
+    "typeorm": {
+      "glob": "14.0.7"
+    },
+    "exceljs": {
+      "uuid": "11.1.1"
+    }
+  },
   "scripts": {
     "audit:source-usage": "node scripts/audit-source-usage.cjs --write",
     "build": "nest build && tsc -p tsconfig.build.json --outDir dist --incremental false",

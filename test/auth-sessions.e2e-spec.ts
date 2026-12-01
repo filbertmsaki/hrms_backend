@@ -107,6 +107,41 @@ describe('Auth sessions (e2e, real Postgres)', () => {
     return response.body.access_token as string;
   }
 
+  it('renews and revokes a database-backed browser session using only public references', async () => {
+    const origin = new URL(app.get(ConfigService).getOrThrow<string>('APP_FRONTEND_URL')).origin;
+    const api = request(app.getHttpServer() as App);
+    const login = await api.post('/api/auth/login')
+      .set('Origin', origin).set('X-HRMS-Web-Session', '1')
+      .send({ email, password }).expect(201);
+    function session(response: request.Response) {
+      const cookies = response.get('Set-Cookie') as unknown as string[];
+      expect(cookies).toHaveLength(2);
+      for (const cookie of cookies) {
+        expect(cookie).toContain('HttpOnly');
+        expect(cookie).toContain('Secure');
+        expect(response.text.includes(cookie.split(';')[0].split('=')[1])).toBe(false);
+      }
+      expect(response.body.access_token).toMatch(/^web\./);
+      expect(response.body.refresh_token).toMatch(/^web-refresh\./);
+      return {
+        cookie: cookies.map(value => value.split(';')[0]).join('; '),
+        authorization: 'Bearer ' + String(response.body.access_token),
+        refresh: String(response.body.refresh_token),
+      };
+    }
+    const first = session(login);
+    const refreshed = await api.post('/api/auth/refresh').set('Origin', origin)
+      .set('Cookie', first.cookie).send({ refresh_token: first.refresh }).expect(201);
+    const current = session(refreshed);
+    const actor = await api.get('/api/auth/session').set('Origin', origin)
+      .set('Cookie', current.cookie).set('Authorization', current.authorization).expect(200);
+    expect(actor.body).toMatchObject({ id: userId, companyId });
+    await api.post('/api/auth/logout').set('Origin', origin).set('Cookie', current.cookie)
+      .set('Authorization', current.authorization).send({ refresh_token: current.refresh }).expect(201);
+    await api.get('/api/auth/session').set('Origin', origin).set('Cookie', current.cookie)
+      .set('Authorization', current.authorization).expect(401);
+  });
+
   it('requires authentication to view the effective session policy', async () => {
     await request(app.getHttpServer() as App)
       .get('/api/auth/session-policy')
