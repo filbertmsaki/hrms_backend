@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import type { CorrelatedRequest } from '../middleware/correlation-id.middleware';
+import { getRouteTemplate } from '../utils/route-template.util';
 
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {
@@ -30,8 +31,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     );
     const { status, message, errors, code, body } =
       this.extractError(exception);
-    const path =
-      typeof request.route?.path === 'string' ? request.route.path : undefined;
+    const path = getRouteTemplate(request.route);
 
     if (status >= 500) {
       this.logger.error(

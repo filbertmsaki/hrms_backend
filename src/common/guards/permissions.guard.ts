@@ -13,6 +13,7 @@ import {
   PermissionMatchMode,
 } from '../decorators/permissions.decorator';
 import { hasPermission } from '../utils/permission.util';
+import { getRouteTemplate } from '../utils/route-template.util';
 import { AuthenticatedUser } from '../interfaces/authenticated-user.interface';
 import { SecurityEventsService } from '../../modules/security/security-events.service';
 import { SecurityEventType } from '../../modules/security/enums/security-event-type.enum';
@@ -57,7 +58,7 @@ export class PermissionsGuard implements CanActivate {
           required_permissions: requiredPermissions,
           match_mode: matchMode,
           method: request.method,
-          path: request.route?.path,
+          path: getRouteTemplate(request.route),
         },
       });
 
@@ -98,7 +99,10 @@ export class PermissionsGuard implements CanActivate {
         outcome: SecurityEventOutcome.DENIED,
         actor: user,
         reason: 'Employee-only role cannot access management endpoints',
-        metadata: { method: request.method, path: request.route?.path },
+        metadata: {
+          method: request.method,
+          path: getRouteTemplate(request.route),
+        },
       });
       throw new ForbiddenException('Use the employee self-service workspace');
     }
@@ -123,7 +127,7 @@ export class PermissionsGuard implements CanActivate {
           missing_permissions: missingPermissions,
           match_mode: matchMode,
           method: request.method,
-          path: request.route?.path,
+          path: getRouteTemplate(request.route),
         },
       });
 
