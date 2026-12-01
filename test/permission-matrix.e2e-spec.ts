@@ -63,7 +63,8 @@ describe('Permission matrix (e2e, real Postgres)', () => {
   let email: string;
   let token: string;
 
-  beforeAll(async () => {
+  // Exercise the real guards with fresh in-memory counters for each scenario.
+  beforeEach(async () => {
     app = await createE2eApp();
     jest.spyOn(app.get(MailerService), 'sendMail').mockResolvedValue({
       messageId: 'fixture',
@@ -80,10 +81,6 @@ describe('Permission matrix (e2e, real Postgres)', () => {
       .getRepository(Permission)
       .findOneOrFail({ where: { name: 'data_scope:company' } });
     dataScopeCompanyPermissionId = dataScopeCompany.id;
-  });
-
-  afterAll(async () => {
-    await app.close();
   });
 
   afterEach(async () => {
@@ -115,6 +112,10 @@ describe('Permission matrix (e2e, real Postgres)', () => {
         companyId,
       ]);
     }
+  });
+
+  afterEach(async () => {
+    await app.close();
   });
 
   beforeEach(async () => {

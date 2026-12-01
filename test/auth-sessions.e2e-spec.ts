@@ -32,13 +32,10 @@ describe('Auth sessions (e2e, real Postgres)', () => {
   const password = 'AuthSessions!2026';
   let email: string;
 
-  beforeAll(async () => {
+  // Independent sessions must not inherit a previous test's login rate limit.
+  beforeEach(async () => {
     app = await createE2eApp();
     dataSource = app.get(DataSource);
-  });
-
-  afterAll(async () => {
-    await app.close();
   });
 
   afterEach(async () => {
@@ -55,6 +52,10 @@ describe('Auth sessions (e2e, real Postgres)', () => {
         companyId,
       ]);
     }
+  });
+
+  afterEach(async () => {
+    await app.close();
   });
 
   beforeEach(async () => {
