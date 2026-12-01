@@ -534,7 +534,7 @@ describe('EmployeeSelfServiceService', () => {
       from_date: '2026-06-22',
       to_date: '2026-06-28',
       days: [],
-    } as unknown as Awaited<ReturnType<typeof service.getAttendanceSchedule>>);
+    });
     jest.spyOn(service as any, 'buildAttendanceStats').mockResolvedValue({});
     jest.spyOn(service as any, 'buildLeaveCounts').mockResolvedValue({});
     jest
@@ -620,7 +620,7 @@ describe('EmployeeSelfServiceService', () => {
       from_date: '2026-06-22',
       to_date: '2026-06-28',
       days: [],
-    } as unknown as Awaited<ReturnType<typeof service.getAttendanceSchedule>>);
+    });
     jest.spyOn(service as any, 'buildAttendanceStats').mockResolvedValue({});
     jest.spyOn(service as any, 'buildLeaveCounts').mockResolvedValue({});
     jest

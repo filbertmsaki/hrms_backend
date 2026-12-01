@@ -62,7 +62,7 @@ const managingRoles = ['COMPANY_ADMIN', 'HR_MANAGER'];
 function display(value: unknown): string {
   if (value == null) return '—';
   if (typeof value === 'object') return JSON.stringify(value);
-  return String(value as string | number | boolean);
+  return String(value);
 }
 
 function statusLabel(value: string): string {

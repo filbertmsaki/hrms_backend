@@ -37,7 +37,7 @@ describe('FieldMobileSyncService', () => {
           },
         },
       ],
-    } as never);
+    });
     expect(fieldVisits.checkIn).toHaveBeenCalledWith(
       actor,
       42,
@@ -67,25 +67,22 @@ describe('FieldMobileSyncService', () => {
       fieldVisits as never,
       repository as never,
     );
-    const result = await service.sync(
-      { employeeId: 12 } as never,
-      {
-        sync_request_id: '00000000-0000-4000-8000-000000000021',
-        device_identifier: 'native-device',
-        items: [
-          {
-            client_request_id: '00000000-0000-4000-8000-000000000022',
-            operation: FieldMobileSyncOperationEnum.VISIT_CHECK_IN,
-            payload: {
-              visit_id: 42,
-              latitude: 999,
-              longitude: 39.2,
-              captured_at: '2026-11-25T08:00:00Z',
-            },
+    const result = await service.sync({ employeeId: 12 } as never, {
+      sync_request_id: '00000000-0000-4000-8000-000000000021',
+      device_identifier: 'native-device',
+      items: [
+        {
+          client_request_id: '00000000-0000-4000-8000-000000000022',
+          operation: FieldMobileSyncOperationEnum.VISIT_CHECK_IN,
+          payload: {
+            visit_id: 42,
+            latitude: 999,
+            longitude: 39.2,
+            captured_at: '2026-11-25T08:00:00Z',
           },
-        ],
-      } as never,
-    );
+        },
+      ],
+    });
     expect(result.items[0]).toEqual(
       expect.objectContaining({ status: 'FAILED' }),
     );
@@ -130,8 +127,8 @@ describe('FieldMobileSyncService', () => {
       ],
     };
 
-    const first = await service.sync(actor, dto as never);
-    const replay = await service.sync(actor, dto as never);
+    const first = await service.sync(actor, dto);
+    const replay = await service.sync(actor, dto);
     expect(replay).toEqual(first);
     expect(dailyActivityService.createMyTask).toHaveBeenCalledTimes(1);
     expect(dailyActivityService.createMyTask).toHaveBeenCalledWith(
@@ -178,8 +175,8 @@ describe('FieldMobileSyncService', () => {
       ],
     };
 
-    const first = await service.sync(actor, dto as never);
-    const replay = await service.sync(actor, dto as never);
+    const first = await service.sync(actor, dto);
+    const replay = await service.sync(actor, dto);
     expect(replay).toEqual(first);
     expect(fieldVisitService.createUnplannedVisit).toHaveBeenCalledTimes(1);
 

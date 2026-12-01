@@ -222,7 +222,7 @@ export class LeavePayrollReconciliationService {
         ? v.join(' ')
         : v === null || v === undefined
           ? ''
-          : String(v as string | number | boolean);
+          : String(v);
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     return [

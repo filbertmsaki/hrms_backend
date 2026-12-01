@@ -81,7 +81,7 @@ export class CodeGeneratorService {
           [codeColumn]: code,
           [companyColumn]: companyId,
         } as FindOptionsWhere<T>,
-        select: ['id'] as unknown as (keyof T)[],
+        select: ['id'],
       });
 
       if (!existing) {

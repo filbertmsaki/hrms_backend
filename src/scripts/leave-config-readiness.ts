@@ -53,7 +53,7 @@ async function main() {
         for (const e of employees)
           for (const t of types) {
             try {
-              balances.selectPolicyAssignment(policies, e as never, t.id);
+              balances.selectPolicyAssignment(policies, e, t.id);
             } catch (error) {
               messages.push(
                 `${e.employee_no} / ${t.code}: ${error instanceof Error ? error.message : String(error)}`,

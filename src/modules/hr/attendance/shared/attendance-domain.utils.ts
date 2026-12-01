@@ -107,7 +107,7 @@ export async function ensureCompanyOwnedEntity<T extends ObjectLiteral>(
   message: string,
 ): Promise<void> {
   const item = await repository.findOne({
-    where: where as object,
+    where: where,
   });
   if (!item) {
     throw new BadRequestException(message);
@@ -123,7 +123,7 @@ export async function ensureUniqueEntity<
   ignoreId?: number,
 ): Promise<void> {
   const existing = await repository.findOne({
-    where: where as object,
+    where: where,
   });
 
   if (existing && existing.id !== ignoreId) {

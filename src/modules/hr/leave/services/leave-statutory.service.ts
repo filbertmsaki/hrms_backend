@@ -686,7 +686,7 @@ export class LeaveStatutoryService {
       entity_name: 'leave_statutory_company_settings',
       entity_id: companyId,
       actor,
-      payload: dto as Record<string, unknown>,
+      payload: dto,
     });
     return this.getCompanySettings(companyId);
   }

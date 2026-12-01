@@ -1687,7 +1687,7 @@ export class ContractSigningService {
       fileSize: buffer.length,
       mimeType: options.mimeType,
       fileString: buffer.toString('base64'),
-    } as Base64FileDto;
+    };
     const uploaded = await this.documents.upload({
       companyId: contract.companyId,
       entityType: DocumentEntityTypeEnum.CONTRACT,

@@ -821,10 +821,7 @@ export class EmploymentContractsService {
     if (dto.sections !== undefined) {
       // Template flags come from the stored clauses, for every draft; a
       // client cannot unlock a clause by resending it.
-      contract.sections = carrySectionFlags(
-        previousSections,
-        dto.sections as ContractSection[],
-      );
+      contract.sections = carrySectionFlags(previousSections, dto.sections);
       if (!live) assertSectionRules(previousSections, contract.sections);
     }
     if (dto.assigned_signatory_id !== undefined)
@@ -1582,7 +1579,7 @@ export class EmploymentContractsService {
       from_contract_id: source.id,
       mode: LIVE_MODE,
       override_reasons: dto.override_reasons,
-    } as CreateEmploymentContractDto);
+    });
     const reason = `${dto.kind === 'RENEWAL' ? 'Renewal' : 'Amendment'}: ${dto.reason.trim()}`;
     await this.contracts.update(draft.id, {
       amendmentReason: reason.slice(0, 300),

@@ -205,7 +205,7 @@ export class LeaveRolloverService {
           ? ''
           : typeof value === 'object'
             ? JSON.stringify(value)
-            : String(value as string | number | boolean);
+            : String(value);
       return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
     };
     const rows = run.lines.map((line) =>

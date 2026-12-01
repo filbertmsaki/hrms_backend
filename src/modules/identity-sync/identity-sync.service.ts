@@ -569,6 +569,6 @@ export class IdentitySyncService {
   private pickDefined(values: IdentityValues): Partial<User> {
     return Object.fromEntries(
       Object.entries(values).filter(([, value]) => value !== undefined),
-    ) as Partial<User>;
+    );
   }
 }

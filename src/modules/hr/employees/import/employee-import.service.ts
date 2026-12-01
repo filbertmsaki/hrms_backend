@@ -1249,7 +1249,7 @@ export class EmployeeImportService {
               await this.employeesService.update(
                 jobData.companyId,
                 employeeId,
-                updateDto as never,
+                updateDto,
                 actor,
                 context,
               );
@@ -3355,10 +3355,7 @@ export class EmployeeImportService {
     const warnings = previewRow?.warnings ?? storedRow.warnings ?? [];
     const normalizedData =
       previewRow?.normalizedData ?? storedRow.normalizedData ?? {};
-    const rawData =
-      previewRow?.rawData ??
-      (storedRow.rawData as Record<string, unknown> | null) ??
-      {};
+    const rawData = previewRow?.rawData ?? storedRow.rawData ?? {};
     const deviceCodes = Array.isArray(normalizedData.access_device_codes)
       ? (normalizedData.access_device_codes as unknown[])
           .filter(
@@ -3552,7 +3549,7 @@ export class EmployeeImportService {
       rowId: row.id,
       rowNumber: row.rowNumber,
       identifier:
-        (row.resultData?.identifier as string | undefined) ??
+        row.resultData?.identifier ??
         row.employeeName ??
         `Row ${row.rowNumber}`,
       employeeName: row.employeeName,
@@ -3560,20 +3557,13 @@ export class EmployeeImportService {
       deviceEmployeeNumber: row.deviceEmployeeNumber,
       importAction: row.importAction,
       employeeId: row.createdEmployeeId ?? row.matchedEmployeeId,
-      userId:
-        (row.resultData?.user_id as number | undefined) ?? row.createdUserId,
+      userId: row.resultData?.user_id ?? row.createdUserId,
       status: finalStatus,
       previewStatus,
-      matchedBy: (row.resultData?.matched_by as string[] | undefined) ?? [],
-      existingEmployee:
-        (row.resultData?.existing_employee as
-          | ExistingEmployeeSummary
-          | undefined) ?? null,
-      duplicateInFile:
-        (row.resultData?.duplicate_in_file as
-          | DuplicateInFileIssue[]
-          | undefined) ?? [],
-      issues: (row.resultData?.issues as RowIssue[] | undefined) ?? [],
+      matchedBy: row.resultData?.matched_by ?? [],
+      existingEmployee: row.resultData?.existing_employee ?? null,
+      duplicateInFile: row.resultData?.duplicate_in_file ?? [],
+      issues: row.resultData?.issues ?? [],
       errors: row.errors ?? [],
       warnings: row.warnings ?? [],
       userAction: userAccount?.action ?? null,
@@ -5171,9 +5161,7 @@ export class EmployeeImportService {
     const groups = new Map<string, PreviewRow[]>();
     rows.forEach((row) => {
       const value =
-        typeof key === 'function'
-          ? key(row)
-          : this.optionalString(row[key] as unknown);
+        typeof key === 'function' ? key(row) : this.optionalString(row[key]);
       if (!value) {
         return;
       }
@@ -5389,7 +5377,7 @@ export class EmployeeImportService {
     }
     if (typeof value === 'object') {
       if ('result' in value && value.result !== undefined) {
-        return this.readCellValue(value.result as ExcelJS.CellValue);
+        return this.readCellValue(value.result);
       }
       if ('text' in value && typeof value.text === 'string') {
         return value.text;

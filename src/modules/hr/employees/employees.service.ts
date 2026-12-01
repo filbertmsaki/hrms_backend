@@ -4019,7 +4019,7 @@ export class EmployeesService {
           replaces_document_id: previous.id,
         },
         file: dto.file,
-      } as AddEmployeeDocumentDto,
+      },
       actor,
       context,
     );

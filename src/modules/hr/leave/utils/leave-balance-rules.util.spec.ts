@@ -33,9 +33,9 @@ describe('calculateAvailableLeaveDays (one formula for every screen and check)',
   });
 
   it('falls back to the entitlement for legacy rows with no accrual', () => {
-    expect(
-      calculateAvailableLeaveDays({ ...balance, accrued_days: '0' } as never),
-    ).toBe(3 + 21 + 1 - 2 - 0.5);
+    expect(calculateAvailableLeaveDays({ ...balance, accrued_days: '0' })).toBe(
+      3 + 21 + 1 - 2 - 0.5,
+    );
   });
 });
 

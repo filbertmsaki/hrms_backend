@@ -85,7 +85,7 @@ describe('Notification orchestrator -> delivery flow (integration)', () => {
         const saved = {
           ...entity,
           id: entity.id ?? nextNotificationId++,
-        } as AppNotification;
+        };
         notificationStore.set(saved.id, saved);
         return saved;
       }),
@@ -120,7 +120,7 @@ describe('Notification orchestrator -> delivery flow (integration)', () => {
         const saved = {
           ...entity,
           id: entity.id ?? nextDeliveryId++,
-        } as NotificationDelivery;
+        };
         deliveryStore.set(saved.id, saved);
         return saved;
       }),
@@ -166,7 +166,7 @@ describe('Notification orchestrator -> delivery flow (integration)', () => {
         const saved = {
           ...entity,
           id: entity.id ?? nextOutboxId++,
-        } as NotificationOutboxEvent;
+        };
         outboxStore.set(saved.id, saved);
         return saved;
       }),
@@ -345,7 +345,7 @@ describe('Notification orchestrator -> delivery flow (integration)', () => {
         const saved = {
           ...entity,
           id: entity.id ?? nextNotificationId++,
-        } as AppNotification;
+        };
         notificationStore.set(saved.id, saved);
         return saved;
       }),
@@ -380,7 +380,7 @@ describe('Notification orchestrator -> delivery flow (integration)', () => {
         const saved = {
           ...entity,
           id: entity.id ?? nextDeliveryId++,
-        } as NotificationDelivery;
+        };
         deliveryStore.set(saved.id, saved);
         return saved;
       }),
@@ -426,7 +426,7 @@ describe('Notification orchestrator -> delivery flow (integration)', () => {
         const saved = {
           ...entity,
           id: entity.id ?? nextOutboxId++,
-        } as NotificationOutboxEvent;
+        };
         outboxStore.set(saved.id, saved);
         return saved;
       }),
@@ -604,7 +604,7 @@ describe('Notification orchestrator -> delivery flow (integration)', () => {
         const saved = {
           ...entity,
           id: entity.id ?? nextNotificationId++,
-        } as AppNotification;
+        };
         notificationStore.set(saved.id, saved);
         return saved;
       }),
@@ -639,7 +639,7 @@ describe('Notification orchestrator -> delivery flow (integration)', () => {
         const saved = {
           ...entity,
           id: entity.id ?? nextDeliveryId++,
-        } as NotificationDelivery;
+        };
         deliveryStore.set(saved.id, saved);
         return saved;
       }),

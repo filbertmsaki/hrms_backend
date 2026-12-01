@@ -129,9 +129,7 @@ const SAMPLE_VALUES: Record<string, string> = {
 function clean(value: unknown): string {
   if (value === null || value === undefined) return '';
   return (
-    typeof value === 'object'
-      ? JSON.stringify(value)
-      : String(value as string | number | boolean)
+    typeof value === 'object' ? JSON.stringify(value) : String(value)
   ).trim();
 }
 

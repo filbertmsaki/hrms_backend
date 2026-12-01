@@ -9,7 +9,7 @@ export function safeSpreadsheetText(value: unknown): string {
       ? ''
       : typeof value === 'object'
         ? JSON.stringify(value)
-        : String(value as string | number | boolean);
+        : String(value);
   return /^\s*[=+@-]/.test(text) ? `'${text}` : text;
 }
 

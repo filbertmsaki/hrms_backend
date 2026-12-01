@@ -956,7 +956,7 @@ describe('OnboardingService', () => {
             },
           ],
         },
-      } as unknown as OnboardingRequest,
+      },
       [
         {
           id: 72,
@@ -1472,7 +1472,7 @@ describe('OnboardingService', () => {
         ),
       ).rejects.toThrow('You cannot review your own employee details');
       await expect(
-        service.submitDraftOnboardingRequest(10, 55, {} as never, actor),
+        service.submitDraftOnboardingRequest(10, 55, {}, actor),
       ).rejects.toThrow('You cannot start your own onboarding request');
       expect(dataSource.transaction).not.toHaveBeenCalled();
     });
@@ -1727,9 +1727,7 @@ describe('OnboardingService', () => {
       expect(employeeRepo.save).toHaveBeenCalledWith(
         expect.objectContaining({
           employment_status: EmploymentStatusEnum.ACTIVE,
-          hire_date: expect.stringMatching(
-            /^\d{4}-\d{2}-\d{2}$/,
-          ) as unknown as string,
+          hire_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
         }),
       );
       expect(leaveBalanceService.getFiscalYearFromDate).toHaveBeenCalled();

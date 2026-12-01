@@ -114,14 +114,24 @@ describe('browser cookie session transport', () => {
       .set('Authorization', access)
       .expect(201);
     expect(logout.get('Set-Cookie')).toHaveLength(2);
-    const refreshOnly = cookies.find(line => line.startsWith('__Host-hrms-refresh='))!.split(';')[0];
-    const expired = await api.post('/api/auth/logout').set('Origin', origin)
-      .set('Cookie', refreshOnly).set('Authorization', access)
-      .send({ refresh_token: publicRefresh }).expect(401);
+    const refreshOnly = cookies
+      .find((line) => line.startsWith('__Host-hrms-refresh='))!
+      .split(';')[0];
+    const expired = await api
+      .post('/api/auth/logout')
+      .set('Origin', origin)
+      .set('Cookie', refreshOnly)
+      .set('Authorization', access)
+      .send({ refresh_token: publicRefresh })
+      .expect(401);
     expect(expired.get('Set-Cookie')).toHaveLength(2);
-    const stale = await api.post('/api/auth/logout').set('Origin', origin)
-      .set('Cookie', refreshOnly).set('Authorization', access)
-      .send({ refresh_token: publicRefresh + 'x' }).expect(401);
+    const stale = await api
+      .post('/api/auth/logout')
+      .set('Origin', origin)
+      .set('Cookie', refreshOnly)
+      .set('Authorization', access)
+      .send({ refresh_token: publicRefresh + 'x' })
+      .expect(401);
     expect(stale.get('Set-Cookie')).toBeUndefined();
   });
 });

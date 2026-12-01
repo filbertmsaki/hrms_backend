@@ -118,7 +118,7 @@ describe('ActivityPolicyService category applicability', () => {
       departmentId: 8,
       positionId: null,
       gradeId: null,
-    } as ActivityCategory);
+    });
     await expect(
       service.getCategoryForEmployeeOrFail(41, 12, {
         primary_department_id: 7,

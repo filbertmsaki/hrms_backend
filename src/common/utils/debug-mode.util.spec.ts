@@ -25,11 +25,7 @@ describe('debug-mode util', () => {
   });
 
   it('reads the DEBUG flag from process-like env objects', () => {
-    expect(isDebugModeEnabled({ DEBUG: 'true' } as NodeJS.ProcessEnv)).toBe(
-      true,
-    );
-    expect(isDebugModeEnabled({ DEBUG: 'release' } as NodeJS.ProcessEnv)).toBe(
-      false,
-    );
+    expect(isDebugModeEnabled({ DEBUG: 'true' })).toBe(true);
+    expect(isDebugModeEnabled({ DEBUG: 'release' })).toBe(false);
   });
 });

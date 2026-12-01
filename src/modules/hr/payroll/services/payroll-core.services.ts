@@ -637,9 +637,7 @@ export class EmployeePayrollProfileService {
         throw new BadRequestException('Primary bank account not found.');
     }
 
-    const beforeValues = existing
-      ? this.mask({ ...existing } as EmployeePayrollProfile)
-      : null;
+    const beforeValues = existing ? this.mask({ ...existing }) : null;
     const profile =
       existing ??
       this.repository.create({
@@ -6162,20 +6160,8 @@ export class EmployeePayrollCalculationService {
         unpaidSpans: [] as Array<
           UnpaidLeaveSpan & { ruleId: number | null; leaveRequestId: number }
         >,
-        byType: {} as Record<string, number>,
-        policyBreakdown: {} as Record<
-          string,
-          {
-            code: string;
-            name: string;
-            days: number;
-            paid_percentage: number;
-            rule_id: number | null;
-            pay_source: string;
-            paid_equivalent_days: number;
-            unpaid_equivalent_days: number;
-          }
-        >,
+        byType: {},
+        policyBreakdown: {},
       },
     );
   }
@@ -12104,20 +12090,18 @@ export class PayrollReportsService {
           typeof rawKey === 'string' || typeof rawKey === 'number'
             ? String(rawKey)
             : 'unassigned';
-        const current =
-          grouped.get(key) ??
-          ({
-            dimension,
-            dimension_value: key,
-            dimension_name:
-              typeof dimensionName === 'string' ? dimensionName : null,
-            employees: 0,
-            gross_pay: '0.00',
-            deductions: '0.00',
-            employer_contributions: '0.00',
-            net_pay: '0.00',
-            employer_cost: '0.00',
-          } as Record<string, unknown>);
+        const current = grouped.get(key) ?? {
+          dimension,
+          dimension_value: key,
+          dimension_name:
+            typeof dimensionName === 'string' ? dimensionName : null,
+          employees: 0,
+          gross_pay: '0.00',
+          deductions: '0.00',
+          employer_contributions: '0.00',
+          net_pay: '0.00',
+          employer_cost: '0.00',
+        };
         current.employees = Number(current.employees) + 1;
         if (
           typeof current.dimension_name !== 'string' &&
@@ -12560,17 +12544,15 @@ export class PayrollReportsService {
     });
     const grouped = new Map<number, Record<string, unknown>>();
     for (const result of results) {
-      const current =
-        grouped.get(result.employeeId) ??
-        ({
-          employee_id: result.employeeId,
-          gross_pay: '0.00',
-          taxable_pay: '0.00',
-          deductions: '0.00',
-          employer_contributions: '0.00',
-          net_pay: '0.00',
-          employer_cost: '0.00',
-        } as Record<string, unknown>);
+      const current = grouped.get(result.employeeId) ?? {
+        employee_id: result.employeeId,
+        gross_pay: '0.00',
+        taxable_pay: '0.00',
+        deductions: '0.00',
+        employer_contributions: '0.00',
+        net_pay: '0.00',
+        employer_cost: '0.00',
+      };
       current.gross_pay = PayrollMoney.add(
         current.gross_pay as string,
         result.grossPay,

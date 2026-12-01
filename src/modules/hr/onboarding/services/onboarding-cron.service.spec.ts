@@ -49,7 +49,7 @@ describe('OnboardingCronService document reminders', () => {
       requestRepository as never as Repository<OnboardingRequest>,
       {} as never as Repository<CompanyUser>,
       { find: jest.fn(async () => documents) } as never as Repository<Document>,
-      { emit } as never as EventEmitter2,
+      { emit } as never,
       {
         get: (_key: string, fallback: number) => fallback,
       } as never as ConfigService,

@@ -145,7 +145,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
         'contract_signatories:manage',
         'payroll:profiles-read',
       ],
-    } as AuthenticatedUser;
+    };
     self = {
       id: staffUser.user.id,
       email: staffUser.user.email,
@@ -156,7 +156,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
       employeeId: employee.id,
       roles: ['EMPLOYEE'],
       permissions: ['data_scope:self', 'employment_contracts:self'],
-    } as AuthenticatedUser;
+    };
   });
 
   const draftFor = (overrides: Record<string, unknown> = {}) =>
@@ -165,7 +165,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
       contract_type: EmploymentContractType.UNSPECIFIED,
       start_date: '2026-02-01',
       ...overrides,
-    } as never);
+    });
 
   it('creates a prefilled draft with a final reference and leaves the signed contract effective', async () => {
     const signedV1 = await source.getRepository(EmploymentContract).save({
@@ -373,7 +373,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
       pay_frequency: 'MONTHLY',
       place_of_recruitment: 'Dar es Salaam',
       remuneration_method: 'bank transfer',
-    } as never);
+    });
     await source.getRepository(EmployeeAddress).save({
       employee_id: employee.id,
       address_line_1: 'Mikocheni',
@@ -441,7 +441,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
       salary_currency: 'TZS',
       // HR overrides a field for this contract only.
       field_overrides: { company_tin: '999-888-777' },
-    } as never);
+    });
     const fields = await signing.fields(hr, ready.id);
     expect(fields.find((row) => row.key === 'company_tin')).toEqual(
       expect.objectContaining({
@@ -454,7 +454,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
       service.updateDraft(hr, ready.id, {
         expected_updated_at: ready.updatedAt.toISOString(),
         field_overrides: { not_a_field: 'x' },
-      } as never),
+      }),
     ).rejects.toThrow('Unknown contract field');
     const sent = await signing.send(hr, ready.id, {});
     expect(sent.status).toBe(EmploymentContractStatus.PENDING_HR_SIGNATURE);
@@ -801,7 +801,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
       permissions: hr.permissions.filter(
         (permission) => !permission.startsWith('payroll:'),
       ),
-    } as AuthenticatedUser;
+    };
     await expect(
       service.createDraft(noPayroll, {
         employee_id: employee.id,
@@ -931,7 +931,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
     expect((await contracts().findOneByOrFail({ id: signed.id })).status).toBe(
       EmploymentContractStatus.TERMINATED,
     );
-    const list = await service.listAll(hr, { validity: 'TERMINATED' } as never);
+    const list = await service.listAll(hr, { validity: 'TERMINATED' });
     expect(list.data.map((row) => row.id)).toEqual([signed.id]);
   });
 });

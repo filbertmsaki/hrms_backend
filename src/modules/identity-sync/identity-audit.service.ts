@@ -60,7 +60,7 @@ export class IdentityAuditService {
             ? value.join(' ')
             : value === null || value === undefined
               ? ''
-              : String(value as string | number | boolean);
+              : String(value);
       // Neutralize spreadsheet formula injection.
       const safe = /^[=+\-@]/.test(text) ? `'${text}` : text;
       return `"${safe.replace(/"/g, '""')}"`;

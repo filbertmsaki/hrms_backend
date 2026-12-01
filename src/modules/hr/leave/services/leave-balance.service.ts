@@ -626,10 +626,10 @@ export class LeaveBalanceService {
     const remaining = this.calculateAvailableDays(
       previousAccrued === null
         ? previousBalance
-        : ({
+        : {
             ...previousBalance,
             accrued_days: this.toDecimal(previousAccrued),
-          } as LeaveBalance),
+          },
     );
     return remaining;
   }

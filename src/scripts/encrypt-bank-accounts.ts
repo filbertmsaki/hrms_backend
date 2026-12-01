@@ -56,7 +56,7 @@ async function main() {
     entities: [],
     migrations: [],
     logging: false,
-  } as never).initialize();
+  }).initialize();
   try {
     for (const target of TARGETS) {
       const rows: Array<{ id: number; account_number: string | null }> =

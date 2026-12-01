@@ -1045,7 +1045,7 @@ describe('EmployeesService.replaceMyDocument', () => {
       12,
       7,
       9,
-      { file } as never,
+      { file },
       selfActor,
       context,
     );
@@ -1082,7 +1082,7 @@ describe('EmployeesService.replaceMyDocument', () => {
         12,
         7,
         9,
-        { file } as never,
+        { file },
         selfActor,
         context,
       ),
