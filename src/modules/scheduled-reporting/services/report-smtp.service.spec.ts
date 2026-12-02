@@ -51,7 +51,7 @@ describe('ReportSmtpService', () => {
     mockCreateTransport.mockReset().mockReturnValue({
       verify: mockVerify,
       sendMail: mockSendMail,
-    } as never);
+    });
 
     configService = {
       get: jest.fn((key: string) => {

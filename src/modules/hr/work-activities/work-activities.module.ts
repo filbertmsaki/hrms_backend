@@ -7,6 +7,11 @@ import { AttendanceBusinessTrip } from '../attendance/processing/entities/attend
 import { AttendanceProcessingModule } from '../attendance/processing/attendance-processing.module';
 import { AttendanceModule } from '../attendance/attendance.module';
 import { Employee } from '../employees/entities/employee.entity';
+import {
+  KpiAssignment,
+  KpiDefinitionVersion,
+  KpiPeriod,
+} from '../kpi/kpi.entities';
 import { EmployeeDepartmentAssignmentHistory } from '../employees/entities/employee-department-assignment-history.entity';
 import { Position } from '../positions/entities/position.entity';
 import { EmployeeGrade } from '../grades/entities/employee-grade.entity';
@@ -49,7 +54,6 @@ import {
 import { ManagerActivitiesController } from './controllers/manager-activities.controller';
 import { ManagerFieldVisitsController } from './controllers/manager-field-visits.controller';
 import { MyDailyActivitiesController } from './controllers/my-daily-activities.controller';
-import { MyFieldVisitsCompatController } from './controllers/my-field-visits-compat.controller';
 import { MyFieldVisitsController } from './controllers/my-field-visits.controller';
 import { WorkActivitiesAdminController } from './controllers/work-activities-admin.controller';
 import { ActivityPolicyService } from './services/activity-policy.service';
@@ -75,6 +79,9 @@ import { FilesModule } from '../../files/files.module';
     FilesModule,
     TypeOrmModule.forFeature([
       Employee,
+      KpiAssignment,
+      KpiDefinitionVersion,
+      KpiPeriod,
       EmployeeDepartmentAssignmentHistory,
       Department,
       Position,
@@ -117,7 +124,6 @@ import { FilesModule } from '../../files/files.module';
   controllers: [
     MyDailyActivitiesController,
     MyFieldVisitsController,
-    MyFieldVisitsCompatController,
     ManagerActivitiesController,
     ManagerFieldVisitsController,
     WorkActivitiesAdminController,

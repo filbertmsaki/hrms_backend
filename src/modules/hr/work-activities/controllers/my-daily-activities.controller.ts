@@ -59,6 +59,27 @@ export class MyDailyActivitiesController {
     return this.service.listMyCategories(req.user);
   }
 
+  @Get('kpi-assignments')
+  @Permissions('work_activities:self-service-read')
+  listKpiAssignments(
+    @Req() req: AuthedRequest,
+    @Query('activity_date') activityDate?: string,
+  ) {
+    return this.service.listMyKpiAssignments(
+      req.user,
+      activityDate ?? new Date().toISOString().slice(0, 10),
+    );
+  }
+
+  @Get('kpi-assignments/:assignmentId/entries')
+  @Permissions('work_activities:self-service-read')
+  listKpiEntries(
+    @Req() req: AuthedRequest,
+    @Param('assignmentId', ParseIntPipe) assignmentId: number,
+  ) {
+    return this.service.listMyKpiLinkedEntries(req.user, assignmentId);
+  }
+
   @Get('today')
   @Permissions('work_activities:self-service-read')
   getToday(@Req() req: AuthedRequest) {

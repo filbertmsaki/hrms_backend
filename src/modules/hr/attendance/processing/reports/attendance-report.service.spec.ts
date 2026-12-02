@@ -56,10 +56,7 @@ describe('AttendanceReportService', () => {
     expect(pdfExportMock).not.toHaveBeenCalled();
     expect(xlsxExportMock).not.toHaveBeenCalled();
 
-    const context = csvExportMock.mock.calls[0][1] as {
-      filename: string;
-      companyName: string;
-    };
+    const context = csvExportMock.mock.calls[0][1];
     expect(context.filename).toBe('attendance-report-2026-07.csv');
     expect(context.companyName).toBe('OpenAI HR');
   });

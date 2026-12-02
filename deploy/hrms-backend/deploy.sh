@@ -173,7 +173,6 @@ required_files=(
   "$RELEASE_DIR/dist/database/data-source.js"
   "$RELEASE_DIR/dist/scripts/drop-import-migrate-seed.js"
   "$RELEASE_DIR/dist/database/seeds/run-seed.js"
-  "$RELEASE_DIR/dist/database/seeds/run-employee-finance-demo-seed.js"
   "$RELEASE_DIR/dist/database/seeds/run-payroll-baseline.js"
   "$RELEASE_DIR/dist/database/seeds/run-alliance-employees.js"
   "$RELEASE_DIR/dist/database/seeds/run-default-avatars.js"

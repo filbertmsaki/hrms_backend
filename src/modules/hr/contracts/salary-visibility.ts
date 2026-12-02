@@ -67,7 +67,7 @@ export function maskContractRow<
     particulars: maskParticulars(row.particulars),
     ...(Array.isArray(row.sections) ? { sections: [] } : {}),
     salaryHidden: true,
-  } as T & { salaryHidden: true };
+  };
 }
 
 /** Audit old/new values: hide salary fields and clause text that may contain pay. */

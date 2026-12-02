@@ -987,7 +987,7 @@ export class ScorecardService {
     validateScoringConfig(dto.config, dto.ratingBands);
     version.name = dto.name.trim();
     version.method = dto.method;
-    version.config = dto.config as unknown as Record<string, unknown>;
+    version.config = dto.config;
     version.ratingBands = dto.ratingBands;
     await this.policyVersions.save(version);
     return this.getPolicy(actor, id);

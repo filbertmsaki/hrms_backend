@@ -1273,7 +1273,7 @@ export class CompaniesService {
         this.assertValidTimezoneMetadata(dto.metadata);
         company.metadata = this.mergeCompanyMetadataForWrite(
           company.metadata,
-          dto.metadata as Record<string, unknown> | undefined,
+          dto.metadata,
         );
       }
     });

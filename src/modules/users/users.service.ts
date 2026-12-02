@@ -348,7 +348,7 @@ export class UsersService {
       return null;
     }
 
-    return raw as EmployeeImportAccountMetadata;
+    return raw;
   }
 
   private hasPendingEmployeeImportPasswordChange(
@@ -597,7 +597,7 @@ export class UsersService {
     }
 
     const existingUser = existingByEmail ?? existingByPhone;
-    const roleIds = this.extractRoleIds(roles as Array<{ id?: number }>);
+    const roleIds = this.extractRoleIds(roles);
 
     if (existingUser) {
       if (existingByEmail && existingByEmail.phone !== userData.phone) {

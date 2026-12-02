@@ -161,7 +161,7 @@ describe('EmployeeMovementsService', () => {
           title: 'Transfer',
           reason: 'Business need',
           effective_date: '2026-09-01',
-        } as never),
+        }),
       ).rejects.toThrow(BadRequestException);
 
       expect(dataSource.transaction).not.toHaveBeenCalled();
@@ -175,7 +175,7 @@ describe('EmployeeMovementsService', () => {
           title: 'Promotion',
           reason: 'Performance',
           effective_date: '2026-09-01',
-        } as never),
+        }),
       ).rejects.toThrow(BadRequestException);
     });
   });
@@ -212,7 +212,7 @@ describe('EmployeeMovementsService', () => {
           title: 'Transfer',
           reason: 'Business need',
           effective_date: backdate,
-        } as never),
+        }),
       ).rejects.toThrow(BadRequestException);
     });
   });
@@ -1494,7 +1494,7 @@ describe('EmployeeMovementsService', () => {
         effective_date: '2099-09-05',
         employee_acknowledgement_required: true,
         new_branch_id: 5,
-      } as never);
+      });
 
       expect(movementRepo.save).toHaveBeenCalled();
       expect(movement.employeeAcknowledgementRequired).toBe(true);

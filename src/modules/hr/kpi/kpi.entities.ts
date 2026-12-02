@@ -159,7 +159,9 @@ export class KpiAssignment {
   organizationSnapshot: Record<string, unknown>;
   @Column({ type: 'varchar', length: 20, default: 'active' }) status:
     | 'active'
-    | 'inactive';
+    | 'inactive'
+    | 'pending_approval'
+    | 'rejected';
   @Column({ name: 'created_by', type: 'int' }) createdBy: number;
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

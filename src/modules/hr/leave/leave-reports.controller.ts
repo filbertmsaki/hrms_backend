@@ -16,7 +16,6 @@ import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import {
-  LeaveReportFormat,
   LeaveReportService,
   LeaveReportType,
 } from './services/leave-report.service';
@@ -82,11 +81,6 @@ export class LeaveReportsController {
       throw new BadRequestException('format must be xlsx, csv or json');
     }
     const stamp = new Date().toISOString().slice(0, 10);
-    await this.reports.send(
-      res,
-      report,
-      format as LeaveReportFormat,
-      `leave-${type}-${stamp}`,
-    );
+    await this.reports.send(res, report, format, `leave-${type}-${stamp}`);
   }
 }

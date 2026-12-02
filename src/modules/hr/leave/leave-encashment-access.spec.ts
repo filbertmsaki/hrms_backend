@@ -90,7 +90,7 @@ describe('leave encashment access', () => {
       },
     });
     await expect(
-      svc.decideLeaveEncashmentRequest(1, 5, { approve: true } as never, actor),
+      svc.decideLeaveEncashmentRequest(1, 5, { approve: true }, actor),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(item.status).toBe('pending');
   });

@@ -114,8 +114,8 @@ export class AttendanceEventIngestionService {
     return result.event;
   }
 
-  async processPendingMobilePunches(limit = 200) {
-    const punches = await this.mobilePunchRepository
+  async processPendingMobilePunches(limit = 200, companyId?: number) {
+    const query = this.mobilePunchRepository
       .createQueryBuilder('punch')
       .where('punch.is_processed = false')
       .andWhere('punch.validation_status IN (:...statuses)', {
@@ -126,8 +126,11 @@ export class AttendanceEventIngestionService {
       })
       .orderBy('punch.punch_time', 'ASC')
       .addOrderBy('punch.id', 'ASC')
-      .take(limit)
-      .getMany();
+      .take(limit);
+    if (companyId !== undefined) {
+      query.andWhere('punch.company_id = :companyId', { companyId });
+    }
+    const punches = await query.getMany();
 
     let processed = 0;
     let failed = 0;

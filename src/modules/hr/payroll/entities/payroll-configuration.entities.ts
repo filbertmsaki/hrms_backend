@@ -14,10 +14,12 @@ import {
   PayrollCalculationMethodEnum,
   PayrollComponentFrequencyEnum,
   PayrollComponentTypeEnum,
+  PayrollPaymentDayAdjustment,
   PayrollPeriodStatusEnum,
   PayrollTaxTreatmentEnum,
   SalaryStructureStatusEnum,
   StatutorySchemeTypeEnum,
+  UnpaidLeaveTreatment,
 } from '../payroll.enums';
 
 @Entity('payroll_components')
@@ -276,6 +278,14 @@ export class PayrollCalendar {
 
   @Column({ name: 'payment_day', type: 'int', default: 28 })
   paymentDay: number;
+
+  @Column({
+    name: 'payment_day_adjustment',
+    type: 'varchar',
+    length: 20,
+    default: PayrollPaymentDayAdjustment.NONE,
+  })
+  paymentDayAdjustment: PayrollPaymentDayAdjustment;
 
   @Column({ type: 'varchar', length: 100, default: 'Africa/Dar_es_Salaam' })
   timezone: string;
@@ -750,6 +760,14 @@ export class PayrollLeaveRule {
 
   @Column({ name: 'leave_type_code', type: 'varchar', length: 80 })
   leaveTypeCode: string;
+
+  @Column({
+    name: 'unpaid_treatment',
+    type: 'varchar',
+    length: 32,
+    default: UnpaidLeaveTreatment.AFTER_TAX_DEDUCTION,
+  })
+  unpaidTreatment: UnpaidLeaveTreatment;
 
   @Column({
     name: 'paid_percentage',

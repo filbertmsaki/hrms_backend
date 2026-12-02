@@ -517,7 +517,7 @@ describe('AnalyticsOperationalReportService', () => {
         permissions: ['work_activities:manager-read'],
       } as never,
       'PENDING_ACTIVITY',
-      { output_format: 'CSV', date_from: '2026-10-20' } as never,
+      { output_format: 'CSV', date_from: '2026-10-20' },
     );
 
     expect(
@@ -545,7 +545,7 @@ describe('AnalyticsOperationalReportService', () => {
       date_from: '2026-10-20',
       date_to: '2026-10-21',
       output_format: 'CSV',
-    } as never);
+    });
 
     expect(
       workActivityReportingService.exportPendingReportsForCompany,

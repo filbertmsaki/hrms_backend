@@ -2,12 +2,18 @@ import { Logger, RequestMethod, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { json, urlencoded } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import { static as expressStatic } from 'express';
 import helmet from 'helmet';
 import { join, resolve } from 'path';
 import { DataSource } from 'typeorm';
 
 import { AppModule } from './app.module';
+import {
+  browserSessionTransport,
+  BrowserSessionInterceptor,
+} from './common/middleware/browser-session';
+import { compatibilityUsage } from './common/middleware/compatibility-usage.middleware';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { CorrelationIdMiddleware } from './common/middleware/correlation-id.middleware';
 import { isOriginAllowed } from './common/utils/allowed-origin.util';
@@ -64,6 +70,14 @@ async function bootstrap(): Promise<void> {
   }
 
   const globalPrefix = configService.get<string>('APP_GLOBAL_PREFIX') ?? 'api';
+  if (configService.get<boolean>('APP_LOG_COMPATIBILITY_USAGE')) {
+    const usageLogger = new Logger('CompatibilityUsage');
+    app.use(
+      '/' + globalPrefix.replace(/^\/+|\/+$/g, ''),
+      compatibilityUsage((message) => usageLogger.log(message)),
+    );
+    usageLogger.log('Observation enabled');
+  }
   const allowedOrigins =
     configService.get<string[]>('APP_ALLOWED_ORIGINS') ?? [];
   const trustProxy = configService.get<boolean>('APP_TRUST_PROXY') ?? false;
@@ -86,9 +100,12 @@ async function bootstrap(): Promise<void> {
 
   if (trustProxy) {
     const expressApplication = app.getHttpAdapter().getInstance() as {
-      set(setting: string, value: number): void;
+      set(setting: string, value: string[]): void;
     };
-    expressApplication.set('trust proxy', 1);
+    expressApplication.set(
+      'trust proxy',
+      configService.getOrThrow<string[]>('APP_TRUSTED_PROXY_ADDRESSES'),
+    );
   }
 
   app.setGlobalPrefix(globalPrefix, {
@@ -98,7 +115,22 @@ async function bootstrap(): Promise<void> {
   const correlationIdMiddleware = new CorrelationIdMiddleware();
 
   app.use(correlationIdMiddleware.use.bind(correlationIdMiddleware));
+  app.use(
+    `/${globalPrefix}`,
+    (_req: Request, res: Response, next: NextFunction) => {
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      next();
+    },
+  );
   app.useGlobalFilters(new HttpExceptionFilter());
+  app.use(
+    '/' + globalPrefix.replace(/^\/+|\/+$/g, ''),
+    browserSessionTransport(
+      configService.getOrThrow<string>('APP_FRONTEND_URL'),
+    ),
+  );
+  app.useGlobalInterceptors(new BrowserSessionInterceptor());
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
@@ -164,7 +196,13 @@ async function bootstrap(): Promise<void> {
 
   app.use(
     '/uploads/profile-photos',
-    expressStatic(join(publicStorageRoot, 'profile-photos'), staticOptions),
+    expressStatic(join(publicStorageRoot, 'profile-photos'), {
+      ...staticOptions,
+      setHeaders: (res) => {
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      },
+    }),
   );
   app.use(
     '/uploads/default-avatars',

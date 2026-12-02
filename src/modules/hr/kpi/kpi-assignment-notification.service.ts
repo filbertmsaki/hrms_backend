@@ -30,6 +30,140 @@ export class KpiAssignmentNotificationService {
     private readonly notifications: NotificationsService,
   ) {}
 
+  async notifyProposal(assignment: KpiAssignment, name: string): Promise<void> {
+    if (!assignment.managerEmployeeId) return;
+    await this.notifyEmployee(
+      assignment,
+      assignment.managerEmployeeId,
+      'KPI approval requested',
+      `${name} was proposed by your employee. Review the target before making it active.`,
+      '/dashboard/kpi/assignments',
+      'kpi.proposal.created',
+    );
+  }
+
+  async notifyProposalDecision(
+    assignment: KpiAssignment,
+    name: string,
+    approved: boolean,
+  ): Promise<void> {
+    await this.notifyEmployee(
+      assignment,
+      assignment.subjectId,
+      approved ? 'Your KPI was approved' : 'Your KPI was not approved',
+      approved
+        ? `${name} is now active for your reporting period.`
+        : `${name} was not approved. Contact your manager for details.`,
+      '/dashboard/me/kpi',
+      approved ? 'kpi.proposal.approved' : 'kpi.proposal.rejected',
+    );
+  }
+
+  async notifyAssignmentUpdated(
+    assignment: KpiAssignment,
+    statusChanged: boolean,
+    managerChanged: boolean,
+  ): Promise<void> {
+    if (assignment.subjectType !== 'employee') return;
+    if (statusChanged)
+      await this.notifyEmployee(
+        assignment,
+        assignment.subjectId,
+        'KPI assignment changed',
+        `Your KPI assignment is now ${assignment.status}. Open My KPIs to review it.`,
+        '/dashboard/me/kpi',
+        `kpi.assignment.status.${assignment.status}`,
+      );
+    if (managerChanged && assignment.managerEmployeeId)
+      await this.notifyEmployee(
+        assignment,
+        assignment.managerEmployeeId,
+        'KPI review responsibility changed',
+        'You are now responsible for reviewing an employee KPI assignment.',
+        '/dashboard/kpi/assignments',
+        'kpi.assignment.manager.changed',
+      );
+  }
+
+  async notifyDefinitionPublished(
+    companyId: number,
+    versionId: number,
+    name: string,
+    employeeIds: number[],
+  ): Promise<void> {
+    await Promise.all(
+      [...new Set(employeeIds)].map((employeeId) =>
+        this.notifyEmployee(
+          { id: versionId, companyId } as KpiAssignment,
+          employeeId,
+          'KPI definition published',
+          `${name} has a published definition. Review your assigned KPI.`,
+          '/dashboard/me/kpi',
+          'kpi.definition.published',
+        ),
+      ),
+    );
+  }
+
+  async notifyDefinitionArchived(
+    companyId: number,
+    definitionId: number,
+    name: string,
+    employeeIds: number[],
+  ): Promise<void> {
+    await Promise.all(
+      [...new Set(employeeIds)].map((employeeId) =>
+        this.notifyEmployee(
+          { id: definitionId, companyId } as KpiAssignment,
+          employeeId,
+          'KPI definition archived',
+          `${name} was archived. Your historical results remain available.`,
+          '/dashboard/me/kpi',
+          'kpi.definition.archived',
+        ),
+      ),
+    );
+  }
+
+  private async notifyEmployee(
+    assignment: KpiAssignment,
+    employeeId: number,
+    title: string,
+    message: string,
+    actionUrl: string,
+    eventKey: string,
+  ): Promise<void> {
+    try {
+      const employee = await this.employees.findOne({
+        where: {
+          id: employeeId,
+          company_id: assignment.companyId,
+          company_user: { status: 'active', company_id: assignment.companyId },
+        },
+      });
+      if (!employee?.company_user_id) return;
+      await this.notifications.createAndPush({
+        company_id: assignment.companyId,
+        receiver_company_user_id: employee.company_user_id,
+        type: NotificationTypeEnum.GENERAL,
+        category: NotificationCategoryEnum.HR,
+        title,
+        message,
+        related_module: 'kpi',
+        entity_type: 'kpi_assignment',
+        entity_id: assignment.id,
+        action_url: actionUrl,
+        event_key: eventKey,
+        dedupe_key: `${eventKey}:${assignment.id}:${employee.company_user_id}`,
+        channels: allChannels,
+      });
+    } catch (error) {
+      this.logger.error(
+        `${eventKey} notification failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+    }
+  }
+
   async notify(
     assignment: KpiAssignment & {
       definitionVersion: KpiDefinitionVersion;

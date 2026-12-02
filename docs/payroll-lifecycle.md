@@ -1,7 +1,24 @@
 # Payroll lifecycle — implementation and operations
 
-Status: implemented and verified in UAT schema (2026-11-20). Not deployed to
-production. Read with the code in `src/modules/hr/payroll/`.
+The original lifecycle was tested in the UAT schema on November 20, 2026. The November 30 changes were verified locally. The [acceptance register](../../docs/payroll-phase-1-baseline.md) tracks shared UAT and company sign-off.
+
+### Set up and rehearse
+
+Open **Payroll ? Configuration ? Setup wizard**. Start setup, open the configuration for each step, and use **Save and continue** to resume later. Choose how the payroll calendar handles weekends and confirmed company-wide holidays. Statutory rules accept an effective date, source reference, contribution basis limits and independent approval. Employee pension and health scheme codes select the applicable plan when several plans are active.
+
+Create a company-wide **Parallel test** for the intended period. Review the employee eligibility and calculated results. Return to step 12 and select **Activate payroll**. Activation records the run and calculation hash. A parallel test calculates salary, loan installments and statutory amounts without paying anyone, reserving input entitlements, posting installments or publishing payslips. Companies with an established calculation history can continue operating while reviewing setup.
+
+### Pay, reconcile and close
+
+After independent approvals and lock, generate the bank file, reconcile confirmed payments, post the journal and publish the payslips. Under **Reports**, run **Statutory liabilities** for the period or run. Accounting users can record each external payment with the component, amount, payment date and receipt reference. Partial remittances reduce the displayed outstanding balance. Repeating the same receipt with identical details is safe.
+
+Close the paid run after employee net totals, the posted journal, statutory lines and published payslips reconcile. For runs closed after the archive migration, the **Closure archive** report retains run totals, calculation hash, employee result and payslip references, journal batch and statutory balances as of closure. A subsequent remittance updates the liability register. The period closes once its last outstanding operational run closes. A later correction posts in an open period.
+
+### Correct a paid employee and export results
+
+Create an adjustment for the employee in an open posting period. Enter the original paid run ID. For a missed positive earning, choose **Calculate an underpayment using historical rules** when the original calculation has saved its statutory facts. The engine applies the difference using the original component rules, contribution bounds and PAYE bands, carrying forward eligible settled corrections. For older payrolls, manually reviewed adjustments or a historical tax period affected by other unaccounted runs, choose **Enter reviewed statutory differences**. Approve the input independently, then process an **Adjustment** run linked to the same original payroll. A recovery of money already paid goes through **Recoveries**.
+
+Select a report, enter the run, period, year or search filters and generate it. The **Export CSV**, **Export Excel** and **Export PDF** actions on catalog results use the selected filters. The employee self-service view lists the employee's published payslips.
 
 ## 1. Run types and what they pay
 
@@ -12,6 +29,7 @@ production. Read with the code in `src/modules/hr/payroll/`.
 | `BONUS`                                     | Approved inputs with `target_run_type = BONUS`, active bonus schemes                                                                                                  | Basic salary, recurring allowances               |
 | `OFF_CYCLE`                                 | Approved inputs with `target_run_type = OFF_CYCLE` (e.g. an unpaid-salary settlement marked `settles_recurring_salary`)                                               | Full monthly salary                              |
 | `ADJUSTMENT` + `parent_run_id` (correction) | Approved inputs tagged `correction_of_run_id` = paid run                                                                                                              | Anything else; the paid run is never modified    |
+| `PARALLEL_TEST` | Company-wide or group calculation for comparison | Payment, journal posting or payslip publication |
 | `FINAL_SETTLEMENT`                          | Unchanged (separate service)                                                                                                                                          | —                                                |
 
 PAYE is assessed on the period's total taxable income: the run deducts

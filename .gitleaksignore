@@ -1,0 +1,17 @@
+# Reviewed historical matches only. New revisions are scanned normally.
+2b2b47bd29389c9f401e155e1b3ac78fe45c5725:.env.example:generic-api-key:302
+d4db482ef645eea93178f66b43809beb791c8417:.env.example:generic-api-key:306
+d4db482ef645eea93178f66b43809beb791c8417:.env.example:generic-api-key:338
+17cf5097244c236e61f108ec9911b2249b587686:README.md:generic-api-key:5
+79c56bf412d1992656a41b17389ac83f6bd2965f:README.md:generic-api-key:5
+6e0c3c334993df770dc24c1be78e1e753d3e1132:src/modules/auth/auth.controller.ts:generic-api-key:88
+6e0c3c334993df770dc24c1be78e1e753d3e1132:src/modules/auth/auth.controller.ts:generic-api-key:116
+6e0c3c334993df770dc24c1be78e1e753d3e1132:src/modules/auth/auth.controller.ts:generic-api-key:146
+6e0c3c334993df770dc24c1be78e1e753d3e1132:src/modules/auth/auth.controller.ts:generic-api-key:173
+149fd481b68a20731020f58551dedb7bcf491708:src/modules/hr/leave/config/mainland-holidays.ts:generic-api-key:15
+149fd481b68a20731020f58551dedb7bcf491708:src/modules/hr/leave/config/mainland-holidays.ts:generic-api-key:36
+149fd481b68a20731020f58551dedb7bcf491708:src/modules/hr/leave/config/mainland-holidays.ts:generic-api-key:57
+149fd481b68a20731020f58551dedb7bcf491708:src/modules/hr/leave/config/mainland-holidays.ts:generic-api-key:127
+894e093ae37da91c2add3ee2f63a82d72ad19922:src/modules/hr/leave/services/leave-pdf.service.spec.ts:generic-api-key:36
+4becbcb8652dde3b93cea3a8b77597f474bb2f0d:test/employee-finance.e2e-spec.ts:generic-api-key:123
+524b2c41744999c04a6a34932140ddd29c031f93:test/onboarding-flow.e2e-spec.ts:generic-api-key:187

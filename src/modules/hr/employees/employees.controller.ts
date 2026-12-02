@@ -28,7 +28,10 @@ import { TenantGuard } from '../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import type { AuditRequestContext } from '../../../common/interfaces/audit-request-context.interface';
 import { AddEmployeeDocumentDto } from './dtos/add-employee-document.dto';
-import { UpdateMyEmployeeDocumentDto } from './dtos/update-my-employee-document.dto';
+import {
+  ReplaceMyEmployeeDocumentDto,
+  UpdateMyEmployeeDocumentDto,
+} from './dtos/update-my-employee-document.dto';
 import { CreateEmployeeAssetDto } from './dtos/create-employee-asset.dto';
 import { ChangeEmployeeAssignmentDto } from './dtos/change-employee-assignment.dto';
 import { CreateEmployeeAddressDto } from './dtos/create-employee-address.dto';
@@ -362,6 +365,26 @@ export class EmployeesController {
       context,
     );
     return createDownloadStream(file);
+  }
+
+  @Post('me/documents/:documentId/replace')
+  @ApiOperationSummary('Replace the file of a document I uploaded')
+  @ApiAuthRequired()
+  @ApiValidationErrorResponse()
+  replaceMyDocument(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('documentId', ParseIntPipe) documentId: number,
+    @Body() dto: ReplaceMyEmployeeDocumentDto,
+    @CurrentAuditContext() context: AuditRequestContext,
+  ) {
+    return this.employeesService.replaceMyDocument(
+      req.user.companyId!,
+      req.user.id,
+      documentId,
+      dto,
+      req.user,
+      context,
+    );
   }
 
   @Patch('me/documents/:documentId')

@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "TypeORM-generated database constraint identifiers in migrations"
+condition = "AND"
+paths = ['''^src/(database/migrations/)?[0-9]+-Migration\.ts$''']
+regexes = ['''^(PK|FK|UQ|IDX|REL|CHK)_[a-fA-F0-9]{16,40}$''']

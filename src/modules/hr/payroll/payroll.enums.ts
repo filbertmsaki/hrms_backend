@@ -1,3 +1,8 @@
+export enum UnpaidLeaveTreatment {
+  AFTER_TAX_DEDUCTION = 'AFTER_TAX_DEDUCTION',
+  REDUCE_BASIC_BEFORE_TAX = 'REDUCE_BASIC_BEFORE_TAX',
+}
+
 export enum PayrollComponentTypeEnum {
   EARNING = 'EARNING',
   DEDUCTION = 'DEDUCTION',
@@ -32,6 +37,12 @@ export enum PayrollCalculationMethodEnum {
   THRESHOLD_BANDS = 'THRESHOLD_BANDS',
   FORMULA_TEMPLATE = 'FORMULA_TEMPLATE',
   EXTERNAL_INPUT = 'EXTERNAL_INPUT',
+}
+
+export enum PayrollPaymentDayAdjustment {
+  NONE = 'NONE',
+  PREVIOUS_WORKDAY = 'PREVIOUS_WORKDAY',
+  NEXT_WORKDAY = 'NEXT_WORKDAY',
 }
 
 export enum PayrollPeriodStatusEnum {

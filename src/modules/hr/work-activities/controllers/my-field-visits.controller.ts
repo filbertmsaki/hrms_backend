@@ -49,7 +49,7 @@ type AuthedRequest = ExpressRequest & { user: AuthenticatedUser };
 
 @ApiTags('My Field Visits')
 @ApiBearerAuth('access-token')
-@Controller('me/field-visits')
+@Controller('me')
 @UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
 export class MyFieldVisitsController {
   constructor(
@@ -57,19 +57,19 @@ export class MyFieldVisitsController {
     private readonly syncService: FieldMobileSyncService,
   ) {}
 
-  @Get('commercial-policy')
+  @Get('field-visits/commercial-policy')
   @Permissions('field_visits:self-service-read')
   getCommercialPolicy(@Req() req: AuthedRequest) {
     return this.visitService.getCommercialPolicyForCompany(req.user);
   }
 
-  @Get('attendance-policy')
+  @Get('field-visits/attendance-policy')
   @Permissions('field_visits:self-service-read')
   attendancePolicy(@Req() req: AuthedRequest) {
     return this.visitService.getMyFieldAttendancePolicy(req.user);
   }
 
-  @Post(':id/attendance/:eventType/retry')
+  @Post('field-visits/:id/attendance/:eventType/retry')
   @Permissions('field_visits:self-service-update')
   retryAttendance(
     @Req() req: AuthedRequest,
@@ -82,31 +82,31 @@ export class MyFieldVisitsController {
     return this.visitService.retryFieldAttendance(req.user, id, eventType);
   }
 
-  @Get('plans')
+  @Get('field-visits/plans')
   @Permissions('field_visits:self-service-read')
   listPlans(@Req() req: AuthedRequest, @Query() query: WorkActivityQueryDto) {
     return this.visitService.listMyPlans(req.user, query);
   }
 
-  @Post('plans')
+  @Post('field-visits/plans')
   @Permissions('field_visits:self-service-update')
   createPlan(@Req() req: AuthedRequest, @Body() dto: CreateFieldVisitPlanDto) {
     return this.visitService.createMyPlan(req.user, dto);
   }
 
-  @Get('plans/:id')
+  @Get('field-visits/plans/:id')
   @Permissions('field_visits:self-service-read')
   getPlan(@Req() req: AuthedRequest, @Param('id', ParseIntPipe) id: number) {
     return this.visitService.getMyPlan(req.user, id);
   }
 
-  @Get('plans/:id/route')
+  @Get('field-visits/plans/:id/route')
   @Permissions('field_visits:self-service-read')
   getRoute(@Req() req: AuthedRequest, @Param('id', ParseIntPipe) id: number) {
     return this.visitService.getPlanRoute(req.user, id);
   }
 
-  @Post('plans/:id/repeat-weekly')
+  @Post('field-visits/plans/:id/repeat-weekly')
   @Permissions('field_visits:self-service-update')
   repeatPlan(
     @Req() req: AuthedRequest,
@@ -116,7 +116,7 @@ export class MyFieldVisitsController {
     return this.visitService.repeatPlanWeekly(req.user, id, dto.weeks);
   }
 
-  @Patch('plans/:id')
+  @Patch('field-visits/plans/:id')
   @Permissions('field_visits:self-service-update')
   updatePlan(
     @Req() req: AuthedRequest,
@@ -126,7 +126,7 @@ export class MyFieldVisitsController {
     return this.visitService.updateMyPlan(req.user, id, dto);
   }
 
-  @Post('plans/:id/submit')
+  @Post('field-visits/plans/:id/submit')
   @Permissions('field_visits:self-service-update')
   submitPlan(
     @Req() req: AuthedRequest,
@@ -136,7 +136,7 @@ export class MyFieldVisitsController {
     return this.visitService.submitMyPlan(req.user, id, dto);
   }
 
-  @Post('unplanned')
+  @Post('field-visits/unplanned')
   @Permissions('field_visits:self-service-update')
   createUnplanned(
     @Req() req: AuthedRequest,
@@ -145,19 +145,19 @@ export class MyFieldVisitsController {
     return this.visitService.createUnplannedVisit(req.user, dto);
   }
 
-  @Get()
+  @Get('field-visits')
   @Permissions('field_visits:self-service-read')
   listVisits(@Req() req: AuthedRequest, @Query() query: WorkActivityQueryDto) {
     return this.visitService.listMyVisits(req.user, query);
   }
 
-  @Get(':id')
+  @Get('field-visits/:id')
   @Permissions('field_visits:self-service-read')
   getVisit(@Req() req: AuthedRequest, @Param('id', ParseIntPipe) id: number) {
     return this.visitService.getMyVisit(req.user, id);
   }
 
-  @Post(':id/check-in')
+  @Post('field-visits/:id/check-in')
   @Permissions('field_visits:self-service-update')
   checkIn(
     @Req() req: AuthedRequest,
@@ -167,7 +167,7 @@ export class MyFieldVisitsController {
     return this.visitService.checkIn(req.user, id, dto);
   }
 
-  @Post(':id/check-out')
+  @Post('field-visits/:id/check-out')
   @Permissions('field_visits:self-service-update')
   checkOut(
     @Req() req: AuthedRequest,
@@ -177,7 +177,7 @@ export class MyFieldVisitsController {
     return this.visitService.checkOut(req.user, id, dto);
   }
 
-  @Post(':id/disposition')
+  @Post('field-visits/:id/disposition')
   @Permissions('field_visits:self-service-update')
   disposition(
     @Req() req: AuthedRequest,
@@ -187,7 +187,7 @@ export class MyFieldVisitsController {
     return this.visitService.setVisitDisposition(req.user, id, dto);
   }
 
-  @Post(':id/checkout-corrections')
+  @Post('field-visits/:id/checkout-corrections')
   @Permissions('field_visits:self-service-update')
   requestCheckoutCorrection(
     @Req() req: AuthedRequest,
@@ -197,7 +197,7 @@ export class MyFieldVisitsController {
     return this.visitService.requestCheckoutCorrection(req.user, id, dto);
   }
 
-  @Patch(':id/outcome')
+  @Patch('field-visits/:id/outcome')
   @Permissions('field_visits:self-service-update')
   reviseOutcome(
     @Req() req: AuthedRequest,
@@ -207,7 +207,7 @@ export class MyFieldVisitsController {
     return this.visitService.reviseReturnedVisit(req.user, id, dto);
   }
 
-  @Post(':id/evidence')
+  @Post('field-visits/:id/evidence')
   @Permissions('field_visits:self-service-update')
   addEvidence(
     @Req() req: AuthedRequest,
@@ -217,7 +217,7 @@ export class MyFieldVisitsController {
     return this.visitService.addEvidence(req.user, id, dto);
   }
 
-  @Post(':id/attachments')
+  @Post('field-visits/:id/attachments')
   @Permissions('field_visits:self-service-update')
   uploadAttachment(
     @Req() req: AuthedRequest,
@@ -227,7 +227,7 @@ export class MyFieldVisitsController {
     return this.visitService.uploadAttachment(req.user, id, dto);
   }
 
-  @Get(':id/attachments/:attachmentId/download')
+  @Get('field-visits/:id/attachments/:attachmentId/download')
   @Permissions('field_visits:self-service-read')
   async downloadAttachment(
     @Req() req: AuthedRequest,
@@ -239,7 +239,7 @@ export class MyFieldVisitsController {
     );
   }
 
-  @Post(':id/opportunities')
+  @Post('field-visits/:id/opportunities')
   @Permissions('field_visits:self-service-update')
   addOpportunity(
     @Req() req: AuthedRequest,
@@ -249,7 +249,7 @@ export class MyFieldVisitsController {
     return this.visitService.addOpportunity(req.user, id, dto);
   }
 
-  @Post(':id/expenses')
+  @Post('field-visits/:id/expenses')
   @Permissions('field_visits:self-service-update')
   addExpense(
     @Req() req: AuthedRequest,
@@ -259,7 +259,7 @@ export class MyFieldVisitsController {
     return this.visitService.addExpense(req.user, id, dto);
   }
 
-  @Get('/follow-ups/list')
+  @Get(['field-visits/follow-ups/list', 'field-follow-ups'])
   @Permissions('field_visits:self-service-read')
   listFollowUps(
     @Req() req: AuthedRequest,
@@ -268,7 +268,7 @@ export class MyFieldVisitsController {
     return this.visitService.listMyFollowUps(req.user, query);
   }
 
-  @Post('/follow-ups')
+  @Post('field-visits/follow-ups')
   @Permissions('field_visits:self-service-update')
   createFollowUp(
     @Req() req: AuthedRequest,
@@ -277,7 +277,7 @@ export class MyFieldVisitsController {
     return this.visitService.createMyFollowUp(req.user, dto);
   }
 
-  @Patch('/follow-ups/:id')
+  @Patch('field-visits/follow-ups/:id')
   @Permissions('field_visits:self-service-update')
   updateFollowUp(
     @Req() req: AuthedRequest,
@@ -287,7 +287,7 @@ export class MyFieldVisitsController {
     return this.visitService.updateMyFollowUp(req.user, id, dto);
   }
 
-  @Delete('/follow-ups/:id')
+  @Delete('field-visits/follow-ups/:id')
   @Permissions('field_visits:self-service-update')
   cancelFollowUp(
     @Req() req: AuthedRequest,
@@ -296,7 +296,10 @@ export class MyFieldVisitsController {
     return this.visitService.cancelMyFollowUp(req.user, id);
   }
 
-  @Post('/follow-ups/:id/complete')
+  @Post([
+    'field-visits/follow-ups/:id/complete',
+    'field-follow-ups/:id/complete',
+  ])
   @Permissions('field_visits:self-service-update')
   completeFollowUp(
     @Req() req: AuthedRequest,
@@ -306,13 +309,13 @@ export class MyFieldVisitsController {
     return this.visitService.completeMyFollowUp(req.user, id, dto);
   }
 
-  @Post('/sync')
+  @Post(['field-visits/sync', 'field-sync'])
   @Permissions('field_visits:self-service-update')
   sync(@Req() req: AuthedRequest, @Body() dto: FieldMobileSyncDto) {
     return this.syncService.sync(req.user, dto);
   }
 
-  @Get('/sync/:syncRequestId')
+  @Get(['field-visits/sync/:syncRequestId', 'field-sync/:syncRequestId'])
   @Permissions('field_visits:self-service-read')
   getSyncStatus(
     @Req() req: AuthedRequest,

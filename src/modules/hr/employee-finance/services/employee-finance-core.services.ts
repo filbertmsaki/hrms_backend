@@ -3694,12 +3694,16 @@ export class EmployeeFinancePayrollInstructionService {
     private readonly notifier?: EmployeeFinanceNotifierService,
   ) {}
 
-  async generateForPeriod(companyId: number, payrollPeriodId: number) {
+  async generateForPeriod(
+    companyId: number,
+    payrollPeriodId: number,
+    previewEmployeeId?: number,
+  ) {
     const period = await this.periodRepository.findOne({
       where: { id: payrollPeriodId, companyId },
     });
     if (!period) throw new NotFoundException('Payroll period not found.');
-    const installments = await this.installmentRepository
+    const query = this.installmentRepository
       .createQueryBuilder('installment')
       .innerJoin(
         EmployeeFinanceAccount,
@@ -3721,15 +3725,26 @@ export class EmployeeFinancePayrollInstructionService {
           EmployeeFinanceAccountStatusEnum.IN_ARREARS,
           EmployeeFinanceAccountStatusEnum.RESTRUCTURED,
         ],
-      })
-      .getMany();
+      });
+    if (previewEmployeeId !== undefined)
+      query.andWhere('installment.employeeId = :employeeId', {
+        employeeId: previewEmployeeId,
+      });
+    const installments = await query.orderBy('installment.id', 'ASC').getMany();
     const instructions: EmployeeFinancePayrollInstruction[] = [];
     for (const installment of installments) {
       const existing = await this.instructionRepository.findOne({
         where: { installmentId: installment.id, payrollPeriodId },
       });
       if (existing) {
-        instructions.push(existing);
+        if (
+          previewEmployeeId === undefined ||
+          [
+            EmployeeFinancePayrollInstructionStatusEnum.OPEN,
+            EmployeeFinancePayrollInstructionStatusEnum.RESERVED,
+          ].includes(existing.status)
+        )
+          instructions.push(existing);
         continue;
       }
       // A deduction locked in an earlier run is awaiting payment confirmation;
@@ -3744,47 +3759,46 @@ export class EmployeeFinancePayrollInstructionService {
       if (awaitingPayment) continue;
       // An instruction from an earlier period that payroll never picked up
       // is superseded by this one, so the instalment is collected once.
-      await this.instructionRepository.update(
-        {
-          companyId,
-          installmentId: installment.id,
-          status: EmployeeFinancePayrollInstructionStatusEnum.OPEN,
-          payrollRunId: IsNull(),
-        },
-        {
-          status: EmployeeFinancePayrollInstructionStatusEnum.CANCELLED,
-          resolution: 'SUPERSEDED',
-        },
-      );
+      if (previewEmployeeId === undefined)
+        await this.instructionRepository.update(
+          {
+            companyId,
+            installmentId: installment.id,
+            status: EmployeeFinancePayrollInstructionStatusEnum.OPEN,
+            payrollRunId: IsNull(),
+          },
+          {
+            status: EmployeeFinancePayrollInstructionStatusEnum.CANCELLED,
+            resolution: 'SUPERSEDED',
+          },
+        );
       const account = await this.accountRepository.findOne({
         where: { id: installment.accountId, companyId },
       });
       if (!account) continue;
-      instructions.push(
-        await this.instructionRepository.save(
-          this.instructionRepository.create({
-            companyId,
-            employeeId: installment.employeeId,
-            accountId: installment.accountId,
-            installmentId: installment.id,
-            payrollPeriodId,
-            componentCode:
-              account.productType ===
-              EmployeeFinanceProductTypeEnum.SALARY_ADVANCE
-                ? 'SALARY_ADVANCE'
-                : 'STAFF_LOAN',
-            amount: EmployeeFinanceMoney.subtract(
-              installment.totalDue,
-              installment.paidAmount,
-            ),
-            snapshot: {
-              account_no: account.accountNo,
-              installment_number: installment.installmentNumber,
-              due_date: installment.dueDate,
-            },
-          }),
+      const instruction = this.instructionRepository.create({
+        companyId,
+        employeeId: installment.employeeId,
+        accountId: installment.accountId,
+        installmentId: installment.id,
+        payrollPeriodId,
+        componentCode:
+          account.productType === EmployeeFinanceProductTypeEnum.SALARY_ADVANCE
+            ? 'SALARY_ADVANCE'
+            : 'STAFF_LOAN',
+        amount: EmployeeFinanceMoney.subtract(
+          installment.totalDue,
+          installment.paidAmount,
         ),
-      );
+        snapshot: {
+          account_no: account.accountNo,
+          installment_number: installment.installmentNumber,
+          due_date: installment.dueDate,
+        },
+      });
+      if (previewEmployeeId === undefined)
+        instructions.push(await this.instructionRepository.save(instruction));
+      else instructions.push(instruction);
     }
     return instructions;
   }

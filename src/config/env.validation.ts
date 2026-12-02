@@ -11,8 +11,31 @@ import {
 } from '../modules/mail/mail-recipient-safety.util';
 import { normalizeAllowedOriginPattern } from '../common/utils/allowed-origin.util';
 import { resolveDebugMode } from '../common/utils/debug-mode.util';
+import { isIP } from 'node:net';
 
 type Env = Record<string, string | undefined>;
+
+export function trustedProxyAddresses(value: string | undefined): string[] {
+  const entries = (value ?? '127.0.0.1,::1')
+    .split(',')
+    .map((entry) => entry.trim());
+  for (const entry of entries) {
+    const [address, prefix, ...extra] = entry.split('/');
+    const family = isIP(address);
+    if (
+      !family ||
+      extra.length ||
+      (prefix !== undefined &&
+        (!/^[1-9]\d*$/.test(prefix) ||
+          Number(prefix) > (family === 4 ? 32 : 128)))
+    ) {
+      throw new Error(
+        'APP_TRUSTED_PROXY_ADDRESSES requires IP addresses or explicit nonzero CIDR ranges.',
+      );
+    }
+  }
+  return entries;
+}
 
 function required(env: Env, key: string): string {
   const value = env[key];
@@ -170,6 +193,11 @@ export function validateEnv(env: Env) {
     'APP_TRUST_PROXY',
     APP_ENV === 'production',
   );
+  const APP_LOG_COMPATIBILITY_USAGE = optionalBool(
+    env,
+    'APP_LOG_COMPATIBILITY_USAGE',
+    false,
+  );
   const DEBUG = resolveDebugMode(env.DEBUG);
   const APP_PUBLIC_STORAGE_PATH = optionalString(
     env,
@@ -199,6 +227,19 @@ export function validateEnv(env: Env) {
   }
 
   if (APP_ENV === 'production') {
+    if (DEBUG || APP_ENABLE_API_DOCS) {
+      throw new Error(
+        'Production requires DEBUG=false and APP_ENABLE_API_DOCS=false.',
+      );
+    }
+    if (
+      JWT_RESET_SECRET.length < 48 ||
+      [JWT_ACCESS_SECRET, JWT_REFRESH_SECRET].includes(JWT_RESET_SECRET)
+    ) {
+      throw new Error(
+        'JWT_RESET_SECRET must be distinct and at least 48 characters in production.',
+      );
+    }
     if (JWT_ACCESS_SECRET.length < 48) {
       throw new Error(
         'JWT_ACCESS_SECRET must be at least 48 characters in production.',
@@ -1814,7 +1855,11 @@ export function validateEnv(env: Env) {
     APP_FRONTEND_URL,
     APP_ALLOWED_ORIGINS,
     APP_ENABLE_API_DOCS,
+    APP_LOG_COMPATIBILITY_USAGE,
     APP_TRUST_PROXY,
+    APP_TRUSTED_PROXY_ADDRESSES: trustedProxyAddresses(
+      env.APP_TRUSTED_PROXY_ADDRESSES,
+    ),
     DEBUG,
     APP_PUBLIC_STORAGE_PATH,
     APP_PRIVATE_STORAGE_PATH,

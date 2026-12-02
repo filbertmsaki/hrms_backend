@@ -121,10 +121,12 @@ export enum AttendanceRefreshExecutionModeEnum {
 }
 
 export class RefreshAttendanceDailySummariesDto {
-  @Allow()
+  @IsOptional()
+  @IsDateString()
   startDate?: string;
 
-  @Allow()
+  @IsOptional()
+  @IsDateString()
   endDate?: string;
 
   @Allow()

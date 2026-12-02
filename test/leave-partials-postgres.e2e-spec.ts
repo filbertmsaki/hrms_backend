@@ -88,7 +88,7 @@ describe('Leave partials closure (real Postgres, real services)', () => {
         'leave_requests:read',
         'leave_requests:override',
       ],
-    } as AuthenticatedUser;
+    };
     employeeId = await id(
       `INSERT INTO employees (company_id, employee_no, first_name, last_name, gender, version, hire_date, employment_status)
        VALUES ($1,$2,'Pat','Ials','female',1,'2020-01-01','active') RETURNING id`,
@@ -264,7 +264,7 @@ describe('Leave partials closure (real Postgres, real services)', () => {
       leave.decideLeaveEncashmentRequest(
         companyId,
         approvedEncashmentId,
-        { approve: true, approved_days: 1 } as never,
+        { approve: true, approved_days: 1 },
         hr,
       ),
     ).rejects.toThrow(/approved in full or rejected/);
@@ -273,7 +273,7 @@ describe('Leave partials closure (real Postgres, real services)', () => {
     await leave.decideLeaveEncashmentRequest(
       companyId,
       approvedEncashmentId,
-      { approve: true } as never,
+      { approve: true },
       hr,
     );
     let [row] = await ds.query(
@@ -333,7 +333,7 @@ describe('Leave partials closure (real Postgres, real services)', () => {
     await leave.decideLeaveEncashmentRequest(
       companyId,
       rejectId,
-      { approve: false, comments: 'no' } as never,
+      { approve: false, comments: 'no' },
       hr,
     );
     expect(

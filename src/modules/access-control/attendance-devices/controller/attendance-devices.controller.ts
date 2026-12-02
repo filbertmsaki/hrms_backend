@@ -1,8 +1,11 @@
 import {
+  Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Query,
   Req,
@@ -17,29 +20,76 @@ import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import {
   ApiActionOperation,
+  ApiCreateOperation,
+  ApiDeleteOperation,
   ApiGetOneOperation,
   ApiListOperation,
+  ApiUpdateOperation,
 } from '../../../../docs/swagger-decorators';
-import { EmployeeDeviceAssignmentMatchQueryDto } from '../dto/employee-device-assignment-match-query.dto';
+import { AttendanceDeviceEmployeesQueryDto } from '../dtos/attendance-device-employees-query.dto';
+import { AttendanceDeviceQueryDto } from '../dtos/attendance-device-query.dto';
+import { CreateAttendanceDeviceDto } from '../dtos/create-attendance-device.dto';
+import { UpdateAttendanceDeviceDto } from '../dtos/update-attendance-device.dto';
 import { AccessControlAttendanceDevicesService } from '../service/attendance-devices.service';
 import { DeviceUserFingerprintsService } from '../service/device-user-fingerprints.service';
+import { EmployeeDeviceAssignmentMatchQueryDto } from '../dto/employee-device-assignment-match-query.dto';
 
-@ApiTags('Access Control Attendance Devices')
+@ApiTags('Attendance Devices')
 @ApiBearerAuth('access-token')
-@Controller('access-control/attendance-devices')
+@Controller(['access-control/attendance-devices', 'attendance/devices'])
 @UseGuards(AuthGuard('jwt'), TenantGuard)
-export class AccessControlAttendanceDevicesController {
+export class AttendanceDevicesController {
   constructor(
     private readonly attendanceDevicesService: AccessControlAttendanceDevicesService,
     private readonly deviceUserFingerprints: DeviceUserFingerprintsService,
   ) {}
+
+  @Post()
+  @UseGuards(PermissionsGuard)
+  @Permissions('attendance_devices:create')
+  @ApiCreateOperation('Attendance Device', 'Create attendance device')
+  create(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Body() dto: CreateAttendanceDeviceDto,
+  ) {
+    return this.attendanceDevicesService.create(req.user.companyId!, dto);
+  }
+
+  @Get()
+  @UseGuards(PermissionsGuard)
+  @Permissions('attendance_devices:read')
+  @ApiListOperation('Attendance Device', 'List attendance devices')
+  findAll(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Query() query: AttendanceDeviceQueryDto,
+  ) {
+    return this.attendanceDevicesService.findAll(req.user.companyId!, query);
+  }
+
+  // Register the static path before :id so Express does not treat it as an ID.
+  @Get('employee-device-assignment-matches')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employee_device_assignments:read')
+  @ApiListOperation(
+    'Employee Device Assignment Matches',
+    'Search unassigned device users matching an employee',
+  )
+  searchEmployeeDeviceAssignmentMatches(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Query() query: EmployeeDeviceAssignmentMatchQueryDto,
+  ) {
+    return this.attendanceDevicesService.searchEmployeeDeviceAssignmentMatches(
+      req.user.companyId!,
+      query,
+    );
+  }
 
   @Get(':id/users/:assignmentId/fingerprints')
   @UseGuards(PermissionsGuard)
   @Permissions('employee_device_assignments:read', 'data_scope:company')
   @ApiListOperation(
     'Device User Fingerprints',
-    'List fingerprint metadata for a device user, including users not linked to HR',
+    'List fingerprint metadata for a device user',
   )
   getDeviceUserFingerprints(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
@@ -53,12 +103,71 @@ export class AccessControlAttendanceDevicesController {
     );
   }
 
+  @Get(':id')
+  @UseGuards(PermissionsGuard)
+  @Permissions('attendance_devices:read')
+  @ApiGetOneOperation('Attendance Device', 'Get attendance device by ID')
+  findOne(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.attendanceDevicesService.findOne(req.user.companyId!, id);
+  }
+
+  @Get(':id/employees')
+  @UseGuards(PermissionsGuard)
+  @Permissions('attendance_devices:read')
+  @ApiListOperation(
+    'Attendance Device Employees',
+    'List employees currently assigned/synced for one attendance device',
+  )
+  findDeviceEmployees(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Query() query: AttendanceDeviceEmployeesQueryDto,
+  ) {
+    return this.attendanceDevicesService.findDeviceEmployees(
+      req.user.companyId!,
+      id,
+      query,
+    );
+  }
+
+  @Patch(':id')
+  @UseGuards(PermissionsGuard)
+  @Permissions('attendance_devices:update')
+  @ApiUpdateOperation('Attendance Device', 'Update attendance device')
+  update(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateAttendanceDeviceDto,
+  ) {
+    return this.attendanceDevicesService.update(req.user.companyId!, id, dto);
+  }
+
+  @Post(':id/sync')
+  @UseGuards(PermissionsGuard)
+  @Permissions('attendance_devices:update')
+  @ApiActionOperation(
+    'Sync Attendance Device Data',
+    'Manually sync device information and capabilities into the attendance device record',
+  )
+  syncDeviceData(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.attendanceDevicesService.syncDeviceData(
+      req.user.companyId!,
+      id,
+    );
+  }
+
   @Post(':id/test-connection')
   @UseGuards(PermissionsGuard)
   @Permissions('attendance_devices:update')
   @ApiActionOperation(
     'Test Attendance Device Connection',
-    'Test whether the access-control attendance device is reachable',
+    'Test whether the attendance device is reachable and update heartbeat/status metadata',
   )
   testConnection(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
@@ -75,7 +184,7 @@ export class AccessControlAttendanceDevicesController {
   @Permissions('attendance_devices:read')
   @ApiGetOneOperation(
     'Attendance Device Sync Status',
-    'Get attendance device connection and sync status',
+    'Get attendance device connection, heartbeat and sync status',
   )
   getSyncStatus(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
@@ -84,20 +193,14 @@ export class AccessControlAttendanceDevicesController {
     return this.attendanceDevicesService.getSyncStatus(req.user.companyId!, id);
   }
 
-  @Get('employee-device-assignment-matches')
+  @Delete(':id')
   @UseGuards(PermissionsGuard)
-  @Permissions('employee_device_assignments:read')
-  @ApiListOperation(
-    'Employee Device Assignment Matches',
-    'Search unassigned device users that look like one employee based on name variations',
-  )
-  searchEmployeeDeviceAssignmentMatches(
+  @Permissions('attendance_devices:delete')
+  @ApiDeleteOperation('Attendance Device', 'Delete attendance device')
+  remove(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
-    @Query() query: EmployeeDeviceAssignmentMatchQueryDto,
+    @Param('id', ParseIntPipe) id: number,
   ) {
-    return this.attendanceDevicesService.searchEmployeeDeviceAssignmentMatches(
-      req.user.companyId!,
-      query,
-    );
+    return this.attendanceDevicesService.remove(req.user.companyId!, id);
   }
 }

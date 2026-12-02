@@ -655,7 +655,7 @@ export class EmployeeProfileRecordsService {
   ) {
     const record = await this.dataSource
       .getRepository(this.handlers[type].entity)
-      .findOne({ where: { id: recordId, employee_id: employeeId } as never });
+      .findOne({ where: { id: recordId, employee_id: employeeId } });
     if (!record) {
       throw new NotFoundException(`${this.handlers[type].label} not found`);
     }

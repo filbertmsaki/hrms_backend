@@ -162,7 +162,7 @@ describe('leave request rules', () => {
       const hrOverride = {
         ...hr,
         permissions: [...hr.permissions, 'leave_requests:override'],
-      } as unknown as AuthenticatedUser;
+      };
       expect(() =>
         service().assertMinimumNotice(
           policy,
@@ -189,7 +189,7 @@ describe('leave request rules', () => {
       const selfWithOverride = {
         ...owner,
         permissions: [...owner.permissions, 'leave_requests:override'],
-      } as unknown as AuthenticatedUser;
+      };
       expect(() =>
         service().assertMinimumNotice(
           policy,

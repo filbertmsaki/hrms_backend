@@ -23,32 +23,49 @@ export class AttendanceReportPreflightService {
   ) {}
 
   /**
-   * Best-effort: a processing hiccup must not block the report from
-   * generating from whatever data is already available, so every step logs
-   * and swallows its own errors rather than throwing.
+   * Fail the report if processing fails, rather than silently producing a
+   * report that appears current but may contain stale attendance data.
    */
   async ensureFullyProcessed(
     companyId: number,
     reportDate: string,
   ): Promise<void> {
-    await this.processPendingMobilePunches();
+    await this.processPendingMobilePunches(companyId);
     await this.rebuildFromAllDeviceLogs(companyId, reportDate);
   }
 
-  private async processPendingMobilePunches(): Promise<void> {
+  private async processPendingMobilePunches(companyId: number): Promise<void> {
     try {
       const batchSize = Number(
         process.env.ATTENDANCE_MOBILE_EVENT_BATCH_SIZE ?? 200,
       );
-      await this.eventIngestionService.processPendingMobilePunches(
-        Number.isFinite(batchSize) && batchSize > 0 ? batchSize : 200,
-      );
+      const limit =
+        Number.isFinite(batchSize) && batchSize > 0
+          ? Math.floor(batchSize)
+          : 200;
+      // Bound the work so a continuously growing queue cannot hold a report
+      // worker indefinitely. Fail closed if the backlog cannot be drained.
+      for (let batch = 0; batch < 1000; batch++) {
+        const result =
+          await this.eventIngestionService.processPendingMobilePunches(
+            limit,
+            companyId,
+          );
+        if (result.failed > 0) {
+          throw new Error(
+            'Mobile punch ingestion failed during report preflight',
+          );
+        }
+        if (result.selected < limit) return;
+      }
+      throw new Error('Mobile punch backlog exceeds report preflight limit');
     } catch (error) {
       this.logger.warn(
         `Pre-report mobile punch ingestion failed: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
+      throw error;
     }
   }
 
@@ -62,17 +79,24 @@ export class AttendanceReportPreflightService {
       // are keyed by source, so re-running it is safe - and always rebuilds
       // daily summaries for the whole date, catching drift from schedule or
       // policy changes that an incremental catch-up would miss.
-      await this.attendanceProcessingService.processRange(companyId, {
-        start_date: reportDate,
-        end_date: reportDate,
-        rebuild_summaries: true,
-      });
+      const result = await this.attendanceProcessingService.processRange(
+        companyId,
+        {
+          start_date: reportDate,
+          end_date: reportDate,
+          rebuild_summaries: true,
+        },
+      );
+      if (result.processedFailed > 0) {
+        throw new Error('Device attendance processing was incomplete');
+      }
     } catch (error) {
       this.logger.warn(
         `Pre-report attendance processing failed for company ${companyId} on ${reportDate}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
+      throw error;
     }
   }
 }

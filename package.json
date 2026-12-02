@@ -5,7 +5,20 @@
   "author": "",
   "private": true,
   "license": "UNLICENSED",
+  "overrides": {
+    "@nestjs-modules/mailer": {
+      "glob": "14.0.7",
+      "minimatch@^10": "11.0.5"
+    },
+    "typeorm": {
+      "glob": "14.0.7"
+    },
+    "exceljs": {
+      "uuid": "11.1.1"
+    }
+  },
   "scripts": {
+    "audit:source-usage": "node scripts/audit-source-usage.cjs --write",
     "build": "nest build && tsc -p tsconfig.build.json --outDir dist --incremental false",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",
@@ -22,10 +35,6 @@
     "attendance:device-secrets:source": "ts-node -r tsconfig-paths/register src/scripts/encrypt-attendance-device-secrets.ts",
     "payroll:bank-accounts:encrypt": "node -r ./deploy/hrms-backend/register-src-alias.cjs dist/scripts/encrypt-bank-accounts.js",
     "payroll:bank-accounts:encrypt:source": "ts-node -r tsconfig-paths/register src/scripts/encrypt-bank-accounts.ts",
-    "uat:payroll-test:seed": "node -r ./deploy/hrms-backend/register-src-alias.cjs dist/scripts/uat-payroll-test-seed.js",
-    "uat:payroll-test:seed:source": "ts-node -r tsconfig-paths/register src/scripts/uat-payroll-test-seed.ts",
-    "uat:payroll-test:undo": "node -r ./deploy/hrms-backend/register-src-alias.cjs dist/scripts/uat-payroll-test-undo.js",
-    "uat:payroll-test:undo:source": "ts-node -r tsconfig-paths/register src/scripts/uat-payroll-test-undo.ts",
     "access:employee-pin-secrets": "node -r ./deploy/hrms-backend/register-src-alias.cjs dist/scripts/encrypt-employee-access-pins.js",
     "access:employee-pin-secrets:source": "ts-node -r tsconfig-paths/register src/scripts/encrypt-employee-access-pins.ts",
     "test": "jest",
@@ -56,20 +65,13 @@
     "seed:dry-run": "ts-node -r tsconfig-paths/register src/database/seeds/run-unified-seed.ts --dry-run",
     "seed:validate": "ts-node -r tsconfig-paths/register src/database/seeds/run-unified-seed.ts --validate",
     "seed:unified:built": "node dist/database/seeds/run-unified-seed.js",
-    "seed:employee-finance-demo": "ts-node -r tsconfig-paths/register src/database/seeds/run-employee-finance-demo-seed.ts",
     "seed:field-visit-uat-demo": "ts-node -r tsconfig-paths/register src/database/seeds/run-field-visit-uat-demo-seed.ts",
     "seed:daily-activity-uat-demo": "ts-node -r tsconfig-paths/register src/database/seeds/run-daily-activity-uat-demo-seed.ts",
     "seed:module8-uat-test-accounts": "ts-node -r tsconfig-paths/register src/database/seeds/run-module8-uat-test-accounts-seed.ts",
     "seed:module8-activity-categories": "ts-node -r tsconfig-paths/register src/database/seeds/run-module8-activity-categories-seed.ts",
-    "seed:employee-finance-demo:built": "node dist/database/seeds/run-employee-finance-demo-seed.js",
     "seed:payroll-baseline": "ts-node -r tsconfig-paths/register src/database/seeds/run-payroll-baseline.ts",
     "seed:payroll-baseline:built": "node dist/database/seeds/run-payroll-baseline.js",
     "seed:leave-statutory-templates": "ts-node -r tsconfig-paths/register src/database/seeds/run-leave-statutory-templates.ts",
-    "seed:payroll-demo": "ts-node -r tsconfig-paths/register src/database/seeds/run-payroll-demo-seed.ts",
-    "reset:payroll-demo": "ts-node -r tsconfig-paths/register src/database/seeds/run-payroll-demo-reset.ts",
-    "reconcile:payroll-demo": "ts-node -r tsconfig-paths/register src/scripts/reconcile-payroll-demo.ts",
-    "verify:payroll-demo": "ts-node -r tsconfig-paths/register src/scripts/verify-payroll-demo.ts",
-    "seed:payroll-demo:cycle": "ts-node -r tsconfig-paths/register src/scripts/seed-payroll-demo-cycle.ts",
     "seed:alliance-employees": "ts-node -r tsconfig-paths/register src/database/seeds/run-alliance-employees.ts",
     "seed:run:built": "node dist/database/seeds/run-seed.js",
     "seed:alliance-employees:built": "node dist/database/seeds/run-alliance-employees.js",

@@ -80,6 +80,11 @@ export class AssignmentDto {
   @IsObject() target: Record<string, unknown>;
 }
 
+export class EmployeeKpiProposalDto extends DefinitionDto {
+  @Type(() => Number) @IsInt() @Min(1) periodId: number;
+  @IsObject() target: Record<string, unknown>;
+}
+
 export class TargetRevisionDto {
   @IsObject() target: Record<string, unknown>;
   @IsString() @IsNotEmpty() reason: string;

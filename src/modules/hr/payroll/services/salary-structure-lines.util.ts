@@ -11,6 +11,8 @@ import {
   PayrollComponentTypeEnum,
   PayrollTaxTreatmentEnum,
 } from '../payroll.enums';
+import { recurringComponentPolicy } from './payroll-component-policy';
+import { daysBetweenInclusive } from './payroll-salary-segments.util';
 import { PayrollMoney } from './payroll-money.util';
 
 /** Base salary always comes from the employee's compensation record. */
@@ -35,6 +37,7 @@ export type SkippedSalaryStructureLine = {
     | 'BASE_SALARY_FROM_COMPENSATION'
     | 'EXCLUDED_BY_EMPLOYEE_OVERRIDE'
     | 'REPLACED_BY_PAYROLL_INPUT'
+    | 'OUTSIDE_POLICY'
     | 'COMPONENT_INACTIVE'
     | 'NON_RECURRING_COMPONENT'
     | 'INFORMATIONAL_COMPONENT'
@@ -175,6 +178,13 @@ export function buildSalaryStructureLines(args: {
   overrides?: Record<string, SalaryComponentOverride> | null;
   proration?: { numerator: number; denominator: number } | null;
   replacedComponentCodes?: Set<string>;
+  replacementAmounts?: Map<string, string>;
+  employee?: {
+    employment_type?: string | null;
+    primary_department_id?: number | null;
+  };
+  window?: { start: string; end: string };
+  unproratedShare?: { numerator: number; denominator: number };
 }) {
   const lines: SalaryStructureLine[] = [];
   const skipped: SkippedSalaryStructureLine[] = [];
@@ -184,6 +194,9 @@ export function buildSalaryStructureLines(args: {
       left.calculationOrder - right.calculationOrder || left.id - right.id,
   );
 
+  const fullAmounts = new Map(args.replacementAmounts);
+  fullAmounts.set(BASE_SALARY_COMPONENT_CODE, args.baseSalary);
+  const preceding = new Set([BASE_SALARY_COMPONENT_CODE]);
   for (const line of ordered) {
     const component = args.componentsById.get(line.componentId);
     const code = component?.code ?? String(line.componentId);
@@ -196,6 +209,41 @@ export function buildSalaryStructureLines(args: {
         component_code: code,
         reason: 'BASE_SALARY_FROM_COMPENSATION',
       });
+      continue;
+    }
+    const policy = recurringComponentPolicy(component.calculationConfiguration);
+    const base = policy.base_component ?? BASE_SALARY_COMPONENT_CODE;
+    if (!preceding.has(base))
+      throw new BadRequestException(
+        code + ' requires ' + base + ' earlier in the salary structure.',
+      );
+    preceding.add(code);
+    let activeDays = 1,
+      windowDays = 1;
+    if (args.window && (policy.effective_from || policy.effective_to)) {
+      const { start, end } = args.window;
+      windowDays = daysBetweenInclusive(start, end);
+      activeDays = Math.max(
+        0,
+        daysBetweenInclusive(
+          policy.effective_from && policy.effective_from > start
+            ? policy.effective_from
+            : start,
+          policy.effective_to && policy.effective_to < end
+            ? policy.effective_to
+            : end,
+        ),
+      );
+    }
+    if (
+      !activeDays ||
+      (policy.employment_type &&
+        policy.employment_type !==
+          args.employee?.employment_type?.toUpperCase()) ||
+      (policy.department_id &&
+        policy.department_id !== args.employee?.primary_department_id)
+    ) {
+      skipped.push({ component_code: code, reason: 'OUTSIDE_POLICY' });
       continue;
     }
     if (component.frequency !== PayrollComponentFrequencyEnum.RECURRING) {
@@ -233,7 +281,10 @@ export function buildSalaryStructureLines(args: {
     } else if (hasValue(overrideRate)) {
       basis = 'RATE_OF_BASE';
       rate = overrideRate;
-      fullAmount = PayrollMoney.multiplyPercent(args.baseSalary, overrideRate);
+      fullAmount = PayrollMoney.multiplyPercent(
+        fullAmounts.get(base) ?? '0',
+        overrideRate,
+      );
     } else if (
       hasValue(line.defaultRate) &&
       (component.calculationMethod ===
@@ -242,20 +293,32 @@ export function buildSalaryStructureLines(args: {
     ) {
       basis = 'RATE_OF_BASE';
       rate = line.defaultRate;
-      fullAmount = PayrollMoney.multiplyPercent(args.baseSalary, rate);
+      fullAmount = PayrollMoney.multiplyPercent(
+        fullAmounts.get(base) ?? '0',
+        rate,
+      );
     } else {
       basis = 'DEFAULT_AMOUNT';
       fullAmount = PayrollMoney.add(line.defaultAmount);
     }
 
-    const amount =
-      component.subjectToProration && args.proration
-        ? PayrollMoney.multiplyRatio(
-            fullAmount,
-            args.proration.numerator,
-            args.proration.denominator,
-          )
-        : fullAmount;
+    if (
+      policy.minimum_amount &&
+      PayrollMoney.toCents(fullAmount) <
+        PayrollMoney.toCents(policy.minimum_amount)
+    )
+      fullAmount = policy.minimum_amount;
+    if (policy.maximum_amount)
+      fullAmount = PayrollMoney.min(fullAmount, policy.maximum_amount);
+    fullAmounts.set(code, fullAmount);
+    const ratio = component.subjectToProration
+      ? args.proration
+      : args.unproratedShare;
+    const amount = PayrollMoney.multiplyRatio(
+      fullAmount,
+      (ratio?.numerator ?? 1) * activeDays,
+      (ratio?.denominator ?? 1) * windowDays,
+    );
     if (PayrollMoney.toCents(amount) === 0n) {
       skipped.push({ component_code: code, reason: 'ZERO_AMOUNT' });
       continue;
@@ -287,6 +350,14 @@ export function buildSalaryStructureLines(args: {
         salary_structure_version: args.structure.versionNumber,
         basis,
         full_amount: fullAmount,
+        ...(component.calculationConfiguration?.recurring_policy
+          ? {
+              recurring_policy: policy,
+              basis_component: base,
+              active_days: activeDays,
+              window_days: windowDays,
+            }
+          : {}),
         rate: basis === 'RATE_OF_BASE' ? rate : null,
         base_salary: args.baseSalary,
         prorated: Boolean(component.subjectToProration && args.proration),

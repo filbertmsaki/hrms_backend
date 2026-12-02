@@ -379,6 +379,12 @@ export class CreateDailyActivityEntryDto {
   activity_category_id: number;
 
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  kpi_assignment_id?: number | null;
+
+  @IsOptional()
   @IsString()
   @MaxLength(150)
   project_reference?: string;

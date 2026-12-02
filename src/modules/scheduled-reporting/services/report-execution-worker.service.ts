@@ -227,14 +227,6 @@ export class ReportExecutionWorkerService {
     attachmentBuffer: Buffer,
     attachmentMimeType: string,
   ): Promise<void> {
-    if (!template.attachReport) {
-      execution.status = ReportExecutionStatusEnum.GENERATED;
-      execution.emailDeliveryStatus = ReportEmailDeliveryStatusEnum.SKIPPED;
-      execution.completedAt = new Date();
-      await this.executionRepository.save(execution);
-      return;
-    }
-
     const recipients = await this.resolveRecipients(template.id);
 
     if (recipients.length === 0) {
@@ -318,13 +310,15 @@ export class ReportExecutionWorkerService {
           to: recipient.email,
           subject,
           html,
-          attachments: [
-            {
-              filename: execution.generatedFilename ?? 'report',
-              content: attachmentBuffer,
-              contentType: attachmentMimeType,
-            },
-          ],
+          attachments: template.attachReport
+            ? [
+                {
+                  filename: execution.generatedFilename ?? 'report',
+                  content: attachmentBuffer,
+                  contentType: attachmentMimeType,
+                },
+              ]
+            : [],
           mailSafetyContext: {
             sourceModule: 'ReportExecutionWorkerService.deliverByEmail',
           },
@@ -336,6 +330,9 @@ export class ReportExecutionWorkerService {
         );
 
         const mailResult = await transporter.sendMail(mailOptions);
+        if (!mailResult.accepted?.length) {
+          throw new Error('Email provider did not accept the report recipient');
+        }
 
         await this.executionRecipientRepository.save(
           this.executionRecipientRepository.create({

@@ -229,7 +229,7 @@ export class PushNotificationService {
         record.status = receipt.status === 'ok' ? 'DELIVERED' : 'FAILED';
         record.message = receipt.message ?? null;
         record.providerError = receipt.details?.error ?? null;
-        record.response = receipt as Record<string, unknown>;
+        record.response = receipt;
         record.checkedAt = new Date();
         await this.receiptRepository.save(record);
         deliveryIds.add(record.notificationDeliveryId);

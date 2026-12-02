@@ -120,8 +120,8 @@ export class LetterTemplatesService {
       return;
     }
     const count = await this.dataSource.query<Array<{ n: number }>>(
-      `SELECT COUNT(DISTINCT letter_type)::int AS n FROM letter_templates WHERE company_id = $1 AND deleted_at IS NULL`,
-      [companyId],
+      `SELECT COUNT(DISTINCT letter_type)::int AS n FROM letter_templates WHERE company_id = $1 AND deleted_at IS NULL AND letter_type = ANY($2::text[])`,
+      [companyId, DEFAULT_LETTER_TEMPLATES.map((item) => item.letter_type)],
     );
     if (Number(count[0]?.n) >= DEFAULT_LETTER_TEMPLATES.length) return;
     await this.dataSource.transaction(run);
@@ -227,9 +227,6 @@ export class LetterTemplatesService {
       dto.signatory_id !== undefined ||
       dto.signatory_name !== undefined ||
       dto.signatory_title !== undefined;
-    const signatory = signatoryTouched
-      ? await this.resolveSignatory(companyId, dto)
-      : null;
     const saved = await this.dataSource.transaction(async (em) => {
       const template = await em
         .getRepository(LetterTemplate)
@@ -238,6 +235,23 @@ export class LetterTemplatesService {
         .setLock('pessimistic_write')
         .getOne();
       if (!template) throw new NotFoundException('Letter template not found');
+      const signatory = signatoryTouched
+        ? await this.resolveSignatory(companyId, {
+            signatory_id:
+              dto.signatory_id === undefined
+                ? template.signatory_id
+                : dto.signatory_id,
+            signatory_name:
+              dto.signatory_name === undefined && dto.signatory_id === undefined
+                ? template.signatory_name
+                : dto.signatory_name,
+            signatory_title:
+              dto.signatory_title === undefined &&
+              dto.signatory_id === undefined
+                ? template.signatory_title
+                : dto.signatory_title,
+          })
+        : null;
       if (dto.name !== undefined) template.name = dto.name;
       if (dto.subject !== undefined) template.subject = dto.subject;
       if (dto.salutation !== undefined) template.salutation = dto.salutation;

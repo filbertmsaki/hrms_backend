@@ -1380,7 +1380,7 @@ describe('Company role and permission modules (e2e)', () => {
         modules: {
           access_governance: false,
         },
-      } as Record<string, unknown>,
+      },
     });
 
     const legacyCompany = await request(app.getHttpServer() as App)

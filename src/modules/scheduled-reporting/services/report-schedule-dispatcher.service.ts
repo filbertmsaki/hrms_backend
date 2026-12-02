@@ -65,6 +65,25 @@ export class ReportScheduleDispatcherService {
     schedule: ReportSchedule,
     now: Date,
   ): Promise<void> {
+    if (schedule.nextRunAt && (schedule.startDate || schedule.endDate)) {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: schedule.timezone || 'Africa/Dar_es_Salaam',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(schedule.nextRunAt);
+      const part = (name: string) =>
+        parts.find((value) => value.type === name)?.value;
+      const localDate = `${part('year')}-${part('month')}-${part('day')}`;
+      if (
+        (schedule.startDate && localDate < schedule.startDate) ||
+        (schedule.endDate && localDate > schedule.endDate)
+      ) {
+        schedule.nextRunAt = this.computeNextRunAt(schedule, now);
+        await this.scheduleRepository.save(schedule);
+        return;
+      }
+    }
     const template = await this.templateRepository.findOne({
       where: { id: schedule.templateId, companyId: schedule.companyId },
     });
@@ -75,14 +94,19 @@ export class ReportScheduleDispatcherService {
       return;
     }
 
-    const reportDate = now.toISOString().slice(0, 10);
     const dateRange = resolveReportDateRange(
       template.dateRangeStrategy,
       schedule.scheduleType,
       now,
       schedule.timezone,
     );
-    const idempotencyKey = `schedule-${schedule.id}-${reportDate}`;
+    // Identify the due occurrence, not the dispatch date. A delayed retry of
+    // the same occurrence must deduplicate even across midnight, while two
+    // separate occurrences on the same date must not suppress each other.
+    if (!schedule.nextRunAt) {
+      throw new Error('Due report schedule has no next execution time');
+    }
+    const idempotencyKey = `schedule-${schedule.id}-${schedule.nextRunAt.toISOString()}`;
 
     const existing = await this.executionRepository.findOne({
       where: { idempotencyKey },
@@ -128,6 +152,8 @@ export class ReportScheduleDispatcherService {
         timezone: schedule.timezone,
         dayOfMonth: schedule.dayOfMonth,
         weekdays: schedule.weekdays?.map((weekday) => weekday.weekday) ?? [],
+        startDate: schedule.startDate,
+        endDate: schedule.endDate,
       },
       from,
     );

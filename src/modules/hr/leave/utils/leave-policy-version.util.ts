@@ -129,10 +129,7 @@ export function comparePolicyVersions(
   const changes: PolicyFieldChange[] = [];
   const record = (a: Record<string, unknown>, b: Record<string, unknown>) =>
     [a, b] as const;
-  const [left, right] = record(
-    before as Record<string, unknown>,
-    after as Record<string, unknown>,
-  );
+  const [left, right] = record(before, after);
   for (const field of VERSIONED_POLICY_FIELDS) {
     if (!same(left[field], right[field])) {
       changes.push({

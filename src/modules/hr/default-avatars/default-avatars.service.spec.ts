@@ -119,7 +119,7 @@ describe('DefaultAvatarsService', () => {
       profile_image_source: ProfileImageSourceEnum.UPLOADED,
       default_avatar_id: maleAvatar.id,
       default_avatar: maleAvatar,
-    } as Employee & { gender: string });
+    });
 
     expect(resolved).toEqual(
       expect.objectContaining({
@@ -147,7 +147,7 @@ describe('DefaultAvatarsService', () => {
       profile_photo_url: '/uploads/profile-photos/company-7/employee-15.webp',
       profile_image_source: ProfileImageSourceEnum.UPLOADED,
       default_avatar_id: null,
-    } as Employee & { gender: string });
+    });
 
     expect(service.buildProfilePicturePayload(resolved)).toEqual({
       source: 'CUSTOM_UPLOAD',
@@ -263,7 +263,7 @@ describe('DefaultAvatarsService', () => {
       profile_photo_url: null,
       profile_image_source: null,
       default_avatar_id: null,
-    } as Employee & { gender: string | null });
+    });
 
     expect(service.buildProfilePicturePayload(resolved)).toEqual({
       source: 'GENDER_DEFAULT',
@@ -298,7 +298,7 @@ describe('DefaultAvatarsService', () => {
       profile_photo_url: '/uploads/profile-photos/company-7/missing-photo.webp',
       profile_image_source: ProfileImageSourceEnum.UPLOADED,
       default_avatar_id: null,
-    } as Employee & { gender: string });
+    });
 
     expect(resolved.profile_photo_url).toBe(maleAvatar.image_path);
     expect(resolved.profile_photo_source).toBe('gender_default');
@@ -313,7 +313,7 @@ describe('DefaultAvatarsService', () => {
       profile_photo_url: null,
       profile_image_source: null,
       default_avatar_id: null,
-    } as Employee & { gender: string | null });
+    });
 
     expect(service.buildProfilePicturePayload(resolved)).toEqual({
       source: 'SYSTEM_PLACEHOLDER',

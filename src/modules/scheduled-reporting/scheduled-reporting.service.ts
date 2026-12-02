@@ -709,6 +709,8 @@ export class ScheduledReportingService {
               timezone: normalizedTimezone,
               dayOfMonth: dto.dayOfMonth ?? null,
               weekdays: dto.weekdays ?? [],
+              startDate: dto.startDate,
+              endDate: dto.endDate,
             },
             new Date(),
           ),
@@ -866,6 +868,8 @@ export class ScheduledReportingService {
       dto.executionTime !== undefined ||
       dto.dayOfMonth !== undefined ||
       dto.timezone !== undefined ||
+      dto.startDate !== undefined ||
+      dto.endDate !== undefined ||
       dto.weekdays !== undefined;
 
     if (
@@ -881,6 +885,8 @@ export class ScheduledReportingService {
           timezone: item.timezone,
           dayOfMonth: item.dayOfMonth,
           weekdays: candidate.weekdays,
+          startDate: item.startDate,
+          endDate: item.endDate,
         },
         new Date(),
       );

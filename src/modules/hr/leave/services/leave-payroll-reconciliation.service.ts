@@ -222,7 +222,8 @@ export class LeavePayrollReconciliationService {
         ? v.join(' ')
         : v === null || v === undefined
           ? ''
-          : String(v as string | number | boolean);
+          : // eslint-disable-next-line @typescript-eslint/no-base-to-string
+            String(v);
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     return [

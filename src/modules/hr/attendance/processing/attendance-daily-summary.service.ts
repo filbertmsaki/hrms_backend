@@ -2068,6 +2068,8 @@ export class AttendanceDailySummaryService {
     payload: Partial<AttendanceDailySummary>,
     existing: AttendanceDailySummary | null,
   ): Promise<AttendanceDailySummary> {
+    // The method is called with its repository receiver below.
+    // eslint-disable-next-line @typescript-eslint/unbound-method
     const upsertFn = (
       this.dailySummaryRepository as Repository<AttendanceDailySummary> & {
         upsert?: Repository<AttendanceDailySummary>['upsert'];

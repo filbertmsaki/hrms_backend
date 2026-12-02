@@ -41,7 +41,7 @@ export async function seedAuthorization(
       ? []
       : COMPANY_ROLE_SEEDS.map((seed) => ({
           seed,
-          company: companyId as number | null,
+          company: companyId,
         }))),
   ];
   const names = [...new Set(seeds.flatMap(({ seed }) => seed.permissionNames))];

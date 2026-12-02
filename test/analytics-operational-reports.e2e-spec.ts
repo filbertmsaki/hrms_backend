@@ -1727,7 +1727,9 @@ describe('Analytics operational reports (e2e, real Postgres)', () => {
     expect(activitySummary.body.data).toHaveLength(1);
     expect(activitySummary.body.totals).toMatchObject({
       team_members: 1,
-      submitted_days: 2,
+      // The second fixture is yesterday, which falls outside a monthly
+      // summary when this test runs on the first day of the month.
+      submitted_days: today.endsWith('-01') ? 1 : 2,
       planned_activities: 3,
       completed_activities: 1,
       deferred_activities: 1,

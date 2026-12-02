@@ -2067,7 +2067,7 @@ describe('EmployeeImportService', () => {
       service as unknown as {
         companiesService: typeof companiesService;
       }
-    ).companiesService = companiesService as never;
+    ).companiesService = companiesService;
     jest
       .spyOn(service as any, 'getRequiredDefaultEmployeeRole')
       .mockResolvedValue({ id: 7, name: 'EMPLOYEE' });

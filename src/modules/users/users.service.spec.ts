@@ -59,7 +59,7 @@ describe('UsersService avatar management', () => {
   });
 
   it('loads role permissions when resolving a user for request authorization', async () => {
-    userRepository.findOne.mockResolvedValue({ id: 1 } as User);
+    userRepository.findOne.mockResolvedValue({ id: 1 });
 
     await service.findById(1);
 
@@ -72,7 +72,7 @@ describe('UsersService avatar management', () => {
   it('loads the password-change requirement when authenticating', async () => {
     userRepository.findOne.mockResolvedValue({
       must_set_password: true,
-    } as User);
+    });
 
     await service.findByEmailForAuth('staff@example.com');
 

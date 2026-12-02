@@ -21,9 +21,14 @@ for (const employee of fixture.employees) {
     if (refs.has(txn.ref)) throw new Error(`Duplicate synthetic transaction ref: ${txn.ref}`);
     refs.add(txn.ref);
 
-    if (balanceTypes.has(txn.type)) balance += txn.days;
-    else if (reservationTypes.has(txn.type)) reserved += txn.days;
-    else throw new Error(`Unknown transaction type: ${txn.type}`);
+    if (balanceTypes.has(txn.type)) {
+      balance += txn.days;
+    } else if (reservationTypes.has(txn.type)) {
+      // The fixture signs reservations as debits and releases as credits.
+      reserved -= txn.days;
+    } else {
+      throw new Error(`Unknown transaction type: ${txn.type}`);
+    }
   }
 
   close(balance, employee.expected.ledger_balance_days, `${employee.employee_ref} ledger balance`);
