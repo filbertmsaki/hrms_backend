@@ -1,7 +1,12 @@
 import { ScorecardService } from './scorecard.service';
 import { kpiRolePermissions } from './kpi-test-grants';
 
-const actor = { id: 1, companyId: 1, roles: ['COMPANY_ADMIN'], permissions: [...kpiRolePermissions(['COMPANY_ADMIN'])] };
+const actor = {
+  id: 1,
+  companyId: 1,
+  roles: ['COMPANY_ADMIN'],
+  permissions: [...kpiRolePermissions(['COMPANY_ADMIN'])],
+};
 const entry = {
   assignmentId: 10,
   definitionVersionId: 20,

@@ -1048,10 +1048,7 @@ export class KpiService {
   ): Promise<void> {
     if (assignment.companyId !== this.company(actor))
       throw new NotFoundException('KPI assignment not found');
-    if (
-      kpiCan(actor, P.companyAnalytics) &&
-      this.access.hasCompanyScope(actor)
-    )
+    if (kpiCan(actor, P.companyAnalytics) && this.access.hasCompanyScope(actor))
       return;
     const responsibleManagerId =
       assignment.managerEmployeeId ??

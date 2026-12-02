@@ -87,7 +87,10 @@ const localOnly =
         companyId,
         companyMembershipId: 1,
         roles: ['COMPANY_ADMIN'],
-        permissions: [...kpiRolePermissions(['COMPANY_ADMIN']), ...['data_scope:company']],
+        permissions: [
+          ...kpiRolePermissions(['COMPANY_ADMIN']),
+          ...['data_scope:company'],
+        ],
       };
       const access = {
         ensureActorCompanyId: (a: AuthenticatedUser) => {

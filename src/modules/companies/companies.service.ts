@@ -14,7 +14,6 @@ import { User } from '../users/entities/user.entity';
 import { Permission } from '../permissions/entities/permission.entity';
 import {
   EntityManager,
-  In,
   IsNull,
   Not,
   QueryFailedError,
@@ -1033,7 +1032,8 @@ export class CompaniesService {
           role_id: roleId,
         },
       });
-      if (existingAssignment) existingAssignments.set(roleId, existingAssignment);
+      if (existingAssignment)
+        existingAssignments.set(roleId, existingAssignment);
     }
     const normalizedScopes = new Map<number, RoleAssignmentScopeValues>();
     for (const roleId of roleIds) {

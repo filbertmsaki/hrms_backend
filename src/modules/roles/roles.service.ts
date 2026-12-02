@@ -357,7 +357,7 @@ export class RolesService {
 
     const roles = await query.getMany();
     const counts = roles.length
-      ? ((await this.companyUserRoleRepository
+      ? await this.companyUserRoleRepository
           .createQueryBuilder('assignment')
           .select('assignment.role_id', 'role_id')
           .addSelect('COUNT(*)::int', 'count')
@@ -366,7 +366,7 @@ export class RolesService {
           })
           .andWhere(activeRoleAssignmentSql('assignment'))
           .groupBy('assignment.role_id')
-          .getRawMany()) as Array<{ role_id: number; count: number }>)
+          .getRawMany<{ role_id: number; count: number }>()
       : [];
     const byRole = new Map(
       counts.map((row) => [Number(row.role_id), Number(row.count)]),
@@ -548,17 +548,22 @@ export class RolesService {
       },
     });
 
-    await assertNoRoleConflicts(this.companyUserRoleRepository.manager, membership.id, [
-      {
-        roleId: role.id,
-        name: role.name,
-        permissions: (role.permissions ?? []).map((p) => p.name),
-        validFrom: normalizedScope?.valid_from ?? assignment?.valid_from ?? null,
-        validTo: normalizedScope
-          ? normalizedScope.valid_to
-          : (assignment?.valid_to ?? null),
-      },
-    ]);
+    await assertNoRoleConflicts(
+      this.companyUserRoleRepository.manager,
+      membership.id,
+      [
+        {
+          roleId: role.id,
+          name: role.name,
+          permissions: (role.permissions ?? []).map((p) => p.name),
+          validFrom:
+            normalizedScope?.valid_from ?? assignment?.valid_from ?? null,
+          validTo: normalizedScope
+            ? normalizedScope.valid_to
+            : (assignment?.valid_to ?? null),
+        },
+      ],
+    );
 
     if (assignment && normalizedScope) {
       const previous = roleAssignmentScopeSnapshot(assignment);

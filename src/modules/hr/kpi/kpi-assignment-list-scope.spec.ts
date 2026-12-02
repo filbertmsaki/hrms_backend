@@ -26,7 +26,10 @@ describe('KPI assignment list scope', () => {
     companyId: 3,
     employeeId: 9,
     roles: ['MANAGER'],
-    permissions: [...kpiRolePermissions(['MANAGER']), ...['data_scope:department']],
+    permissions: [
+      ...kpiRolePermissions(['MANAGER']),
+      ...['data_scope:department'],
+    ],
   } as AuthenticatedUser;
 
   const assignments = [10, 11].map((subjectId) => ({

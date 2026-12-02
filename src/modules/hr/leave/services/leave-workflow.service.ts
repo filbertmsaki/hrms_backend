@@ -42,9 +42,7 @@ import { LeaveRequest } from '../entities/leave-request.entity';
 import { LeaveManagementApprovalRule } from '../entities/leave-management-approval-rule.entity';
 import { LeaveApprovalDelegation } from '../entities/leave-approval-delegation.entity';
 import { DelegationResult, resolveDelegates } from './leave-delegation.service';
-import {
-  activeRoleAssignmentSql,
-} from '../../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 
 const DEPARTMENT_MANAGER_LEVEL = 1;
 const HR_LEVEL = 2;

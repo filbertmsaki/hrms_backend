@@ -113,7 +113,11 @@ const PAYROLL_APPROVE = [
   'employee_finance:settlements-approve',
 ];
 
-const COMMON = ['company_dashboard:read', 'data_scope:company', ...SELF_SERVICE];
+const COMMON = [
+  'company_dashboard:read',
+  'data_scope:company',
+  ...SELF_SERVICE,
+];
 
 const NEW_ROLES = [
   {
@@ -200,7 +204,9 @@ export class SplitPayrollPreparationAndApproval1798100000000 implements Migratio
     }
     await grantPermissionsToSystemRoles(
       queryRunner,
-      Object.fromEntries(NEW_ROLES.map((role) => [role.name, role.permissions])),
+      Object.fromEntries(
+        NEW_ROLES.map((role) => [role.name, role.permissions]),
+      ),
     );
 
     // FINANCE holders keep preparing payroll under the new role.

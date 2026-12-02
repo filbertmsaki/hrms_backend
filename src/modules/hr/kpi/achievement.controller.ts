@@ -63,7 +63,9 @@ export class AchievementController {
   ) {
     return this.service.get(req.user, id);
   }
-  @Post('achievements/:id/activities') @KpiPermissions(P.selfService) addActivity(
+  @Post('achievements/:id/activities')
+  @KpiPermissions(P.selfService)
+  addActivity(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: AchievementActivityDto,
@@ -143,7 +145,9 @@ export class AchievementController {
   ) {
     return this.service.decide(req.user, id, 'approved', dto);
   }
-  @Post('achievements/:id/return') @KpiPermissions(...managers) returnForCorrection(
+  @Post('achievements/:id/return')
+  @KpiPermissions(...managers)
+  returnForCorrection(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: AchievementReviewDto,
@@ -170,7 +174,9 @@ export class AchievementController {
   ) {
     return this.service.upload(req.user, id, dto);
   }
-  @Get('achievements/:id/evidence/:evidenceId') @KpiPermissions(...readers) download(
+  @Get('achievements/:id/evidence/:evidenceId')
+  @KpiPermissions(...readers)
+  download(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
     @Param('evidenceId', ParseIntPipe) evidenceId: number,

@@ -121,7 +121,9 @@ export function roleDelegatedPermissions(role: {
 }): Array<{ name: string }> {
   const permissions = [...(role.permissions ?? [])];
   if (isRoleAssignmentScope(role.default_scope_type))
-    permissions.push({ name: `${DATA_SCOPE_PREFIX}${role.default_scope_type}` });
+    permissions.push({
+      name: `${DATA_SCOPE_PREFIX}${role.default_scope_type}`,
+    });
   return permissions;
 }
 

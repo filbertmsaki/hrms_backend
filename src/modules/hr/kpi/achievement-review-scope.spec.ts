@@ -20,22 +20,19 @@ describe('achievement reviewer scope', () => {
     roles: string[],
     employeeId: number,
     permissions: string[] = [],
-  ) => ({ id: employeeId, employeeId, roles, permissions: [...kpiRolePermissions(roles), ...permissions] });
+  ) => ({
+    id: employeeId,
+    employeeId,
+    roles,
+    permissions: [...kpiRolePermissions(roles), ...permissions],
+  });
 
   it('allows the assigned manager and rejects another manager or an unassigned KPI', async () => {
     await expect(
-      service.reviewable(
-        actor(['MANAGER'], 30),
-        assignment,
-        revision,
-      ),
+      service.reviewable(actor(['MANAGER'], 30), assignment, revision),
     ).resolves.toBeUndefined();
     await expect(
-      service.reviewable(
-        actor(['MANAGER'], 31),
-        assignment,
-        revision,
-      ),
+      service.reviewable(actor(['MANAGER'], 31), assignment, revision),
     ).rejects.toThrow(ForbiddenException);
     await expect(
       service.reviewable(

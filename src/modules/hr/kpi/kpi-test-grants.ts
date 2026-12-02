@@ -13,7 +13,6 @@ const KPI_ROLE_GRANTS: Record<string, string[]> = {
     'kpi_evaluations:manager-review',
     'kpi_evaluations:hr-review',
     'kpi_evaluations:hr-override',
-    'kpi:self-service',
   ],
   HR_ADMIN: [
     'kpi:administer',
@@ -22,18 +21,18 @@ const KPI_ROLE_GRANTS: Record<string, string[]> = {
     'kpi_analytics:company-read',
     'kpi_evaluations:manager-review',
     'kpi_evaluations:hr-review',
-    'kpi:self-service',
   ],
-  MANAGER: [
-    'kpi:manage',
+  MANAGER: ['kpi:manage', 'kpi:read', 'kpi_evaluations:manager-review'],
+  VIEWER: [
     'kpi:read',
-    'kpi_evaluations:manager-review',
-    'kpi:self-service',
+    'kpi_analytics:company-read',
+    'kpi_definitions:read-all',
   ],
-  VIEWER: ['kpi:read', 'kpi_analytics:company-read', 'kpi_definitions:read-all'],
   EMPLOYEE: ['kpi:self-service'],
 };
 
 export function kpiRolePermissions(roles: readonly string[] = []): string[] {
-  return Array.from(new Set(roles.flatMap((role) => KPI_ROLE_GRANTS[role] ?? [])));
+  return Array.from(
+    new Set(roles.flatMap((role) => KPI_ROLE_GRANTS[role] ?? [])),
+  );
 }

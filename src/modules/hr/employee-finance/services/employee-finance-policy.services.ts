@@ -53,9 +53,7 @@ import {
   todayString,
 } from '../employee-finance.utils';
 import { EmployeeFinanceMoney } from './employee-finance-money.util';
-import {
-  activeRoleAssignmentSql,
-} from '../../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 
 // ---------------------------------------------------------------------------
 // Approval routing

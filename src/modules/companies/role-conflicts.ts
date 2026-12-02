@@ -74,7 +74,10 @@ export function evaluateRoleConflicts(roles: RoleForPolicy[]): RoleConflict[] {
   for (const a of roles) {
     for (const b of roles) {
       if (!windowsOverlap(a, b)) continue;
-      if (holds(a, PAYROLL_PREPARE_ONLY) && holds(b, PAYROLL_APPROVE_PERMISSIONS)) {
+      if (
+        holds(a, PAYROLL_PREPARE_ONLY) &&
+        holds(b, PAYROLL_APPROVE_PERMISSIONS)
+      ) {
         add({
           rule: 'payroll-maker-checker',
           severity: 'blocking',
@@ -130,7 +133,8 @@ export async function loadMembershipRolesForPolicy(
   return assignments
     .filter(
       (assignment) =>
-        !assignment.valid_to || isAssignmentActive({ valid_to: assignment.valid_to }),
+        !assignment.valid_to ||
+        isAssignmentActive({ valid_to: assignment.valid_to }),
     )
     .map((assignment) => ({
       roleId: assignment.role_id,

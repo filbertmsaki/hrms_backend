@@ -36,9 +36,7 @@ import { OffboardingRequest } from '../entities/offboarding-request.entity';
 import { OffboardingTask } from '../entities/offboarding-task.entity';
 import { OffboardingWorkflowStep } from '../entities/offboarding-workflow-step.entity';
 import { OffboardingWorkflow } from '../entities/offboarding-workflow.entity';
-import {
-  activeRoleAssignmentSql,
-} from '../../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 
 type WorkflowInitResult = {
   workflow: OffboardingWorkflow;

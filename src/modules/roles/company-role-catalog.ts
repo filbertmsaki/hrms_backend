@@ -237,7 +237,6 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
     defaultScope: 'company',
     permissionNames: [
       // KPI (permission-based)
-      'kpi:self-service',
       'kpi:administer',
       'kpi:manage',
       'kpi:read',
@@ -779,7 +778,6 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
     defaultScope: 'company',
     permissionNames: [
       // KPI (permission-based)
-      'kpi:self-service',
       'kpi:administer',
       'kpi:manage',
       'kpi:read',
@@ -1196,7 +1194,6 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
     defaultScope: 'department',
     permissionNames: [
       // KPI (permission-based)
-      'kpi:self-service',
       'kpi:manage',
       'kpi:read',
       'kpi_evaluations:manager-review',

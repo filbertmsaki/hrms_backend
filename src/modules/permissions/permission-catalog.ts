@@ -190,8 +190,7 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
   {
     name: 'kpi_evaluations:hr-override',
     displayName: 'Override assigned HR reviewer',
-    description:
-      'Act on HR-stage evaluations assigned to another HR reviewer',
+    description: 'Act on HR-stage evaluations assigned to another HR reviewer',
   },
   {
     name: 'forms_feedback:manage',

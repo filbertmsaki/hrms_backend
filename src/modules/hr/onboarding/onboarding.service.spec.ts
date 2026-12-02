@@ -2463,7 +2463,11 @@ describe('OnboardingService', () => {
 
     function buildManager(
       roles: Array<{ id: number; name: string; permissions: string[] }>,
-      current: Array<{ role_id: number; name: string; permissions: string[] }> = [],
+      current: Array<{
+        role_id: number;
+        name: string;
+        permissions: string[];
+      }> = [],
     ) {
       const assignmentRepo = {
         findOne: jest.fn().mockResolvedValue(null),
@@ -2507,7 +2511,12 @@ describe('OnboardingService', () => {
       const normalized = service['normalizeProvisioning']({
         role_ids: [7],
         role_scopes: [
-          { role_id: 7, scope_type: 'branch', scope_ids: [3], valid_to: '2027-03-31' },
+          {
+            role_id: 7,
+            scope_type: 'branch',
+            scope_ids: [3],
+            valid_to: '2027-03-31',
+          },
           { role_id: 99, scope_type: 'company' },
         ],
       });

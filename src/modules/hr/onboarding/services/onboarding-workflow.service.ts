@@ -39,9 +39,7 @@ import {
   onboardingPositionId,
   resolvePositionMembers,
 } from '../utils/position-assignment';
-import {
-  activeRoleAssignmentSql,
-} from '../../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 
 type WorkflowInitResult = {
   workflow: OnboardingWorkflow;

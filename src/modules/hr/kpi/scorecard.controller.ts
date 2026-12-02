@@ -40,7 +40,9 @@ const readers = [P.read];
 @UseGuards(AuthGuard('jwt'), TenantGuard, KpiRolesGuard)
 export class ScorecardController {
   constructor(private readonly service: ScorecardService) {}
-  @Get('scorecards') @KpiPermissions(...readers) list(@Req() req: SessionRequest) {
+  @Get('scorecards') @KpiPermissions(...readers) list(
+    @Req() req: SessionRequest,
+  ) {
     return this.service.list(req.user);
   }
   @Get('scorecards/me') @KpiPermissions(P.selfService, ...readers) mine(
@@ -130,13 +132,17 @@ export class ScorecardController {
   ) {
     return this.service.updatePolicyDraft(req.user, id, dto);
   }
-  @Post('scoring-policies/:id/revisions') @KpiPermissions(...admins) revisePolicy(
+  @Post('scoring-policies/:id/revisions')
+  @KpiPermissions(...admins)
+  revisePolicy(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.service.revisePolicy(req.user, id);
   }
-  @Post('scoring-policies/:id/publish') @KpiPermissions(...admins) publishPolicy(
+  @Post('scoring-policies/:id/publish')
+  @KpiPermissions(...admins)
+  publishPolicy(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
   ) {
@@ -161,7 +167,9 @@ export class ScorecardController {
   ) {
     return this.service.updateTemplate(req.user, id, dto);
   }
-  @Post('scorecard-templates/:id/publish') @KpiPermissions(...admins) publishTemplate(
+  @Post('scorecard-templates/:id/publish')
+  @KpiPermissions(...admins)
+  publishTemplate(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
   ) {

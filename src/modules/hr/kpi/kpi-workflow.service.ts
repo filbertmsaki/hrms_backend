@@ -20,9 +20,7 @@ import { KpiService } from './kpi.service';
 import { ScorecardService } from './scorecard.service';
 import { AchievementService } from './achievement.service';
 import { EvaluationService } from './evaluation.service';
-import {
-  activeRoleAssignmentSql,
-} from '../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../common/utils/access-grants.util';
 import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
 
 export const KPI_WORKFLOW_STAGES = [
@@ -633,9 +631,7 @@ export class KpiWorkflowService {
 
   async guidance(actor: AuthenticatedUser) {
     const hr = kpiCan(actor, P.administer);
-    const manager =
-      hr ||
-      kpiCan(actor, P.manage);
+    const manager = hr || kpiCan(actor, P.manage);
     const employee = kpiCan(actor, P.selfService) && !!actor.employeeId;
     const management = kpiCan(actor, P.read);
     const actions: WorkflowAction[] = [];

@@ -155,40 +155,40 @@ export const DEFAULT_NOTIFICATION_CHANNEL_REGISTRY: readonly ChannelRegistrySeed
     ]),
   ] as const;
 
-  // Insert-only: existing rows hold admin choices and must never be reset.
+// Insert-only: existing rows hold admin choices and must never be reset.
 export async function ensureDefaultNotificationChannels(
   globalSettings: Repository<NotificationChannelGlobalSetting>,
   registry: Repository<NotificationChannelRegistry>,
 ): Promise<void> {
-    await globalSettings
-      .createQueryBuilder()
-      .insert()
-      .values(
-        CHANNEL_SETTING_DEFAULTS.map((item) => ({
-          channel: item.channel,
-          description: item.description,
-          isEnabled: item.isEnabled,
-        })),
-      )
-      .orIgnore()
-      .execute();
+  await globalSettings
+    .createQueryBuilder()
+    .insert()
+    .values(
+      CHANNEL_SETTING_DEFAULTS.map((item) => ({
+        channel: item.channel,
+        description: item.description,
+        isEnabled: item.isEnabled,
+      })),
+    )
+    .orIgnore()
+    .execute();
 
-    await registry
-      .createQueryBuilder()
-      .insert()
-      .values(
-        DEFAULT_NOTIFICATION_CHANNEL_REGISTRY.map((item) => ({
-          channel: item.channel,
-          code: item.code,
-          name: item.name,
-          module: item.module,
-          description: item.description,
-          isEnabled: item.isEnabled,
-        })),
-      )
-      .orIgnore()
-      .execute();
-  }
+  await registry
+    .createQueryBuilder()
+    .insert()
+    .values(
+      DEFAULT_NOTIFICATION_CHANNEL_REGISTRY.map((item) => ({
+        channel: item.channel,
+        code: item.code,
+        name: item.name,
+        module: item.module,
+        description: item.description,
+        isEnabled: item.isEnabled,
+      })),
+    )
+    .orIgnore()
+    .execute();
+}
 
 @Injectable()
 export class NotificationChannelManagementService implements OnModuleInit {
@@ -559,7 +559,10 @@ export class NotificationChannelManagementService implements OnModuleInit {
   }
 
   private async ensureDefaults(): Promise<void> {
-    await ensureDefaultNotificationChannels(this.globalSettingRepository, this.registryRepository);
+    await ensureDefaultNotificationChannels(
+      this.globalSettingRepository,
+      this.registryRepository,
+    );
   }
 
   private async ensureRegistryItem(

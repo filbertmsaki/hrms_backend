@@ -19,9 +19,9 @@ export function hasRoleAssignmentScope(
 ): scope is RoleAssignmentScopeDto {
   return (
     !!scope &&
-    (['scope_type', 'scope_ids', 'valid_from', 'valid_to', 'reason'] as const).some(
-      (key) => scope[key] !== undefined,
-    )
+    (
+      ['scope_type', 'scope_ids', 'valid_from', 'valid_to', 'reason'] as const
+    ).some((key) => scope[key] !== undefined)
   );
 }
 

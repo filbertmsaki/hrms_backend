@@ -9,7 +9,11 @@ import {
 
 const managerGrant = buildAccessGrant({
   roleName: 'MANAGER',
-  permissions: ['manager_team:read', 'leave_requests:approve', 'data_scope:department'],
+  permissions: [
+    'manager_team:read',
+    'leave_requests:approve',
+    'data_scope:department',
+  ],
   scopeType: null,
   scopeIds: null,
 });
@@ -165,10 +169,17 @@ describe('access grants', () => {
   it('treats validity dates as inclusive and open-ended when empty', () => {
     expect(isAssignmentActive({}, '2026-12-02')).toBe(true);
     expect(
-      isAssignmentActive({ valid_from: '2026-12-02', valid_to: '2026-12-02' }, '2026-12-02'),
+      isAssignmentActive(
+        { valid_from: '2026-12-02', valid_to: '2026-12-02' },
+        '2026-12-02',
+      ),
     ).toBe(true);
-    expect(isAssignmentActive({ valid_to: '2026-12-01' }, '2026-12-02')).toBe(false);
-    expect(isAssignmentActive({ valid_from: '2026-12-03' }, '2026-12-02')).toBe(false);
+    expect(isAssignmentActive({ valid_to: '2026-12-01' }, '2026-12-02')).toBe(
+      false,
+    );
+    expect(isAssignmentActive({ valid_from: '2026-12-03' }, '2026-12-02')).toBe(
+      false,
+    );
   });
 
   it('reports the widest scope', () => {

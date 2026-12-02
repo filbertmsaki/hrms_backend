@@ -94,19 +94,36 @@ const disposable =
         companyMembershipId: 1,
         permissions: ['data_scope:company'],
       };
-      employee = { ...base, id: 101, employeeId, roles: ['EMPLOYEE'], permissions: [...kpiRolePermissions(['EMPLOYEE']), ...((base).permissions ?? [])] };
+      employee = {
+        ...base,
+        id: 101,
+        employeeId,
+        roles: ['EMPLOYEE'],
+        permissions: [
+          ...kpiRolePermissions(['EMPLOYEE']),
+          ...(base.permissions ?? []),
+        ],
+      };
       manager = {
         ...base,
         id: 102,
         employeeId: Number(managerPerson.id),
-        roles: ['MANAGER'], permissions: [...kpiRolePermissions(['MANAGER']), ...((base).permissions ?? [])],
+        roles: ['MANAGER'],
+        permissions: [
+          ...kpiRolePermissions(['MANAGER']),
+          ...(base.permissions ?? []),
+        ],
       };
       otherManager = { ...manager, id: 103, employeeId: employeeId + 1000001 };
       hr = {
         ...base,
         id: 104,
         employeeId: employeeId + 1000002,
-        roles: ['HR_ADMIN'], permissions: [...kpiRolePermissions(['HR_ADMIN']), ...((base).permissions ?? [])],
+        roles: ['HR_ADMIN'],
+        permissions: [
+          ...kpiRolePermissions(['HR_ADMIN']),
+          ...(base.permissions ?? []),
+        ],
       };
       await db
         .getRepository(KpiAssignment)

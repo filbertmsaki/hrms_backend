@@ -58,9 +58,7 @@ import {
 } from './events';
 import { Employee } from '../employees/entities/employee.entity';
 import { resolveEmployeeManagerIds } from '../self-service/self-service-approval-workflow';
-import {
-  activeRoleAssignmentSql,
-} from '../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../common/utils/access-grants.util';
 
 @Injectable()
 export class HrInAppNotificationListener {

@@ -12,7 +12,10 @@ import {
   isAssignmentActive,
   widestScope,
 } from '../../common/utils/access-grants.util';
-import { effectivePermissions, hasPermission } from '../../common/utils/permission.util';
+import {
+  effectivePermissions,
+  hasPermission,
+} from '../../common/utils/permission.util';
 import { CompanyUser } from '../companies/entities/company-user.entity';
 import { evaluateRoleConflicts } from '../companies/role-conflicts';
 import { Employee } from '../hr/employees/entities/employee.entity';
@@ -81,7 +84,8 @@ export class AccessReviewService {
           relations: { department_assignments: true },
         })
       : null;
-    if (employeeId && !employee) throw new NotFoundException('Employee not found');
+    if (employeeId && !employee)
+      throw new NotFoundException('Employee not found');
 
     const rows: WhoCanRow[] = [];
     for (const membership of await this.loadMemberships(companyId)) {
@@ -141,7 +145,10 @@ export class AccessReviewService {
 
       const direct = effectivePermissions(
         (membership.permission_assignments ?? [])
-          .filter((a) => a.permission && a.permission.scope !== PermissionScope.PLATFORM)
+          .filter(
+            (a) =>
+              a.permission && a.permission.scope !== PermissionScope.PLATFORM,
+          )
           .map((a) => a.permission.name),
       );
       if (hasPermission(direct, permission)) {

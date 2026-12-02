@@ -63,5 +63,11 @@ export class CreateRoleDto {
   })
   @IsIn(['self', 'team', 'department', 'branch', 'company'])
   @IsOptional()
-  default_scope_type?: 'self' | 'team' | 'department' | 'branch' | 'company' | null;
+  default_scope_type?:
+    | 'self'
+    | 'team'
+    | 'department'
+    | 'branch'
+    | 'company'
+    | null;
 }

@@ -73,7 +73,11 @@ describe('Phase 3 achievement HTTP authorization', () => {
   it('derives personal achievements from session and rejects unauthenticated access', async () => {
     actor = {
       ...base,
-      roles: ['EMPLOYEE'], permissions: [...kpiRolePermissions(['EMPLOYEE']), ...((base).permissions ?? [])],
+      roles: ['EMPLOYEE'],
+      permissions: [
+        ...kpiRolePermissions(['EMPLOYEE']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['EMPLOYEE'],
       employeeId: 12,
     };
@@ -91,7 +95,11 @@ describe('Phase 3 achievement HTTP authorization', () => {
   it('allows an employee draft but denies manager decisions and pending list', async () => {
     actor = {
       ...base,
-      roles: ['EMPLOYEE'], permissions: [...kpiRolePermissions(['EMPLOYEE']), ...((base).permissions ?? [])],
+      roles: ['EMPLOYEE'],
+      permissions: [
+        ...kpiRolePermissions(['EMPLOYEE']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['EMPLOYEE'],
       employeeId: 12,
     };
@@ -110,7 +118,11 @@ describe('Phase 3 achievement HTTP authorization', () => {
   it('validates review version and records the manager actor', async () => {
     actor = {
       ...base,
-      roles: ['MANAGER'], permissions: [...kpiRolePermissions(['MANAGER']), ...((base).permissions ?? [])],
+      roles: ['MANAGER'],
+      permissions: [
+        ...kpiRolePermissions(['MANAGER']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['MANAGER'],
       employeeId: 14,
     };
@@ -132,7 +144,11 @@ describe('Phase 3 achievement HTTP authorization', () => {
   it('allows only employee-role sessions to mutate activity records', async () => {
     actor = {
       ...base,
-      roles: ['EMPLOYEE'], permissions: [...kpiRolePermissions(['EMPLOYEE']), ...((base).permissions ?? [])],
+      roles: ['EMPLOYEE'],
+      permissions: [
+        ...kpiRolePermissions(['EMPLOYEE']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['EMPLOYEE'],
       employeeId: 12,
     };
@@ -152,7 +168,11 @@ describe('Phase 3 achievement HTTP authorization', () => {
     );
     actor = {
       ...base,
-      roles: ['MANAGER'], permissions: [...kpiRolePermissions(['MANAGER']), ...((base).permissions ?? [])],
+      roles: ['MANAGER'],
+      permissions: [
+        ...kpiRolePermissions(['MANAGER']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['MANAGER'],
       employeeId: 14,
     };

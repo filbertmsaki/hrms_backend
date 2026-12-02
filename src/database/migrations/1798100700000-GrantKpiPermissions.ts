@@ -80,8 +80,6 @@ const GRANTS: Record<string, string[]> = {
     'kpi_evaluations:manager-review',
     'kpi_evaluations:hr-review',
     'kpi_evaluations:hr-override',
-    // Personal KPIs were open to company admins before as well.
-    'kpi:self-service',
   ],
   HR_ADMIN: [
     'kpi:administer',
@@ -90,14 +88,8 @@ const GRANTS: Record<string, string[]> = {
     'kpi_analytics:company-read',
     'kpi_evaluations:manager-review',
     'kpi_evaluations:hr-review',
-    'kpi:self-service',
   ],
-  MANAGER: [
-    'kpi:manage',
-    'kpi:read',
-    'kpi_evaluations:manager-review',
-    'kpi:self-service',
-  ],
+  MANAGER: ['kpi:manage', 'kpi:read', 'kpi_evaluations:manager-review'],
   VIEWER: [
     'kpi:read',
     'kpi_analytics:company-read',

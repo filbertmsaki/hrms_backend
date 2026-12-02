@@ -1,4 +1,3 @@
-
 import { In, IsNull, Repository } from 'typeorm';
 import { Permission } from '../permissions/entities/permission.entity';
 import { Role } from './entities/role.entity';
@@ -35,7 +34,10 @@ export async function provisionRoleCatalog(
   const grantsByName = new Map(grants.map((grant) => [grant.name, grant]));
   const unresolved = names.filter((name) => !grantsByName.has(name));
   if (unresolved.length) {
-    throw new Error('Role provisioning requires missing permissions: ' + unresolved.join(', '));
+    throw new Error(
+      'Role provisioning requires missing permissions: ' +
+        unresolved.join(', '),
+    );
   }
 
   for (const entry of missing) {

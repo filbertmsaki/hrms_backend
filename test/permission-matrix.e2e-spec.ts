@@ -1627,8 +1627,9 @@ describe('Permission matrix (e2e, real Postgres)', () => {
         .get('/api/users')
         .set('Authorization', `Bearer ${token}`)
         .expect(
-          seed.name === 'COMPANY_ADMIN' &&
-            permissionNames.includes('users:read')
+          effectivePermissions(permissionNames).includes(
+            'company_users:read',
+          ) && effectivePermissions(permissionNames).includes('users:read')
             ? 200
             : 403,
         );

@@ -33,8 +33,16 @@ const ROLE_REFERENCES: Array<{ table: string; column: string }> = [
 ];
 
 /** JSON documents holding chosen role ids: table, json column, path to the id array. */
-const JSON_ROLE_LISTS: Array<{ table: string; column: string; path: string[] }> = [
-  { table: 'onboarding_requests', column: 'metadata', path: ['provisioning', 'role_ids'] },
+const JSON_ROLE_LISTS: Array<{
+  table: string;
+  column: string;
+  path: string[];
+}> = [
+  {
+    table: 'onboarding_requests',
+    column: 'metadata',
+    path: ['provisioning', 'role_ids'],
+  },
   {
     table: 'onboarding_provisioning_operations',
     column: 'payload',
@@ -145,7 +153,11 @@ export class RetireDeprecatedSystemRoles1798100400000 implements MigrationInterf
 
       // Role ids chosen in onboarding JSON (columns may be json or jsonb).
       for (const list of JSON_ROLE_LISTS) {
-        const type = await this.columnType(queryRunner, list.table, list.column);
+        const type = await this.columnType(
+          queryRunner,
+          list.table,
+          list.column,
+        );
         if (!type) continue;
         const path = `{${list.path.join(',')}}`;
         const doc = `doc."${list.column}"::jsonb`;

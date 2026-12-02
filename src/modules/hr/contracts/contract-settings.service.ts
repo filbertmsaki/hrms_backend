@@ -11,9 +11,7 @@ import { SecurityEventOutcome } from '../../security/enums/security-event-outcom
 import { Employee } from '../employees/entities/employee.entity';
 import { HrAccessService } from '../shared/hr-access.service';
 import { ContractSignatory } from './entities/contract-signatory.entity';
-import {
-  activeRoleAssignmentSql,
-} from '../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../common/utils/access-grants.util';
 
 /** Company legal details printed in the contract header (companies.metadata.legal). */
 export type CompanyLegalDetails = {

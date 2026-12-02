@@ -49,7 +49,7 @@ import {
   KpiEvidenceRule,
 } from './achievement.entities';
 import { validateActual } from './achievement-validation';
-import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
+import { KPI_PERMISSIONS as P } from './kpi-permissions';
 import { hasAnyPermission } from '../../../common/utils/permission.util';
 
 const managers = [P.manage];

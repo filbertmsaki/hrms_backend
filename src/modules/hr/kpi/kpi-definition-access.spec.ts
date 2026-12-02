@@ -79,7 +79,14 @@ describe('KPI definition creation access', () => {
   it('creates a draft for a department manager', async () => {
     await expect(
       service.createDefinition(
-        { ...base, roles: ['MANAGER'], permissions: [...kpiRolePermissions(['MANAGER']), ...((base).permissions ?? [])] },
+        {
+          ...base,
+          roles: ['MANAGER'],
+          permissions: [
+            ...kpiRolePermissions(['MANAGER']),
+            ...(base.permissions ?? []),
+          ],
+        },
         definition,
       ),
     ).resolves.toMatchObject({ code: 'KPI_TEST', status: 'draft' });
@@ -89,7 +96,14 @@ describe('KPI definition creation access', () => {
   it('creates a draft for a role granted KPI creation permission', async () => {
     await expect(
       service.createDefinition(
-        { ...base, roles: ['CUSTOM'], permissions: [...kpiRolePermissions(['CUSTOM']), ...['kpi_definitions:create']] },
+        {
+          ...base,
+          roles: ['CUSTOM'],
+          permissions: [
+            ...kpiRolePermissions(['CUSTOM']),
+            ...['kpi_definitions:create'],
+          ],
+        },
         definition,
       ),
     ).resolves.toMatchObject({ code: 'KPI_TEST', status: 'draft' });
@@ -97,7 +111,17 @@ describe('KPI definition creation access', () => {
 
   it('rejects an employee without KPI creation access', async () => {
     await expect(
-      service.createDefinition({ ...base, roles: ['EMPLOYEE'], permissions: [...kpiRolePermissions(['EMPLOYEE']), ...((base).permissions ?? [])] }, definition),
+      service.createDefinition(
+        {
+          ...base,
+          roles: ['EMPLOYEE'],
+          permissions: [
+            ...kpiRolePermissions(['EMPLOYEE']),
+            ...(base.permissions ?? []),
+          ],
+        },
+        definition,
+      ),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(transaction).not.toHaveBeenCalled();
   });

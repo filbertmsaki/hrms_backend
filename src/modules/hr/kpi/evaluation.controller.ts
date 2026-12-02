@@ -64,7 +64,9 @@ export class EvaluationController {
   ) {
     return this.service.createTemplate(req.user, dto);
   }
-  @Post('templates/:id/revisions') @KpiPermissions(...administrators) reviseTemplate(
+  @Post('templates/:id/revisions')
+  @KpiPermissions(...administrators)
+  reviseTemplate(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: TemplateRevisionDto,
@@ -96,7 +98,9 @@ export class EvaluationController {
   ) {
     return this.service.cycleStatus(req.user, id, 'open');
   }
-  @Post('cycles/:id/in-progress') @KpiPermissions(...administrators) inProgressCycle(
+  @Post('cycles/:id/in-progress')
+  @KpiPermissions(...administrators)
+  inProgressCycle(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
   ) {
@@ -252,7 +256,9 @@ export class EvaluationController {
       reason,
     );
   }
-  @Post(':id/reassign-hr-reviewer') @KpiPermissions(...administrators) reassignHr(
+  @Post(':id/reassign-hr-reviewer')
+  @KpiPermissions(...administrators)
+  reassignHr(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: EvaluationReviewerDto,

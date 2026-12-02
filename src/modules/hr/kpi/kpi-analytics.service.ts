@@ -69,17 +69,12 @@ export class KpiAnalyticsService {
   }
 
   private audience(actor: AuthenticatedUser): Audience {
-    if (
-      kpiCan(actor, P.administer)
-    ) {
+    if (kpiCan(actor, P.administer)) {
       if (!this.access.hasCompanyScope(actor))
         throw new ForbiddenException('Company analytics scope required');
       return 'admin';
     }
-    if (
-      kpiCan(actor, P.manage)
-    )
-      return 'manager';
+    if (kpiCan(actor, P.manage)) return 'manager';
     if (kpiCan(actor, P.read)) {
       if (!this.access.hasCompanyScope(actor))
         throw new ForbiddenException('Company analytics scope required');

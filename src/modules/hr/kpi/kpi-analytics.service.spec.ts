@@ -284,8 +284,8 @@ describe('Phase 5 KPI analytics boundaries', () => {
       empty,
       access as never,
     );
-    await expect(
-      scorecard.get(actor(['VIEWER']), 5),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(scorecard.get(actor(['VIEWER']), 5)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
   });
 });

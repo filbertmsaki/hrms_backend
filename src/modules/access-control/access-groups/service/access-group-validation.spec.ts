@@ -46,16 +46,19 @@ describe('device assignment scope', () => {
   it('rejects another company device without loading credentials or writing links', async () => {
     const find = jest.fn().mockResolvedValue([]);
     const transaction = jest.fn();
-    const service = Object.assign(Object.create(AccessGroupsService.prototype), {
-      groupRepository: {
-        findOne: jest.fn().mockResolvedValue({ id: 10, companyId: 1 }),
-        manager: { transaction },
+    const service = Object.assign(
+      Object.create(AccessGroupsService.prototype),
+      {
+        groupRepository: {
+          findOne: jest.fn().mockResolvedValue({ id: 10, companyId: 1 }),
+          manager: { transaction },
+        },
+        attendanceDeviceRepository: { find },
       },
-      attendanceDeviceRepository: { find },
-    }) as AccessGroupsService;
-    await expect(service.assignDevices(1, 10, { device_ids: [42] })).rejects.toThrow(
-      'do not belong to the active company',
-    );
+    ) as AccessGroupsService;
+    await expect(
+      service.assignDevices(1, 10, { device_ids: [42] }),
+    ).rejects.toThrow('do not belong to the active company');
     expect(find).toHaveBeenCalledWith({
       where: { companyId: 1, id: expect.anything() },
       select: ['id'],

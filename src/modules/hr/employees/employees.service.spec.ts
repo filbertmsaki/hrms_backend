@@ -401,7 +401,7 @@ describe('EmployeesService registration role reach and dates', () => {
               ],
             },
           },
-        } as never,
+        },
         actor,
       ),
     ).rejects.toBe(conflict);
@@ -422,7 +422,12 @@ describe('EmployeesService registration role reach and dates', () => {
   });
 
   it('forwards roleScopes to addUserToCompany', async () => {
-    const membership = { id: 88, company_id: 12, user_id: 77, status: 'active' };
+    const membership = {
+      id: 88,
+      company_id: 12,
+      user_id: 77,
+      status: 'active',
+    };
     const addUserToCompany = jest.fn().mockResolvedValue(undefined);
     const service = {
       getUserRepository: jest.fn(() => ({

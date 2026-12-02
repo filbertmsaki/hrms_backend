@@ -5086,11 +5086,7 @@ export const OPERATIONAL_REPORTS: OperationalReportDefinition[] = [
     code: 'EMPLOYEE_DOCUMENTS',
     name: 'Employee Document Report',
     category: 'Employee Reports',
-    permissions: [
-      'employee_reports:read',
-      'employees:read',
-      'reports:read',
-    ],
+    permissions: ['employee_reports:read', 'employees:read', 'reports:read'],
     sensitivity: AnalyticsSensitivityEnum.CONFIDENTIAL,
     build: buildEmployeeDocuments,
   },

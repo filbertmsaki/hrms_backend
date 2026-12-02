@@ -45,9 +45,7 @@ import {
   EvaluationTemplateVersion,
   PerformanceEvaluation,
 } from './evaluation.entities';
-import {
-  activeRoleAssignmentSql,
-} from '../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../common/utils/access-grants.util';
 import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
 import { hasAnyPermission } from '../../../common/utils/permission.util';
 

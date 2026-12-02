@@ -12,9 +12,7 @@ import { NotificationChannelEnum } from '../../notifications/enums/notification-
 import { NotificationPriorityEnum } from '../../notifications/enums/notification-priority.enum';
 import { NotificationTypeEnum } from '../../notifications/enums/notification-type.enum';
 import { NotificationsService } from '../../notifications/notifications.service';
-import {
-  activeRoleAssignmentSql,
-} from '../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../common/utils/access-grants.util';
 
 @Injectable()
 export class AttendanceSyncFailureAlertService {

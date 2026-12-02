@@ -12,9 +12,7 @@ import { NotificationCategoryEnum } from '../../../notifications/enums/notificat
 import { NotificationChannelEnum } from '../../../notifications/enums/notification-channel.enum';
 import { NotificationPriorityEnum } from '../../../notifications/enums/notification-priority.enum';
 import { NotificationTypeEnum } from '../../../notifications/enums/notification-type.enum';
-import {
-  activeRoleAssignmentSql,
-} from '../../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 
 @Injectable()
 export class DeviceHealthCronService {

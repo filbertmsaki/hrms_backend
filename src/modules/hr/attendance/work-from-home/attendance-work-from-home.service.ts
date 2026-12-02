@@ -21,9 +21,7 @@ import { CreateAttendanceWorkFromHomeRequestDto } from './dtos/create-attendance
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { AppNotification } from '../../../notifications/entities/app-notification.entity';
 import { Employee } from '../../employees/entities/employee.entity';
-import {
-  activeRoleAssignmentSql,
-} from '../../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 
 @Injectable()
 export class AttendanceWorkFromHomeService {

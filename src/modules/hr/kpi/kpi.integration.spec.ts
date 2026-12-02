@@ -183,7 +183,10 @@ const localOnly =
         ...base,
         companyId,
         roles: ['COMPANY_ADMIN'],
-        permissions: [...kpiRolePermissions(['COMPANY_ADMIN']), ...['data_scope:company']],
+        permissions: [
+          ...kpiRolePermissions(['COMPANY_ADMIN']),
+          ...['data_scope:company'],
+        ],
       };
       manager = {
         ...base,
@@ -191,7 +194,10 @@ const localOnly =
         companyId,
         employeeId,
         roles: ['MANAGER'],
-        permissions: [...kpiRolePermissions(['MANAGER']), ...['data_scope:department']],
+        permissions: [
+          ...kpiRolePermissions(['MANAGER']),
+          ...['data_scope:department'],
+        ],
       };
       employee = {
         ...base,
@@ -199,7 +205,10 @@ const localOnly =
         companyId,
         employeeId,
         roles: ['EMPLOYEE'],
-        permissions: [...kpiRolePermissions(['EMPLOYEE']), ...['data_scope:self']],
+        permissions: [
+          ...kpiRolePermissions(['EMPLOYEE']),
+          ...['data_scope:self'],
+        ],
       };
     });
     afterAll(async () => {
@@ -296,11 +305,14 @@ const localOnly =
       const customAssigner = {
         ...manager,
         roles: ['TEST'],
-        permissions: [...kpiRolePermissions(['TEST']), ...[
-          'data_scope:department',
-          'kpi_assignments:read',
-          'kpi_assignments:create',
-        ]],
+        permissions: [
+          ...kpiRolePermissions(['TEST']),
+          ...[
+            'data_scope:department',
+            'kpi_assignments:read',
+            'kpi_assignments:create',
+          ],
+        ],
       };
       expect(
         (await service.listAssignments(customAssigner)).map((row) => row.id),

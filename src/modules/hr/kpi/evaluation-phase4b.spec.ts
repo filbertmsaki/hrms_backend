@@ -171,7 +171,10 @@ describe('Phase 4B review inbox and deadlines', () => {
       id: 1,
       companyId: 7,
       roles: ['COMPANY_ADMIN'],
-      permissions: [...kpiRolePermissions(['COMPANY_ADMIN']), ...['data_scope:company']],
+      permissions: [
+        ...kpiRolePermissions(['COMPANY_ADMIN']),
+        ...['data_scope:company'],
+      ],
     } as unknown as AuthenticatedUser;
     await expect(
       service.setDeadlinePolicy(actor, 9, { mode: 'hard', reason: 'Test' }),
@@ -248,7 +251,8 @@ describe('Phase 4B review inbox and deadlines', () => {
       id: 1,
       employeeId: 99,
       companyMembershipId: 25,
-      roles: ['HR_ADMIN'], permissions: [...kpiRolePermissions(['HR_ADMIN'])],
+      roles: ['HR_ADMIN'],
+      permissions: [...kpiRolePermissions(['HR_ADMIN'])],
     } as unknown as AuthenticatedUser;
     await review.hrAction(actor, 42, 'approve', { rowVersion: 4 });
     expect(deadlineState).toHaveBeenCalledWith(subject, 'hr');

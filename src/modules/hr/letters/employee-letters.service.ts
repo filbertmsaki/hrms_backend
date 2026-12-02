@@ -75,9 +75,7 @@ import {
   LetterVerificationService,
   generateLetterVerificationToken,
 } from './letter-verification.service';
-import {
-  activeRoleAssignmentSql,
-} from '../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../common/utils/access-grants.util';
 
 const CANDIDATE_OFFER_STATUSES = [
   RecruitmentCandidateStatus.SHORTLISTED,

@@ -27,9 +27,7 @@ import {
   OnboardingDocumentReminderEvent,
   OnboardingTaskOverdueEvent,
 } from '../../notifications/events';
-import {
-  activeRoleAssignmentSql,
-} from '../../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 
 @Injectable()
 export class OnboardingCronService {

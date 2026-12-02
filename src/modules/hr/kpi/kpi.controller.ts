@@ -172,7 +172,9 @@ export class KpiController {
   ) {
     return this.service.publishTemplate(req.user, id);
   }
-  @Post('templates/:id/definitions') @KpiPermissions(...admin) createFromTemplate(
+  @Post('templates/:id/definitions')
+  @KpiPermissions(...admin)
+  createFromTemplate(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CreateKpiFromTemplateDto,
@@ -199,7 +201,12 @@ export class KpiController {
     return result;
   }
   @Get('periods')
-  @KpiPermissions(P.selfService, 'kpi_assignments:read', 'kpi_definitions:create', ...read)
+  @KpiPermissions(
+    P.selfService,
+    'kpi_assignments:read',
+    'kpi_definitions:create',
+    ...read,
+  )
   listPeriods(@Req() req: SessionRequest) {
     return this.service.listPeriods(req.user);
   }
@@ -268,9 +275,9 @@ export class KpiController {
   ) {
     return this.service.reviseTarget(req.user, id, dto);
   }
-  @Get('me/assignments') @KpiPermissions(P.selfService, ...read) personalAssignments(
-    @Req() req: SessionRequest,
-  ) {
+  @Get('me/assignments')
+  @KpiPermissions(P.selfService, ...read)
+  personalAssignments(@Req() req: SessionRequest) {
     return this.service.personalAssignments(req.user);
   }
 }

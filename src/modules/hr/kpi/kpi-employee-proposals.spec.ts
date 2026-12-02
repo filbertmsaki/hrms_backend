@@ -122,7 +122,15 @@ describe('employee KPI proposals', () => {
     });
     await expect(
       service.reviewEmployeeProposal(
-        { ...employeeActor, employeeId: 31, roles: ['MANAGER'], permissions: [...kpiRolePermissions(['MANAGER']), ...((employeeActor).permissions ?? [])] },
+        {
+          ...employeeActor,
+          employeeId: 31,
+          roles: ['MANAGER'],
+          permissions: [
+            ...kpiRolePermissions(['MANAGER']),
+            ...(employeeActor.permissions ?? []),
+          ],
+        },
         12,
         true,
       ),
@@ -150,7 +158,15 @@ describe('employee KPI proposals', () => {
       value: jest.fn(async (row) => row),
     });
     const result = await service.reviewEmployeeProposal(
-      { ...employeeActor, employeeId: 30, roles: ['MANAGER'], permissions: [...kpiRolePermissions(['MANAGER']), ...((employeeActor).permissions ?? [])] },
+      {
+        ...employeeActor,
+        employeeId: 30,
+        roles: ['MANAGER'],
+        permissions: [
+          ...kpiRolePermissions(['MANAGER']),
+          ...(employeeActor.permissions ?? []),
+        ],
+      },
       12,
       true,
     );

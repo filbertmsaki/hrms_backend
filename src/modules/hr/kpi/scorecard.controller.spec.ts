@@ -70,7 +70,11 @@ describe('Phase 2 scorecard HTTP authorization and validation', () => {
   it('validates scorecard configuration and allows a company administrator', async () => {
     actor = {
       ...base,
-      roles: ['COMPANY_ADMIN'], permissions: [...kpiRolePermissions(['COMPANY_ADMIN']), ...((base).permissions ?? [])],
+      roles: ['COMPANY_ADMIN'],
+      permissions: [
+        ...kpiRolePermissions(['COMPANY_ADMIN']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['COMPANY_ADMIN'],
     };
     await request(app.getHttpServer())
@@ -97,7 +101,11 @@ describe('Phase 2 scorecard HTTP authorization and validation', () => {
   it('rejects an employee scorecard write and unauthenticated read', async () => {
     actor = {
       ...base,
-      roles: ['EMPLOYEE'], permissions: [...kpiRolePermissions(['EMPLOYEE']), ...((base).permissions ?? [])],
+      roles: ['EMPLOYEE'],
+      permissions: [
+        ...kpiRolePermissions(['EMPLOYEE']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['EMPLOYEE'],
       employeeId: 11,
     };
@@ -113,7 +121,11 @@ describe('Phase 2 scorecard HTTP authorization and validation', () => {
   it('derives personal scorecards from the JWT actor, ignoring query IDs', async () => {
     actor = {
       ...base,
-      roles: ['EMPLOYEE'], permissions: [...kpiRolePermissions(['EMPLOYEE']), ...((base).permissions ?? [])],
+      roles: ['EMPLOYEE'],
+      permissions: [
+        ...kpiRolePermissions(['EMPLOYEE']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['EMPLOYEE'],
       employeeId: 11,
     };
@@ -130,7 +142,11 @@ describe('Phase 2 scorecard HTTP authorization and validation', () => {
   it('restricts policy writes and scoring previews to configured roles', async () => {
     actor = {
       ...base,
-      roles: ['EMPLOYEE'], permissions: [...kpiRolePermissions(['EMPLOYEE']), ...((base).permissions ?? [])],
+      roles: ['EMPLOYEE'],
+      permissions: [
+        ...kpiRolePermissions(['EMPLOYEE']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['EMPLOYEE'],
       employeeId: 11,
     };
@@ -144,7 +160,11 @@ describe('Phase 2 scorecard HTTP authorization and validation', () => {
       .expect(403);
     actor = {
       ...base,
-      roles: ['MANAGER'], permissions: [...kpiRolePermissions(['MANAGER']), ...((base).permissions ?? [])],
+      roles: ['MANAGER'],
+      permissions: [
+        ...kpiRolePermissions(['MANAGER']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['MANAGER'],
       employeeId: 12,
     };

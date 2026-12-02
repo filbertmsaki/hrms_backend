@@ -118,9 +118,7 @@ import { OffboardingExitInterview } from './entities/offboarding-exit-interview.
 import { OffboardingNumberSequence } from './entities/offboarding-number-sequence.entity';
 import { OffboardingRequest } from './entities/offboarding-request.entity';
 import { OffboardingSettlementItem } from './entities/offboarding-settlement-item.entity';
-import {
-  activeRoleAssignmentSql,
-} from '../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../common/utils/access-grants.util';
 import { OffboardingTask } from './entities/offboarding-task.entity';
 import { OffboardingWorkflowStep } from './entities/offboarding-workflow-step.entity';
 import { OffboardingWorkflow } from './entities/offboarding-workflow.entity';

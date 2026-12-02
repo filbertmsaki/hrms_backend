@@ -105,9 +105,7 @@ import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { CompanyUserPermission } from '../../../companies/entities/company-user-permission.entity';
 import { Permission } from '../../../permissions/entities/permission.entity';
 import { SmsNotificationManagementService } from '../../../sms/sms-notification-management.service';
-import {
-  activeRoleAssignmentSql,
-} from '../../../../common/utils/access-grants.util';
+import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 import {
   ApprovePayrollRunDto,
   RejectPayrollRunDto,
