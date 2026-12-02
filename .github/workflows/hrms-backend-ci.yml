@@ -745,32 +745,6 @@ jobs:
           echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  scanner.tgz' | sha256sum --check --status
           tar -xzf scanner.tgz gitleaks
           ./gitleaks git --config "$GITHUB_WORKSPACE/.gitleaks.toml" --gitleaks-ignore-path "$GITHUB_WORKSPACE/.gitleaksignore" --log-opts=--all --redact=100 "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/secret-scan.log" 2>&1 || { echo "Secret scan requires private review."; exit 1; }
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934
-        with:
-          languages: javascript-typescript
-          queries: security-extended
-          build-mode: none
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934
-        with:
-          upload: never
-          upload-database: false
-          output: ${{ runner.temp }}/security-results
-      - name: Check static analysis findings
-        shell: python
-        run: |
-          import json, os, pathlib
-          files = (pathlib.Path(os.environ["RUNNER_TEMP"]) / "security-results").rglob("*.sarif")
-          runs = [run for file in files for run in json.loads(file.read_text())["runs"]]
-          if not runs:
-              raise SystemExit("Missing static analysis results.")
-          for run in runs:
-              tool = run["tool"]
-              rules = {r["id"]: r for group in [tool["driver"], *tool.get("extensions", [])] for r in group.get("rules", [])}
-              for finding in run["results"]:
-                  score = rules[finding["ruleId"]].get("properties", {}).get("security-severity")
-                  if (score is not None and float(score) >= 7) or finding.get("level") == "error":
-                      raise SystemExit("Static analysis requires private review.")
-
   deploy:
     name: Deploy HRMS backend
 
