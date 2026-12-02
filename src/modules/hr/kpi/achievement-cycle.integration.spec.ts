@@ -19,6 +19,7 @@ import {
 } from './kpi.entities';
 import { ScorecardVersion, ScoringPolicyVersion } from './scorecard.entities';
 import { DEFAULT_SCORING_CONFIG, scoreMetric } from './scorecard-scoring';
+import { kpiRolePermissions } from './kpi-test-grants';
 
 const disposable =
   process.env.DB_NAME === 'hrms_kpi_dev_test' &&
@@ -93,19 +94,19 @@ const disposable =
         companyMembershipId: 1,
         permissions: ['data_scope:company'],
       };
-      employee = { ...base, id: 101, employeeId, roles: ['EMPLOYEE'] };
+      employee = { ...base, id: 101, employeeId, roles: ['EMPLOYEE'], permissions: [...kpiRolePermissions(['EMPLOYEE']), ...((base).permissions ?? [])] };
       manager = {
         ...base,
         id: 102,
         employeeId: Number(managerPerson.id),
-        roles: ['DEPARTMENT_MANAGER'],
+        roles: ['MANAGER'], permissions: [...kpiRolePermissions(['MANAGER']), ...((base).permissions ?? [])],
       };
       otherManager = { ...manager, id: 103, employeeId: employeeId + 1000001 };
       hr = {
         ...base,
         id: 104,
         employeeId: employeeId + 1000002,
-        roles: ['HR_MANAGER'],
+        roles: ['HR_ADMIN'], permissions: [...kpiRolePermissions(['HR_ADMIN']), ...((base).permissions ?? [])],
       };
       await db
         .getRepository(KpiAssignment)

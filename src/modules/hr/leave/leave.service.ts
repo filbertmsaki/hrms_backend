@@ -1189,8 +1189,7 @@ export class LeaveService {
       }
 
       if (
-        actor.roles.includes('DEPARTMENT_MANAGER') ||
-        actor.roles.includes('BRANCH_MANAGER') ||
+        actor.roles.includes('MANAGER') ||
         actor.permissions.includes('team_attendance:read')
       ) {
         const reportingLineIds = await this.findReportingLineEmployeeIds(
@@ -3827,12 +3826,12 @@ export class LeaveService {
         : null;
       if (
         step.approver_type !== LeaveApproverTypeEnum.ROLE ||
-        role?.name !== 'DEPARTMENT_MANAGER' ||
+        role?.name !== 'MANAGER' ||
         step.assigned_branch_id ||
         step.assigned_department_id
       ) {
         throw new BadRequestException(
-          'Level 1 must use the DEPARTMENT_MANAGER role without branch or department filters. The employee manager is resolved from the employee department.',
+          'Level 1 must use the MANAGER role without branch or department filters. The employee manager is resolved from the employee department.',
         );
       }
     }

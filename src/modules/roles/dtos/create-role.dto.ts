@@ -4,6 +4,7 @@ import {
   ArrayUnique,
   IsArray,
   IsBoolean,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -53,4 +54,14 @@ export class CreateRoleDto {
   @ArrayUnique()
   @IsOptional()
   permission_ids?: number[];
+
+  @ApiPropertyOptional({
+    description:
+      "Default data reach of a company role. A role assignment's own scope overrides it.",
+    enum: ['self', 'team', 'department', 'branch', 'company'],
+    nullable: true,
+  })
+  @IsIn(['self', 'team', 'department', 'branch', 'company'])
+  @IsOptional()
+  default_scope_type?: 'self' | 'team' | 'department' | 'branch' | 'company' | null;
 }

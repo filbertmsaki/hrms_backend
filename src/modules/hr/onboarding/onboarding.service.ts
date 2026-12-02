@@ -29,6 +29,16 @@ import {
 import { Position } from '../positions/entities/position.entity';
 import { buildActivationReadiness } from './utils/activation-readiness';
 import { CompanyUserRole } from '../../companies/entities/company-user-role.entity';
+import {
+  hasRoleAssignmentScope,
+  normalizeRoleAssignmentScope,
+  type RoleAssignmentScopeValues,
+} from '../../companies/role-assignment-scope';
+import { assertNoRoleConflicts } from '../../companies/role-conflicts';
+import {
+  roleScopesById,
+  type OnboardingRoleScopeDto,
+} from './dtos/onboarding-provisioning.dto';
 import { Role } from '../../roles/entities/role.entity';
 import { ShiftSchedule } from '../attendance/shift/shift-schedules/entities/shift-schedule.entity';
 import { ShiftSchedulesService } from '../attendance/shift/shift-schedules/shift-schedules.service';
@@ -113,6 +123,10 @@ import {
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ConfigService } from '@nestjs/config';
 import {
+  activeRoleAssignmentSql,
+  isAssignmentActive,
+} from '../../../common/utils/access-grants.util';
+import {
   NotificationRecipient,
   OnboardingCancelledEvent,
   OnboardingCompletedEvent,
@@ -172,6 +186,7 @@ function recordValue(value: unknown): Record<string, unknown> {
 
 export type OnboardingProvisioningPayload = {
   role_ids?: number[];
+  role_scopes?: OnboardingRoleScopeDto[];
   branch_access_ids?: number[];
   attendance_mode?: OnboardingAttendanceModeEnum;
   attendance_policy_id?: number;
@@ -714,6 +729,23 @@ export class OnboardingService {
     const roleIds = uniqueNumbers(provisioning.role_ids);
     if (roleIds?.length) {
       normalized.role_ids = roleIds;
+      // Keep reach/dates only for picked roles, one entry per role.
+      const scopes = roleScopesById(provisioning.role_scopes);
+      const roleScopes = roleIds.flatMap((roleId) => {
+        const scope = scopes?.[roleId];
+        if (!hasRoleAssignmentScope(scope)) return [];
+        return [
+          {
+            role_id: roleId,
+            scope_type: scope.scope_type ?? null,
+            scope_ids: scope.scope_ids?.length ? [...scope.scope_ids] : null,
+            valid_from: scope.valid_from ?? null,
+            valid_to: scope.valid_to ?? null,
+            ...(scope.reason ? { reason: scope.reason } : {}),
+          },
+        ];
+      });
+      if (roleScopes.length) normalized.role_scopes = roleScopes;
     }
 
     const branchAccessIds = uniqueNumbers(provisioning.branch_access_ids);
@@ -861,6 +893,7 @@ export class OnboardingService {
     employee: Employee,
     provisioning: OnboardingProvisioningPayload,
     manager: EntityManager,
+    actor?: AuthenticatedUser,
   ): Promise<void> {
     if (!provisioning.role_ids?.length) {
       return;
@@ -874,7 +907,7 @@ export class OnboardingService {
     const roleRepository = this.getRoleRepository(manager);
     const roles = await roleRepository.find({
       where: { id: In(provisioning.role_ids) },
-      select: ['id', 'company_id'],
+      relations: { permissions: true },
     });
 
     if (roles.length !== provisioning.role_ids.length) {
@@ -890,23 +923,56 @@ export class OnboardingService {
       );
     }
 
+    const companyUserId = employee.company_user_id;
     const roleAssignmentRepository = this.getCompanyUserRoleRepository(manager);
+    const scopesByRole = roleScopesById(provisioning.role_scopes);
+    // Existing assignments keep their reach and dates; scopes apply to new ones.
+    const existing = new Map<number, CompanyUserRole>();
+    const normalizedScopes = new Map<number, RoleAssignmentScopeValues>();
     for (const roleId of provisioning.role_ids) {
-      const existing = await roleAssignmentRepository.findOne({
-        where: {
-          company_user_id: employee.company_user_id,
-          role_id: roleId,
-        },
+      const assignment = await roleAssignmentRepository.findOne({
+        where: { company_user_id: companyUserId, role_id: roleId },
       });
-
-      if (!existing) {
-        await roleAssignmentRepository.save(
-          roleAssignmentRepository.create({
-            company_user_id: employee.company_user_id,
-            role_id: roleId,
-          }),
+      if (assignment) {
+        existing.set(roleId, assignment);
+        continue;
+      }
+      const scope = scopesByRole?.[roleId];
+      if (hasRoleAssignmentScope(scope)) {
+        normalizedScopes.set(
+          roleId,
+          await normalizeRoleAssignmentScope(manager, companyId, scope, actor),
         );
       }
+    }
+
+    // Same segregation-of-duties check as the role-assignment endpoints.
+    await assertNoRoleConflicts(
+      manager,
+      companyUserId,
+      roles.map((role) => {
+        const window = existing.get(role.id) ?? normalizedScopes.get(role.id);
+        return {
+          roleId: role.id,
+          name: role.name,
+          permissions: (role.permissions ?? []).map((p) => p.name),
+          validFrom: window?.valid_from ?? null,
+          validTo: window?.valid_to ?? null,
+        };
+      }),
+    );
+
+    for (const roleId of provisioning.role_ids) {
+      if (existing.has(roleId)) continue;
+      const scope = normalizedScopes.get(roleId);
+      await roleAssignmentRepository.save(
+        roleAssignmentRepository.create({
+          company_user_id: companyUserId,
+          role_id: roleId,
+          ...(scope ?? {}),
+          ...(scope && actor ? { assigned_by_user_id: actor.id } : {}),
+        }),
+      );
     }
   }
 
@@ -1176,6 +1242,7 @@ export class OnboardingService {
       employee,
       provisioning,
       manager,
+      actor,
     );
     await this.assignProvisioningBranchAccess(
       companyId,
@@ -1593,6 +1660,7 @@ export class OnboardingService {
           }
         });
         membership.role_assignments?.forEach((assignment) => {
+          if (!isAssignmentActive(assignment)) return;
           assignment.role?.permissions?.forEach((permission) => {
             if (permission?.name) {
               permissionNames.add(permission.name);
@@ -2645,7 +2713,11 @@ export class OnboardingService {
       );
       parameters.assignedDepartmentId = assignment.assigned_department_id;
     } else if (assignment.assigned_role_id) {
-      query.leftJoin('companyUser.role_assignments', 'roleAssignment');
+      query.leftJoin(
+        'companyUser.role_assignments',
+        'roleAssignment',
+        activeRoleAssignmentSql('roleAssignment'),
+      );
       conditions.push('roleAssignment.role_id = :assignedRoleId');
       parameters.assignedRoleId = assignment.assigned_role_id;
     }
@@ -5845,6 +5917,7 @@ export class OnboardingService {
         }
       });
       delegate.role_assignments?.forEach((assignment) => {
+        if (!isAssignmentActive(assignment)) return;
         assignment.role?.permissions?.forEach((permission) => {
           if (permission?.name) {
             delegatePermissions.add(permission.name);

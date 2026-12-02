@@ -81,6 +81,7 @@ describe('LeaveWorkflowService', () => {
   const roleAssignmentQueryBuilder = (companyUserIds: number[]) => ({
     innerJoin: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
     select: jest.fn().mockReturnThis(),
     groupBy: jest.fn().mockReturnThis(),
     getRawMany: jest

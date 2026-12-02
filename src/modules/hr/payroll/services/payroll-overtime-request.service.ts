@@ -28,7 +28,7 @@ import {
 } from '../entities/payroll-configuration.entities';
 import { PayrollPeriodStatusEnum } from '../payroll.enums';
 
-const HR_ROLES = new Set(['HR_MANAGER', 'HR_OFFICER', 'COMPANY_ADMIN']);
+const HR_ROLES = new Set(['HR_ADMIN', 'HR_OFFICER', 'COMPANY_ADMIN']);
 
 @Injectable()
 export class PayrollOvertimeRequestService {

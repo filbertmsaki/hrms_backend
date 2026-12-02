@@ -12,9 +12,9 @@ export class TwoFactorPolicyService {
         'SUPER_ADMIN',
         'PLATFORM_ADMINISTRATOR',
         'COMPANY_ADMIN',
-        'HR_MANAGER',
+        'HR_ADMIN',
         'HR_OFFICER',
-        'IT_ADMIN',
+        'SYSTEM_ADMIN',
         'AUDITOR',
       ].join(',');
 

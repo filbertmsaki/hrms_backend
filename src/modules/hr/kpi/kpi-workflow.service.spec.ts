@@ -14,6 +14,7 @@ import {
   KPI_WORKFLOW_STAGES,
   KpiWorkflowService,
 } from './kpi-workflow.service';
+import { kpiRolePermissions } from './kpi-test-grants';
 
 const actor = (roles: string[], employeeId?: number): AuthenticatedUser => ({
   id: 4,
@@ -24,7 +25,7 @@ const actor = (roles: string[], employeeId?: number): AuthenticatedUser => ({
   companyMembershipId: 14,
   employeeId,
   roles,
-  permissions: [],
+  permissions: [...kpiRolePermissions(roles), ...[]],
 });
 function fixture() {
   const kpis = {
@@ -358,7 +359,7 @@ describe('KPI workflow guidance', () => {
   });
   it('shows HR prerequisites from actual scoped records', async () => {
     const { service, kpis, evaluations } = fixture();
-    const result = await service.guidance(actor(['HR_MANAGER']));
+    const result = await service.guidance(actor(['HR_ADMIN']));
     expect(kpis.listDefinitions).toHaveBeenCalledWith(
       expect.objectContaining({ companyId: 7 }),
     );
@@ -387,7 +388,7 @@ describe('KPI workflow guidance', () => {
         currentVersion: { publishedAt: '2026-11-10', frequency: 'monthly' },
       },
     ]);
-    const ready = await service.guidance(actor(['HR_MANAGER']));
+    const ready = await service.guidance(actor(['HR_ADMIN']));
     expect(
       ready.actions.find((action) => action.id === 'create-assignment')
         ?.blocked,
@@ -396,7 +397,7 @@ describe('KPI workflow guidance', () => {
       ready.actions.find((action) => action.id === 'create-cycle')?.blocked,
     ).toBe(false);
     kpis.listPeriods.mockResolvedValue([{ id: 1, frequency: 'annual' }]);
-    const mismatch = await service.guidance(actor(['HR_MANAGER']));
+    const mismatch = await service.guidance(actor(['HR_ADMIN']));
     expect(
       mismatch.actions.find((action) => action.id === 'create-assignment')
         ?.reason,
@@ -406,7 +407,7 @@ describe('KPI workflow guidance', () => {
   });
   it('does not offer managers HR-only prerequisite links', async () => {
     const { service } = fixture();
-    const result = await service.guidance(actor(['DEPARTMENT_MANAGER'], 21));
+    const result = await service.guidance(actor(['MANAGER'], 21));
     expect(
       result.actions.find((action) => action.id === 'create-assignment'),
     ).toMatchObject({ blocked: true, owner: 'HR' });
@@ -426,7 +427,7 @@ describe('KPI workflow guidance', () => {
         draftVersion: { publishedAt: null },
       },
     ]);
-    const result = await service.guidance(actor(['HR_MANAGER']));
+    const result = await service.guidance(actor(['HR_ADMIN']));
     expect(
       result.actions.find((action) => action.id === 'publish-7')?.href,
     ).toBe('/dashboard/kpi/definitions/7');
@@ -447,7 +448,7 @@ describe('KPI workflow guidance', () => {
     evaluations.cycles.mockResolvedValue([
       { id: 8, name: 'Quarterly review', status: 'draft' },
     ]);
-    const result = await service.guidance(actor(['HR_MANAGER']));
+    const result = await service.guidance(actor(['HR_ADMIN']));
     expect(
       result.actions.find((action) => action.id === 'open-cycle-8')?.href,
     ).toBe('/dashboard/kpi/evaluation-cycles');
@@ -490,9 +491,9 @@ describe('KPI workflow guidance', () => {
     ).toBe('/dashboard/me/scorecards/5');
     expect(kpis.listAssignments).not.toHaveBeenCalled();
   });
-  it('keeps MANAGEMENT on aggregate analytics without querying individual records', async () => {
+  it('keeps VIEWER on aggregate analytics without querying individual records', async () => {
     const { service, kpis, cards, evaluations } = fixture();
-    const result = await service.guidance(actor(['MANAGEMENT']));
+    const result = await service.guidance(actor(['VIEWER']));
     expect(result.actions).toHaveLength(1);
     expect(result.actions[0].href).toBe('/dashboard/kpi/analytics');
     expect(kpis.listAssignments).not.toHaveBeenCalled();
@@ -511,7 +512,7 @@ describe('KPI workflow guidance', () => {
         hrReviewerCompanyUserId: 14,
       },
     ]);
-    const result = await service.guidance(actor(['HR_MANAGER']));
+    const result = await service.guidance(actor(['HR_ADMIN']));
     expect(
       result.actions.find((action) => action.id === 'hr-31'),
     ).toMatchObject({
@@ -523,7 +524,7 @@ describe('KPI workflow guidance', () => {
       overallScore: '88',
       entries: [{ required: true, status: 'scored' }],
     });
-    const complete = await service.guidance(actor(['HR_MANAGER']));
+    const complete = await service.guidance(actor(['HR_ADMIN']));
     expect(
       complete.actions.find((action) => action.id === 'hr-31')?.blocked,
     ).toBe(false);

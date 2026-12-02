@@ -16,7 +16,8 @@ import type { AuthenticatedUser } from '../../../common/interfaces/authenticated
 import { KpiReportQueryDto } from './dto/kpi-report.dto';
 import { reportPdf, reportXlsx } from './kpi-report-export';
 import { KpiReportService, type KpiReportKind } from './kpi-report.service';
-import { KpiRoles, KpiRolesGuard } from './kpi-roles.guard';
+import { KpiPermissions, KpiRolesGuard } from './kpi-roles.guard';
+import { KPI_PERMISSIONS as P } from './kpi-permissions';
 
 type SessionRequest = Request & { user: AuthenticatedUser };
 
@@ -28,14 +29,7 @@ export class KpiReportController {
   constructor(private readonly reports: KpiReportService) {}
 
   @Get(':kind')
-  @KpiRoles(
-    'COMPANY_ADMIN',
-    'HR_MANAGER',
-    'DEPARTMENT_MANAGER',
-    'BRANCH_MANAGER',
-    'MANAGEMENT',
-    'EMPLOYEE',
-  )
+  @KpiPermissions(P.read, P.selfService)
   async get(
     @Req() request: SessionRequest,
     @Param('kind') kind: string,

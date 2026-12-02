@@ -58,22 +58,67 @@ Deployment behavior:
 - verify `GET /api/health/ready`
 - keep the current and previous releases plus the newest retained releases
 
-Run an individual seeder from the active release with its `:built` command so
-the deployed code uses compiled files and the environment-specific
-`shared/.env`. Available commands are:
+### Seeding
+
+Run seeders from the active release (`current`) with their `:built`
+commands, so the compiled code and the environment's `shared/.env` are used.
 
 ```bash
-npm run seed:payroll-baseline:built
-npm run seed:alliance-employees:built
-npm run seed:avatars:built
-npm run seed:run:built
+npm run seed:system:built                 # global data only
+npm run seed:company:built -- alliance    # one company pack
+npm run seed:run:built                    # system + every company pack, one transaction
+npm run seed:avatars:built                # repair built-in avatars (runs on every deploy)
 ```
 
-Run these from `/opt/apps/hrms-v2/uat/backend/current` or
-`/opt/apps/hrms-v2/prod/backend/current` as appropriate. Review the target
-environment and seeder behavior before executing; several seeders create or
-update business data. The `:built` commands require a release containing the
-compiled runner, so deploy a commit that includes these scripts first.
+Add `-- --dry-run` (or `--dry-run` after the company key) to report what
+would be created and then roll everything back. Run a dry run before seeding
+UAT or production.
+
+Every seed only inserts rows that are missing, matched on natural keys, and
+never updates or deletes existing configuration or employee data. Each command
+runs in one transaction behind a database lock, so a failure leaves nothing
+half-written and two seed runs cannot overlap. The code lives in
+`src/database/seeds`; see its README for the layout.
+
+- **System** (`seed:system`): permissions and platform roles from
+  `src/modules/permissions/permission-catalog.ts` and
+  `src/modules/roles/platform-role-catalog.ts`, the first platform
+  administrator, and scheduled report definitions. Nothing here belongs to a
+  company.
+- **Company defaults**: every company gets its own copy of the templates in
+  `src/modules/companies/templates` (roles, leave, attendance, workflows,
+  probation, payroll, finance products, Tanzania statutory schemes, holidays
+  and draft statutory leave rules) plus its bank list, activity categories,
+  avatars and reports. Companies created in the application receive these
+  automatically, with policies and workflows as inactive drafts for HR to
+  review and activate. Later changes to the templates never overwrite a
+  company's existing configuration.
+- **Alliance** (`seed:company -- alliance`): the company profile, the
+  defaults applied as active with Alliance's overrides, the administrator,
+  platform-owner access, branches, departments, positions, the HQ access
+  controller and the all-access group.
+
+The first platform administrator needs `PLATFORM_ADMIN_EMAIL` (with
+`PLATFORM_ADMIN_PHONE`, `PLATFORM_ADMIN_USER_NO`, `PLATFORM_ADMIN_FIRST_NAME`,
+`PLATFORM_ADMIN_LAST_NAME`) and a strong `PLATFORM_ADMIN_PASSWORD`; the older
+`INITIAL_OWNER_*` names are also accepted. The Alliance administrator uses the
+matching `COMPANY_ADMIN_*` variables. Passwords are only required when the
+account is created, and `Owner123!` and `Admin123!` are refused. Alliance
+employee numbering can be set with `EMPLOYEE_NUMBER_DEFAULT_PREFIX`,
+`EMPLOYEE_NUMBER_DEFAULT_PADDING` and `EMPLOYEE_NUMBER_DEFAULT_NEXT_NUMBER`.
+The HQ access controller's address and API login are fixed in
+`src/database/seeds/companies/alliance/access-control.ts`; if the device
+password changes, update it there and on the device record in the application.
+
+For a fresh installation:
+
+```bash
+npm run migration:run:built && npm run seed:run:built
+```
+
+The explicit UAT workflow option (`run_uat_seed`) runs `seed:run:built`.
+`RUN_SEEDER_ON_STARTUP` is off by default; when enabled, the application runs
+the same seed at startup.
 
 Initial server setup:
 
@@ -105,7 +150,7 @@ Manual database reset:
   never use a directory inside `current` or a release.
 - From an active release, run `npm run db:reset:fresh:built`. It creates a
   PostgreSQL backup first, recreates the `public` schema, runs all compiled
-  migrations, then runs compiled seeders.
+  migrations, then runs the compiled seed chain (`seed:run:built`).
 - This operation permanently removes the current database contents. It is not
   part of CI/CD and must never be used against production without an approved
   recovery plan and a verified backup.

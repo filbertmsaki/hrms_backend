@@ -88,6 +88,18 @@ export class HrAccessService {
     return managedDepartments.map((department) => department.id);
   }
 
+  private async companyDepartmentIds(
+    companyId: number,
+    ids: number[],
+  ): Promise<number[]> {
+    if (!ids.length) return [];
+    const departments = await this.departmentRepository.find({
+      where: { company_id: companyId, id: In(ids) },
+      select: ['id'],
+    });
+    return departments.map((department) => department.id);
+  }
+
   async getReportingEmployeeIds(actor: AuthenticatedUser): Promise<number[]> {
     if (!actor.employeeId || !actor.companyId) {
       return [];
@@ -134,6 +146,14 @@ export class HrAccessService {
       throw new ForbiddenException('Active company membership is required');
     }
 
+    // Explicit ids on the role assignments that granted this request.
+    if (actor.scopeOverrides?.departmentIds) {
+      return this.companyDepartmentIds(
+        actor.companyId,
+        actor.scopeOverrides.departmentIds,
+      );
+    }
+
     const assignments = await this.departmentAccessRepository.find({
       where: { company_user_id: actor.companyMembershipId },
       select: ['department_id'],
@@ -174,6 +194,18 @@ export class HrAccessService {
       }
       if (!actor.companyMembershipId) {
         throw new ForbiddenException('Active company membership is required');
+      }
+
+      if (actor.scopeOverrides?.branchIds) {
+        if (!actor.scopeOverrides.branchIds.length) return [];
+        const overridden = await this.branchRepository.find({
+          where: {
+            company_id: actor.companyId,
+            id: In(actor.scopeOverrides.branchIds),
+          },
+          select: ['id'],
+        });
+        return overridden.map((branch) => branch.id);
       }
 
       const assignments = await this.branchAccessRepository.find({

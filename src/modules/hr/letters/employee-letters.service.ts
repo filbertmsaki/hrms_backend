@@ -75,6 +75,9 @@ import {
   LetterVerificationService,
   generateLetterVerificationToken,
 } from './letter-verification.service';
+import {
+  activeRoleAssignmentSql,
+} from '../../../common/utils/access-grants.util';
 
 const CANDIDATE_OFFER_STATUSES = [
   RecruitmentCandidateStatus.SHORTLISTED,
@@ -236,10 +239,7 @@ export class EmployeeLettersService {
     delete values.signatory_title;
     // The recipient-values endpoint requires an explicit salary-view grant,
     // including when the selected recipient is the caller.
-    if (
-      !hasPermission(actor.permissions, 'employees:read-salary') &&
-      !canSeeSalary(actor, null)
-    ) {
+    if (!canSeeSalary(actor, null)) {
       values = this.placeholders.maskConfidential(values);
     }
     const extras = new Set(EXTRA_FIELD_KEYS);
@@ -1563,7 +1563,11 @@ export class EmployeeLettersService {
         .createQueryBuilder('companyUser')
         .leftJoin('companyUser.permission_assignments', 'directAssignment')
         .leftJoin('directAssignment.permission', 'directPermission')
-        .leftJoin('companyUser.role_assignments', 'roleAssignment')
+        .leftJoin(
+          'companyUser.role_assignments',
+          'roleAssignment',
+          activeRoleAssignmentSql('roleAssignment'),
+        )
         .leftJoin('roleAssignment.role', 'role')
         .leftJoin('role.permissions', 'rolePermission')
         .where('companyUser.company_id = :companyId', {

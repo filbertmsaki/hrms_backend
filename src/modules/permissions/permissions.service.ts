@@ -16,7 +16,7 @@ import { CreatePermissionDto } from './dtos/create-permission.dto';
 import { UpdatePermissionDto } from './dtos/update-permission.dto';
 import { Permission } from './entities/permission.entity';
 import { PermissionScope } from './enums/permission-scope.enum';
-import { PERMISSION_SEEDS } from '../../database/seeds/001-permissions.seed';
+import { PERMISSION_SEEDS } from '../../modules/permissions/permission-catalog';
 import { SecurityEventsService } from '../security/security-events.service';
 import { SecurityEventType } from '../security/enums/security-event-type.enum';
 import { SecurityEventOutcome } from '../security/enums/security-event-outcome.enum';

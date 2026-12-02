@@ -48,6 +48,7 @@ import {
   EmployeeInvitationDeliveryStatus,
   EmployeeInvitationStatus,
 } from './enums/employee-invitation.enum';
+import { isAssignmentActive } from '../../../common/utils/access-grants.util';
 
 /** Delivery rounds (first send + automatic retries) before giving up. */
 const MAX_DELIVERY_ATTEMPTS = 3;
@@ -1230,6 +1231,7 @@ export class EmployeeInvitationsService {
       }
     });
     membership.role_assignments?.forEach((assignment) => {
+      if (!isAssignmentActive(assignment)) return;
       assignment.role?.permissions?.forEach((permission) => {
         if (permission?.name) {
           permissions.add(permission.name);
@@ -1247,7 +1249,8 @@ export class EmployeeInvitationsService {
       employeeId: membership.employee?.id,
       roles:
         membership.role_assignments
-          ?.map((assignment) => assignment.role?.name)
+          ?.filter((assignment) => isAssignmentActive(assignment))
+          .map((assignment) => assignment.role?.name)
           .filter((role): role is string => Boolean(role)) ?? [],
       permissions: Array.from(permissions),
     };

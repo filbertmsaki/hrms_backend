@@ -50,7 +50,7 @@ describe('HrAccessService', () => {
       companyId: 3,
       companyMembershipId: 27,
       employeeId: 81,
-      roles: ['BRANCH_MANAGER'],
+      roles: ['MANAGER'],
       permissions: ['data_scope:branch'],
     };
 
@@ -101,7 +101,7 @@ describe('HrAccessService', () => {
       companyId: 3,
       companyMembershipId: 28,
       employeeId: 82,
-      roles: ['BRANCH_MANAGER'],
+      roles: ['MANAGER'],
       permissions: ['data_scope:branch'],
     };
     branchAccessRepository.find!.mockResolvedValue([
@@ -149,7 +149,7 @@ describe('HrAccessService', () => {
       companyId: 3,
       companyMembershipId: 31,
       employeeId: 94,
-      roles: ['DEPARTMENT_MANAGER'],
+      roles: ['MANAGER'],
       permissions: ['data_scope:department'],
     };
 
@@ -243,7 +243,7 @@ describe('HrAccessService', () => {
       companyId: 6,
       companyMembershipId: 52,
       employeeId: 300,
-      roles: ['DEPARTMENT_MANAGER'],
+      roles: ['MANAGER'],
       permissions: ['data_scope:department'],
     };
 
@@ -264,7 +264,7 @@ describe('HrAccessService', () => {
       companyId: 6,
       companyMembershipId: 53,
       employeeId: 301,
-      roles: ['DEPARTMENT_MANAGER'],
+      roles: ['MANAGER'],
       permissions: [
         'data_scope:team',
         'manager_team:read',

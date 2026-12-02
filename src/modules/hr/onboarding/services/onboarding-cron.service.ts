@@ -27,6 +27,9 @@ import {
   OnboardingDocumentReminderEvent,
   OnboardingTaskOverdueEvent,
 } from '../../notifications/events';
+import {
+  activeRoleAssignmentSql,
+} from '../../../../common/utils/access-grants.util';
 
 @Injectable()
 export class OnboardingCronService {
@@ -351,7 +354,11 @@ export class OnboardingCronService {
       conditions.push('departmentAssignment.department_id = :departmentId');
       parameters.departmentId = task.assigned_department_id;
     } else if (task.workflow_step?.assigned_role_id) {
-      query.leftJoin('companyUser.role_assignments', 'roleAssignment');
+      query.leftJoin(
+        'companyUser.role_assignments',
+        'roleAssignment',
+        activeRoleAssignmentSql('roleAssignment'),
+      );
       conditions.push('roleAssignment.role_id = :roleId');
       parameters.roleId = task.workflow_step.assigned_role_id;
     }

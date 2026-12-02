@@ -15,6 +15,7 @@ import {
   KpiTemplate,
 } from './kpi.entities';
 import { KpiService } from './kpi.service';
+import { kpiRolePermissions } from './kpi-test-grants';
 
 describe('KPI assignment list scope', () => {
   const actor = {
@@ -24,8 +25,8 @@ describe('KPI assignment list scope', () => {
     userType: 'COMPANY_USER',
     companyId: 3,
     employeeId: 9,
-    roles: ['DEPARTMENT_MANAGER'],
-    permissions: ['data_scope:department'],
+    roles: ['MANAGER'],
+    permissions: [...kpiRolePermissions(['MANAGER']), ...['data_scope:department']],
   } as AuthenticatedUser;
 
   const assignments = [10, 11].map((subjectId) => ({
@@ -48,6 +49,7 @@ describe('KPI assignment list scope', () => {
     const access = {
       ensureActorCompanyId: () => 3,
       hasCompanyScope: () => false,
+      hasBranchScope: () => false,
       getAccessibleEmployeeIds: async () => [11],
       getAccessibleDepartmentIds: async () => [5],
     } as unknown as HrAccessService;

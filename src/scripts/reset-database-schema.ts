@@ -1,5 +1,5 @@
 import { AppDataSource } from '../database/data-source';
-import { assertSchemaResetAllowed } from '../database/seeds/seeder-guards';
+import { assertSchemaResetAllowed } from './schema-reset-guard';
 
 async function main() {
   if (!process.argv.includes('--yes')) {

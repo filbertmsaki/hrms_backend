@@ -57,6 +57,7 @@ import {
   ProfileChangeFieldPolicyService,
   ProfileFieldPolicy,
 } from './profile-change-field-policy.service';
+import { isAssignmentActive } from '../../../common/utils/access-grants.util';
 
 type RequestActorContext = {
   ipAddress?: string | null;
@@ -2293,6 +2294,7 @@ export class ProfileChangeRequestsService {
         }
       });
       membership.role_assignments?.forEach((assignment) => {
+        if (!isAssignmentActive(assignment)) return;
         assignment.role?.permissions?.forEach((permission) => {
           if (permission?.name) {
             permissionNames.add(permission.name);

@@ -327,7 +327,7 @@ describe('EmployeeSelfServiceController', () => {
   });
 
   it('applies HR profile photo uploads immediately without an approval request', async () => {
-    const hrUser = { ...user, roles: ['HR_MANAGER'] };
+    const hrUser = { ...user, roles: ['HR_ADMIN'] };
     const file = {
       originalname: 'hr-avatar.png',
       mimetype: 'image/png',

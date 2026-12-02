@@ -42,6 +42,9 @@ import { LeaveRequest } from '../entities/leave-request.entity';
 import { LeaveManagementApprovalRule } from '../entities/leave-management-approval-rule.entity';
 import { LeaveApprovalDelegation } from '../entities/leave-approval-delegation.entity';
 import { DelegationResult, resolveDelegates } from './leave-delegation.service';
+import {
+  activeRoleAssignmentSql,
+} from '../../../../common/utils/access-grants.util';
 
 const DEPARTMENT_MANAGER_LEVEL = 1;
 const HR_LEVEL = 2;
@@ -211,6 +214,7 @@ export class LeaveWorkflowService {
           { companyId, status: 'active' },
         )
         .where('assignment.role_id = :roleId', { roleId: step.role_id })
+        .andWhere(activeRoleAssignmentSql('assignment'))
         .select('assignment.company_user_id', 'company_user_id')
         .groupBy('assignment.company_user_id')
         .getRawMany<{ company_user_id: number }>();

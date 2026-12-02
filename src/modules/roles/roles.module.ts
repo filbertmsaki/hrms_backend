@@ -11,6 +11,9 @@ import { RolesController } from './roles.controller';
 import { RolesService } from './roles.service';
 import { RoleAuditService } from './services/role-audit.service';
 import { DefaultAvatarsModule } from '../hr/default-avatars/default-avatars.module';
+import { HrSharedModule } from '../hr/shared/hr-shared.module';
+import { AccessReviewController } from './access-review.controller';
+import { AccessReviewService } from './access-review.service';
 
 @Module({
   imports: [
@@ -23,9 +26,15 @@ import { DefaultAvatarsModule } from '../hr/default-avatars/default-avatars.modu
       RoleAuditLog,
     ]),
     DefaultAvatarsModule,
+    HrSharedModule,
   ],
-  controllers: [RolesController],
-  providers: [RolesService, RoleAuditService, CompanyModuleGuard],
+  controllers: [RolesController, AccessReviewController],
+  providers: [
+    RolesService,
+    RoleAuditService,
+    CompanyModuleGuard,
+    AccessReviewService,
+  ],
   exports: [RolesService, TypeOrmModule],
 })
 export class RolesModule {}

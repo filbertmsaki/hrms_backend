@@ -27,6 +27,8 @@ import { hasPermission } from '../../../common/utils/permission.util';
 import { normalizeTanzaniaOrUgandaPhone } from '../../../common/utils/tanzania-phone.util';
 import { CompaniesService } from '../../companies/companies.service';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
+import type { RoleAssignmentScopeDto } from '../../companies/dtos/assign-company-user-role.dto';
+import { roleScopesById } from '../onboarding/dtos/onboarding-provisioning.dto';
 import {
   IdentitySyncService,
   IdentityValues,
@@ -1417,7 +1419,11 @@ export class EmployeesService {
     companyId: number,
     createEmployeeDto: CreateEmployeeDto,
     manager?: EntityManager,
-    roleAssignment?: { roleIds: number[]; actor: AuthenticatedUser },
+    roleAssignment?: {
+      roleIds: number[];
+      roleScopes?: Record<number, RoleAssignmentScopeDto>;
+      actor: AuthenticatedUser;
+    },
   ): Promise<CompanyUser> {
     const userRepository = this.getUserRepository(manager);
 
@@ -1520,7 +1526,11 @@ export class EmployeesService {
         user.id,
         companyId,
         roleAssignment
-          ? { roleIds: roleAssignment.roleIds, actor: roleAssignment.actor }
+          ? {
+              roleIds: roleAssignment.roleIds,
+              roleScopes: roleAssignment.roleScopes,
+              actor: roleAssignment.actor,
+            }
           : undefined,
         manager,
       );
@@ -3328,7 +3338,13 @@ export class EmployeesService {
         createEmployeeDto,
         manager,
         skipsOnboarding && pickedRoleIds.length
-          ? { roleIds: pickedRoleIds, actor }
+          ? {
+              roleIds: pickedRoleIds,
+              roleScopes: roleScopesById(
+                createEmployeeDto.onboarding?.provisioning?.role_scopes,
+              ),
+              actor,
+            }
           : undefined,
       );
 

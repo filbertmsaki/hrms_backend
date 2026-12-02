@@ -119,7 +119,7 @@ describe('PermissionsGuard', () => {
     ).resolves.toBe(true);
     await expect(
       guard.canActivate(
-        context('/api/employees/123', ['EMPLOYEE', 'HR_MANAGER']),
+        context('/api/employees/123', ['EMPLOYEE', 'HR_ADMIN']),
       ),
     ).resolves.toBe(true);
   });

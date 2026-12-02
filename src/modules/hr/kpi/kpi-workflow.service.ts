@@ -20,76 +20,59 @@ import { KpiService } from './kpi.service';
 import { ScorecardService } from './scorecard.service';
 import { AchievementService } from './achievement.service';
 import { EvaluationService } from './evaluation.service';
+import {
+  activeRoleAssignmentSql,
+} from '../../../common/utils/access-grants.util';
+import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
 
 export const KPI_WORKFLOW_STAGES = [
   {
     id: 'setup',
     name: 'Setup',
     description: 'Prepare reporting periods and reusable configuration.',
-    roles: ['COMPANY_ADMIN', 'HR_MANAGER'],
+    permissions: [P.administer],
     next: ['define'],
   },
   {
     id: 'define',
     name: 'Define',
     description: 'Create and publish KPI definitions.',
-    roles: ['COMPANY_ADMIN', 'HR_MANAGER'],
+    permissions: [P.administer],
     next: ['assign'],
   },
   {
     id: 'assign',
     name: 'Assign',
     description: 'Assign published KPIs with targets and periods.',
-    roles: [
-      'COMPANY_ADMIN',
-      'HR_MANAGER',
-      'DEPARTMENT_MANAGER',
-      'BRANCH_MANAGER',
-    ],
+    permissions: [P.manage],
     next: ['track'],
   },
   {
     id: 'track',
     name: 'Track',
     description: 'Configure scorecards and view assigned measures.',
-    roles: [
-      'COMPANY_ADMIN',
-      'HR_MANAGER',
-      'DEPARTMENT_MANAGER',
-      'BRANCH_MANAGER',
-      'EMPLOYEE',
-    ],
+    permissions: [P.manage, P.selfService],
     next: ['submit'],
   },
   {
     id: 'submit',
     name: 'Submit',
     description: 'Record and submit actual achievements.',
-    roles: ['EMPLOYEE'],
+    permissions: [P.selfService],
     next: ['review'],
   },
   {
     id: 'review',
     name: 'Review',
     description: 'Review achievement and appraisal submissions.',
-    roles: [
-      'COMPANY_ADMIN',
-      'HR_MANAGER',
-      'DEPARTMENT_MANAGER',
-      'BRANCH_MANAGER',
-    ],
+    permissions: [P.manage],
     next: ['approve'],
   },
   {
     id: 'approve',
     name: 'Approve',
     description: 'Approve eligible results and evaluations.',
-    roles: [
-      'COMPANY_ADMIN',
-      'HR_MANAGER',
-      'DEPARTMENT_MANAGER',
-      'BRANCH_MANAGER',
-    ],
+    permissions: [P.manage],
     next: ['close'],
   },
   {
@@ -97,7 +80,7 @@ export const KPI_WORKFLOW_STAGES = [
     name: 'Close',
     description:
       'Finalize evaluations or close cycles; acknowledgement and disputes remain separate.',
-    roles: ['COMPANY_ADMIN', 'HR_MANAGER', 'EMPLOYEE'],
+    permissions: [P.administer, P.selfService],
     next: [],
   },
 ] as const;
@@ -271,14 +254,19 @@ export class KpiWorkflowService {
     const recipient = needsRecipient
       ? await this.membershipRepository
           .createQueryBuilder('membership')
-          .innerJoin('membership.role_assignments', 'assignment')
+          .innerJoin(
+            'membership.role_assignments',
+            'assignment',
+            activeRoleAssignmentSql('assignment'),
+          )
           .innerJoin('assignment.role', 'role')
+          .innerJoin('role.permissions', 'reviewPermission')
           .where('membership.company_id = :companyId', {
             companyId: actor.companyId,
           })
           .andWhere('membership.status = :status', { status: 'active' })
-          .andWhere('role.name IN (:...roles)', {
-            roles: ['HR_MANAGER', 'COMPANY_ADMIN'],
+          .andWhere('reviewPermission.name = :reviewPermission', {
+            reviewPermission: P.evaluationHrReview,
           })
           .andWhere(
             '(role.company_id = :companyId OR role.company_id IS NULL)',
@@ -459,7 +447,7 @@ export class KpiWorkflowService {
       !actor.companyId ||
       !actor.companyMembershipId ||
       !actor.employeeId ||
-      !actor.roles.includes('EMPLOYEE')
+      !kpiCan(actor, P.selfService)
     )
       throw new ForbiddenException('An employee company session is required');
     const assignments = await this.kpis.personalAssignments(actor);
@@ -522,12 +510,17 @@ export class KpiWorkflowService {
         : null;
       const recipientQuery = this.membershipRepository
         .createQueryBuilder('membership')
-        .innerJoin('membership.role_assignments', 'assignment')
+        .innerJoin(
+          'membership.role_assignments',
+          'assignment',
+          activeRoleAssignmentSql('assignment'),
+        )
         .innerJoin('assignment.role', 'role')
+        .innerJoin('role.permissions', 'reviewPermission')
         .where('membership.company_id = :companyId', { companyId })
         .andWhere('membership.status = :status', { status: 'active' })
-        .andWhere('role.name IN (:...roles)', {
-          roles: ['HR_MANAGER', 'COMPANY_ADMIN'],
+        .andWhere('reviewPermission.name = :reviewPermission', {
+          reviewPermission: P.evaluationHrReview,
         })
         .andWhere('(role.company_id = :companyId OR role.company_id IS NULL)', {
           companyId,
@@ -535,7 +528,15 @@ export class KpiWorkflowService {
         .andWhere('membership.id != :senderId', {
           senderId: actor.companyMembershipId,
         })
-        .orderBy("CASE WHEN role.name = 'HR_MANAGER' THEN 0 ELSE 1 END", 'ASC')
+        // Prefer reviewers who cannot override others (HR over company admin).
+        .orderBy(
+          `CASE WHEN EXISTS (
+            SELECT 1 FROM permission_role override_grant
+            INNER JOIN permissions override_permission ON override_permission.id = override_grant."permissionsId"
+            WHERE override_grant."rolesId" = role.id AND override_permission.name = '${P.evaluationHrOverride}'
+          ) THEN 1 ELSE 0 END`,
+          'ASC',
+        )
         .addOrderBy('membership.id', 'ASC');
       if (assignedReviewerId)
         recipientQuery.andWhere('membership.id = :reviewerId', {
@@ -631,14 +632,12 @@ export class KpiWorkflowService {
   }
 
   async guidance(actor: AuthenticatedUser) {
-    const roles = actor.roles;
-    const hr = roles.includes('COMPANY_ADMIN') || roles.includes('HR_MANAGER');
+    const hr = kpiCan(actor, P.administer);
     const manager =
       hr ||
-      roles.includes('DEPARTMENT_MANAGER') ||
-      roles.includes('BRANCH_MANAGER');
-    const employee = roles.includes('EMPLOYEE') && !!actor.employeeId;
-    const management = roles.includes('MANAGEMENT');
+      kpiCan(actor, P.manage);
+    const employee = kpiCan(actor, P.selfService) && !!actor.employeeId;
+    const management = kpiCan(actor, P.read);
     const actions: WorkflowAction[] = [];
     const records: WorkflowRecord[] = [];
     let waiting: WorkflowWaitingStep[] = [];
@@ -1002,7 +1001,7 @@ export class KpiWorkflowService {
         const hrReviewer =
           hr &&
           !personal &&
-          (roles.includes('COMPANY_ADMIN') ||
+          (kpiCan(actor, P.evaluationHrOverride) ||
             !row.hrReviewerCompanyUserId ||
             row.hrReviewerCompanyUserId === actor.companyMembershipId);
         const href = personal

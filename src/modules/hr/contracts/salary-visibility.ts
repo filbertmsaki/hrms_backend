@@ -2,13 +2,15 @@ import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user
 import { hasPermission } from '../../../common/utils/permission.util';
 
 /**
- * D4: salary is shown only to users with a payroll permission, and to the
- * employee for their own contract. Others see it masked; they can still send
- * the contract, and the PDF (which contains the salary) stays downloadable.
+ * D4: salary is shown only to users with a payroll or employee-salary
+ * permission (HR, decided 2026-12-02), and to the employee for their own
+ * contract. Others see it masked; they can still send the contract, and the
+ * PDF (which contains the salary) stays downloadable.
  */
 export const SALARY_PERMISSIONS = [
   'payroll:profiles-read',
   'payroll:salary-approve',
+  'employee_salary:read',
 ] as const;
 
 export const HIDDEN = null;

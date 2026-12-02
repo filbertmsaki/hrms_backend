@@ -9,12 +9,12 @@ import {
 } from './permission-scope.util';
 import type { AuthenticatedUser } from '../interfaces/authenticated-user.interface';
 import type { User } from '../../modules/users/entities/user.entity';
-import { COMPANY_ROLE_SEEDS } from '../../database/seeds/005-company-roles.seed';
-import { PLATFORM_ROLE_SEEDS } from '../../database/seeds/002-global-roles.seed';
+import { COMPANY_ROLE_SEEDS } from '../../modules/roles/company-role-catalog';
+import { PLATFORM_ROLE_SEEDS } from '../../modules/roles/platform-role-catalog';
 import {
   PERMISSION_SEEDS,
   resolvePermissionScope,
-} from '../../database/seeds/001-permissions.seed';
+} from '../../modules/permissions/permission-catalog';
 import { PermissionScope } from '../../modules/permissions/enums/permission-scope.enum';
 
 const catalogue = new Set(PERMISSION_SEEDS.map((item) => item.name));

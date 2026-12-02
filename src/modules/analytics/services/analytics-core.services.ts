@@ -2732,16 +2732,16 @@ export class AnalyticsReportService {
             'RESIGNATIONS',
             'Resignation Report',
             'OFFBOARDING_REQUESTS',
-            ['offboarding:read'],
+            ['offboarding_requests:read'],
           ),
           catalogReport('EXITS', 'Exit Report', 'OFFBOARDING_REQUESTS', [
-            'offboarding:read',
+            'offboarding_requests:read',
           ]),
           catalogReport(
             'EMPLOYEE_DOCUMENTS',
             'Employee Document Report',
             null,
-            ['hr_documents:read'],
+            ['employees:update'],
           ),
           catalogReport(
             'EMPLOYEE_HISTORY',
@@ -2791,7 +2791,7 @@ export class AnalyticsReportService {
             'ATTENDANCE_CORRECTIONS',
             'Attendance Correction Report',
             null,
-            ['attendance_corrections:read'],
+            ['self_service_requests:final_approve'],
           ),
           catalogReport(
             'OVERTIME',
@@ -5064,7 +5064,6 @@ export const OPERATIONAL_REPORTS: OperationalReportDefinition[] = [
     category: 'Employee Reports',
     permissions: [
       'employee_reports:read',
-      'offboarding:read',
       'offboarding_requests:read',
       'reports:read',
     ],
@@ -5077,7 +5076,6 @@ export const OPERATIONAL_REPORTS: OperationalReportDefinition[] = [
     category: 'Employee Reports',
     permissions: [
       'employee_reports:read',
-      'offboarding:read',
       'offboarding_requests:read',
       'reports:read',
     ],
@@ -5090,7 +5088,6 @@ export const OPERATIONAL_REPORTS: OperationalReportDefinition[] = [
     category: 'Employee Reports',
     permissions: [
       'employee_reports:read',
-      'hr_documents:read',
       'employees:read',
       'reports:read',
     ],

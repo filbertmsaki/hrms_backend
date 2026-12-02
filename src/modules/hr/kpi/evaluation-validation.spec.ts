@@ -84,11 +84,13 @@ describe('Phase 4 appraisal policy validation', () => {
   it('denies an HR administrator review and finalization of their own evaluation', async () => {
     const service = Object.create(EvaluationService.prototype) as {
       admin: jest.Mock;
+      hrStage: jest.Mock;
       row: jest.Mock;
       hrAction: EvaluationService['hrAction'];
       finalize: EvaluationService['finalize'];
     };
     service.admin = jest.fn();
+    service.hrStage = jest.fn();
     service.row = jest.fn(async () => ({ row: { employeeId: 15 } }));
     const actor = { employeeId: 15 } as AuthenticatedUser;
     await expect(

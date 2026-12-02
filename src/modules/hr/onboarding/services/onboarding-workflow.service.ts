@@ -39,6 +39,9 @@ import {
   onboardingPositionId,
   resolvePositionMembers,
 } from '../utils/position-assignment';
+import {
+  activeRoleAssignmentSql,
+} from '../../../../common/utils/access-grants.util';
 
 type WorkflowInitResult = {
   workflow: OnboardingWorkflow;
@@ -117,6 +120,7 @@ export class OnboardingWorkflowService {
       )
       .innerJoin('membership.user', 'user')
       .where('role.company_id = :companyId', { companyId })
+      .andWhere(activeRoleAssignmentSql('assignment'))
       .andWhere('role.name IN (:...roleNames)', { roleNames: [...roleNames] })
       .select([
         'membership.id AS company_user_id',
@@ -218,6 +222,7 @@ export class OnboardingWorkflowService {
         .where('assignment.role_id = :roleId', {
           roleId: step.assigned_role_id,
         })
+        .andWhere(activeRoleAssignmentSql('assignment'))
         .select('assignment.company_user_id', 'company_user_id')
         .groupBy('assignment.company_user_id')
         .getRawMany<{ company_user_id: number }>();

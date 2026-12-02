@@ -31,7 +31,7 @@ import {
 } from '../src/modules/hr/self-service/self-service-approval-workflow';
 import { User } from '../src/modules/users/entities/user.entity';
 import { createE2eApp } from './helpers/create-e2e-app';
-import { initializeCompanyBankDirectory } from '../src/database/migration-helpers/company-bank-directory-1797900205000';
+import { initializeCompanyBankDirectory } from '../src/modules/hr/employees/company-bank-directory';
 
 describe('Company role and permission modules (e2e)', () => {
   let app: INestApplication;

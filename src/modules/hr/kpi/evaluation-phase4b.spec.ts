@@ -20,6 +20,7 @@ import {
   EvaluationService,
   evaluationLocalDeadline,
 } from './evaluation.service';
+import { kpiRolePermissions } from './kpi-test-grants';
 
 describe('Phase 4B review inbox and deadlines', () => {
   const row = {
@@ -170,7 +171,7 @@ describe('Phase 4B review inbox and deadlines', () => {
       id: 1,
       companyId: 7,
       roles: ['COMPANY_ADMIN'],
-      permissions: ['data_scope:company'],
+      permissions: [...kpiRolePermissions(['COMPANY_ADMIN']), ...['data_scope:company']],
     } as unknown as AuthenticatedUser;
     await expect(
       service.setDeadlinePolicy(actor, 9, { mode: 'hard', reason: 'Test' }),
@@ -214,6 +215,7 @@ describe('Phase 4B review inbox and deadlines', () => {
     const subject = { ...row, status: 'hr_reviewed' } as PerformanceEvaluation;
     const review = Object.assign(Object.create(EvaluationService.prototype), {
       admin: jest.fn(),
+      hrStage: jest.fn(),
       row: jest.fn().mockResolvedValue({ row: subject }),
       locked: jest.fn(
         async (
@@ -246,7 +248,7 @@ describe('Phase 4B review inbox and deadlines', () => {
       id: 1,
       employeeId: 99,
       companyMembershipId: 25,
-      roles: ['HR_MANAGER'],
+      roles: ['HR_ADMIN'], permissions: [...kpiRolePermissions(['HR_ADMIN'])],
     } as unknown as AuthenticatedUser;
     await review.hrAction(actor, 42, 'approve', { rowVersion: 4 });
     expect(deadlineState).toHaveBeenCalledWith(subject, 'hr');

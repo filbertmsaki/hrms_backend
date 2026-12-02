@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { KpiAnalyticsService } from './kpi-analytics.service';
 import { ScorecardService } from './scorecard.service';
+import { kpiRolePermissions } from './kpi-test-grants';
 
 const actor = (roles: string[], employeeId = 17): AuthenticatedUser => ({
   id: 4,
@@ -12,7 +13,7 @@ const actor = (roles: string[], employeeId = 17): AuthenticatedUser => ({
   companyMembershipId: 4,
   employeeId,
   roles,
-  permissions: [],
+  permissions: [...kpiRolePermissions(roles), ...[]],
 });
 
 function service(
@@ -196,9 +197,9 @@ describe('Phase 5 KPI analytics boundaries', () => {
   it('restricts managers to the existing reporting tree', async () => {
     const { analytics, qb, access } = service();
     await expect(
-      analytics.overview(actor(['DEPARTMENT_MANAGER']), { employeeId: 99 }),
+      analytics.overview(actor(['MANAGER']), { employeeId: 99 }),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    await analytics.overview(actor(['DEPARTMENT_MANAGER']), {});
+    await analytics.overview(actor(['MANAGER']), {});
     expect(access.getReportingEmployeeIds).toHaveBeenCalled();
     expect(qb.andWhere).toHaveBeenCalledWith(
       'a.subject_id IN (:...employeeIds)',
@@ -209,13 +210,13 @@ describe('Phase 5 KPI analytics boundaries', () => {
   it('does not permit management to filter to an individual employee', async () => {
     const { analytics } = service();
     await expect(
-      analytics.overview(actor(['MANAGEMENT']), { employeeId: 17 }),
+      analytics.overview(actor(['VIEWER']), { employeeId: 17 }),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('applies category and approved-status filters to assignment analytics', async () => {
     const { analytics, qb } = service();
-    await analytics.overview(actor(['HR_MANAGER']), {
+    await analytics.overview(actor(['HR_ADMIN']), {
       category: 'Service',
       approvalStatus: 'approved',
     });
@@ -242,14 +243,14 @@ describe('Phase 5 KPI analytics boundaries', () => {
   it('does not let a manager filter by another manager', async () => {
     const { analytics } = service();
     await expect(
-      analytics.overview(actor(['DEPARTMENT_MANAGER']), { managerId: 99 }),
+      analytics.overview(actor(['MANAGER']), { managerId: 99 }),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('rejects unconfigured time-based risk filtering', async () => {
     const { analytics } = service();
     await expect(
-      analytics.overview(actor(['HR_MANAGER']), {
+      analytics.overview(actor(['HR_ADMIN']), {
         performanceStatus: 'at_risk',
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
@@ -284,7 +285,7 @@ describe('Phase 5 KPI analytics boundaries', () => {
       access as never,
     );
     await expect(
-      scorecard.get(actor(['MANAGEMENT']), 5),
+      scorecard.get(actor(['VIEWER']), 5),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 });

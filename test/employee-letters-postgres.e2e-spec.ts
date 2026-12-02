@@ -28,7 +28,7 @@ import { Permission } from '../src/modules/permissions/entities/permission.entit
 import {
   PERMISSION_SEEDS,
   resolvePermissionScope,
-} from '../src/database/seeds/001-permissions.seed';
+} from '../src/modules/permissions/permission-catalog';
 import { CompanyUserPermission } from '../src/modules/companies/entities/company-user-permission.entity';
 import { hashPassword } from '../src/common/utils/hash.util';
 import { execFile, spawnSync } from 'child_process';

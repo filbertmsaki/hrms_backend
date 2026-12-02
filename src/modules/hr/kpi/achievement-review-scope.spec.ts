@@ -1,5 +1,6 @@
 import { ForbiddenException } from '@nestjs/common';
 import { AchievementService } from './achievement.service';
+import { kpiRolePermissions } from './kpi-test-grants';
 
 describe('achievement reviewer scope', () => {
   const service = Object.create(AchievementService.prototype);
@@ -19,26 +20,26 @@ describe('achievement reviewer scope', () => {
     roles: string[],
     employeeId: number,
     permissions: string[] = [],
-  ) => ({ id: employeeId, employeeId, roles, permissions });
+  ) => ({ id: employeeId, employeeId, roles, permissions: [...kpiRolePermissions(roles), ...permissions] });
 
   it('allows the assigned manager and rejects another manager or an unassigned KPI', async () => {
     await expect(
       service.reviewable(
-        actor(['DEPARTMENT_MANAGER'], 30),
+        actor(['MANAGER'], 30),
         assignment,
         revision,
       ),
     ).resolves.toBeUndefined();
     await expect(
       service.reviewable(
-        actor(['DEPARTMENT_MANAGER'], 31),
+        actor(['MANAGER'], 31),
         assignment,
         revision,
       ),
     ).rejects.toThrow(ForbiddenException);
     await expect(
       service.reviewable(
-        actor(['DEPARTMENT_MANAGER'], 31),
+        actor(['MANAGER'], 31),
         { ...assignment, managerEmployeeId: null },
         revision,
       ),
@@ -48,14 +49,14 @@ describe('achievement reviewer scope', () => {
   it('allows company-scoped HR but prevents self-approval', async () => {
     await expect(
       service.reviewable(
-        actor(['HR_MANAGER'], 31, ['data_scope:company']),
+        actor(['HR_ADMIN'], 31, ['data_scope:company']),
         assignment,
         revision,
       ),
     ).resolves.toBeUndefined();
     await expect(
       service.reviewable(
-        actor(['HR_MANAGER'], 20, ['data_scope:company']),
+        actor(['HR_ADMIN'], 20, ['data_scope:company']),
         assignment,
         revision,
       ),

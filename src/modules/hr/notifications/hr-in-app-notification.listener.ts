@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, Raw, Repository } from 'typeorm';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { HR_NOTIFICATION_ROLE_NAMES } from './notification-recipient.util';
 import { ActionItemIssueReportedEvent } from './events/action-item.events';
@@ -58,6 +58,9 @@ import {
 } from './events';
 import { Employee } from '../employees/entities/employee.entity';
 import { resolveEmployeeManagerIds } from '../self-service/self-service-approval-workflow';
+import {
+  activeRoleAssignmentSql,
+} from '../../../common/utils/access-grants.util';
 
 @Injectable()
 export class HrInAppNotificationListener {
@@ -173,6 +176,11 @@ export class HrInAppNotificationListener {
         company_id: companyId,
         status: 'active',
         role_assignments: {
+          // Raw receives the assignment's id column path; strip it to get the
+          // assignment row alias so expired assignments are excluded in SQL.
+          id: Raw((idPath) =>
+            activeRoleAssignmentSql(idPath.replace(/\."?id"?$/, '')),
+          ),
           role: {
             company_id: companyId,
             name: In([...HR_NOTIFICATION_ROLE_NAMES]),

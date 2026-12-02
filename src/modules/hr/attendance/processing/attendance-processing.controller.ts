@@ -19,7 +19,6 @@ import { Throttle } from '@nestjs/throttler';
 import type { Request as ExpressRequest, Response } from 'express';
 import { Permissions } from '../../../../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
-import { RolesGuard } from '../../../../common/guards/roles.guard';
 import { Roles } from '../../../../common/decorators/roles.decorator';
 import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
@@ -74,17 +73,15 @@ export class AttendanceProcessingController {
   ) {}
 
   @Get('processing/cleanup-settings')
-  @UseGuards(PermissionsGuard, RolesGuard)
-  @Roles('COMPANY_ADMIN')
-  @Permissions('companies:update')
+  @UseGuards(PermissionsGuard)
+  @Permissions('attendance_processing:update')
   getCleanupSettings(@Req() req: ExpressRequest & { user: AuthenticatedUser }) {
     return this.cleanupSettings.get(req.user.companyId!);
   }
 
   @Get('processing/cleanup-preview')
-  @UseGuards(PermissionsGuard, RolesGuard)
-  @Roles('COMPANY_ADMIN')
-  @Permissions('companies:update')
+  @UseGuards(PermissionsGuard)
+  @Permissions('attendance_processing:update')
   async previewCleanup(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
   ) {
@@ -101,9 +98,8 @@ export class AttendanceProcessingController {
   }
 
   @Put('processing/cleanup-settings')
-  @UseGuards(PermissionsGuard, RolesGuard)
-  @Roles('COMPANY_ADMIN')
-  @Permissions('companies:update')
+  @UseGuards(PermissionsGuard)
+  @Permissions('attendance_processing:update')
   updateCleanupSettings(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Body() dto: UpdateAttendanceCleanupSettingsDto,

@@ -240,7 +240,11 @@ export class PayrollConfigurationController {
   }
 
   @Get('salary-structures')
-  @PermissionsAny('payroll:config-read', 'onboarding_requests:update')
+  @PermissionsAny(
+    'payroll:config-read',
+    'employee_salary:read',
+    'employee_salary:assign',
+  )
   listStructures(
     @Req() req: AuthedRequest,
     @Query() query: SalaryStructureQueryDto,
@@ -249,7 +253,11 @@ export class PayrollConfigurationController {
   }
 
   @Get('salary-structures/:id')
-  @PermissionsAny('payroll:config-read', 'onboarding_requests:update')
+  @PermissionsAny(
+    'payroll:config-read',
+    'employee_salary:read',
+    'employee_salary:assign',
+  )
   getStructure(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
@@ -506,7 +514,8 @@ export class EmployeePayrollController {
   @Get('salary-approvers')
   @PermissionsAny(
     'payroll:salary-approve',
-    'onboarding_requests:update',
+    'payroll:profiles',
+    'employee_salary:assign',
     'company_users:update',
   )
   listSalaryApprovers(@Req() req: AuthedRequest) {
@@ -546,7 +555,7 @@ export class EmployeePayrollController {
   }
 
   @Get(':employeeId/salary')
-  @PermissionsAny('payroll:profiles-read', 'onboarding_requests:update')
+  @PermissionsAny('payroll:profiles-read', 'employee_salary:read')
   getSalary(
     @Req() req: AuthedRequest,
     @Param('employeeId', ParseIntPipe) employeeId: number,
@@ -560,7 +569,7 @@ export class EmployeePayrollController {
   }
 
   @Post(':employeeId/salary')
-  @PermissionsAny('payroll:profiles', 'onboarding_requests:update')
+  @PermissionsAny('payroll:profiles', 'employee_salary:assign')
   assignSalary(
     @Req() req: AuthedRequest,
     @Param('employeeId', ParseIntPipe) employeeId: number,

@@ -53,6 +53,9 @@ import {
   todayString,
 } from '../employee-finance.utils';
 import { EmployeeFinanceMoney } from './employee-finance-money.util';
+import {
+  activeRoleAssignmentSql,
+} from '../../../../common/utils/access-grants.util';
 
 // ---------------------------------------------------------------------------
 // Approval routing
@@ -303,6 +306,7 @@ export class EmployeeFinancePermissionDirectoryService {
               JOIN "permissions" permission ON permission."id" = role_grant."permissionsId"
               WHERE assignment."company_user_id" = membership."id"
                 AND permission."name" = $2
+                AND ${activeRoleAssignmentSql('assignment')}
             )
           )
       `,
@@ -326,9 +330,18 @@ export class EmployeeFinancePermissionDirectoryService {
         SELECT permission."name"
         FROM "company_users" membership
         JOIN "company_user_roles" assignment ON assignment."company_user_id" = membership."id"
+          AND ${activeRoleAssignmentSql('assignment')}
         JOIN "permission_role" role_grant ON role_grant."rolesId" = assignment."role_id"
         JOIN "permissions" permission ON permission."id" = role_grant."permissionsId"
         WHERE membership."id" = $2 AND membership."company_id" = $1 AND membership."status" = 'active'
+        UNION
+        SELECT 'data_scope:' || COALESCE(assignment."scope_type", role."default_scope_type") AS "name"
+        FROM "company_users" membership
+        JOIN "company_user_roles" assignment ON assignment."company_user_id" = membership."id"
+          AND ${activeRoleAssignmentSql('assignment')}
+        JOIN "roles" role ON role."id" = assignment."role_id"
+        WHERE membership."id" = $2 AND membership."company_id" = $1 AND membership."status" = 'active'
+          AND COALESCE(assignment."scope_type", role."default_scope_type") IS NOT NULL
       `,
       [companyId, membershipId],
     );

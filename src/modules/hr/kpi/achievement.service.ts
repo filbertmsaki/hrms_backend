@@ -49,14 +49,11 @@ import {
   KpiEvidenceRule,
 } from './achievement.entities';
 import { validateActual } from './achievement-validation';
+import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
+import { hasAnyPermission } from '../../../common/utils/permission.util';
 
-const managers = [
-  'COMPANY_ADMIN',
-  'HR_MANAGER',
-  'DEPARTMENT_MANAGER',
-  'BRANCH_MANAGER',
-];
-const administrators = ['COMPANY_ADMIN', 'HR_MANAGER'];
+const managers = [P.manage];
+const administrators = [P.administer];
 
 @Injectable()
 export class AchievementService {
@@ -196,11 +193,11 @@ export class AchievementService {
     return this.access.ensureActorCompanyId(actor);
   }
   private isManager(actor: AuthenticatedUser) {
-    return actor.roles.some((role) => managers.includes(role));
+    return hasAnyPermission(actor.permissions, managers);
   }
   private isAdmin(actor: AuthenticatedUser) {
     return (
-      actor.roles.some((role) => administrators.includes(role)) &&
+      hasAnyPermission(actor.permissions, administrators) &&
       this.access.hasCompanyScope(actor)
     );
   }

@@ -22,10 +22,10 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import type { Request as ExpressRequest } from 'express';
 
 import { CurrentAuditContext } from '../../common/decorators/audit-request-context.decorator';
-import { Roles } from '../../common/decorators/roles.decorator';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
+import { hasPermission } from '../../common/utils/permission.util';
 import { TenantGuard } from '../../common/guards/tenant.guard';
 import type { AuditRequestContext } from '../../common/interfaces/audit-request-context.interface';
 import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
@@ -308,7 +308,7 @@ export class UsersController {
   @Permissions('users:create')
   @ApiOperationSummary(
     'Create a new user in the company',
-    'Creates a new user account within the active company context. Requires COMPANY_ADMIN role or users:create permission.',
+    'Creates a new user account within the active company context. Requires the users:create permission.',
     'Users_create',
   )
   @ApiAuthRequired()
@@ -344,14 +344,14 @@ export class UsersController {
     if (req.user.scope === 'platform') {
       return this.usersService.findOwnerUsersPaginated(query);
     }
-    // In a company, only owners and COMPANY_ADMIN may list users, and they
-    // see that company's own users (never platform owner accounts).
-    const isCompanyAdmin = (req.user.roles ?? []).some(
-      (role) => role?.trim().toUpperCase() === 'COMPANY_ADMIN',
-    );
-    if (req.user.userType !== 'OWNER' && !isCompanyAdmin) {
+    // In a company, owners and members who administer company accounts may
+    // list users; they see that company's own users (never platform owners).
+    if (
+      req.user.userType !== 'OWNER' &&
+      !hasPermission(req.user.permissions, 'company_users:read')
+    ) {
       throw new ForbiddenException(
-        'Only owners and company administrators can list users.',
+        'Only owners and user administrators can list users.',
       );
     }
     return this.usersService.findAllPaginatedInCompany(
@@ -473,11 +473,10 @@ export class UsersController {
 
   @Delete(':id')
   @UseGuards(RolesGuard, PermissionsGuard)
-  @Roles('COMPANY_ADMIN')
   @Permissions('users:delete')
   @ApiOperationSummary(
     'Delete a user',
-    'Permanently removes a user from the active company. Only users with COMPANY_ADMIN role can delete users.',
+    'Permanently removes a user from the active company. Requires the users:delete permission.',
     'Users_delete',
   )
   @ApiAuthRequired()
@@ -492,11 +491,10 @@ export class UsersController {
 
   @Post(':userId/roles/:roleId')
   @UseGuards(RolesGuard, PermissionsGuard)
-  @Roles('COMPANY_ADMIN')
   @Permissions('users:assign-role')
   @ApiOperationSummary(
     'Assign role to user',
-    'Assigns a role to a user within the active company. Requires COMPANY_ADMIN role.',
+    'Assigns a role to a user within the active company. Requires a role-administration permission.',
     'Users_assignRole',
   )
   @ApiAuthRequired()
@@ -517,11 +515,10 @@ export class UsersController {
 
   @Delete(':userId/roles/:roleId')
   @UseGuards(RolesGuard, PermissionsGuard)
-  @Roles('COMPANY_ADMIN')
   @Permissions('users:revoke-role')
   @ApiOperationSummary(
     'Revoke role from user',
-    'Removes a role assignment from a user within the active company. Requires COMPANY_ADMIN role.',
+    'Removes a role assignment from a user within the active company. Requires a role-administration permission.',
     'Users_revokeRole',
   )
   @ApiAuthRequired()

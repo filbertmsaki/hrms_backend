@@ -12,7 +12,7 @@ const actor: AuthenticatedUser = {
   companyId: 12,
   companyMembershipId: 44,
   permissions: ['employees:update'],
-  roles: ['HR_MANAGER'],
+  roles: ['HR_ADMIN'],
   scope: 'company',
 };
 
@@ -358,6 +358,123 @@ describe('EmployeesService employee account verification', () => {
       }),
     );
     expect(result).toBe(membership);
+  });
+});
+
+describe('EmployeesService registration role reach and dates', () => {
+  const actor = { id: 3 } as never;
+
+  it('passes role_scopes from provisioning to the company role grant', async () => {
+    const conflict = new ConflictException({
+      message: 'Role assignment breaks segregation of duties',
+      conflicts: [{ rule: 'payroll-maker-checker', severity: 'blocking' }],
+    });
+    const resolveMembership = jest.fn().mockRejectedValue(conflict);
+    const service = {
+      dataSource: {
+        transaction: jest.fn((callback: (manager: unknown) => unknown) =>
+          callback({}),
+        ),
+      },
+      resolveCompanyMembershipForEmployeeCreation: resolveMembership,
+      createForCompanyUserMembership: jest.fn(),
+    };
+
+    await expect(
+      EmployeesService.prototype.create.call(
+        service,
+        12,
+        {
+          first_name: 'Amina',
+          last_name: 'Moshi',
+          employment_status: EmploymentStatusEnum.ACTIVE,
+          onboarding: {
+            provisioning: {
+              role_ids: [7, 8],
+              role_scopes: [
+                {
+                  role_id: 7,
+                  scope_type: 'branch',
+                  scope_ids: [3],
+                  valid_to: '2027-03-31',
+                },
+              ],
+            },
+          },
+        } as never,
+        actor,
+      ),
+    ).rejects.toBe(conflict);
+
+    expect(resolveMembership).toHaveBeenCalledWith(
+      12,
+      expect.anything(),
+      expect.anything(),
+      {
+        roleIds: [7, 8],
+        roleScopes: {
+          7: { scope_type: 'branch', scope_ids: [3], valid_to: '2027-03-31' },
+        },
+        actor,
+      },
+    );
+    expect(service.createForCompanyUserMembership).not.toHaveBeenCalled();
+  });
+
+  it('forwards roleScopes to addUserToCompany', async () => {
+    const membership = { id: 88, company_id: 12, user_id: 77, status: 'active' };
+    const addUserToCompany = jest.fn().mockResolvedValue(undefined);
+    const service = {
+      getUserRepository: jest.fn(() => ({
+        findOne: jest.fn().mockResolvedValue(null),
+        create: jest.fn((value) => value),
+        save: jest.fn(async (value) => ({ ...value, id: 77 })),
+      })),
+      getPrimaryContactValue:
+        EmployeesService.prototype['getPrimaryContactValue'],
+      usersService: {
+        generateUserNo: jest.fn().mockResolvedValue('USR-000077'),
+        resolveEmployeeInitialPassword: jest.fn().mockReturnValue('pw'),
+      },
+      findMembershipByUserId: jest
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(membership),
+      companiesService: { addUserToCompany },
+    };
+    const roleScopes = { 7: { valid_from: '2026-12-01' } };
+
+    await EmployeesService.prototype[
+      'resolveCompanyMembershipForEmployeeCreation'
+    ].call(
+      service,
+      12,
+      {
+        first_name: 'Amina',
+        last_name: 'Moshi',
+        contacts: [
+          {
+            contact_type: ContactTypeEnum.WORK,
+            email: 'amina@example.com',
+            is_primary: true,
+          },
+          {
+            contact_type: ContactTypeEnum.MOBILE,
+            phone_number: '+255712345678',
+            is_primary: true,
+          },
+        ],
+      },
+      undefined,
+      { roleIds: [7], roleScopes, actor },
+    );
+
+    expect(addUserToCompany).toHaveBeenCalledWith(
+      77,
+      12,
+      { roleIds: [7], roleScopes, actor },
+      undefined,
+    );
   });
 });
 

@@ -71,7 +71,7 @@ describe('UsersController.findAll scope', () => {
           scope: 'company',
           userType: 'COMPANY_USER',
           companyId: 7,
-          roles: ['HR_MANAGER'],
+          roles: ['HR_ADMIN'],
         }),
         {},
       ),

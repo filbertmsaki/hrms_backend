@@ -427,13 +427,13 @@ describe('LeaveService', () => {
         approval_level: 1,
         approver_type: LeaveApproverTypeEnum.COMPANY_USER,
       }),
-    ).rejects.toThrow('DEPARTMENT_MANAGER');
+    ).rejects.toThrow('MANAGER');
   });
 
   it('accepts the supported department-manager role marker', async () => {
     Object.assign(service, {
       roleRepository: {
-        findOne: jest.fn().mockResolvedValue({ name: 'DEPARTMENT_MANAGER' }),
+        findOne: jest.fn().mockResolvedValue({ name: 'MANAGER' }),
       },
     });
     await expect(

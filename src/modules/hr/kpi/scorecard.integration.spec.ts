@@ -19,6 +19,7 @@ import {
   ScoringPolicyVersion,
 } from './scorecard.entities';
 import { ScorecardService } from './scorecard.service';
+import { kpiRolePermissions } from './kpi-test-grants';
 
 const localOnly =
   process.env.DB_NAME === 'hrms_kpi_dev_test' &&
@@ -86,7 +87,7 @@ const localOnly =
         companyId,
         companyMembershipId: 1,
         roles: ['COMPANY_ADMIN'],
-        permissions: ['data_scope:company'],
+        permissions: [...kpiRolePermissions(['COMPANY_ADMIN']), ...['data_scope:company']],
       };
       const access = {
         ensureActorCompanyId: (a: AuthenticatedUser) => {

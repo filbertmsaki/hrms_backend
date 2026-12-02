@@ -76,7 +76,7 @@ export class RecruitmentService {
     return (
       actor.permissions.includes('employees:create') ||
       actor.roles.some((role) =>
-        ['HR_MANAGER', 'HR_OFFICER', 'COMPANY_ADMIN'].includes(role),
+        ['HR_ADMIN', 'HR_OFFICER', 'COMPANY_ADMIN'].includes(role),
       )
     );
   }

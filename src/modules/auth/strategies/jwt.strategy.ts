@@ -287,6 +287,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         roles: companyContext.roles,
         systemRoles: companyContext.systemRoles,
         permissions: companyContext.permissions,
+        grants: companyContext.grants,
       };
     } catch (error) {
       if (error instanceof NotFoundException) {

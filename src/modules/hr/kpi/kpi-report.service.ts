@@ -8,6 +8,8 @@ import { KpiAchievement, KpiAchievementEvidence } from './achievement.entities';
 import { KpiAnalyticsQueryDto } from './dto/kpi-analytics.dto';
 import { EvaluationCycle, PerformanceEvaluation } from './evaluation.entities';
 import { KpiAnalyticsService } from './kpi-analytics.service';
+import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
+import { hasAnyPermission } from '../../../common/utils/permission.util';
 
 export type KpiReportKind =
   | 'individual'
@@ -57,7 +59,7 @@ type ReportCard = {
   }>;
 };
 
-const managingRoles = ['COMPANY_ADMIN', 'HR_MANAGER'];
+const managingRoles = [P.administer];
 
 function display(value: unknown): string {
   if (value == null) return '—';
@@ -94,11 +96,9 @@ export class KpiReportService {
     kind: KpiReportKind,
     filters: KpiAnalyticsQueryDto,
   ): Promise<KpiReportDocument> {
-    const admin = actor.roles.some((role) => managingRoles.includes(role));
-    const manager = actor.roles.some((role) =>
-      ['DEPARTMENT_MANAGER', 'BRANCH_MANAGER'].includes(role),
-    );
-    const executive = actor.roles.includes('MANAGEMENT') && !admin && !manager;
+    const admin = hasAnyPermission(actor.permissions, managingRoles);
+    const manager = kpiCan(actor, P.manage);
+    const executive = kpiCan(actor, P.read) && !admin && !manager;
     if (kind === 'hr' && !admin)
       throw new ForbiddenException('HR report access required');
     if (kind === 'executive' && !admin && !executive)
