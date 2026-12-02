@@ -8,7 +8,7 @@
   "overrides": {
     "@nestjs-modules/mailer": {
       "glob": "14.0.7",
-      "minimatch@^10": "11.0.5"
+      "minimatch@^10": "11.0.8"
     },
     "typeorm": {
       "glob": "14.0.7"
