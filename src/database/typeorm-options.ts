@@ -154,8 +154,7 @@ export function createAppDataSourceOptions(
 
     migrationsTableName: 'migrations',
 
-    // Seeders are selected explicitly by their runners. A glob here also
-    // discovers demo and company-specific seeders during generic execution.
+    // Seed runners explicitly select the business data they provision.
     seeds: [],
 
     factories: [__dirname + '/factories/*.factory{.ts,.js}'],

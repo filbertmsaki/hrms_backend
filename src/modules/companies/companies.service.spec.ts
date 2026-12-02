@@ -57,7 +57,7 @@ describe('employee-only membership permissions', () => {
   });
   it('preserves grants for users with a separate HR role', () => {
     expect(
-      service.getMembershipPermissions(membership(['EMPLOYEE', 'HR_MANAGER'])),
+      service.getMembershipPermissions(membership(['EMPLOYEE', 'HR_ADMIN'])),
     ).toEqual(expect.arrayContaining(['data_scope:company', 'users:update']));
   });
 });

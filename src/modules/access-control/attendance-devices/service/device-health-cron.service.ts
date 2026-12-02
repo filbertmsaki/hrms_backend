@@ -12,6 +12,7 @@ import { NotificationCategoryEnum } from '../../../notifications/enums/notificat
 import { NotificationChannelEnum } from '../../../notifications/enums/notification-channel.enum';
 import { NotificationPriorityEnum } from '../../../notifications/enums/notification-priority.enum';
 import { NotificationTypeEnum } from '../../../notifications/enums/notification-type.enum';
+import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 
 @Injectable()
 export class DeviceHealthCronService {
@@ -83,7 +84,11 @@ export class DeviceHealthCronService {
         'directPermissionAssignment',
       )
       .leftJoin('directPermissionAssignment.permission', 'directPermission')
-      .leftJoin('companyUser.role_assignments', 'roleAssignment')
+      .leftJoin(
+        'companyUser.role_assignments',
+        'roleAssignment',
+        activeRoleAssignmentSql('roleAssignment'),
+      )
       .leftJoin('roleAssignment.role', 'role')
       .leftJoin('role.permissions', 'rolePermission')
       .where('companyUser.company_id = :companyId', { companyId })

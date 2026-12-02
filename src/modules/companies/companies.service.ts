@@ -14,7 +14,6 @@ import { User } from '../users/entities/user.entity';
 import { Permission } from '../permissions/entities/permission.entity';
 import {
   EntityManager,
-  In,
   IsNull,
   Not,
   QueryFailedError,
@@ -34,9 +33,16 @@ import { Employee } from '../hr/employees/entities/employee.entity';
 import { Company } from './entities/company.entity';
 import { CompanyUser } from './entities/company-user.entity';
 import { CompanyUserRole } from './entities/company-user-role.entity';
+import { RoleAssignmentScopeDto } from './dtos/assign-company-user-role.dto';
+import {
+  hasRoleAssignmentScope,
+  normalizeRoleAssignmentScope,
+  roleAssignmentScopeSnapshot,
+  type RoleAssignmentScopeValues,
+} from './role-assignment-scope';
+import { assertNoRoleConflicts } from './role-conflicts';
 import { CompanyUserPermission } from './entities/company-user-permission.entity';
-import { provisionStandardActivityCategories } from '../hr/work-activities/constants/activity-category-catalog';
-import { initializeCompanyBankDirectory } from '../../database/migration-helpers/company-bank-directory-1797900205000';
+import { initializeCompany } from './company-initialization';
 import { AddCompanyUserDto } from './dtos/add-company-user.dto';
 import { UpdateCompanyDto } from './dtos/update-company.dto';
 import { CreateCompanyDto } from './dtos/create-company.dto';
@@ -57,8 +63,16 @@ import { DefaultAvatarsService } from '../hr/default-avatars/default-avatars.ser
 import { SecurityEventsService } from '../security/security-events.service';
 import { SecurityEventType } from '../security/enums/security-event-type.enum';
 import { SecurityEventOutcome } from '../security/enums/security-event-outcome.enum';
-import { COMPANY_ROLE_SEEDS } from '../../database/seeds/005-company-roles.seed';
-import { AttendanceDefaultReportsProvisioningService } from '../scheduled-reporting/services/attendance-default-reports-provisioning.service';
+import { COMPANY_ROLE_SEEDS } from '../roles/company-role-catalog';
+import type { AccessGrant } from '../../common/interfaces/authenticated-user.interface';
+import {
+  buildAccessGrant,
+  roleDelegatedPermissions,
+  DATA_SCOPE_PREFIX,
+  isAssignmentActive,
+  todayIsoDate,
+} from '../../common/utils/access-grants.util';
+import { provisionRoleCatalog } from '../roles/provision-role-catalog';
 import {
   CompanyModules,
   mergeCompanyMetadata,
@@ -109,7 +123,6 @@ export class CompaniesService {
     @InjectRepository(AttendanceDevice)
     private readonly attendanceDeviceRepository: Repository<AttendanceDevice>,
     private readonly securityEventsService: SecurityEventsService,
-    private readonly attendanceDefaultReportsProvisioningService: AttendanceDefaultReportsProvisioningService,
   ) {}
 
   private getCompanyRepository(manager?: EntityManager): Repository<Company> {
@@ -234,50 +247,12 @@ export class CompaniesService {
       return;
     }
 
-    const roleRepository = this.getRoleRepository(manager);
-    const permissionRepository = this.getPermissionRepository(manager);
-    const existingRoles = await roleRepository.find({
-      where: requestedSeeds.map((seed) => ({
-        company_id: companyId,
-        name: seed.name,
-      })),
-      relations: ['permissions'],
-    });
-    const existingRoleNames = new Set(existingRoles.map((role) => role.name));
-    const missingSeeds = requestedSeeds.filter(
-      (seed) => !existingRoleNames.has(seed.name),
+    await provisionRoleCatalog(
+      this.getRoleRepository(manager),
+      this.getPermissionRepository(manager),
+      requestedSeeds,
+      companyId,
     );
-
-    if (!missingSeeds.length) {
-      return;
-    }
-
-    const permissionNames = Array.from(
-      new Set(missingSeeds.flatMap((seed) => seed.permissionNames)),
-    );
-    const permissions = permissionNames.length
-      ? await permissionRepository.find({
-          where: { name: In(permissionNames) },
-        })
-      : [];
-    const permissionMap = new Map(
-      permissions.map((permission) => [permission.name, permission]),
-    );
-
-    for (const seed of missingSeeds) {
-      const role = roleRepository.create({
-        name: seed.name,
-        display_name: seed.displayName,
-        description: seed.description,
-        company_id: companyId,
-        is_system_generated: true,
-        permissions: Array.from(new Set(seed.permissionNames))
-          .map((permissionName) => permissionMap.get(permissionName))
-          .filter((permission): permission is Permission => permission != null),
-      });
-
-      await roleRepository.save(role);
-    }
   }
 
   private async findRoleByNameForCompany(
@@ -473,19 +448,32 @@ export class CompaniesService {
       }
     });
 
-    membership.role_assignments?.forEach((assignment) => {
-      if (assignment.role?.company_id !== membership.company_id) return;
+    const assignments = this.activeRoleAssignments(membership);
+    assignments.forEach((assignment) => {
       assignment.role.permissions?.forEach((permission) => {
-        if (permission && permission.scope !== PermissionScope.PLATFORM) {
-          permissions.add(permission.name);
-        }
+        if (!permission || permission.scope === PermissionScope.PLATFORM)
+          return;
+        // An explicit assignment scope replaces the role's built-in reach.
+        if (
+          assignment.scope_type &&
+          permission.name.startsWith(DATA_SCOPE_PREFIX)
+        )
+          return;
+        permissions.add(permission.name);
       });
+      // An explicit assignment scope is part of the flat set too, so code
+      // that still reads `data_scope:*` sees the reach this assignment grants.
+      if (assignment.scope_type) {
+        permissions.add(`${DATA_SCOPE_PREFIX}${assignment.scope_type}`);
+      } else if (assignment.role.default_scope_type) {
+        // The role's default reach, as a derived `data_scope:*` label.
+        permissions.add(
+          `${DATA_SCOPE_PREFIX}${assignment.role.default_scope_type}`,
+        );
+      }
     });
 
-    const roles = (membership.role_assignments ?? [])
-      .filter(
-        (assignment) => assignment.role?.company_id === membership.company_id,
-      )
+    const roles = assignments
       .map((assignment) => assignment.role.name)
       .filter(Boolean);
     if (roles.length > 0 && roles.every((role) => role === 'EMPLOYEE')) {
@@ -493,11 +481,47 @@ export class CompaniesService {
         (seed) => seed.name === 'EMPLOYEE',
       );
       const allowed = new Set(employeeSeed?.permissionNames ?? []);
+      // The reach labels the EMPLOYEE role may carry (its default reach).
+      if (employeeSeed)
+        allowed.add(`${DATA_SCOPE_PREFIX}${employeeSeed.defaultScope}`);
       return effectivePermissions(
         Array.from(permissions).filter((permission) => allowed.has(permission)),
       );
     }
     return effectivePermissions(permissions);
+  }
+
+  /** Role assignments of this company that are inside their validity window. */
+  private activeRoleAssignments(membership: CompanyUser) {
+    const today = todayIsoDate();
+    return (membership.role_assignments ?? []).filter(
+      (assignment) =>
+        assignment.role?.company_id === membership.company_id &&
+        isAssignmentActive(assignment, today),
+    );
+  }
+
+  private getMembershipGrants(membership: CompanyUser): AccessGrant[] {
+    const permissions = new Set(this.getMembershipPermissions(membership));
+    return this.activeRoleAssignments(membership).map((assignment) => {
+      const grant = buildAccessGrant({
+        roleName: assignment.role.name,
+        permissions: (assignment.role.permissions ?? [])
+          .filter(
+            (permission) =>
+              permission && permission.scope !== PermissionScope.PLATFORM,
+          )
+          .map((permission) => permission.name),
+        scopeType: assignment.scope_type ?? null,
+        scopeIds: assignment.scope_ids ?? null,
+        defaultScope: assignment.role.default_scope_type ?? null,
+      });
+      // Respect the EMPLOYEE-only filter applied to the flat set.
+      grant.permissions = grant.permissions.filter((name) =>
+        permissions.has(name),
+      );
+      return grant;
+    });
   }
 
   private mapMembershipSummary(membership: CompanyUser): CompanySummary {
@@ -512,20 +536,13 @@ export class CompaniesService {
       employeeNo: membership.employee?.employee_no ?? null,
       isDefault: membership.is_default,
       modules,
-      roles:
-        membership.role_assignments
-          ?.filter(
-            (assignment) =>
-              assignment.role?.company_id === membership.company_id,
-          )
-          .map((assignment) => assignment.role.name) ?? [],
+      roles: this.activeRoleAssignments(membership).map(
+        (assignment) => assignment.role.name,
+      ),
       permissions: this.getMembershipPermissions(membership),
-      systemRoles: (membership.role_assignments ?? [])
-        .filter(
-          ({ role }) =>
-            role?.company_id === membership.company_id &&
-            role.is_system_generated,
-        )
+      grants: this.getMembershipGrants(membership),
+      systemRoles: this.activeRoleAssignments(membership)
+        .filter(({ role }) => role.is_system_generated)
         .map(({ role }) => role.name),
     };
   }
@@ -579,8 +596,7 @@ export class CompaniesService {
       });
 
       const saved = await companyRepository.save(company);
-      await initializeCompanyBankDirectory(manager, saved.id);
-      await provisionStandardActivityCategories(manager, saved.id);
+      await this.initializeNewCompany(manager, saved);
       return saved;
     }
 
@@ -598,8 +614,7 @@ export class CompaniesService {
 
       try {
         const saved = await companyRepository.save(company);
-        await initializeCompanyBankDirectory(manager, saved.id);
-        await provisionStandardActivityCategories(manager, saved.id);
+        await this.initializeNewCompany(manager, saved);
         return saved;
       } catch (error) {
         if (this.isDuplicateEntryError(error)) {
@@ -610,6 +625,23 @@ export class CompaniesService {
     }
 
     throw new ConflictException('Unable to generate a unique company slug');
+  }
+
+  /**
+   * Every new company gets its own copy of the default configuration: roles,
+   * bank list, activity categories, avatars and reports ready to use, and
+   * leave, attendance, payroll, probation, workflow and statutory settings as
+   * inactive drafts for HR to review and activate.
+   */
+  private async initializeNewCompany(
+    manager: EntityManager,
+    company: Company,
+  ): Promise<void> {
+    await initializeCompany(
+      manager,
+      { id: company.id, name: company.name },
+      { mode: 'draft', jurisdiction: 'TZ-MAINLAND' },
+    );
   }
 
   async createCompanyWithAdministrator(createCompanyDto: CreateCompanyDto) {
@@ -650,10 +682,6 @@ export class CompaniesService {
         company_name,
         company_slug,
         metadata,
-        manager,
-      );
-      await this.attendanceDefaultReportsProvisioningService.provisionForCompany(
-        company.id,
         manager,
       );
       const hashedPassword = await hashPassword(admin_password);
@@ -873,6 +901,7 @@ export class CompaniesService {
       isDefault?: boolean;
       roleIds?: number[];
       roleNames?: string[];
+      roleScopes?: Record<number, RoleAssignmentScopeDto>;
       actor?: AuthenticatedUser;
       context?: AuditRequestContext;
     },
@@ -989,11 +1018,13 @@ export class CompaniesService {
       for (const role of requestedRoles)
         assertCanDelegatePermissions(
           options.actor,
-          role.permissions,
+          roleDelegatedPermissions(role),
           companyId,
         );
     }
 
+    // Existing assignments keep their reach and dates; scopes apply to new ones.
+    const existingAssignments = new Map<number, CompanyUserRole>();
     for (const roleId of roleIds) {
       const existingAssignment = await companyUserRoleRepository.findOne({
         where: {
@@ -1001,12 +1032,52 @@ export class CompaniesService {
           role_id: roleId,
         },
       });
+      if (existingAssignment)
+        existingAssignments.set(roleId, existingAssignment);
+    }
+    const normalizedScopes = new Map<number, RoleAssignmentScopeValues>();
+    for (const roleId of roleIds) {
+      const scope = options?.roleScopes?.[roleId];
+      if (existingAssignments.has(roleId) || !hasRoleAssignmentScope(scope))
+        continue;
+      normalizedScopes.set(
+        roleId,
+        await normalizeRoleAssignmentScope(
+          manager,
+          companyId,
+          scope,
+          options?.actor,
+        ),
+      );
+    }
 
-      if (!existingAssignment) {
+    const conflictWarnings = await assertNoRoleConflicts(
+      companyUserRoleRepository.manager,
+      membership.id,
+      requestedRoles.map((role) => {
+        const window =
+          existingAssignments.get(role.id) ?? normalizedScopes.get(role.id);
+        return {
+          roleId: role.id,
+          name: role.name,
+          permissions: (role.permissions ?? []).map((p) => p.name),
+          validFrom: window?.valid_from ?? null,
+          validTo: window?.valid_to ?? null,
+        };
+      }),
+    );
+
+    for (const roleId of roleIds) {
+      if (!existingAssignments.has(roleId)) {
+        const scope = normalizedScopes.get(roleId);
         await companyUserRoleRepository.save(
           companyUserRoleRepository.create({
             company_user_id: membership.id,
             role_id: roleId,
+            ...(scope ?? {}),
+            ...(scope && options?.actor
+              ? { assigned_by_user_id: options.actor.id }
+              : {}),
           }),
         );
       }
@@ -1029,6 +1100,9 @@ export class CompaniesService {
         newValues: {
           is_default: membership.is_default,
           roles: membershipContext.roles,
+          ...(conflictWarnings.length
+            ? { segregation_warnings: conflictWarnings }
+            : {}),
         },
         context: options.context,
       });
@@ -1043,6 +1117,7 @@ export class CompaniesService {
     roleId: number,
     actor?: AuthenticatedUser,
     context?: AuditRequestContext,
+    scope?: RoleAssignmentScopeDto,
   ): Promise<CompanyMembershipContext> {
     const membership = await this.companyUserRepository.findOne({
       where: {
@@ -1065,7 +1140,19 @@ export class CompaniesService {
     }
 
     assertCompanyScopedRoleAssignment(role);
-    assertCanDelegatePermissions(actor, role.permissions, companyId);
+    assertCanDelegatePermissions(
+      actor,
+      roleDelegatedPermissions(role),
+      companyId,
+    );
+    const normalizedScope = hasRoleAssignmentScope(scope)
+      ? await normalizeRoleAssignmentScope(
+          this.companyUserRoleRepository.manager,
+          companyId,
+          scope,
+          actor,
+        )
+      : null;
 
     const existingAssignment = await this.companyUserRoleRepository.findOne({
       where: {
@@ -1074,13 +1161,39 @@ export class CompaniesService {
       },
     });
 
-    if (!existingAssignment) {
-      await this.companyUserRoleRepository.save(
-        this.companyUserRoleRepository.create({
-          company_user_id: membership.id,
-          role_id: roleId,
-        }),
-      );
+    const previous = existingAssignment
+      ? roleAssignmentScopeSnapshot(existingAssignment)
+      : null;
+    const saved =
+      existingAssignment ??
+      this.companyUserRoleRepository.create({
+        company_user_id: membership.id,
+        role_id: roleId,
+      });
+    if (normalizedScope) Object.assign(saved, normalizedScope);
+    if (actor && (normalizedScope || !existingAssignment)) {
+      saved.assigned_by_user_id = actor.id;
+    }
+    const conflictWarnings = await assertNoRoleConflicts(
+      this.companyUserRoleRepository.manager,
+      membership.id,
+      [
+        {
+          roleId,
+          name: role.name,
+          permissions: (role.permissions ?? []).map((p) => p.name),
+          validFrom: saved.valid_from ?? null,
+          validTo: saved.valid_to ?? null,
+        },
+      ],
+    );
+
+    const changed =
+      !existingAssignment ||
+      JSON.stringify(previous) !==
+        JSON.stringify(roleAssignmentScopeSnapshot(saved));
+    if (changed) {
+      await this.companyUserRoleRepository.save(saved);
 
       if (actor) {
         await this.securityEventsService.log({
@@ -1091,9 +1204,14 @@ export class CompaniesService {
           targetUserId: userId,
           targetCompanyUserId: membership.id,
           roleId,
+          ...(previous ? { oldValues: { role_id: roleId, ...previous } } : {}),
           newValues: {
             role_id: roleId,
             role_name: role.name,
+            ...roleAssignmentScopeSnapshot(saved),
+            ...(conflictWarnings.length
+              ? { segregation_warnings: conflictWarnings }
+              : {}),
           },
           context,
         });

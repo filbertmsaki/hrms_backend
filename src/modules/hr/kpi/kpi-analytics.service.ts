@@ -23,6 +23,7 @@ import {
 } from './kpi.entities';
 import { Scorecard, type ScorecardEntryConfig } from './scorecard.entities';
 import { ScorecardService } from './scorecard.service';
+import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
 
 type Audience = 'admin' | 'manager' | 'executive' | 'employee';
 
@@ -68,25 +69,18 @@ export class KpiAnalyticsService {
   }
 
   private audience(actor: AuthenticatedUser): Audience {
-    if (
-      actor.roles.some((role) => ['COMPANY_ADMIN', 'HR_MANAGER'].includes(role))
-    ) {
+    if (kpiCan(actor, P.administer)) {
       if (!this.access.hasCompanyScope(actor))
         throw new ForbiddenException('Company analytics scope required');
       return 'admin';
     }
-    if (
-      actor.roles.some((role) =>
-        ['DEPARTMENT_MANAGER', 'BRANCH_MANAGER'].includes(role),
-      )
-    )
-      return 'manager';
-    if (actor.roles.includes('MANAGEMENT')) {
+    if (kpiCan(actor, P.manage)) return 'manager';
+    if (kpiCan(actor, P.read)) {
       if (!this.access.hasCompanyScope(actor))
         throw new ForbiddenException('Company analytics scope required');
       return 'executive';
     }
-    if (actor.roles.includes('EMPLOYEE')) return 'employee';
+    if (kpiCan(actor, P.selfService)) return 'employee';
     throw new ForbiddenException('KPI analytics access denied');
   }
 

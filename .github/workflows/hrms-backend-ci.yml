@@ -135,6 +135,11 @@ jobs:
       PLATFORM_ADMIN_PASSWORD: CI-Test-Owner-Password-2026!
       COMPANY_ADMIN_PASSWORD: CI-Test-Admin-Password-2026!
       EMPLOYEE_IMPORT_DEFAULT_PASSWORD: CI-Test-Employee-Password-2026!
+      PLATFORM_ADMIN_EMAIL: platform-admin@hrms.example.test
+      PLATFORM_ADMIN_PHONE: '+15550100001'
+      PLATFORM_ADMIN_USER_NO: CI-PLATFORM
+      PLATFORM_ADMIN_FIRST_NAME: CI
+      PLATFORM_ADMIN_LAST_NAME: Administrator
       USE_REDIS: false
       MAIL_HOST: ci-only-mail-host.invalid
       MAIL_PORT: 587
@@ -286,8 +291,6 @@ jobs:
             'kpi:uat-metadata:built',
             'migration:revert:built',
             'seed:run:built',
-            'seed:payroll-baseline:built',
-            'seed:alliance-employees:built',
             'seed:avatars:built',
           ];
 
@@ -365,9 +368,6 @@ jobs:
             dist/scripts/encrypt-employee-access-pins.js
             dist/scripts/encrypt-bank-accounts.js
             dist/database/seeds/run-seed.js
-            dist/database/seeds/run-payroll-baseline.js
-            dist/database/seeds/run-alliance-employees.js
-            dist/database/seeds/run-default-avatars.js
             dist/database/kpi-uat-preflight.js
             dist/database/kpi-uat-metadata-export.js
           )
@@ -460,6 +460,11 @@ jobs:
       PLATFORM_ADMIN_PASSWORD: CI-Test-Owner-Password-2026!
       COMPANY_ADMIN_PASSWORD: CI-Test-Admin-Password-2026!
       EMPLOYEE_IMPORT_DEFAULT_PASSWORD: CI-Test-Employee-Password-2026!
+      PLATFORM_ADMIN_EMAIL: platform-admin@hrms.example.test
+      PLATFORM_ADMIN_PHONE: '+15550100001'
+      PLATFORM_ADMIN_USER_NO: CI-PLATFORM
+      PLATFORM_ADMIN_FIRST_NAME: CI
+      PLATFORM_ADMIN_LAST_NAME: Administrator
       USE_REDIS: false
       MAIL_HOST: ci-only-mail-host.invalid
       MAIL_PORT: 587

@@ -155,6 +155,41 @@ export const DEFAULT_NOTIFICATION_CHANNEL_REGISTRY: readonly ChannelRegistrySeed
     ]),
   ] as const;
 
+// Insert-only: existing rows hold admin choices and must never be reset.
+export async function ensureDefaultNotificationChannels(
+  globalSettings: Repository<NotificationChannelGlobalSetting>,
+  registry: Repository<NotificationChannelRegistry>,
+): Promise<void> {
+  await globalSettings
+    .createQueryBuilder()
+    .insert()
+    .values(
+      CHANNEL_SETTING_DEFAULTS.map((item) => ({
+        channel: item.channel,
+        description: item.description,
+        isEnabled: item.isEnabled,
+      })),
+    )
+    .orIgnore()
+    .execute();
+
+  await registry
+    .createQueryBuilder()
+    .insert()
+    .values(
+      DEFAULT_NOTIFICATION_CHANNEL_REGISTRY.map((item) => ({
+        channel: item.channel,
+        code: item.code,
+        name: item.name,
+        module: item.module,
+        description: item.description,
+        isEnabled: item.isEnabled,
+      })),
+    )
+    .orIgnore()
+    .execute();
+}
+
 @Injectable()
 export class NotificationChannelManagementService implements OnModuleInit {
   constructor(
@@ -523,36 +558,11 @@ export class NotificationChannelManagementService implements OnModuleInit {
     }
   }
 
-  // Insert-only: existing rows hold admin choices and must never be reset.
   private async ensureDefaults(): Promise<void> {
-    await this.globalSettingRepository
-      .createQueryBuilder()
-      .insert()
-      .values(
-        CHANNEL_SETTING_DEFAULTS.map((item) => ({
-          channel: item.channel,
-          description: item.description,
-          isEnabled: item.isEnabled,
-        })),
-      )
-      .orIgnore()
-      .execute();
-
-    await this.registryRepository
-      .createQueryBuilder()
-      .insert()
-      .values(
-        DEFAULT_NOTIFICATION_CHANNEL_REGISTRY.map((item) => ({
-          channel: item.channel,
-          code: item.code,
-          name: item.name,
-          module: item.module,
-          description: item.description,
-          isEnabled: item.isEnabled,
-        })),
-      )
-      .orIgnore()
-      .execute();
+    await ensureDefaultNotificationChannels(
+      this.globalSettingRepository,
+      this.registryRepository,
+    );
   }
 
   private async ensureRegistryItem(

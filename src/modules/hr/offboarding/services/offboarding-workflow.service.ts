@@ -36,6 +36,7 @@ import { OffboardingRequest } from '../entities/offboarding-request.entity';
 import { OffboardingTask } from '../entities/offboarding-task.entity';
 import { OffboardingWorkflowStep } from '../entities/offboarding-workflow-step.entity';
 import { OffboardingWorkflow } from '../entities/offboarding-workflow.entity';
+import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 
 type WorkflowInitResult = {
   workflow: OffboardingWorkflow;
@@ -156,6 +157,7 @@ export class OffboardingWorkflowService {
       )
       .innerJoin('membership.user', 'user')
       .where('role.company_id = :companyId', { companyId })
+      .andWhere(activeRoleAssignmentSql('assignment'))
       .andWhere('role.name IN (:...roleNames)', { roleNames: [...roleNames] })
       .select([
         'membership.id AS company_user_id',
@@ -231,7 +233,7 @@ export class OffboardingWorkflowService {
     if (
       step.approver_type === OffboardingApproverTypeEnum.ROLE &&
       employee &&
-      step.role?.name?.toUpperCase() === 'DEPARTMENT_MANAGER'
+      step.role?.name?.toUpperCase() === 'MANAGER'
     ) {
       const managerEmployeeId = employee.reports_to;
       if (!managerEmployeeId || managerEmployeeId === employee.id) return [];
@@ -258,6 +260,7 @@ export class OffboardingWorkflowService {
           { companyId, status: 'active' },
         )
         .where('assignment.role_id = :roleId', { roleId: step.role_id })
+        .andWhere(activeRoleAssignmentSql('assignment'))
         .andWhere('assignment.company_user_id = :membershipId', {
           membershipId: managerMembershipId,
         })
@@ -295,6 +298,7 @@ export class OffboardingWorkflowService {
           { companyId, status: 'active' },
         )
         .where('assignment.role_id = :roleId', { roleId: step.role_id })
+        .andWhere(activeRoleAssignmentSql('assignment'))
         .select('assignment.company_user_id', 'company_user_id')
         .groupBy('assignment.company_user_id')
         .getRawMany<{ company_user_id: number }>();

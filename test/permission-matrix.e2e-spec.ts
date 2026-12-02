@@ -18,7 +18,7 @@ import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
 import { User } from '../src/modules/users/entities/user.entity';
 import { Role } from '../src/modules/roles/entities/role.entity';
-import { COMPANY_ROLE_SEEDS } from '../src/database/seeds/005-company-roles.seed';
+import { COMPANY_ROLE_SEEDS } from '../src/modules/roles/company-role-catalog';
 import { effectivePermissions } from '../src/common/utils/permission.util';
 import { ProbationReminderService } from '../src/modules/hr/probation/services/probation-reminder.service';
 import { EmployeePayrollCalculationService } from '../src/modules/hr/payroll/services/payroll-core.services';
@@ -1627,8 +1627,9 @@ describe('Permission matrix (e2e, real Postgres)', () => {
         .get('/api/users')
         .set('Authorization', `Bearer ${token}`)
         .expect(
-          seed.name === 'COMPANY_ADMIN' &&
-            permissionNames.includes('users:read')
+          effectivePermissions(permissionNames).includes(
+            'company_users:read',
+          ) && effectivePermissions(permissionNames).includes('users:read')
             ? 200
             : 403,
         );

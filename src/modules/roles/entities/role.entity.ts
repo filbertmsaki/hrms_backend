@@ -57,6 +57,15 @@ export class Role {
   @Column({ default: false })
   is_system_generated: boolean;
 
+  @ApiProperty({
+    description:
+      'Default data reach of the role (self, team, department, branch, company). An assignment scope overrides it.',
+    nullable: true,
+    required: false,
+  })
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  default_scope_type: string | null;
+
   @CreateDateColumn()
   created_at: Date;
 

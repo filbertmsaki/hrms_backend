@@ -433,7 +433,7 @@ function actorWith(
     companyName: 'Alliance',
     companyMembershipId: 33,
     employeeId: 900,
-    roles: ['HR_MANAGER'],
+    roles: ['HR_ADMIN'],
     permissions: PERMISSIONS,
     ...overrides,
   };
@@ -523,7 +523,7 @@ function createHarness() {
         membershipId: 33,
         employeeId: 900,
         permissions: PERMISSIONS,
-        roles: ['HR_MANAGER'],
+        roles: ['HR_ADMIN'],
       }),
     } as never,
   );

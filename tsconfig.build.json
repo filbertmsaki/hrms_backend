@@ -6,10 +6,8 @@
     "test",
     "dist",
     "tmp",
-    "scripts/leave-pdf-samples.ts",
     "**/*spec.ts",
     "scripts/rehearse-kpi-release-candidates.ts",
-    "src/database/kpi-release-candidates/**",
     "src/modules/hr/kpi/dev-migrations/**"
   ]
 }

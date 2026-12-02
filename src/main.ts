@@ -17,8 +17,7 @@ import { compatibilityUsage } from './common/middleware/compatibility-usage.midd
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { CorrelationIdMiddleware } from './common/middleware/correlation-id.middleware';
 import { isOriginAllowed } from './common/utils/allowed-origin.util';
-import { runAllSeeders } from './database/seeds';
-import { assertSecureSeederPasswords } from './database/seeds/seeder-guards';
+import { runSeeds } from './database/seeds/run-seed';
 import {
   createSwaggerDocument,
   OPENAPI_JSON_PATH,
@@ -213,8 +212,7 @@ async function bootstrap(): Promise<void> {
 
   if (runSeederOnStartup) {
     logger.log('RUN_SEEDER_ON_STARTUP enabled. Running database seeders.');
-    assertSecureSeederPasswords();
-    await runAllSeeders(app.get(DataSource));
+    await runSeeds(app.get(DataSource), { kind: 'all' });
     logger.log('Database seeders completed during application startup.');
   }
 

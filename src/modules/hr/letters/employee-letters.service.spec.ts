@@ -193,7 +193,7 @@ describe('EmployeeLettersService state machine', () => {
       national_id: '123',
     });
     const employeeSalaryGrant = await service.recipientValues(
-      { ...self, permissions: [...ALL, 'employees:read-salary'] },
+      { ...self, permissions: [...ALL, 'employee_salary:read'] },
       'employee',
       7,
     );

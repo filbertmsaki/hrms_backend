@@ -1,4 +1,3 @@
-import { hasPermission } from '../../../common/utils/permission.util';
 import {
   BadRequestException,
   ConflictException,
@@ -47,10 +46,15 @@ import {
   validatePeriod,
   validateTarget,
 } from './kpi-policy';
+import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
+import {
+  hasAnyPermission,
+  hasPermission,
+} from '../../../common/utils/permission.util';
 
-const administrators = ['COMPANY_ADMIN', 'HR_MANAGER'];
-const assigners = [...administrators, 'DEPARTMENT_MANAGER', 'BRANCH_MANAGER'];
-const readers = [...assigners, 'MANAGEMENT'];
+const administrators = [P.administer];
+const assigners = [P.manage];
+const readers = [P.read];
 const unavailableSubjectMessages = new Set([
   'Employee does not belong to active company',
   'Department does not belong to active company',
@@ -90,11 +94,11 @@ export class KpiService {
     return this.access.ensureActorCompanyId(actor);
   }
   private requireRole(actor: AuthenticatedUser, roles: string[]): void {
-    if (!roles.some((role) => actor.roles.includes(role)))
+    if (!hasAnyPermission(actor.permissions, roles))
       throw new ForbiddenException('KPI access denied');
     if (
-      actor.roles.includes('MANAGEMENT') &&
-      !actor.roles.some((role) => assigners.includes(role)) &&
+      kpiCan(actor, P.read) &&
+      !hasAnyPermission(actor.permissions, assigners) &&
       !this.access.hasCompanyScope(actor)
     )
       throw new ForbiddenException('Company KPI scope is required');
@@ -103,7 +107,7 @@ export class KpiService {
     actor: AuthenticatedUser,
     permission: string,
   ): void {
-    if (actor.roles.some((role) => assigners.includes(role))) return;
+    if (hasAnyPermission(actor.permissions, assigners)) return;
     if (
       hasPermission(actor.permissions, permission) &&
       (this.access.hasCompanyScope(actor) ||
@@ -116,7 +120,7 @@ export class KpiService {
   }
   private requireAssignmentRead(actor: AuthenticatedUser): void {
     if (
-      actor.roles.some((role) => readers.includes(role)) ||
+      hasAnyPermission(actor.permissions, readers) ||
       [
         'kpi_assignments:read',
         'kpi_assignments:create',
@@ -134,7 +138,7 @@ export class KpiService {
   }
   private canManageDefinitions(actor: AuthenticatedUser): boolean {
     return (
-      actor.roles.some((role) => assigners.includes(role)) ||
+      hasAnyPermission(actor.permissions, assigners) ||
       hasPermission(actor.permissions, 'kpi_definitions:create')
     );
   }
@@ -351,7 +355,7 @@ export class KpiService {
   async listEmployeeProposals(actor: AuthenticatedUser) {
     this.requireAssignmentPermission(actor, 'kpi_assignments:read');
     const companyWide =
-      actor.roles.some((role) => administrators.includes(role)) &&
+      hasAnyPermission(actor.permissions, administrators) &&
       this.access.hasCompanyScope(actor);
     const rows = await this.assignments.find({
       where: {
@@ -397,7 +401,7 @@ export class KpiService {
     if (
       proposal.managerEmployeeId !== actor.employeeId &&
       !(
-        actor.roles.some((role) => administrators.includes(role)) &&
+        hasAnyPermission(actor.permissions, administrators) &&
         this.access.hasCompanyScope(actor)
       )
     )
@@ -456,12 +460,10 @@ export class KpiService {
       .orderBy('d.updatedAt', 'DESC')
       .take(100);
     const canSeeAll =
-      actor.roles.some((role) =>
-        ['COMPANY_ADMIN', 'MANAGEMENT'].includes(role),
-      ) && this.access.hasCompanyScope(actor);
+      kpiCan(actor, P.definitionsReadAll) && this.access.hasCompanyScope(actor);
     if (
       scope === 'assignment' &&
-      actor.roles.some((role) => assigners.includes(role))
+      hasAnyPermission(actor.permissions, assigners)
     ) {
       qb.andWhere("d.status = 'published'");
     } else if (!canSeeAll) {
@@ -475,7 +477,7 @@ export class KpiService {
       );
     }
     if (
-      !actor.roles.some((role) => readers.includes(role)) &&
+      !hasAnyPermission(actor.permissions, readers) &&
       !this.canManageDefinitions(actor)
     )
       qb.andWhere("d.status = 'published'");
@@ -499,7 +501,7 @@ export class KpiService {
             null,
           draftVersion:
             (canSeeAll || row.createdBy === actor.id) &&
-            (actor.roles.some((role) => readers.includes(role)) ||
+            (hasAnyPermission(actor.permissions, readers) ||
               this.canManageDefinitions(actor))
               ? (history.find((version) => !version.publishedAt) ?? null)
               : null,
@@ -512,9 +514,7 @@ export class KpiService {
     const companyId = this.company(actor);
     const definition = await this.definitions.findOneBy({ id, companyId });
     const canSeeAll =
-      actor.roles.some((role) =>
-        ['COMPANY_ADMIN', 'MANAGEMENT'].includes(role),
-      ) && this.access.hasCompanyScope(actor);
+      kpiCan(actor, P.definitionsReadAll) && this.access.hasCompanyScope(actor);
     if (definition && !canSeeAll && definition.createdBy !== actor.id) {
       const managesAssignment = actor.employeeId
         ? await this.assignments
@@ -537,7 +537,7 @@ export class KpiService {
     }
     if (
       definition &&
-      !actor.roles.some((role) => readers.includes(role)) &&
+      !hasAnyPermission(actor.permissions, readers) &&
       !this.canManageDefinitions(actor) &&
       definition.status !== 'published'
     )
@@ -552,7 +552,7 @@ export class KpiService {
         })
       ).filter(
         (version) =>
-          actor.roles.some((role) => readers.includes(role)) ||
+          hasAnyPermission(actor.permissions, readers) ||
           this.canManageDefinitions(actor) ||
           !!version.publishedAt,
       ),
@@ -908,7 +908,7 @@ export class KpiService {
     }
   }
   async listPeriods(actor: AuthenticatedUser) {
-    if (!actor.roles.includes('EMPLOYEE')) this.requireDefinitionRead(actor);
+    if (!kpiCan(actor, P.selfService)) this.requireDefinitionRead(actor);
     return this.periods.find({
       where: { companyId: this.company(actor) },
       order: { startDate: 'DESC' },
@@ -921,13 +921,15 @@ export class KpiService {
     id: number,
   ) {
     const companyId = this.company(actor);
-    const companyWriter = actor.roles.some((role) =>
-      administrators.includes(role),
-    );
+    const companyWriter = hasAnyPermission(actor.permissions, administrators);
     const departmentManager =
-      actor.roles.includes('DEPARTMENT_MANAGER') && !companyWriter;
+      kpiCan(actor, P.manage) &&
+      !companyWriter &&
+      !this.access.hasBranchScope(actor);
     const branchManager =
-      actor.roles.includes('BRANCH_MANAGER') && !companyWriter;
+      kpiCan(actor, P.manage) &&
+      !companyWriter &&
+      this.access.hasBranchScope(actor);
     if (type === 'employee' || type === 'manager_group') {
       const employee = await this.employees.findOneBy({
         id,
@@ -1046,12 +1048,7 @@ export class KpiService {
   ): Promise<void> {
     if (assignment.companyId !== this.company(actor))
       throw new NotFoundException('KPI assignment not found');
-    if (
-      actor.roles.some((role) =>
-        [...administrators, 'MANAGEMENT'].includes(role),
-      ) &&
-      this.access.hasCompanyScope(actor)
-    )
+    if (kpiCan(actor, P.companyAnalytics) && this.access.hasCompanyScope(actor))
       return;
     const responsibleManagerId =
       assignment.managerEmployeeId ??
@@ -1060,9 +1057,7 @@ export class KpiService {
       assignment.subjectType === 'employee' &&
       actor.employeeId &&
       actor.employeeId === responsibleManagerId &&
-      actor.roles.some((role) =>
-        ['DEPARTMENT_MANAGER', 'BRANCH_MANAGER'].includes(role),
-      )
+      kpiCan(actor, P.manage)
     )
       return;
     try {
@@ -1089,21 +1084,23 @@ export class KpiService {
     this.requireAssignmentPermission(actor, 'kpi_assignments:create');
     const companyId = this.company(actor);
     if (
-      actor.roles.some((role) => administrators.includes(role)) &&
+      hasAnyPermission(actor.permissions, administrators) &&
       !this.access.hasCompanyScope(actor)
     )
       throw new ForbiddenException('Company KPI scope is required');
     if (
-      actor.roles.includes('DEPARTMENT_MANAGER') &&
-      !actor.roles.some((r) => administrators.includes(r)) &&
+      kpiCan(actor, P.manage) &&
+      !hasAnyPermission(actor.permissions, administrators) &&
+      !this.access.hasBranchScope(actor) &&
       dto.subjectType === 'branch'
     )
       throw new ForbiddenException(
         'Department manager cannot assign branch KPI',
       );
     if (
-      actor.roles.includes('BRANCH_MANAGER') &&
-      !actor.roles.some((r) => administrators.includes(r)) &&
+      kpiCan(actor, P.manage) &&
+      !hasAnyPermission(actor.permissions, administrators) &&
+      this.access.hasBranchScope(actor) &&
       dto.subjectType === 'department'
     )
       throw new ForbiddenException(
@@ -1135,7 +1132,7 @@ export class KpiService {
         'Reporting period does not match KPI frequency',
       );
     if (
-      !actor.roles.some((role) => assigners.includes(role)) &&
+      !hasAnyPermission(actor.permissions, assigners) &&
       dto.subjectType === 'employee' &&
       dto.subjectId === actor.employeeId
     )
@@ -1147,7 +1144,7 @@ export class KpiService {
     const responsibleManagerId =
       dto.managerEmployeeId ??
       reportingManagerId ??
-      (actor.roles.some((role) => administrators.includes(role))
+      (hasAnyPermission(actor.permissions, administrators)
         ? null
         : actor.employeeId);
     if (dto.subjectType === 'employee' && !responsibleManagerId)
@@ -1419,7 +1416,7 @@ export class KpiService {
     }
   }
   async personalAssignments(actor: AuthenticatedUser) {
-    this.requireRole(actor, ['EMPLOYEE', ...readers]);
+    this.requireRole(actor, [P.selfService, ...readers]);
     if (!actor.employeeId)
       throw new ForbiddenException('Employee identity required');
     const rows = await this.assignments.find({

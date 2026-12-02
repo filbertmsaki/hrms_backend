@@ -44,10 +44,12 @@ import {
   ScoringPolicy,
   ScoringPolicyVersion,
 } from './scorecard.entities';
+import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
+import { hasAnyPermission } from '../../../common/utils/permission.util';
 
-const administrators = ['COMPANY_ADMIN', 'HR_MANAGER'];
-const managers = [...administrators, 'DEPARTMENT_MANAGER', 'BRANCH_MANAGER'];
-const readers = [...managers, 'MANAGEMENT'];
+const administrators = [P.administer];
+const managers = [P.manage];
+const readers = [P.read];
 type ScorecardLookup = {
   versions: Map<number, ScorecardVersion[]>;
   definitions: Map<number, KpiDefinitionVersion>;
@@ -90,7 +92,7 @@ export class ScorecardService {
     return this.access.ensureActorCompanyId(actor);
   }
   private role(actor: AuthenticatedUser, allowed: string[]) {
-    if (!allowed.some((role) => actor.roles.includes(role)))
+    if (!hasAnyPermission(actor.permissions, allowed))
       throw new ForbiddenException('Scorecard access denied');
   }
   private administrator(actor: AuthenticatedUser) {
@@ -108,7 +110,7 @@ export class ScorecardService {
       if (
         id !== companyId ||
         !this.access.hasCompanyScope(actor) ||
-        !actor.roles.some((r) => [...administrators, 'MANAGEMENT'].includes(r))
+        !kpiCan(actor, P.companyAnalytics)
       )
         throw new ForbiddenException(
           'Organization scorecard requires authorized company scope',
@@ -212,8 +214,8 @@ export class ScorecardService {
     if (scorecard.companyId !== this.company(actor))
       throw new NotFoundException('Scorecard not found');
     if (
-      actor.roles.includes('EMPLOYEE') &&
-      !actor.roles.some((r) => readers.includes(r))
+      kpiCan(actor, P.selfService) &&
+      !hasAnyPermission(actor.permissions, readers)
     ) {
       if (
         write ||
@@ -232,8 +234,8 @@ export class ScorecardService {
     }
     this.role(actor, write ? managers : readers);
     if (
-      actor.roles.includes('MANAGEMENT') &&
-      !actor.roles.some((r) => managers.includes(r))
+      kpiCan(actor, P.read) &&
+      !hasAnyPermission(actor.permissions, managers)
     ) {
       if (write || !this.access.hasCompanyScope(actor))
         throw new ForbiddenException(
@@ -244,7 +246,7 @@ export class ScorecardService {
       );
     }
     if (
-      actor.roles.some((r) => administrators.includes(r)) &&
+      hasAnyPermission(actor.permissions, administrators) &&
       this.access.hasCompanyScope(actor)
     )
       return;
@@ -498,8 +500,8 @@ export class ScorecardService {
       throw new ForbiddenException('Scorecard outside active company');
     await Promise.all(rows.map((row) => this.visible(actor, row)));
     const personal =
-      actor.roles.includes('EMPLOYEE') &&
-      !actor.roles.some((role) => readers.includes(role));
+      kpiCan(actor, P.selfService) &&
+      !hasAnyPermission(actor.permissions, readers);
     const versions = await this.versions.find({
       where: { companyId, scorecardId: In(rows.map((row) => row.id)) },
       order: { version: 'DESC' },
@@ -622,8 +624,8 @@ export class ScorecardService {
           await this.decorate(
             actor,
             row,
-            actor.roles.includes('EMPLOYEE') &&
-              !actor.roles.some((r) => readers.includes(r)),
+            kpiCan(actor, P.selfService) &&
+              !hasAnyPermission(actor.permissions, readers),
           ),
         );
       } catch (error) {
@@ -642,14 +644,14 @@ export class ScorecardService {
     return this.decorate(
       actor,
       row,
-      actor.roles.includes('EMPLOYEE') &&
-        !actor.roles.some((r) => readers.includes(r)),
+      kpiCan(actor, P.selfService) &&
+        !hasAnyPermission(actor.permissions, readers),
       undefined,
       preferPublished,
     );
   }
   async mine(actor: AuthenticatedUser) {
-    this.role(actor, ['EMPLOYEE', ...readers]);
+    this.role(actor, [P.selfService, ...readers]);
     if (!actor.employeeId)
       throw new ForbiddenException('Employee identity required');
     const rows = await this.scorecards.find({
@@ -909,7 +911,7 @@ export class ScorecardService {
     this.role(actor, readers);
     if (
       !this.access.hasCompanyScope(actor) &&
-      !actor.roles.some((r) => managers.includes(r))
+      !hasAnyPermission(actor.permissions, managers)
     )
       throw new ForbiddenException('Scoring policy scope required');
     const rows = await this.policies.find({

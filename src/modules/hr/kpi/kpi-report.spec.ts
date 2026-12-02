@@ -7,6 +7,7 @@ import {
   safeSpreadsheetText,
 } from './kpi-report-export';
 import { KpiReportService, type KpiReportDocument } from './kpi-report.service';
+import { kpiRolePermissions } from './kpi-test-grants';
 
 const actor = (role: string): AuthenticatedUser => ({
   id: 1,
@@ -16,7 +17,7 @@ const actor = (role: string): AuthenticatedUser => ({
   companyId: 1,
   employeeId: 7,
   roles: [role],
-  permissions: [],
+  permissions: kpiRolePermissions([role]),
 });
 
 const example: KpiReportDocument = {
@@ -161,7 +162,7 @@ describe('KPI report authorization', () => {
       { id: 3, first_name: 'Bosco', last_name: 'Odillo' },
     ]);
 
-    const report = await service.create(actor('HR_MANAGER'), 'hr', {});
+    const report = await service.create(actor('HR_ADMIN'), 'hr', {});
     const scorecards = report.sections.find(
       (section) => section.title === 'Scorecards (current page)',
     );
@@ -188,7 +189,7 @@ describe('KPI report authorization', () => {
       suppressed: true,
       reason: 'Disclosure policy required',
     });
-    const report = await service.create(actor('MANAGEMENT'), 'executive', {});
+    const report = await service.create(actor('VIEWER'), 'executive', {});
     expect(report.sections).toHaveLength(0);
     expect(report.limitations.join(' ')).toContain('withheld');
   });

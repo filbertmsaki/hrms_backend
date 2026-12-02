@@ -1,3 +1,4 @@
+import type { AccessGrant } from '../../../common/interfaces/authenticated-user.interface';
 import { CompanyModules } from '../../../common/utils/company-modules.util';
 
 export interface CompanySummary {
@@ -12,6 +13,8 @@ export interface CompanySummary {
   roles: string[];
   systemRoles?: string[];
   permissions: string[];
+  /** Per-assignment permissions and reach (expired assignments excluded). */
+  grants?: AccessGrant[];
 }
 
 export interface CompanyMembershipContext extends CompanySummary {

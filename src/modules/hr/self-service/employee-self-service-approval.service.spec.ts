@@ -14,7 +14,7 @@ const actor = {
   companyId: 10,
   companyMembershipId: 90,
   id: 9,
-  roles: ['HR_MANAGER'],
+  roles: ['HR_ADMIN'],
   permissions: [
     'self_service_requests:approve',
     'self_service_requests:final_approve',

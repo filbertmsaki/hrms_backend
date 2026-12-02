@@ -1,6 +1,8 @@
-import { ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
+import { RoleAssignmentScopeDto } from '../../../companies/dtos/assign-company-user-role.dto';
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsEnum,
@@ -14,6 +16,27 @@ import { OnboardingDeviceProvisioningDto } from './onboarding-device-provisionin
 import { OnboardingShiftProvisioningDto } from './onboarding-shift-provisioning.dto';
 import { OnboardingTimetableProvisioningDto } from './onboarding-timetable-provisioning.dto';
 
+/** Reach and validity for one of the picked roles. */
+export class OnboardingRoleScopeDto extends RoleAssignmentScopeDto {
+  @ApiProperty({ example: 4 })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  role_id: number;
+}
+
+/** role_scopes as a role_id -> scope map (last entry wins). */
+export function roleScopesById(
+  scopes: OnboardingRoleScopeDto[] | null | undefined,
+): Record<number, RoleAssignmentScopeDto> | undefined {
+  if (!scopes?.length) return undefined;
+  const map: Record<number, RoleAssignmentScopeDto> = {};
+  for (const { role_id, ...scope } of scopes) {
+    if (Number.isInteger(role_id) && role_id > 0) map[role_id] = scope;
+  }
+  return map;
+}
+
 export class OnboardingProvisioningDto {
   @ApiPropertyOptional({ type: [Number] })
   @IsArray()
@@ -23,6 +46,18 @@ export class OnboardingProvisioningDto {
   @Min(1, { each: true })
   @IsOptional()
   role_ids?: number[];
+
+  @ApiPropertyOptional({
+    type: [OnboardingRoleScopeDto],
+    description:
+      'Optional reach (scope_type, scope_ids) and validity (valid_from, valid_to) per picked role. Roles without an entry keep their built-in reach.',
+  })
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => OnboardingRoleScopeDto)
+  @IsOptional()
+  role_scopes?: OnboardingRoleScopeDto[];
 
   @ApiPropertyOptional({ type: [Number] })
   @IsArray()

@@ -12,6 +12,7 @@ import { KpiController } from './kpi.controller';
 import { KpiRolesGuard } from './kpi-roles.guard';
 import { KpiService } from './kpi.service';
 import { KpiWorkflowService } from './kpi-workflow.service';
+import { kpiRolePermissions } from './kpi-test-grants';
 
 describe('KPI HTTP authorization and personal identity', () => {
   let app: INestApplication;
@@ -87,6 +88,10 @@ describe('KPI HTTP authorization and personal identity', () => {
     actor = {
       ...base,
       roles: ['COMPANY_ADMIN'],
+      permissions: [
+        ...kpiRolePermissions(['COMPANY_ADMIN']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['COMPANY_ADMIN'],
     };
     await request(app.getHttpServer())
@@ -121,8 +126,12 @@ describe('KPI HTTP authorization and personal identity', () => {
     };
     actor = {
       ...base,
-      roles: ['DEPARTMENT_MANAGER'],
-      systemRoles: ['DEPARTMENT_MANAGER'],
+      roles: ['MANAGER'],
+      permissions: [
+        ...kpiRolePermissions(['MANAGER']),
+        ...(base.permissions ?? []),
+      ],
+      systemRoles: ['MANAGER'],
     };
     await request(app.getHttpServer())
       .post('/api/hr/kpi/definitions')
@@ -134,7 +143,10 @@ describe('KPI HTTP authorization and personal identity', () => {
     actor = {
       ...base,
       roles: ['CUSTOM_KPI_CREATOR'],
-      permissions: ['data_scope:department', 'kpi_definitions:create'],
+      permissions: [
+        ...kpiRolePermissions(['CUSTOM_KPI_CREATOR']),
+        ...['data_scope:department', 'kpi_definitions:create'],
+      ],
     };
     await request(app.getHttpServer())
       .post('/api/hr/kpi/definitions')
@@ -147,6 +159,10 @@ describe('KPI HTTP authorization and personal identity', () => {
     actor = {
       ...base,
       roles: ['EMPLOYEE'],
+      permissions: [
+        ...kpiRolePermissions(['EMPLOYEE']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['EMPLOYEE'],
       employeeId: 12,
     };
@@ -163,7 +179,10 @@ describe('KPI HTTP authorization and personal identity', () => {
     actor = {
       ...base,
       roles: ['TEST'],
-      permissions: ['data_scope:department', 'kpi_assignments:create'],
+      permissions: [
+        ...kpiRolePermissions(['TEST']),
+        ...['data_scope:department', 'kpi_assignments:create'],
+      ],
     };
     await request(app.getHttpServer())
       .post('/api/hr/kpi/assignments')
@@ -179,7 +198,10 @@ describe('KPI HTTP authorization and personal identity', () => {
     actor = {
       ...base,
       roles: ['TEST'],
-      permissions: ['data_scope:department'],
+      permissions: [
+        ...kpiRolePermissions(['TEST']),
+        ...['data_scope:department'],
+      ],
     };
     await request(app.getHttpServer())
       .post('/api/hr/kpi/assignments')
@@ -196,6 +218,10 @@ describe('KPI HTTP authorization and personal identity', () => {
     actor = {
       ...base,
       roles: ['EMPLOYEE'],
+      permissions: [
+        ...kpiRolePermissions(['EMPLOYEE']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['EMPLOYEE'],
       employeeId: 12,
     };
@@ -210,6 +236,10 @@ describe('KPI HTTP authorization and personal identity', () => {
     actor = {
       ...base,
       roles: ['EMPLOYEE'],
+      permissions: [
+        ...kpiRolePermissions(['EMPLOYEE']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['EMPLOYEE'],
       employeeId: 12,
     };
@@ -233,6 +263,10 @@ describe('KPI HTTP authorization and personal identity', () => {
     actor = {
       ...base,
       roles: ['EMPLOYEE'],
+      permissions: [
+        ...kpiRolePermissions(['EMPLOYEE']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['EMPLOYEE'],
       employeeId: 12,
     };
@@ -249,8 +283,12 @@ describe('KPI HTTP authorization and personal identity', () => {
       .expect(403);
     actor = {
       ...base,
-      roles: ['DEPARTMENT_MANAGER'],
-      systemRoles: ['DEPARTMENT_MANAGER'],
+      roles: ['MANAGER'],
+      permissions: [
+        ...kpiRolePermissions(['MANAGER']),
+        ...(base.permissions ?? []),
+      ],
+      systemRoles: ['MANAGER'],
       employeeId: 5,
     };
     await request(app.getHttpServer())

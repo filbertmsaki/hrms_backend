@@ -11,6 +11,7 @@ import { TenantGuard } from '../../../common/guards/tenant.guard';
 import { KpiRolesGuard } from './kpi-roles.guard';
 import { AchievementController } from './achievement.controller';
 import { AchievementService } from './achievement.service';
+import { kpiRolePermissions } from './kpi-test-grants';
 
 describe('Phase 3 achievement HTTP authorization', () => {
   let app: INestApplication;
@@ -73,6 +74,10 @@ describe('Phase 3 achievement HTTP authorization', () => {
     actor = {
       ...base,
       roles: ['EMPLOYEE'],
+      permissions: [
+        ...kpiRolePermissions(['EMPLOYEE']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['EMPLOYEE'],
       employeeId: 12,
     };
@@ -91,6 +96,10 @@ describe('Phase 3 achievement HTTP authorization', () => {
     actor = {
       ...base,
       roles: ['EMPLOYEE'],
+      permissions: [
+        ...kpiRolePermissions(['EMPLOYEE']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['EMPLOYEE'],
       employeeId: 12,
     };
@@ -109,8 +118,12 @@ describe('Phase 3 achievement HTTP authorization', () => {
   it('validates review version and records the manager actor', async () => {
     actor = {
       ...base,
-      roles: ['DEPARTMENT_MANAGER'],
-      systemRoles: ['DEPARTMENT_MANAGER'],
+      roles: ['MANAGER'],
+      permissions: [
+        ...kpiRolePermissions(['MANAGER']),
+        ...(base.permissions ?? []),
+      ],
+      systemRoles: ['MANAGER'],
       employeeId: 14,
     };
     await request(app.getHttpServer())
@@ -132,6 +145,10 @@ describe('Phase 3 achievement HTTP authorization', () => {
     actor = {
       ...base,
       roles: ['EMPLOYEE'],
+      permissions: [
+        ...kpiRolePermissions(['EMPLOYEE']),
+        ...(base.permissions ?? []),
+      ],
       systemRoles: ['EMPLOYEE'],
       employeeId: 12,
     };
@@ -151,8 +168,12 @@ describe('Phase 3 achievement HTTP authorization', () => {
     );
     actor = {
       ...base,
-      roles: ['DEPARTMENT_MANAGER'],
-      systemRoles: ['DEPARTMENT_MANAGER'],
+      roles: ['MANAGER'],
+      permissions: [
+        ...kpiRolePermissions(['MANAGER']),
+        ...(base.permissions ?? []),
+      ],
+      systemRoles: ['MANAGER'],
       employeeId: 14,
     };
     await request(app.getHttpServer())

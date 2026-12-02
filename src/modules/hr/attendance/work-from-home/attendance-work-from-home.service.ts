@@ -21,6 +21,7 @@ import { CreateAttendanceWorkFromHomeRequestDto } from './dtos/create-attendance
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { AppNotification } from '../../../notifications/entities/app-notification.entity';
 import { Employee } from '../../employees/entities/employee.entity';
+import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 
 @Injectable()
 export class AttendanceWorkFromHomeService {
@@ -377,7 +378,11 @@ export class AttendanceWorkFromHomeService {
       .createQueryBuilder('companyUser')
       .leftJoin('companyUser.permission_assignments', 'directAssignment')
       .leftJoin('directAssignment.permission', 'directPermission')
-      .leftJoin('companyUser.role_assignments', 'roleAssignment')
+      .leftJoin(
+        'companyUser.role_assignments',
+        'roleAssignment',
+        activeRoleAssignmentSql('roleAssignment'),
+      )
       .leftJoin('roleAssignment.role', 'role')
       .leftJoin('role.permissions', 'rolePermission')
       .where('companyUser.company_id = :companyId', { companyId })

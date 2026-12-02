@@ -105,6 +105,7 @@ import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { CompanyUserPermission } from '../../../companies/entities/company-user-permission.entity';
 import { Permission } from '../../../permissions/entities/permission.entity';
 import { SmsNotificationManagementService } from '../../../sms/sms-notification-management.service';
+import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 import {
   ApprovePayrollRunDto,
   RejectPayrollRunDto,
@@ -2329,7 +2330,11 @@ export class EmployeeSalaryService {
       .leftJoinAndSelect('companyUser.employee', 'employee')
       .leftJoin('companyUser.permission_assignments', 'directAssignment')
       .leftJoin('directAssignment.permission', 'directPermission')
-      .leftJoin('companyUser.role_assignments', 'roleAssignment')
+      .leftJoin(
+        'companyUser.role_assignments',
+        'roleAssignment',
+        activeRoleAssignmentSql('roleAssignment'),
+      )
       .leftJoin('roleAssignment.role', 'role')
       .leftJoin('role.permissions', 'rolePermission')
       .where('companyUser.company_id = :companyId', { companyId })
@@ -2439,7 +2444,11 @@ export class EmployeeSalaryService {
 
     const inheritedPermission = await this.companyUserRepository
       .createQueryBuilder('companyUser')
-      .leftJoin('companyUser.role_assignments', 'roleAssignment')
+      .leftJoin(
+        'companyUser.role_assignments',
+        'roleAssignment',
+        activeRoleAssignmentSql('roleAssignment'),
+      )
       .leftJoin('roleAssignment.role', 'role')
       .leftJoin('role.permissions', 'rolePermission')
       .where('companyUser.id = :companyUserId', { companyUserId })
@@ -2803,7 +2812,11 @@ export class EmployeeSalaryService {
       .leftJoinAndSelect('companyUser.user', 'user')
       .leftJoin('companyUser.permission_assignments', 'directAssignment')
       .leftJoin('directAssignment.permission', 'directPermission')
-      .leftJoin('companyUser.role_assignments', 'roleAssignment')
+      .leftJoin(
+        'companyUser.role_assignments',
+        'roleAssignment',
+        activeRoleAssignmentSql('roleAssignment'),
+      )
       .leftJoin('roleAssignment.role', 'role')
       .leftJoin('role.permissions', 'rolePermission')
       .where('companyUser.id = :companyUserId', { companyUserId })

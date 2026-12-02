@@ -3,10 +3,10 @@ import { Reflector } from '@nestjs/core';
 import type { ExecutionContext } from '@nestjs/common';
 import { KpiRolesGuard } from './kpi-roles.guard';
 
-describe('KPI role guard', () => {
+describe('KPI permission guard', () => {
   const reflector = {
     getAllAndOverride: jest.fn((key: string) =>
-      key === 'kpi_roles' ? ['COMPANY_ADMIN'] : ['kpi_assignments:create'],
+      key === 'kpi_permissions' ? ['kpi_assignments:create'] : undefined,
     ),
   };
   const guard = new KpiRolesGuard(reflector as unknown as Reflector);
@@ -22,20 +22,7 @@ describe('KPI role guard', () => {
       switchToHttp: () => ({ getRequest: () => ({ user }) }),
     } as unknown as ExecutionContext;
   }
-  it('allows an authorized company actor', () =>
-    expect(
-      guard.canActivate(
-        context({
-          companyId: 7,
-          roles: ['COMPANY_ADMIN'],
-          systemRoles: ['COMPANY_ADMIN'],
-        }),
-      ),
-    ).toBe(true));
-  it('accepts an explicit KPI permission on a custom role', () => {
-    expect(() =>
-      guard.canActivate(context({ companyId: 7, roles: ['COMPANY_ADMIN'] })),
-    ).toThrow(ForbiddenException);
+  it('allows a company actor holding the permission on any role', () =>
     expect(
       guard.canActivate(
         context({
@@ -44,14 +31,28 @@ describe('KPI role guard', () => {
           permissions: ['kpi_assignments:create'],
         }),
       ),
-    ).toBe(true);
-  });
-  it('rejects a different role and missing tenant', () => {
+    ).toBe(true));
+  it('ignores role names without the permission', () => {
     expect(() =>
-      guard.canActivate(context({ companyId: 7, roles: ['EMPLOYEE'] })),
+      guard.canActivate(
+        context({
+          companyId: 7,
+          roles: ['COMPANY_ADMIN'],
+          systemRoles: ['COMPANY_ADMIN'],
+        }),
+      ),
+    ).toThrow(ForbiddenException);
+  });
+  it('rejects a missing permission and missing tenant', () => {
+    expect(() =>
+      guard.canActivate(
+        context({ companyId: 7, roles: ['EMPLOYEE'], permissions: [] }),
+      ),
     ).toThrow(ForbiddenException);
     expect(() =>
-      guard.canActivate(context({ roles: ['COMPANY_ADMIN'] })),
+      guard.canActivate(
+        context({ roles: ['X'], permissions: ['kpi_assignments:create'] }),
+      ),
     ).toThrow(ForbiddenException);
     expect(() => guard.canActivate(context())).toThrow(ForbiddenException);
   });
@@ -60,7 +61,13 @@ describe('KPI role guard', () => {
     process.env.KPI_ENABLED = 'false';
     try {
       expect(() =>
-        guard.canActivate(context({ companyId: 7, roles: ['COMPANY_ADMIN'] })),
+        guard.canActivate(
+          context({
+            companyId: 7,
+            roles: ['X'],
+            permissions: ['kpi_assignments:create'],
+          }),
+        ),
       ).toThrow(NotFoundException);
     } finally {
       if (previous === undefined) delete process.env.KPI_ENABLED;

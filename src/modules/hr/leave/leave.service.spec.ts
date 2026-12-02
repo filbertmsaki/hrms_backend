@@ -109,6 +109,9 @@ describe('LeaveService', () => {
     toNumber: jest.Mock;
     getFiscalYearFromDate: jest.Mock;
     resolvePolicyAssignment: jest.Mock;
+    findActivePolicies: jest.Mock;
+    selectPolicyAssignment: jest.Mock;
+    resolveCarryForwardPolicy: jest.Mock;
     ensureBalanceForEmployee: jest.Mock;
     ensureBalancesForEmployeeYear: jest.Mock;
     recalculateBalance: jest.Mock;
@@ -194,6 +197,9 @@ describe('LeaveService', () => {
       isAccruingPolicy: jest.fn(() => false),
       accruedDaysAsOf: jest.fn(),
       resolvePolicyAssignment: jest.fn(),
+      findActivePolicies: jest.fn(),
+      selectPolicyAssignment: jest.fn(),
+      resolveCarryForwardPolicy: jest.fn(),
       ensureBalanceForEmployee: jest.fn(),
       ensureBalancesForEmployeeYear: jest.fn(
         (_companyId: number, _employee: unknown, year: string) =>
@@ -330,6 +336,66 @@ describe('LeaveService', () => {
     );
   });
 
+  it('shows only the policy selected for an employee’s own leave type', async () => {
+    const employee = { id: 13, company_id: 10 };
+    const policy = {
+      name: 'Annual leave rules',
+      version_no: 2,
+      description: 'Current rules',
+      effective_from: '2026-11-01',
+      effective_to: null,
+      minimum_notice_days: 3,
+      allow_half_day: true,
+      allow_during_probation: false,
+      allow_negative_balance: false,
+    };
+    const policyType = {
+      annual_quota_days: '28.00',
+      accrual_method: null,
+      accrual_start_basis: 'hire_date',
+      accrual_timing: 'in_advance',
+      max_per_request_days: '10.00',
+      requires_approval: true,
+      encashment_enabled: false,
+    };
+    employeeRepository.findOne.mockResolvedValue(employee);
+    leaveTypeRepository.find.mockResolvedValue([
+      {
+        id: 2,
+        name: 'Annual Leave',
+        max_days_per_year: '28.00',
+      },
+    ]);
+    leaveBalanceService.findActivePolicies.mockResolvedValue([policy]);
+    leaveBalanceService.selectPolicyAssignment.mockReturnValue({
+      policy,
+      policyType,
+    });
+    leaveBalanceService.resolveCarryForwardPolicy.mockReturnValue({
+      enabled: true,
+      maxDays: 5,
+    });
+
+    const result = await service.getApplicableLeavePolicies(10, 13, [2, 2]);
+
+    expect(leaveBalanceService.selectPolicyAssignment).toHaveBeenCalledWith(
+      [policy],
+      employee,
+      2,
+    );
+    expect(result).toMatchObject([
+      {
+        leave_type_id: 2,
+        policy: {
+          name: 'Annual leave rules',
+          version_no: 2,
+          carry_forward_max_days: 5,
+          encashment_enabled: false,
+        },
+      },
+    ]);
+  });
+
   it.each([
     { levels: [1, 3], required: [true, true], message: 'consecutive' },
     { levels: [2, 3], required: [true, true], message: 'starting at level 1' },
@@ -361,13 +427,13 @@ describe('LeaveService', () => {
         approval_level: 1,
         approver_type: LeaveApproverTypeEnum.COMPANY_USER,
       }),
-    ).rejects.toThrow('DEPARTMENT_MANAGER');
+    ).rejects.toThrow('MANAGER');
   });
 
   it('accepts the supported department-manager role marker', async () => {
     Object.assign(service, {
       roleRepository: {
-        findOne: jest.fn().mockResolvedValue({ name: 'DEPARTMENT_MANAGER' }),
+        findOne: jest.fn().mockResolvedValue({ name: 'MANAGER' }),
       },
     });
     await expect(

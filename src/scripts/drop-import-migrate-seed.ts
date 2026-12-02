@@ -316,7 +316,7 @@ async function main(): Promise<void> {
   });
   console.log('[import] Running pending migrations.');
   await run(process.execPath, migrateArgs, env);
-  console.log('[import] Running standard HRMS seeders.');
+  console.log('[import] Initializing missing global HRMS defaults.');
   await run(process.execPath, seedArgs, env);
   console.log(`[import] Complete. Database: ${options.database}`);
 }

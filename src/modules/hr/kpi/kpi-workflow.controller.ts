@@ -4,7 +4,8 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { TenantGuard } from '../../../common/guards/tenant.guard';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
-import { KpiRoles, KpiRolesGuard } from './kpi-roles.guard';
+import { KpiPermissions, KpiRolesGuard } from './kpi-roles.guard';
+import { KPI_PERMISSIONS as P } from './kpi-permissions';
 import { KpiWorkflowService } from './kpi-workflow.service';
 import { Matches } from 'class-validator';
 
@@ -21,20 +22,13 @@ export class KpiWorkflowController {
   constructor(private readonly workflow: KpiWorkflowService) {}
 
   @Get('guidance')
-  @KpiRoles(
-    'COMPANY_ADMIN',
-    'HR_MANAGER',
-    'DEPARTMENT_MANAGER',
-    'BRANCH_MANAGER',
-    'EMPLOYEE',
-    'MANAGEMENT',
-  )
+  @KpiPermissions(P.selfService, P.read)
   guidance(@Req() req: Request & { user: AuthenticatedUser }) {
     return this.workflow.guidance(req.user);
   }
 
   @Post('remind-hr')
-  @KpiRoles('EMPLOYEE')
+  @KpiPermissions(P.selfService)
   remindHr(
     @Req() req: Request & { user: AuthenticatedUser },
     @Body() body: RemindHrDto,

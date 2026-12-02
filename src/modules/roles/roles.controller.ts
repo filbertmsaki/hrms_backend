@@ -94,11 +94,13 @@ export class RolesController {
     @Param('roleId', ParseIntPipe) roleId: number,
     @Body() dto: AssignRoleUserDto,
   ) {
+    const { user_id: userId, ...scope } = dto;
     return this.rolesService.assignUserToRole(
       roleId,
-      dto.user_id,
+      userId,
       req.user,
       context,
+      scope,
     );
   }
 

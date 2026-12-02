@@ -45,9 +45,13 @@ import {
   EvaluationTemplateVersion,
   PerformanceEvaluation,
 } from './evaluation.entities';
+import { activeRoleAssignmentSql } from '../../../common/utils/access-grants.util';
+import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
+import { hasAnyPermission } from '../../../common/utils/permission.util';
 
-const admins = ['COMPANY_ADMIN', 'HR_MANAGER'];
-const managers = ['DEPARTMENT_MANAGER', 'BRANCH_MANAGER', ...admins];
+const admins = [P.administer];
+const hrReviewers = [P.evaluationHrReview];
+const managers = [P.evaluationManagerReview, ...admins];
 type TemplateInput = TemplateRevisionDto | EvaluationTemplateDto;
 
 export function evaluationLocalDeadline(date: string, zone: string): Date {
@@ -363,9 +367,16 @@ export class EvaluationService {
   private company(actor: AuthenticatedUser) {
     return this.access.ensureActorCompanyId(actor);
   }
+  private hrStage(actor: AuthenticatedUser) {
+    if (
+      !hasAnyPermission(actor.permissions, hrReviewers) ||
+      !this.access.hasCompanyScope(actor)
+    )
+      throw new ForbiddenException('Company HR review scope required');
+  }
   private admin(actor: AuthenticatedUser) {
     if (
-      !admins.some((r) => actor.roles.includes(r)) ||
+      !hasAnyPermission(actor.permissions, admins) ||
       !this.access.hasCompanyScope(actor)
     )
       throw new ForbiddenException('Company HR administration scope required');
@@ -378,17 +389,25 @@ export class EvaluationService {
     const candidates = await this.db
       .getRepository(CompanyUser)
       .createQueryBuilder('member')
-      .innerJoin('member.role_assignments', 'assignment')
+      .innerJoin(
+        'member.role_assignments',
+        'assignment',
+        activeRoleAssignmentSql('assignment'),
+      )
       .innerJoin('assignment.role', 'role')
       .innerJoin('role.permissions', 'scopePermission')
       .where('member.company_id = :companyId AND member.status = :status', {
         companyId,
         status: 'active',
       })
-      .andWhere('role.name IN (:...roles)', { roles: admins })
-      .andWhere('scopePermission.name = :scope', {
-        scope: 'data_scope:company',
+      .innerJoin('role.permissions', 'reviewPermission')
+      .andWhere('reviewPermission.name = :reviewPermission', {
+        reviewPermission: P.evaluationHrReview,
       })
+      .andWhere(
+        "(role.default_scope_type = 'company' OR scopePermission.name = :scope)",
+        { scope: 'data_scope:company' },
+      )
       .distinct(true)
       .orderBy('member.id', 'ASC')
       .getMany();
@@ -974,13 +993,13 @@ export class EvaluationService {
       throw new NotFoundException('Evaluation not found');
     if (actor.employeeId === row.employeeId) return 'employee';
     if (
-      admins.some((r) => actor.roles.includes(r)) &&
+      hasAnyPermission(actor.permissions, [...admins, ...hrReviewers]) &&
       this.access.hasCompanyScope(actor)
     )
       return 'hr';
     if (
       actor.employeeId === row.managerEmployeeId &&
-      managers.some((r) => actor.roles.includes(r))
+      hasAnyPermission(actor.permissions, managers)
     ) {
       const employee = await this.employee(actor, row.employeeId);
       await this.access.assertCanAccessEmployee(actor, employee);
@@ -1000,13 +1019,13 @@ export class EvaluationService {
     const companyId = this.company(actor);
     let rows: PerformanceEvaluation[];
     if (
-      admins.some((r) => actor.roles.includes(r)) &&
+      hasAnyPermission(actor.permissions, [...admins, ...hrReviewers]) &&
       this.access.hasCompanyScope(actor)
     )
       rows = await this.db
         .getRepository(PerformanceEvaluation)
         .find({ where: { companyId }, order: { id: 'DESC' } });
-    else if (managers.some((r) => actor.roles.includes(r)) && actor.employeeId)
+    else if (hasAnyPermission(actor.permissions, managers) && actor.employeeId)
       rows = await this.db.getRepository(PerformanceEvaluation).find({
         where: [
           { companyId, managerEmployeeId: actor.employeeId },
@@ -1014,7 +1033,7 @@ export class EvaluationService {
         ],
         order: { id: 'DESC' },
       });
-    else if (actor.roles.includes('EMPLOYEE') && actor.employeeId)
+    else if (kpiCan(actor, P.selfService) && actor.employeeId)
       rows = await this.db.getRepository(PerformanceEvaluation).find({
         where: { companyId, employeeId: actor.employeeId },
         order: { id: 'DESC' },
@@ -1332,14 +1351,14 @@ export class EvaluationService {
     action: 'review' | 'approve' | 'return',
     dto: EvaluationActionDto,
   ) {
-    this.admin(actor);
+    this.hrStage(actor);
     const { row: subject } = await this.row(actor, id);
     if (actor.employeeId === subject.employeeId)
       throw new ForbiddenException('Self review is forbidden');
     if (
       subject.hrReviewerCompanyUserId &&
       actor.companyMembershipId !== subject.hrReviewerCompanyUserId &&
-      !actor.roles.includes('COMPANY_ADMIN')
+      !kpiCan(actor, P.evaluationHrOverride)
     )
       throw new ForbiddenException('Assigned HR reviewer required');
     const result = await this.locked(

@@ -20,6 +20,7 @@ import { isOriginAllowed } from '../../common/utils/allowed-origin.util';
 import { CompanyUser } from '../companies/entities/company-user.entity';
 import { TokenBlacklistService } from '../auth/token-blacklist.service';
 import { User } from '../users/entities/user.entity';
+import { isAssignmentActive } from '../../common/utils/access-grants.util';
 
 type NotificationSocketPayload = {
   sub: number;
@@ -371,6 +372,7 @@ export class NotificationsGateway
     ]);
 
     membership.role_assignments?.forEach((assignment) => {
+      if (!isAssignmentActive(assignment)) return;
       if (assignment.role?.name) {
         rooms.add(this.roleRoom(membership.company_id, assignment.role.name));
       }

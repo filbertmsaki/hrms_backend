@@ -149,12 +149,14 @@ export class CompaniesController {
     @Param('userId', ParseIntPipe) userId: number,
     @Body() dto: AssignCompanyUserRoleDto,
   ) {
+    const { role_id: roleId, ...scope } = dto;
     return this.companiesService.assignRole(
       req.user.companyId!,
       userId,
-      dto.role_id,
+      roleId,
       req.user,
       context,
+      scope,
     );
   }
 

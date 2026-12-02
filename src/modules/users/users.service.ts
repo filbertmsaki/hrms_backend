@@ -41,6 +41,7 @@ import {
   IdentityValues,
 } from '../identity-sync/identity-sync.service';
 import { IdentityChangeSource } from '../identity-sync/entities/identity-change-audit.entity';
+import { isAssignmentActive } from '../../common/utils/access-grants.util';
 
 type UploadedAccountProfilePhoto = {
   originalname: string;
@@ -132,6 +133,7 @@ export class UsersService {
     const roleMap = new Map<number, Role>();
 
     membership.role_assignments?.forEach((assignment) => {
+      if (!isAssignmentActive(assignment)) return;
       if (assignment.role?.id) {
         roleMap.set(assignment.role.id, assignment.role);
       }
@@ -159,6 +161,7 @@ export class UsersService {
     });
 
     membership.role_assignments?.forEach((assignment) => {
+      if (!isAssignmentActive(assignment)) return;
       assignment.role?.permissions?.forEach((permission) => {
         if (permission?.id) {
           permissionMap.set(permission.id, permission);
@@ -187,6 +190,7 @@ export class UsersService {
     });
 
     membership.role_assignments?.forEach((assignment) => {
+      if (!isAssignmentActive(assignment)) return;
       assignment.role?.permissions?.forEach((permission) => {
         if (permission?.name) {
           permissionNames.add(permission.name);

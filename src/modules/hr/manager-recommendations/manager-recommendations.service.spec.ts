@@ -28,7 +28,7 @@ describe('ManagerRecommendationsService (demo policy)', () => {
     companyId: 41,
     companyMembershipId: 51,
     employeeId: 61,
-    roles: ['DEPARTMENT_MANAGER'],
+    roles: ['MANAGER'],
     permissions: ['manager_self_service:read'],
   };
 

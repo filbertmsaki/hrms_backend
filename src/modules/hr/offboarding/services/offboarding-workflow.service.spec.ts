@@ -109,7 +109,7 @@ describe('OffboardingWorkflowService.delegateApproval', () => {
         {
           approver_type: OffboardingApproverTypeEnum.ROLE,
           role_id: 7,
-          role: { name: 'DEPARTMENT_MANAGER' },
+          role: { name: 'MANAGER' },
         } as OffboardingWorkflowStep,
         undefined,
         { id: 55, company_id: 10, reports_to: 44 } as any,
@@ -136,7 +136,7 @@ describe('OffboardingWorkflowService.delegateApproval', () => {
         {
           approver_type: OffboardingApproverTypeEnum.ROLE,
           role_id: 7,
-          role: { name: 'DEPARTMENT_MANAGER' },
+          role: { name: 'MANAGER' },
         } as OffboardingWorkflowStep,
         undefined,
         { id: 55, company_id: 10, reports_to: null } as any,

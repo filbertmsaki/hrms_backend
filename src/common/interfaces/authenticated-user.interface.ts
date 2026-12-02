@@ -24,4 +24,22 @@ export interface AuthenticatedUser {
   roles: string[];
   systemRoles?: string[];
   permissions: string[];
+  /** One entry per active role assignment (company scope only). */
+  grants?: AccessGrant[];
+  /** Explicit branch/department ids from narrowed grants; see access-grants.util. */
+  scopeOverrides?: {
+    branchIds?: number[];
+    departmentIds?: number[];
+  };
+  /** Set when the actor was narrowed to the grants carrying these permissions. */
+  narrowedFor?: string[];
+}
+
+export interface AccessGrant {
+  role: string | null;
+  /** Non-scope permissions this grant provides (expanded). */
+  permissions: string[];
+  scopes: Array<'self' | 'team' | 'department' | 'branch' | 'company'>;
+  branchIds: number[] | null;
+  departmentIds: number[] | null;
 }

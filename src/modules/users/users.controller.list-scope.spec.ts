@@ -40,14 +40,15 @@ describe('UsersController.findAll scope', () => {
     expect(usersService.findAllPaginatedInCompany).not.toHaveBeenCalled();
   });
 
-  it('lists the company users for a COMPANY_ADMIN', async () => {
+  it('lists the company users for a user administrator (company_users:read)', async () => {
     const { controller, usersService } = makeController();
     await controller.findAll(
       req({
         scope: 'company',
         userType: 'COMPANY_USER',
         companyId: 7,
-        roles: ['company_admin'],
+        roles: ['SYSTEM_ADMIN'],
+        permissions: ['users:read', 'company_users:read'],
       }),
       {},
     );
@@ -71,7 +72,7 @@ describe('UsersController.findAll scope', () => {
           scope: 'company',
           userType: 'COMPANY_USER',
           companyId: 7,
-          roles: ['HR_MANAGER'],
+          roles: ['HR_ADMIN'],
         }),
         {},
       ),

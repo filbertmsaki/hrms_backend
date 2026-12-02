@@ -1,5 +1,5 @@
 const { writeFileSync } = require('node:fs');
-const { PERMISSION_SEEDS } = require('../dist/database/seeds/001-permissions.seed');
+const { PERMISSION_SEEDS } = require('../dist/modules/permissions/permission-catalog');
 
 const keys = PERMISSION_SEEDS.map(permission => permission.name).sort();
 if (new Set(keys).size !== keys.length) throw new Error('Duplicate catalogue keys');
@@ -7,8 +7,8 @@ if (!keys.every(key => /^[a-z][a-z0-9_-]*:[a-z][a-z0-9_-]*$/.test(key))) {
   throw new Error('Invalid catalogue key');
 }
 function defaultRoleReference() {
-  const { PLATFORM_ROLE_SEEDS } = require('../dist/database/seeds/002-global-roles.seed');
-  const { COMPANY_ROLE_SEEDS } = require('../dist/database/seeds/005-company-roles.seed');
+  const { PLATFORM_ROLE_SEEDS } = require('../dist/modules/roles/platform-role-catalog');
+  const { COMPANY_ROLE_SEEDS } = require('../dist/modules/roles/company-role-catalog');
   const lines = [
     '# Default role grants', '',
     'These tables show the grants given to a newly provisioned role. In HRMS, open Roles, choose a role and open Permissions to inspect the grants stored for your installation. Direct permissions and active company membership also affect an individual user’s access.', '',

@@ -11,6 +11,7 @@ import { SecurityEventOutcome } from '../../security/enums/security-event-outcom
 import { Employee } from '../employees/entities/employee.entity';
 import { HrAccessService } from '../shared/hr-access.service';
 import { ContractSignatory } from './entities/contract-signatory.entity';
+import { activeRoleAssignmentSql } from '../../../common/utils/access-grants.util';
 
 /** Company legal details printed in the contract header (companies.metadata.legal). */
 export type CompanyLegalDetails = {
@@ -403,8 +404,9 @@ export class ContractSettingsService {
       `SELECT s.id FROM "contract_signatories" s
          JOIN "employees" e ON e.id = s.employee_id
          JOIN "company_user_roles" cur ON cur.company_user_id = e.company_user_id
+          AND ${activeRoleAssignmentSql('cur')}
          JOIN "roles" r ON r.id = cur.role_id
-        WHERE s.company_id = $1 AND s.is_active = true AND r.name = 'HR_MANAGER'
+        WHERE s.company_id = $1 AND s.is_active = true AND r.name = 'HR_ADMIN'
           AND s.employee_id <> $2
         ORDER BY s.id LIMIT 1`,
       [companyId, employee.id],

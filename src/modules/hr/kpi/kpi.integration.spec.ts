@@ -21,6 +21,7 @@ import {
   KpiTemplate,
 } from './kpi.entities';
 import { KpiService } from './kpi.service';
+import { kpiRolePermissions } from './kpi-test-grants';
 
 const localOnly =
   process.env.DB_NAME === 'hrms_kpi_dev_test' &&
@@ -182,15 +183,21 @@ const localOnly =
         ...base,
         companyId,
         roles: ['COMPANY_ADMIN'],
-        permissions: ['data_scope:company'],
+        permissions: [
+          ...kpiRolePermissions(['COMPANY_ADMIN']),
+          ...['data_scope:company'],
+        ],
       };
       manager = {
         ...base,
         id: 2,
         companyId,
         employeeId,
-        roles: ['DEPARTMENT_MANAGER'],
-        permissions: ['data_scope:department'],
+        roles: ['MANAGER'],
+        permissions: [
+          ...kpiRolePermissions(['MANAGER']),
+          ...['data_scope:department'],
+        ],
       };
       employee = {
         ...base,
@@ -198,7 +205,10 @@ const localOnly =
         companyId,
         employeeId,
         roles: ['EMPLOYEE'],
-        permissions: ['data_scope:self'],
+        permissions: [
+          ...kpiRolePermissions(['EMPLOYEE']),
+          ...['data_scope:self'],
+        ],
       };
     });
     afterAll(async () => {
@@ -296,9 +306,12 @@ const localOnly =
         ...manager,
         roles: ['TEST'],
         permissions: [
-          'data_scope:department',
-          'kpi_assignments:read',
-          'kpi_assignments:create',
+          ...kpiRolePermissions(['TEST']),
+          ...[
+            'data_scope:department',
+            'kpi_assignments:read',
+            'kpi_assignments:create',
+          ],
         ],
       };
       expect(

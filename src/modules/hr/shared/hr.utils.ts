@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
+import { isAssignmentActive } from '../../../common/utils/access-grants.util';
 
 export function buildPaginationMeta(
   totalItems: number,
@@ -22,8 +23,9 @@ export function getMembershipRoles(
   membership?: Pick<CompanyUser, 'role_assignments'> | null,
 ): string[] {
   return (
-    membership?.role_assignments?.map((assignment) => assignment.role?.name) ??
-    []
+    membership?.role_assignments
+      ?.filter((assignment) => isAssignmentActive(assignment))
+      .map((assignment) => assignment.role?.name) ?? []
   ).filter((name): name is string => Boolean(name));
 }
 
@@ -42,6 +44,7 @@ export function getMembershipPermissions(
   });
 
   membership?.role_assignments?.forEach((assignment) => {
+    if (!isAssignmentActive(assignment)) return;
     assignment.role?.permissions?.forEach((permission) => {
       if (permission?.name) {
         permissions.add(permission.name);

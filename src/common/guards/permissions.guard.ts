@@ -13,6 +13,7 @@ import {
   PermissionMatchMode,
 } from '../decorators/permissions.decorator';
 import { hasPermission } from '../utils/permission.util';
+import { narrowActorToPermissions } from '../utils/access-grants.util';
 import { getRouteTemplate } from '../utils/route-template.util';
 import { AuthenticatedUser } from '../interfaces/authenticated-user.interface';
 import { SecurityEventsService } from '../../modules/security/security-events.service';
@@ -134,6 +135,13 @@ export class PermissionsGuard implements CanActivate {
       throw new ForbiddenException(
         'You do not have permission to perform this action',
       );
+    }
+
+    // Scope the rest of the request to the roles that grant this route, so a
+    // wide scope on one role cannot widen another role's actions
+    // (no-op unless RBAC_SCOPED_GRANTS is on).
+    if (user.scope === 'company') {
+      request.user = narrowActorToPermissions(user, requiredPermissions);
     }
 
     return true;

@@ -168,7 +168,8 @@ describe('HrInAppNotificationListener', () => {
         company_id: 10,
         status: 'active',
         role_assignments: {
-          role: { company_id: 10, name: In(['HR_OFFICER', 'HR_MANAGER']) },
+          id: expect.anything(),
+          role: { company_id: 10, name: In(['HR_OFFICER', 'HR_ADMIN']) },
         },
       },
       select: { id: true },

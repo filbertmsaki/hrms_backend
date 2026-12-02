@@ -1,5 +1,10 @@
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  PAYROLL_APPROVE_PERMISSIONS,
+  PAYROLL_PREPARE_PERMISSIONS,
+  PAYROLL_READ_PERMISSIONS,
+} from '../../roles/company-role-catalog';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ConfigService } from '@nestjs/config';
 jest.mock('digest-fetch', () => ({
@@ -2440,5 +2445,188 @@ describe('OnboardingService', () => {
         file_path: '/uploads/documents/onboarding/company-10/onboarding.pdf',
       }),
     );
+  });
+
+  describe('provisioning role reach and dates', () => {
+    const prepare = PAYROLL_PREPARE_PERMISSIONS.find(
+      (name) => !PAYROLL_READ_PERMISSIONS.includes(name),
+    )!;
+    const approve = PAYROLL_APPROVE_PERMISSIONS[0];
+    const scopeActor = {
+      id: 1,
+      scope: 'company',
+      companyId: 10,
+      companyMembershipId: 5,
+      roles: ['HR_ADMIN'],
+      permissions: ['data_scope:company'],
+    } as unknown as AuthenticatedUser;
+
+    function buildManager(
+      roles: Array<{ id: number; name: string; permissions: string[] }>,
+      current: Array<{
+        role_id: number;
+        name: string;
+        permissions: string[];
+      }> = [],
+    ) {
+      const assignmentRepo = {
+        findOne: jest.fn().mockResolvedValue(null),
+        find: jest.fn().mockResolvedValue(
+          current.map((row) => ({
+            role_id: row.role_id,
+            valid_from: null,
+            valid_to: null,
+            role: {
+              name: row.name,
+              permissions: row.permissions.map((name) => ({ name })),
+            },
+          })),
+        ),
+        create: jest.fn((value: unknown) => value),
+        save: jest.fn((value: unknown) => Promise.resolve(value)),
+      };
+      const branchRepo = { count: jest.fn().mockResolvedValue(1) };
+      const manager = {
+        getRepository: jest.fn((entity: unknown) => {
+          if (entity === Role)
+            return {
+              find: jest.fn().mockResolvedValue(
+                roles.map((role) => ({
+                  id: role.id,
+                  name: role.name,
+                  company_id: 10,
+                  permissions: role.permissions.map((name) => ({ name })),
+                })),
+              ),
+            };
+          if (entity === CompanyUserRole) return assignmentRepo;
+          if (entity === Branch) return branchRepo;
+          throw new Error('Unexpected repository');
+        }),
+      } as unknown as EntityManager;
+      return { manager, assignmentRepo, branchRepo };
+    }
+
+    it('keeps role_scopes for picked roles in normalized metadata', () => {
+      const normalized = service['normalizeProvisioning']({
+        role_ids: [7],
+        role_scopes: [
+          {
+            role_id: 7,
+            scope_type: 'branch',
+            scope_ids: [3],
+            valid_to: '2027-03-31',
+          },
+          { role_id: 99, scope_type: 'company' },
+        ],
+      });
+      expect(normalized).toEqual({
+        role_ids: [7],
+        role_scopes: [
+          {
+            role_id: 7,
+            scope_type: 'branch',
+            scope_ids: [3],
+            valid_from: null,
+            valid_to: '2027-03-31',
+          },
+        ],
+      });
+    });
+
+    it('saves new assignments with normalized reach and dates', async () => {
+      const { manager, assignmentRepo, branchRepo } = buildManager([
+        { id: 7, name: 'HR_OFFICER', permissions: ['employees:read'] },
+      ]);
+      await service['assignProvisioningRoles'](
+        10,
+        { company_user_id: 44 } as Employee,
+        {
+          role_ids: [7],
+          role_scopes: [
+            {
+              role_id: 7,
+              scope_type: 'branch',
+              scope_ids: [3],
+              valid_from: '2026-12-01',
+              valid_to: '2027-03-31',
+            },
+          ],
+        },
+        manager,
+        scopeActor,
+      );
+      expect(branchRepo.count).toHaveBeenCalled();
+      expect(assignmentRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          company_user_id: 44,
+          role_id: 7,
+          scope_type: 'branch',
+          scope_ids: [3],
+          valid_from: '2026-12-01',
+          valid_to: '2027-03-31',
+          assigned_by_user_id: 1,
+        }),
+      );
+    });
+
+    it('rejects an invalid date window', async () => {
+      const { manager, assignmentRepo } = buildManager([
+        { id: 7, name: 'HR_OFFICER', permissions: [] },
+      ]);
+      await expect(
+        service['assignProvisioningRoles'](
+          10,
+          { company_user_id: 44 } as Employee,
+          {
+            role_ids: [7],
+            role_scopes: [
+              { role_id: 7, valid_from: '2027-01-01', valid_to: '2026-01-01' },
+            ],
+          },
+          manager,
+          scopeActor,
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(assignmentRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('blocks segregation-of-duties conflicts with 409', async () => {
+      const { manager, assignmentRepo } = buildManager(
+        [{ id: 8, name: 'PAYROLL_APPROVER', permissions: [approve] }],
+        [{ role_id: 9, name: 'PAYROLL_OFFICER', permissions: [prepare] }],
+      );
+      await expect(
+        service['assignProvisioningRoles'](
+          10,
+          { company_user_id: 44 } as Employee,
+          { role_ids: [8] },
+          manager,
+          scopeActor,
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(assignmentRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('checks conflicts using the dated window of the new assignment', async () => {
+      const { manager, assignmentRepo } = buildManager(
+        [{ id: 8, name: 'PAYROLL_APPROVER', permissions: [approve] }],
+        [{ role_id: 9, name: 'PAYROLL_OFFICER', permissions: [prepare] }],
+      );
+      // Existing role is open-ended, so any window overlaps: still blocked.
+      await expect(
+        service['assignProvisioningRoles'](
+          10,
+          { company_user_id: 44 } as Employee,
+          {
+            role_ids: [8],
+            role_scopes: [{ role_id: 8, valid_to: '2027-01-01' }],
+          },
+          manager,
+          scopeActor,
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(assignmentRepo.save).not.toHaveBeenCalled();
+    });
   });
 });

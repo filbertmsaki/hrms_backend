@@ -391,6 +391,16 @@ export class EmployeeSelfServiceController {
     return this.employeeSelfServiceService.getLeaveBalances(req.user, query);
   }
 
+  @Get('leave/policies')
+  @UseGuards(PermissionsGuard)
+  @Permissions('leave_balances:read-own')
+  @ApiOperation({ summary: 'Get the leave rules that apply to my balances' })
+  getApplicableLeavePolicies(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+  ) {
+    return this.employeeSelfServiceService.getApplicableLeavePolicies(req.user);
+  }
+
   @Get('leave/requests')
   @ApiOperation({ summary: 'Get my leave requests' })
   getLeaveRequests(

@@ -9,7 +9,7 @@ describe('assertCanMutateSystemGeneratedRbacRecord', () => {
     expect(() =>
       assertCanMutateSystemGeneratedRbacRecord(
         companyAdmin,
-        { name: 'HR_MANAGER', is_system_generated: true, company_id: 7 },
+        { name: 'HR_ADMIN', is_system_generated: true, company_id: 7 },
         'role',
       ),
     ).not.toThrow();
