@@ -1056,8 +1056,12 @@ export class EmployeeSelfServiceService {
     const balances = await this.getLeaveBalances(actor, {});
     const groups = Array.isArray(balances.data) ? balances.data : [];
     const leaveTypeIds = groups.flatMap((group) => {
-      const rows = (group as { leave_balances?: Array<{ leave_type_id?: number }> }).leave_balances;
-      return Array.isArray(rows) ? rows.map((row) => Number(row.leave_type_id)) : [];
+      const rows = (
+        group as { leave_balances?: Array<{ leave_type_id?: number }> }
+      ).leave_balances;
+      return Array.isArray(rows)
+        ? rows.map((row) => Number(row.leave_type_id))
+        : [];
     });
     return this.leaveService.getApplicableLeavePolicies(
       companyId,

@@ -359,29 +359,41 @@ describe('LeaveService', () => {
       encashment_enabled: false,
     };
     employeeRepository.findOne.mockResolvedValue(employee);
-    leaveTypeRepository.find.mockResolvedValue([{
-      id: 2,
-      name: 'Annual Leave',
-      max_days_per_year: '28.00',
-    }]);
+    leaveTypeRepository.find.mockResolvedValue([
+      {
+        id: 2,
+        name: 'Annual Leave',
+        max_days_per_year: '28.00',
+      },
+    ]);
     leaveBalanceService.findActivePolicies.mockResolvedValue([policy]);
-    leaveBalanceService.selectPolicyAssignment.mockReturnValue({ policy, policyType });
-    leaveBalanceService.resolveCarryForwardPolicy.mockReturnValue({ enabled: true, maxDays: 5 });
+    leaveBalanceService.selectPolicyAssignment.mockReturnValue({
+      policy,
+      policyType,
+    });
+    leaveBalanceService.resolveCarryForwardPolicy.mockReturnValue({
+      enabled: true,
+      maxDays: 5,
+    });
 
     const result = await service.getApplicableLeavePolicies(10, 13, [2, 2]);
 
     expect(leaveBalanceService.selectPolicyAssignment).toHaveBeenCalledWith(
-      [policy], employee, 2,
+      [policy],
+      employee,
+      2,
     );
-    expect(result).toMatchObject([{
-      leave_type_id: 2,
-      policy: {
-        name: 'Annual leave rules',
-        version_no: 2,
-        carry_forward_max_days: 5,
-        encashment_enabled: false,
+    expect(result).toMatchObject([
+      {
+        leave_type_id: 2,
+        policy: {
+          name: 'Annual leave rules',
+          version_no: 2,
+          carry_forward_max_days: 5,
+          encashment_enabled: false,
+        },
       },
-    }]);
+    ]);
   });
 
   it.each([

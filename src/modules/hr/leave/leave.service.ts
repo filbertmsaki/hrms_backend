@@ -9290,7 +9290,9 @@ export class LeaveService {
     leaveTypeIds: number[],
   ) {
     const employee = await this.findEmployeeOrFail(companyId, employeeId);
-    const ids = [...new Set(leaveTypeIds.filter((id) => Number.isInteger(id) && id > 0))];
+    const ids = [
+      ...new Set(leaveTypeIds.filter((id) => Number.isInteger(id) && id > 0)),
+    ];
     if (!ids.length) return [];
 
     const [policies, leaveTypes] = await Promise.all([
@@ -9300,55 +9302,57 @@ export class LeaveService {
       }),
     ]);
 
-    return leaveTypes.sort((a, b) => a.name.localeCompare(b.name)).map((type) => {
-      const assignment = this.leaveBalanceService.selectPolicyAssignment(
-        policies,
-        employee,
-        type.id,
-      );
-      if (!assignment) {
+    return leaveTypes
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((type) => {
+        const assignment = this.leaveBalanceService.selectPolicyAssignment(
+          policies,
+          employee,
+          type.id,
+        );
+        if (!assignment) {
+          return {
+            leave_type_id: type.id,
+            leave_type_name: type.name,
+            policy: null,
+            leave_type_defaults: {
+              annual_quota_days: type.max_days_per_year,
+              carry_forward_enabled: type.is_carry_forward_allowed,
+              carry_forward_max_days: type.max_carry_forward_days,
+            },
+          };
+        }
+        const { policy, policyType } = assignment;
+        const carryForward = this.leaveBalanceService.resolveCarryForwardPolicy(
+          type,
+          policyType,
+        );
         return {
           leave_type_id: type.id,
           leave_type_name: type.name,
-          policy: null,
-          leave_type_defaults: {
-            annual_quota_days: type.max_days_per_year,
-            carry_forward_enabled: type.is_carry_forward_allowed,
-            carry_forward_max_days: type.max_carry_forward_days,
+          policy: {
+            name: policy.name,
+            description: policy.description,
+            version_no: policy.version_no,
+            effective_from: policy.effective_from,
+            effective_to: policy.effective_to,
+            annual_quota_days: policyType.annual_quota_days,
+            accrual_method: policyType.accrual_method ?? policy.accrual_method,
+            accrual_start_basis: policyType.accrual_start_basis,
+            accrual_timing: policyType.accrual_timing,
+            max_per_request_days: policyType.max_per_request_days,
+            requires_approval: policyType.requires_approval,
+            minimum_notice_days: policy.minimum_notice_days,
+            maximum_backdate_days: policy.maximum_backdate_days,
+            allow_half_day: policy.allow_half_day,
+            allow_during_probation: policy.allow_during_probation,
+            allow_negative_balance: policy.allow_negative_balance,
+            carry_forward_enabled: carryForward.enabled,
+            carry_forward_max_days: carryForward.maxDays,
+            encashment_enabled: policyType.encashment_enabled,
           },
         };
-      }
-      const { policy, policyType } = assignment;
-      const carryForward = this.leaveBalanceService.resolveCarryForwardPolicy(
-        type,
-        policyType,
-      );
-      return {
-        leave_type_id: type.id,
-        leave_type_name: type.name,
-        policy: {
-          name: policy.name,
-          description: policy.description,
-          version_no: policy.version_no,
-          effective_from: policy.effective_from,
-          effective_to: policy.effective_to,
-          annual_quota_days: policyType.annual_quota_days,
-          accrual_method: policyType.accrual_method ?? policy.accrual_method,
-          accrual_start_basis: policyType.accrual_start_basis,
-          accrual_timing: policyType.accrual_timing,
-          max_per_request_days: policyType.max_per_request_days,
-          requires_approval: policyType.requires_approval,
-          minimum_notice_days: policy.minimum_notice_days,
-          maximum_backdate_days: policy.maximum_backdate_days,
-          allow_half_day: policy.allow_half_day,
-          allow_during_probation: policy.allow_during_probation,
-          allow_negative_balance: policy.allow_negative_balance,
-          carry_forward_enabled: carryForward.enabled,
-          carry_forward_max_days: carryForward.maxDays,
-          encashment_enabled: policyType.encashment_enabled,
-        },
-      };
-    });
+      });
   }
 
   /**
