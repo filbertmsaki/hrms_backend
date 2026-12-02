@@ -1050,6 +1050,22 @@ export class EmployeeSelfServiceService {
     return this.leaveService.getAccrualSummary(companyId, employeeId);
   }
 
+  async getApplicableLeavePolicies(actor: AuthenticatedUser) {
+    const companyId = this.ensureCompanyId(actor);
+    const employeeId = await this.resolveEmployeeId(actor);
+    const balances = await this.getLeaveBalances(actor, {});
+    const groups = Array.isArray(balances.data) ? balances.data : [];
+    const leaveTypeIds = groups.flatMap((group) => {
+      const rows = (group as { leave_balances?: Array<{ leave_type_id?: number }> }).leave_balances;
+      return Array.isArray(rows) ? rows.map((row) => Number(row.leave_type_id)) : [];
+    });
+    return this.leaveService.getApplicableLeavePolicies(
+      companyId,
+      employeeId,
+      leaveTypeIds,
+    );
+  }
+
   async getLeaveBalances(
     actor: AuthenticatedUser,
     query: LeaveBalanceQueryDto,
