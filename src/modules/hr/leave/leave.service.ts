@@ -60,7 +60,10 @@ import { PositionAvailabilityService } from '../shared/position-availability.ser
 import { AddLeaveDocumentDto } from './dtos/add-leave-document.dto';
 import { AdjustLeaveBalanceDto } from './dtos/adjust-leave-balance.dto';
 import { CancelLeaveRequestDto } from './dtos/cancel-leave-request.dto';
-import { CreateHolidayDto } from './dtos/create-holiday.dto';
+import {
+  CreateHolidayDto,
+  ImportReviewedHolidaysDto,
+} from './dtos/create-holiday.dto';
 import { CreateLeavePolicyDto } from './dtos/create-leave-policy.dto';
 import { CreateLeaveRequestDto } from './dtos/create-leave-request.dto';
 import { UpdateLeaveRequestDto } from './dtos/update-leave-request.dto';
@@ -4673,6 +4676,88 @@ export class LeaveService {
     }
   }
 
+  async importReviewedHolidays(
+    companyId: number,
+    dto: ImportReviewedHolidaysDto,
+    actor: AuthenticatedUser,
+  ) {
+    const entries = dto.holidays.map((row) => ({
+      name: row.name.trim(),
+      date: row.holiday_date,
+    }));
+    const reference = dto.approval_reference.trim();
+    if (
+      !reference ||
+      entries.some((row) => !row.name || !row.date.startsWith(`${dto.year}-`))
+    ) {
+      throw new BadRequestException(
+        'Select dates in the approved year and provide a source or approval reference.',
+      );
+    }
+    const key = (row: { name: string; date: string }) =>
+      `${row.date}:${row.name.toLowerCase()}`;
+    if (new Set(entries.map(key)).size !== entries.length) {
+      throw new BadRequestException(
+        'The reviewed list contains a duplicate date and name.',
+      );
+    }
+    const group = await this.ensureSharedHolidayGroup(companyId);
+    return this.attendanceHolidayRepository.manager.transaction(
+      async (manager) => {
+        await manager.findOneOrFail(HolidayGroup, {
+          where: { id: group.id, companyId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        const repo = manager.getRepository(AttendanceHoliday);
+        const existing = await repo.findBy({
+          companyId,
+          branchId: IsNull(),
+          date: In(entries.map((row) => row.date)),
+        });
+        const existingKeys = new Set(existing.map(key));
+        const created = entries.filter((row) => !existingKeys.has(key(row)));
+        if (created.length) {
+          await repo.save(
+            repo.create(
+              created.map((row) => ({
+                ...row,
+                companyId,
+                holidayGroupId: group.id,
+                branchId: null,
+                isRecurring: false,
+                type: AttendanceHolidayTypeEnum.PUBLIC,
+                isPaid: true,
+                affectsOvertime: false,
+                countsAsWorkingDay: false,
+                importCountryCode: dto.country,
+              })),
+            ),
+          );
+          await this.leaveAuditService.log(
+            {
+              company_id: companyId,
+              action: 'holiday.reviewed_import',
+              entity_name: 'holiday_group',
+              entity_id: group.id,
+              actor,
+              payload: {
+                country: dto.country,
+                year: dto.year,
+                approval_reference: reference,
+                holidays: created,
+              },
+            },
+            manager,
+          );
+        }
+        return {
+          added: created.length,
+          skipped: entries.length - created.length,
+        };
+      },
+    );
+  }
+
   async findAllHolidays(
     companyId: number,
     query: HolidayQueryDto,
@@ -4822,7 +4907,11 @@ export class LeaveService {
         status: EmploymentStatusEnum.ACTIVE,
       })
       .andWhere(
-        'EXISTS (SELECT 1 FROM leave_types lt WHERE lt.company_id = :companyId AND lt.status = :activeType AND NOT EXISTS (SELECT 1 FROM leave_balances lb WHERE lb.employee_id = employee.id AND lb.leave_type_id = lt.id AND lb.fiscal_year = :fiscalYear))',
+        `EXISTS (SELECT 1 FROM leave_types lt WHERE lt.company_id = :companyId AND lt.status = :activeType
+          AND (lt.gender_restriction IS NULL OR CAST(lt.gender_restriction AS text) = 'any'
+            OR employee.gender IS NULL OR CAST(employee.gender AS text) = ''
+            OR LOWER(CAST(employee.gender AS text)) = CAST(lt.gender_restriction AS text))
+          AND NOT EXISTS (SELECT 1 FROM leave_balances lb WHERE lb.employee_id = employee.id AND lb.leave_type_id = lt.id AND lb.fiscal_year = :fiscalYear))`,
         {
           activeType: LeaveRecordStatusEnum.ACTIVE,
           fiscalYear: query.fiscal_year,
@@ -4858,7 +4947,11 @@ export class LeaveService {
     const data = employees.map((employee) => ({
       ...this.mapEmployeeSummaryForLeaveBalances(employee),
       missing_leave_types: types
-        .filter((type) => !existing.has(`${employee.id}:${type.id}`))
+        .filter(
+          (type) =>
+            isEmployeeEligibleForLeaveType(employee, type) &&
+            !existing.has(`${employee.id}:${type.id}`),
+        )
         .map((type) => ({ id: type.id, name: type.name, code: type.code })),
     }));
     return { data, meta: buildPaginationMeta(total, data.length, limit, page) };

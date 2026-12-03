@@ -53,7 +53,7 @@ export class KpiAssignmentNotificationService {
       approved ? 'Your KPI was approved' : 'Your KPI was not approved',
       approved
         ? `${name} is now active for your reporting period.`
-        : `${name} was not approved. Contact your manager for details.`,
+        : `${name} was not approved. Open My KPIs to see the reason and resubmit if appropriate.`,
       '/dashboard/me/kpi',
       approved ? 'kpi.proposal.approved' : 'kpi.proposal.rejected',
     );
@@ -154,7 +154,11 @@ export class KpiAssignmentNotificationService {
         entity_id: assignment.id,
         action_url: actionUrl,
         event_key: eventKey,
-        dedupe_key: `${eventKey}:${assignment.id}:${employee.company_user_id}`,
+        dedupe_key: `${eventKey}:${assignment.id}:${employee.company_user_id}${
+          eventKey.startsWith('kpi.proposal.')
+            ? `:${assignment.proposalRevision ?? 1}`
+            : ''
+        }`,
         channels: allChannels,
       });
     } catch (error) {

@@ -73,12 +73,14 @@ export class RecruitmentService {
   }
 
   private canManage(actor: AuthenticatedUser): boolean {
-    return (
-      actor.permissions.includes('employees:create') ||
-      actor.roles.some((role) =>
-        ['HR_ADMIN', 'HR_OFFICER', 'COMPANY_ADMIN'].includes(role),
-      )
-    );
+    if (!actor.permissions.includes('recruitment:manage')) return false;
+    return actor.grants?.length
+      ? actor.grants.some(
+          (grant) =>
+            grant.permissions.includes('recruitment:manage') &&
+            grant.scopes.includes('company'),
+        )
+      : actor.permissions.includes('data_scope:company');
   }
 
   private assertManage(actor: AuthenticatedUser): void {
@@ -245,6 +247,61 @@ export class RecruitmentService {
     });
   }
 
+  async rejectRequest(actor: AuthenticatedUser, id: number, reason: string) {
+    const companyId = this.companyId(actor);
+    const trimmedReason = reason?.trim();
+    if (!trimmedReason || trimmedReason.length > 2000)
+      throw new BadRequestException(
+        'A rejection reason of up to 2000 characters is required',
+      );
+    return this.dataSource.transaction(async (manager) => {
+      const repository = manager.getRepository(RecruitmentRequest);
+      const request = await repository
+        .createQueryBuilder('request')
+        .setLock('pessimistic_write')
+        .where('request.id = :id AND request.companyId = :companyId', {
+          id,
+          companyId,
+        })
+        .getOne();
+      if (!request)
+        throw new NotFoundException('Recruitment request not found');
+      if (request.status === RecruitmentRequestStatus.PENDING_MANAGER) {
+        const reportingManager = await manager
+          .getRepository(Employee)
+          .findOneByOrFail({
+            id: request.managerEmployeeId,
+            company_id: companyId,
+          });
+        if (reportingManager.company_user_id !== actor.companyMembershipId)
+          throw new ForbiddenException('Assigned manager approval required');
+      } else if (request.status === RecruitmentRequestStatus.PENDING_HR) {
+        this.assertManage(actor);
+        if (
+          actor.companyMembershipId === request.managerApprovedByCompanyUserId
+        )
+          throw new ForbiddenException('HR approval must be independent');
+      } else if (request.status === RecruitmentRequestStatus.PENDING_FINANCE) {
+        if (!actor.permissions.includes('payroll:config'))
+          throw new ForbiddenException('Finance approval required');
+        if (
+          [
+            request.managerApprovedByCompanyUserId,
+            request.hrApprovedByCompanyUserId,
+          ].includes(actor.companyMembershipId!)
+        )
+          throw new ForbiddenException('Finance approval must be independent');
+      } else {
+        throw new ConflictException('Request has no pending approval');
+      }
+      request.status = RecruitmentRequestStatus.REJECTED;
+      request.rejectionReason = trimmedReason;
+      request.rejectedByCompanyUserId = actor.companyMembershipId!;
+      request.rejectedAt = new Date();
+      return repository.save(request);
+    });
+  }
+
   async post(actor: AuthenticatedUser, id: number) {
     this.assertManage(actor);
     const request = await this.requestOrFail(this.companyId(actor), id);
@@ -391,9 +448,23 @@ export class RecruitmentService {
       ],
       fileNamePrefix: `candidate-${candidate.id}-${type.toLowerCase()}`,
     });
-    if (type === 'CV') candidate.cvDocumentId = document.id;
-    else candidate.offerDocumentId = document.id;
-    await this.candidates.save(candidate);
+    const updated = await this.candidates.update(
+      { id, companyId: candidate.companyId, status: candidate.status },
+      type === 'CV'
+        ? { cvDocumentId: document.id }
+        : { offerDocumentId: document.id },
+    );
+    if (!updated.affected) {
+      await this.documents.purgeDocumentForEntity(
+        candidate.companyId,
+        DocumentEntityTypeEnum.CANDIDATE,
+        id,
+        document.id,
+      );
+      throw new ConflictException(
+        'The candidate changed. Reload before attaching the document.',
+      );
+    }
     return document;
   }
 
@@ -589,9 +660,24 @@ export class RecruitmentService {
       throw new ConflictException('Draft offer letter required');
     if (candidate.offerCreatedByCompanyUserId === actor.companyMembershipId)
       throw new ForbiddenException('Offer approver must be independent');
-    candidate.offerApprovedByCompanyUserId = actor.companyMembershipId!;
-    candidate.status = RecruitmentCandidateStatus.OFFER_APPROVED;
-    return this.candidates.save(candidate);
+    const update = {
+      offerApprovedByCompanyUserId: actor.companyMembershipId!,
+      status: RecruitmentCandidateStatus.OFFER_APPROVED,
+    };
+    const approved = await this.candidates.update(
+      {
+        id,
+        companyId: candidate.companyId,
+        status: candidate.status,
+        offerDocumentId: candidate.offerDocumentId,
+      },
+      update,
+    );
+    if (!approved.affected)
+      throw new ConflictException(
+        'The draft offer changed. Reload before approving it.',
+      );
+    return { ...candidate, ...update };
   }
 
   async sendOffer(actor: AuthenticatedUser, id: number) {

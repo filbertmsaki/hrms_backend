@@ -62,6 +62,8 @@ describe('segregation of duties', () => {
         severity: 'blocking',
       }),
     ]);
+    expect(conflicts[0].message).toContain('Payroll Officer');
+    expect(conflicts[0].message).toContain('Payroll Approver');
   });
 
   it('blocks a custom role that carries both payroll sides', () => {

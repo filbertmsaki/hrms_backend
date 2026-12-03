@@ -43,7 +43,10 @@ import { LeaveBalanceImportHistoryQueryDto } from './dtos/leave-balance-import-h
 import { LeaveBalanceImportRowsQueryDto } from './dtos/leave-balance-import-rows-query.dto';
 import { LeaveBalanceImportTemplateQueryDto } from './dtos/leave-balance-import-template-query.dto';
 import { UploadLeaveBalanceImportDto } from './dtos/upload-leave-balance-import.dto';
-import { CreateHolidayDto } from './dtos/create-holiday.dto';
+import {
+  CreateHolidayDto,
+  ImportReviewedHolidaysDto,
+} from './dtos/create-holiday.dto';
 import { CreateLeavePolicyDto } from './dtos/create-leave-policy.dto';
 import { CreateLeaveRequestDto } from './dtos/create-leave-request.dto';
 import { PreviewLeaveRequestDto } from './dtos/preview-leave-request.dto';
@@ -530,6 +533,20 @@ export class LeaveController {
     @Body() dto: CreateHolidayDto,
   ) {
     return this.leaveService.createHoliday(req.user.companyId!, dto, req.user);
+  }
+
+  @Post('holidays/reviewed-import')
+  @UseGuards(PermissionsGuard)
+  @PermissionsAny('holidays:create', 'attendance_holidays:create')
+  importReviewedHolidays(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Body() dto: ImportReviewedHolidaysDto,
+  ) {
+    return this.leaveService.importReviewedHolidays(
+      req.user.companyId!,
+      dto,
+      req.user,
+    );
   }
 
   @Get('holidays')

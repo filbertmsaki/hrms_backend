@@ -714,6 +714,40 @@ export class EmployeeFinancePayrollOpsService {
     private readonly ledgerRepository: Repository<EmployeeFinanceLedgerEntry>,
   ) {}
 
+  async periodOptions(actor: AuthenticatedUser, search: string) {
+    const rows = await this.periodRepository
+      .createQueryBuilder('period')
+      .select(['period.id', 'period.periodCode'])
+      .where('period.company_id = :companyId', { companyId: actor.companyId })
+      .andWhere('strpos(lower(period.period_code), lower(:search)) > 0', {
+        search: search.trim().slice(0, 100),
+      })
+      .orderBy('period.start_date', 'DESC')
+      .addOrderBy('period.id', 'DESC')
+      .take(50)
+      .getMany();
+    return rows.map((row) => ({ id: row.id, label: row.periodCode }));
+  }
+
+  async runOptions(actor: AuthenticatedUser, search: string) {
+    const rows = await this.runRepository
+      .createQueryBuilder('run')
+      .select(['run.id', 'run.runNo', 'run.runType', 'run.status'])
+      .where('run.company_id = :companyId', { companyId: actor.companyId })
+      .andWhere('strpos(lower(run.run_no), lower(:search)) > 0', {
+        search: search.trim().slice(0, 100),
+      })
+      .orderBy('run.id', 'DESC')
+      .take(50)
+      .getMany();
+    return rows.map((row) => ({
+      id: row.id,
+      runNo: row.runNo,
+      runType: row.runType,
+      status: row.status,
+    }));
+  }
+
   private async employeeLabels(companyId: number, employeeIds: number[]) {
     const unique = Array.from(new Set(employeeIds));
     if (!unique.length)

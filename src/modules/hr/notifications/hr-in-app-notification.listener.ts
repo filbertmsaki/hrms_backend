@@ -1,9 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Raw, Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
-import { HR_NOTIFICATION_ROLE_NAMES } from './notification-recipient.util';
+import { findHrAlertRecipients } from './notification-recipient.util';
 import { ActionItemIssueReportedEvent } from './events/action-item.events';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { NotificationQueueService } from '../../notifications/notification-queue.service';
@@ -58,7 +58,6 @@ import {
 } from './events';
 import { Employee } from '../employees/entities/employee.entity';
 import { resolveEmployeeManagerIds } from '../self-service/self-service-approval-workflow';
-import { activeRoleAssignmentSql } from '../../../common/utils/access-grants.util';
 
 @Injectable()
 export class HrInAppNotificationListener {
@@ -169,24 +168,10 @@ export class HrInAppNotificationListener {
   }
 
   private async resolveHrCompanyUserIds(companyId: number): Promise<number[]> {
-    const memberships = await this.companyUserRepository.find({
-      where: {
-        company_id: companyId,
-        status: 'active',
-        role_assignments: {
-          // Raw receives the assignment's id column path; strip it to get the
-          // assignment row alias so expired assignments are excluded in SQL.
-          id: Raw((idPath) =>
-            activeRoleAssignmentSql(idPath.replace(/\."?id"?$/, '')),
-          ),
-          role: {
-            company_id: companyId,
-            name: In([...HR_NOTIFICATION_ROLE_NAMES]),
-          },
-        },
-      },
-      select: { id: true },
-    });
+    const memberships = await findHrAlertRecipients(
+      this.companyUserRepository.manager,
+      companyId,
+    );
     return memberships.map((membership) => membership.id);
   }
 

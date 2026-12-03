@@ -1,5 +1,6 @@
 import type { AccessGrant } from '../../../common/interfaces/authenticated-user.interface';
 import { CompanyModules } from '../../../common/utils/company-modules.util';
+import type { RoleConflict } from '../role-conflicts';
 
 export interface CompanySummary {
   companyId: number;
@@ -19,4 +20,5 @@ export interface CompanySummary {
 
 export interface CompanyMembershipContext extends CompanySummary {
   status: string;
+  segregation_warnings?: RoleConflict[];
 }

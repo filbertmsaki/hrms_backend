@@ -6,6 +6,7 @@ import { assertCanDelegatePermissions } from '../../common/utils/permission-scop
 import { Branch } from '../hr/branches/entities/branch.entity';
 import { Department } from '../hr/departments/entities/department.entity';
 import type { RoleAssignmentScopeDto } from './dtos/assign-company-user-role.dto';
+import type { AssignCompanyUserRoleDto } from './dtos/assign-company-user-role.dto';
 import type { CompanyUserRole } from './entities/company-user-role.entity';
 
 export type RoleAssignmentScopeValues = Pick<
@@ -87,4 +88,37 @@ export function roleAssignmentScopeSnapshot(
     valid_to: assignment.valid_to ?? null,
     reason: assignment.reason ?? null,
   };
+}
+
+export function mergeRoleAssignmentScope(
+  assignment: Partial<CompanyUserRole> | undefined | null,
+  changes: RoleAssignmentScopeDto,
+): RoleAssignmentScopeDto {
+  if (!assignment) return changes;
+  const previous = roleAssignmentScopeSnapshot(assignment);
+  if (
+    changes.scope_type !== undefined &&
+    changes.scope_type !== previous.scope_type
+  ) {
+    previous.scope_ids = null;
+  }
+  return { ...previous, ...changes };
+}
+
+export function roleAssignmentScopesById(
+  scopes: AssignCompanyUserRoleDto[] | undefined,
+  roleIds: number[],
+) {
+  const entries: Record<number, RoleAssignmentScopeDto> = {};
+  for (const { role_id, ...scope } of scopes ?? []) {
+    if (!roleIds.includes(role_id)) {
+      throw new BadRequestException(
+        'Reach and dates can only be set for a selected role.',
+      );
+    }
+    if (entries[role_id])
+      throw new BadRequestException('Provide reach and dates once per role.');
+    entries[role_id] = scope;
+  }
+  return entries;
 }

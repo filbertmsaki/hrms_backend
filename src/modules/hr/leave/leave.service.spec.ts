@@ -1275,7 +1275,7 @@ describe('LeaveService', () => {
       getManyAndCount: jest
         .fn()
         .mockResolvedValue([
-          [{ id: 501, first_name: 'Jane', last_name: 'Doe' }],
+          [{ id: 501, first_name: 'Jane', last_name: 'Doe', gender: 'female' }],
           1,
         ]),
     };
@@ -1283,6 +1283,8 @@ describe('LeaveService', () => {
     leaveTypeRepository.find.mockResolvedValue([
       { id: 1, name: 'Annual', code: 'AN' },
       { id: 2, name: 'Sick', code: 'SK' },
+      { id: 3, name: 'Paternity', code: 'PAT', gender_restriction: 'male' },
+      { id: 4, name: 'Maternity', code: 'MAT', gender_restriction: 'female' },
     ]);
     leaveBalanceRepository.find.mockResolvedValue([
       { employee_id: 501, leave_type_id: 1 },
@@ -1299,11 +1301,16 @@ describe('LeaveService', () => {
       expect.stringContaining('NOT EXISTS'),
       { activeType: 'active', fiscalYear: '2026' },
     );
+    expect(qb.andWhere).toHaveBeenCalledWith(
+      expect.stringContaining('lt.gender_restriction'),
+      { activeType: 'active', fiscalYear: '2026' },
+    );
     expect(qb.where).toHaveBeenCalledWith('employee.company_id = :companyId', {
       companyId: 10,
     });
     expect(result.data[0].missing_leave_types).toEqual([
       { id: 2, name: 'Sick', code: 'SK' },
+      { id: 4, name: 'Maternity', code: 'MAT' },
     ]);
   });
 

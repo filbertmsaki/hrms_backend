@@ -2186,6 +2186,17 @@ describe('OnboardingService', () => {
             }),
           };
         }
+        if (entity === Role) {
+          return {
+            find: jest
+              .fn()
+              .mockResolvedValue([
+                { id: 7, name: 'EMPLOYEE', company_id: 10, permissions: [] },
+              ]),
+          };
+        }
+        if (entity === CompanyUserRole)
+          return { find: jest.fn().mockResolvedValue([]) };
         if (entity === OnboardingRequest) return requestRepo;
         if (entity === OnboardingTask) return taskRepo;
         if (entity === OnboardingApproval) return approvalRepo;
@@ -2458,7 +2469,7 @@ describe('OnboardingService', () => {
       companyId: 10,
       companyMembershipId: 5,
       roles: ['HR_ADMIN'],
-      permissions: ['data_scope:company'],
+      permissions: ['data_scope:company', 'employees:read', approve],
     } as unknown as AuthenticatedUser;
 
     function buildManager(
@@ -2487,6 +2498,7 @@ describe('OnboardingService', () => {
       };
       const branchRepo = { count: jest.fn().mockResolvedValue(1) };
       const manager = {
+        findOne: jest.fn().mockResolvedValue({ id: 44 }),
         getRepository: jest.fn((entity: unknown) => {
           if (entity === Role)
             return {
@@ -2527,7 +2539,6 @@ describe('OnboardingService', () => {
             role_id: 7,
             scope_type: 'branch',
             scope_ids: [3],
-            valid_from: null,
             valid_to: '2027-03-31',
           },
         ],
@@ -2565,6 +2576,41 @@ describe('OnboardingService', () => {
           scope_ids: [3],
           valid_from: '2026-12-01',
           valid_to: '2027-03-31',
+          assigned_by_user_id: 1,
+        }),
+      );
+    });
+
+    it('updates an existing assignment while preserving omitted reach and dates', async () => {
+      const { manager, assignmentRepo } = buildManager([
+        { id: 7, name: 'HR_OFFICER', permissions: [] },
+      ]);
+      assignmentRepo.findOne.mockResolvedValue({
+        company_user_id: 44,
+        role_id: 7,
+        scope_type: 'branch',
+        scope_ids: [3],
+        valid_from: '2026-12-01',
+        valid_to: null,
+        reason: 'Cover',
+      });
+      await service['assignProvisioningRoles'](
+        10,
+        { company_user_id: 44 } as Employee,
+        {
+          role_ids: [7],
+          role_scopes: [{ role_id: 7, valid_to: '2027-03-31' }],
+        },
+        manager,
+        scopeActor,
+      );
+      expect(assignmentRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope_type: 'branch',
+          scope_ids: [3],
+          valid_from: '2026-12-01',
+          valid_to: '2027-03-31',
+          reason: 'Cover',
           assigned_by_user_id: 1,
         }),
       );

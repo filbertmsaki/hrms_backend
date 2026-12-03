@@ -23,8 +23,11 @@ import {
   CreateKpiFromTemplateDto,
   DefinitionDto,
   EmployeeKpiProposalDto,
+  KpiProposalRevisionDto,
   PeriodDto,
   PeriodTimezoneDto,
+  RejectKpiProposalDto,
+  ReviseKpiProposalDto,
   TargetRevisionDto,
   TemplateDto,
 } from './dto/kpi.dto';
@@ -56,6 +59,37 @@ export class KpiController {
   ) {
     return this.service.createEmployeeProposal(req.user, dto);
   }
+  @Patch('me/proposals/:id')
+  @KpiPermissions(P.selfService)
+  editMyProposal(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReviseKpiProposalDto,
+  ) {
+    return this.service.reviseEmployeeProposal(req.user, id, dto, false);
+  }
+  @Post('me/proposals/:id/resubmit')
+  @KpiPermissions(P.selfService)
+  resubmitMyProposal(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReviseKpiProposalDto,
+  ) {
+    return this.service.reviseEmployeeProposal(req.user, id, dto, true);
+  }
+  @Post('me/proposals/:id/withdraw')
+  @KpiPermissions(P.selfService)
+  withdrawMyProposal(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: KpiProposalRevisionDto,
+  ) {
+    return this.service.withdrawEmployeeProposal(
+      req.user,
+      id,
+      dto.expectedRevision,
+    );
+  }
   @Get('proposals')
   @KpiPermissions(...assign)
   listProposals(@Req() req: SessionRequest) {
@@ -66,16 +100,29 @@ export class KpiController {
   approveProposal(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
+    @Body() dto: KpiProposalRevisionDto,
   ) {
-    return this.service.reviewEmployeeProposal(req.user, id, true);
+    return this.service.reviewEmployeeProposal(
+      req.user,
+      id,
+      true,
+      dto.expectedRevision,
+    );
   }
   @Post('proposals/:id/reject')
   @KpiPermissions(...assign)
   rejectProposal(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RejectKpiProposalDto,
   ) {
-    return this.service.reviewEmployeeProposal(req.user, id, false);
+    return this.service.reviewEmployeeProposal(
+      req.user,
+      id,
+      false,
+      dto.expectedRevision,
+      dto.reason,
+    );
   }
   @Post('definitions')
   @KpiPermissions(...assign, 'kpi_definitions:create')

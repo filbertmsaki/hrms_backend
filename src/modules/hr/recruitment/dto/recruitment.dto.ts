@@ -11,7 +11,12 @@ import {
   IsString,
   Max,
   Min,
+  MaxLength,
 } from 'class-validator';
+
+export class RejectRecruitmentRequestDto {
+  @IsString() @IsNotEmpty() @MaxLength(2000) reason: string;
+}
 
 export class CreateRecruitmentRequestDto {
   @Type(() => Number) @IsInt() position_id: number;

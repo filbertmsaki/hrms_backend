@@ -62,6 +62,18 @@ export function activeRoleAssignmentSql(alias: string): string {
   return `((${a}."valid_from" IS NULL OR ${a}."valid_from" <= CURRENT_DATE) AND (${a}."valid_to" IS NULL OR ${a}."valid_to" >= CURRENT_DATE))`;
 }
 
+export function companyWideRoleAssignmentSql(
+  assignment: string,
+  role: string,
+): string {
+  return `(${assignment}.scope_type = 'company' OR (${assignment}.scope_type IS NULL AND (
+    ${role}.default_scope_type = 'company' OR EXISTS (
+      SELECT 1 FROM permission_role scope_link JOIN permissions scope ON scope.id = scope_link."permissionsId"
+      WHERE scope_link."rolesId" = ${role}.id AND scope.name = 'data_scope:company'
+    )
+  )))`;
+}
+
 export const ROLE_SCOPE_TYPES: readonly RoleAssignmentScope[] = SCOPE_ORDER;
 
 export function isRoleAssignmentScope(

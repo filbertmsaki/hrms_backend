@@ -25,6 +25,7 @@ import {
   SavePayrollSetupDto,
   ActivatePayrollSetupDto,
   RecordStatutoryRemittanceDto,
+  ReverseStatutoryRemittanceDto,
 } from '../dto/payroll.dto';
 import { payrollReportFile } from '../services/payroll-report-file';
 import {
@@ -84,6 +85,8 @@ import {
   PostPayrollJournalDto,
   ReconcilePayrollPaymentDto,
   DecidePayrollFinalSettlementDto,
+  DecideFinalSettlementEvidenceDto,
+  RecordFinalSettlementPaymentDto,
   UpsertEmployeePayrollProfileDto,
 } from '../dto/payroll.dto';
 import {
@@ -510,6 +513,29 @@ export class EmployeePayrollController {
     private readonly service: EmployeePayrollProfileService,
     private readonly salaryService: EmployeeSalaryService,
   ) {}
+
+  @Get('options')
+  @PermissionsAny(
+    'payroll:profiles',
+    'payroll:inputs',
+    'payroll:config',
+    'payroll:recoveries-manage',
+  )
+  employeeOptions(@Req() req: AuthedRequest, @Query('search') search?: string) {
+    return this.service.employeeOptions(
+      req.user,
+      typeof search === 'string' ? search : '',
+    );
+  }
+
+  @Get(':employeeId/bank-account-options')
+  @Permissions('payroll:profiles')
+  bankAccountOptions(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+  ) {
+    return this.service.bankAccountOptions(req.user, employeeId);
+  }
 
   @Get('salary-approvers')
   @PermissionsAny(
@@ -1151,6 +1177,31 @@ export class PayrollAccountingController {
     return this.service.recordRemittance(req.user, runId, dto);
   }
 
+  @Get('runs/:runId/statutory-remittances')
+  @Permissions('payroll:accounting')
+  listRemittances(
+    @Req() req: AuthedRequest,
+    @Param('runId', ParseIntPipe) runId: number,
+  ) {
+    return this.service.listRemittances(req.user, runId);
+  }
+
+  @Post('runs/:runId/statutory-remittances/:receiptId/reverse')
+  @Permissions('payroll:accounting')
+  reverseRemittance(
+    @Req() req: AuthedRequest,
+    @Param('runId', ParseIntPipe) runId: number,
+    @Param('receiptId', ParseIntPipe) receiptId: number,
+    @Body() dto: ReverseStatutoryRemittanceDto,
+  ) {
+    return this.service.reverseRemittance(
+      req.user,
+      runId,
+      receiptId,
+      dto.reason,
+    );
+  }
+
   @Post('journals/:batchId/post')
   @Permissions('payroll:accounting')
   postJournal(
@@ -1364,6 +1415,52 @@ export class PayrollReportsController {
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.finalSettlementService.reconcile(req.user, id);
+  }
+
+  @Post('final-settlements/:id/payment-evidence')
+  @Permissions('payroll:final-settlements')
+  recordFinalSettlementPayment(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RecordFinalSettlementPaymentDto,
+  ) {
+    return this.finalSettlementService.recordPaymentEvidence(req.user, id, dto);
+  }
+
+  @Post('final-settlements/:id/payment-evidence/decision')
+  @Permissions('payroll:final-settlements-approve')
+  decideFinalSettlementEvidence(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DecideFinalSettlementEvidenceDto,
+  ) {
+    return this.finalSettlementService.decidePaymentEvidence(req.user, id, dto);
+  }
+
+  @Get('final-settlements/:id/payment-evidence/:documentId')
+  @PermissionsAny(
+    'payroll:final-settlements',
+    'payroll:final-settlements-approve',
+  )
+  async downloadFinalSettlementEvidence(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('documentId', ParseIntPipe) documentId: number,
+    @Res() res: ExpressResponse,
+  ) {
+    const file = await this.finalSettlementService.downloadPaymentEvidence(
+      req.user,
+      id,
+      documentId,
+    );
+    res
+      .set({
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      })
+      .attachment(file.filename)
+      .type('application/octet-stream')
+      .send(file.buffer);
   }
 
   @Post('final-settlements/:id/close')

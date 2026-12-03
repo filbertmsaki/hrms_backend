@@ -1,5 +1,6 @@
 import { RecruitmentService } from './recruitment.service';
 import { RecruitmentCandidateStatus } from './entities/recruitment-candidate.entity';
+import { RecruitmentRequestStatus } from './entities/recruitment-request.entity';
 
 describe('RecruitmentService', () => {
   const actor = {
@@ -8,7 +9,7 @@ describe('RecruitmentService', () => {
     companyMembershipId: 20,
     employeeId: 18,
     roles: ['HR_OFFICER'],
-    permissions: ['employees:create'],
+    permissions: ['recruitment:manage', 'data_scope:company'],
   } as never;
 
   function harness() {
@@ -75,6 +76,30 @@ describe('RecruitmentService', () => {
     expect(candidates.save).toHaveBeenCalledTimes(1);
   });
 
+  it('requires the recruitment permission even for a named HR role', async () => {
+    const { service, candidates } = harness();
+    const withoutPermission = {
+      ...(actor as object),
+      permissions: ['employees:create'],
+    } as never;
+    await expect(service.rejectCandidate(withoutPermission, 3)).rejects.toThrow(
+      'HR recruitment access required',
+    );
+    expect(candidates.save).not.toHaveBeenCalled();
+  });
+
+  it('allows a custom role with the recruitment permission', async () => {
+    const { service } = harness();
+    const custom = {
+      ...(actor as object),
+      roles: ['CUSTOM_HIRING'],
+      permissions: ['recruitment:manage', 'data_scope:company'],
+    } as never;
+    expect((await service.rejectCandidate(custom, 3)).status).toBe(
+      RecruitmentCandidateStatus.REJECTED,
+    );
+  });
+
   it('refuses to reject a candidate who has already been hired', async () => {
     const { service, candidate, candidates } = harness();
     candidate.status = RecruitmentCandidateStatus.HIRED;
@@ -107,5 +132,47 @@ describe('RecruitmentService', () => {
     expect(dataSource.transaction).toHaveBeenCalledTimes(1);
     expect(result.status).toBe(RecruitmentCandidateStatus.OFFER_ACCEPTED);
     expect(candidate.offerTokenHash).toBeNull();
+  });
+
+  it('records a finance rejection with a reason and blocks repeat decisions', async () => {
+    const { service, candidate } = harness();
+    Object.assign(candidate, {
+      status: RecruitmentRequestStatus.PENDING_FINANCE,
+      managerApprovedByCompanyUserId: 21,
+      hrApprovedByCompanyUserId: 22,
+    });
+    const finance = {
+      ...(actor as object),
+      permissions: ['payroll:config'],
+      roles: [],
+    } as never;
+    const result = await service.rejectRequest(
+      finance,
+      3,
+      '  Budget unavailable  ',
+    );
+    expect(result.status).toBe(RecruitmentRequestStatus.REJECTED);
+    expect(result.rejectionReason).toBe('Budget unavailable');
+    expect(result.rejectedByCompanyUserId).toBe(20);
+    expect(result.rejectedAt).toBeInstanceOf(Date);
+    await expect(service.rejectRequest(finance, 3, 'Again')).rejects.toThrow(
+      'Request has no pending approval',
+    );
+  });
+
+  it('rejects an unauthorized or blank rejection without changing the request', async () => {
+    const { service, candidate } = harness();
+    Object.assign(candidate, {
+      status: RecruitmentRequestStatus.PENDING_FINANCE,
+      managerApprovedByCompanyUserId: 21,
+      hrApprovedByCompanyUserId: 22,
+    });
+    await expect(service.rejectRequest(actor, 3, 'No budget')).rejects.toThrow(
+      'Finance approval required',
+    );
+    await expect(service.rejectRequest(actor, 3, '   ')).rejects.toThrow(
+      'rejection reason',
+    );
+    expect(candidate.status).toBe(RecruitmentRequestStatus.PENDING_FINANCE);
   });
 });

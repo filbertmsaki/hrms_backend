@@ -280,6 +280,7 @@ describe('KPI HTTP authorization and personal identity', () => {
     );
     await request(app.getHttpServer())
       .post('/api/hr/kpi/proposals/12/approve')
+      .send({ expectedRevision: 2 })
       .expect(403);
     actor = {
       ...base,
@@ -293,11 +294,16 @@ describe('KPI HTTP authorization and personal identity', () => {
     };
     await request(app.getHttpServer())
       .post('/api/hr/kpi/proposals/12/approve')
+      .expect(400);
+    await request(app.getHttpServer())
+      .post('/api/hr/kpi/proposals/12/approve')
+      .send({ expectedRevision: 2 })
       .expect(201);
     expect(service.reviewEmployeeProposal).toHaveBeenCalledWith(
       expect.objectContaining({ employeeId: 5 }),
       12,
       true,
+      2,
     );
   });
 });

@@ -22,7 +22,7 @@ export function statutoryLiabilities(
     AND r.run_type <> 'PARALLEL_TEST' GROUP BY l.payroll_run_id,l.component_code
   ), payments AS (
     SELECT payroll_run_id,component_code,sum(amount) amount FROM payroll_statutory_remittances
-    WHERE company_id=$1 AND payroll_run_id=ANY($2::int[]) GROUP BY payroll_run_id,component_code
+    WHERE company_id=$1 AND payroll_run_id=ANY($2::int[]) AND reversed_at IS NULL GROUP BY payroll_run_id,component_code
   )
   SELECT l.payroll_run_id,l.component_code,l.amount::numeric(20,2) AS liability_amount,
     coalesce(p.amount,0)::numeric(20,2) AS remitted_amount,(l.amount-coalesce(p.amount,0))::numeric(20,2) AS outstanding_amount

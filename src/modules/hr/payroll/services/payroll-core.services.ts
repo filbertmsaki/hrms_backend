@@ -152,6 +152,8 @@ import {
   PostPayrollJournalDto,
   ReconcilePayrollPaymentDto,
   DecidePayrollFinalSettlementDto,
+  DecideFinalSettlementEvidenceDto,
+  RecordFinalSettlementPaymentDto,
   PayrollFinalSettlementDecision,
   UpsertEmployeePayrollProfileDto,
 } from '../dto/payroll.dto';
@@ -493,20 +495,25 @@ export class PayrollAuditService {
     private readonly hrAccessService: HrAccessService,
   ) {}
 
-  async log(args: {
-    actor?: AuthenticatedUser;
-    companyId?: number;
-    action: string;
-    entityType: string;
-    entityId: string | number;
-    summary?: Record<string, unknown> | null;
-    beforeValues?: Record<string, unknown> | null;
-    afterValues?: Record<string, unknown> | null;
-  }) {
+  async log(
+    args: {
+      actor?: AuthenticatedUser;
+      companyId?: number;
+      action: string;
+      entityType: string;
+      entityId: string | number;
+      summary?: Record<string, unknown> | null;
+      beforeValues?: Record<string, unknown> | null;
+      afterValues?: Record<string, unknown> | null;
+    },
+    manager?: EntityManager,
+  ) {
     const companyId =
       args.companyId ?? this.hrAccessService.ensureActorCompanyId(args.actor!);
-    return this.repository.save(
-      this.repository.create({
+    const repository =
+      manager?.getRepository(PayrollAuditLog) ?? this.repository;
+    return repository.save(
+      repository.create({
         companyId,
         actorCompanyUserId: args.actor?.companyMembershipId ?? null,
         action: args.action,
@@ -542,6 +549,60 @@ export class EmployeePayrollProfileService {
     @InjectRepository(EmployeeBankAccount)
     private readonly bankRepository: Repository<EmployeeBankAccount>,
   ) {}
+
+  async employeeOptions(actor: AuthenticatedUser, search: string) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const employeeIds =
+      await this.hrAccessService.getAccessibleEmployeeIds(actor);
+    if (employeeIds?.length === 0) return [];
+    const query = this.employeeRepository
+      .createQueryBuilder('employee')
+      .select([
+        'employee.id',
+        'employee.employee_no',
+        'employee.first_name',
+        'employee.last_name',
+      ])
+      .where('employee.company_id = :companyId', { companyId })
+      .andWhere(
+        `strpos(lower(concat_ws(' ', employee.first_name, employee.last_name, employee.employee_no)), lower(:search)) > 0`,
+        {
+          search: search.trim().slice(0, 120),
+        },
+      );
+    if (employeeIds)
+      query.andWhere('employee.id IN (:...employeeIds)', { employeeIds });
+    const rows = await query
+      .orderBy('employee.first_name', 'ASC')
+      .addOrderBy('employee.id', 'ASC')
+      .take(50)
+      .getMany();
+    return rows.map(({ id, employee_no, first_name, last_name }) => ({
+      id,
+      employee_no,
+      first_name,
+      last_name,
+    }));
+  }
+
+  async bankAccountOptions(actor: AuthenticatedUser, employeeId: number) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const employeeIds =
+      await this.hrAccessService.getAccessibleEmployeeIds(actor);
+    if (employeeIds !== null && !employeeIds.includes(employeeId))
+      throw new NotFoundException('Employee not found.');
+    const rows = await this.bankRepository.find({
+      where: { employee_id: employeeId, employee: { company_id: companyId } },
+      select: ['id', 'bank_name', 'account_name', 'account_number'],
+      order: { id: 'ASC' },
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      bank_name: row.bank_name,
+      account_name: row.account_name,
+      account_number: row.toJSON().account_number,
+    }));
+  }
 
   async upsert(actor: AuthenticatedUser, dto: UpsertEmployeePayrollProfileDto) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
@@ -10529,21 +10590,57 @@ export class PayrollAccountingService {
           'Confirm salary payment before recording a statutory remittance.',
         );
       const [existing] = await manager.query<
-        { id: number; amount: string; paid_on: string }[]
+        {
+          id: number;
+          amount: string;
+          paid_on: string;
+          replaces_remittance_id: number | null;
+        }[]
       >(
-        'SELECT id,amount,paid_on::text FROM payroll_statutory_remittances WHERE company_id=$1 AND payroll_run_id=$2 AND component_code=$3 AND reference=$4',
+        `SELECT id, amount, paid_on::text, replaces_remittance_id
+         FROM payroll_statutory_remittances
+         WHERE company_id=$1 AND payroll_run_id=$2 AND component_code=$3 AND reference=$4 AND reversed_at IS NULL`,
         [companyId, runId, dto.component_code, reference],
       );
       if (existing) {
         if (
           PayrollMoney.toCents(existing.amount) !==
             PayrollMoney.toCents(dto.amount) ||
-          existing.paid_on !== dto.paid_on
+          existing.paid_on !== dto.paid_on ||
+          existing.replaces_remittance_id !==
+            (dto.replaces_remittance_id ?? null)
         )
           throw new ConflictException(
             'This payment reference already has different details.',
           );
         return { id: existing.id };
+      }
+      const [prior] = await manager.query<{ id: number }[]>(
+        `SELECT id FROM payroll_statutory_remittances
+         WHERE company_id=$1 AND payroll_run_id=$2 AND component_code=$3 AND reference=$4
+         ORDER BY id DESC LIMIT 1`,
+        [companyId, runId, dto.component_code, reference],
+      );
+      if (prior && prior.id !== dto.replaces_remittance_id) {
+        throw new ConflictException(
+          'This reference was reversed. Start the replacement from the reversed payment.',
+        );
+      }
+      if (dto.replaces_remittance_id) {
+        const [reversed] = await manager.query<{ id: number }[]>(
+          `SELECT original.id FROM payroll_statutory_remittances original
+           WHERE original.id=$1 AND original.company_id=$2 AND original.payroll_run_id=$3
+             AND original.reversed_at IS NOT NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM payroll_statutory_remittances replacement
+               WHERE replacement.replaces_remittance_id=original.id
+             )`,
+          [dto.replaces_remittance_id, companyId, runId],
+        );
+        if (!reversed)
+          throw new ConflictException(
+            'Only a reversed payment without a replacement can be replaced.',
+          );
       }
       const due = (
         await statutoryLiabilities(manager, companyId, [runId])
@@ -10557,7 +10654,9 @@ export class PayrollAccountingService {
           'The remittance exceeds the outstanding statutory liability.',
         );
       const [receipt] = await manager.query<{ id: number }[]>(
-        'INSERT INTO payroll_statutory_remittances(company_id,payroll_run_id,component_code,amount,paid_on,reference,recorded_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
+        `INSERT INTO payroll_statutory_remittances
+         (company_id, payroll_run_id, component_code, amount, paid_on, reference, recorded_by, replaces_remittance_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
         [
           companyId,
           runId,
@@ -10566,6 +10665,7 @@ export class PayrollAccountingService {
           dto.paid_on,
           reference,
           actor.companyMembershipId ?? actor.id,
+          dto.replaces_remittance_id ?? null,
         ],
       );
       await manager.getRepository(PayrollAuditLog).save({
@@ -10580,9 +10680,112 @@ export class PayrollAccountingService {
           amount: dto.amount,
           paid_on: dto.paid_on,
           reference,
+          replaces_remittance_id: dto.replaces_remittance_id ?? null,
         },
       });
       return { id: receipt.id };
+    });
+  }
+
+  async listRemittances(actor: AuthenticatedUser, runId: number) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    if (!(await this.runRepository.existsBy({ companyId, id: runId }))) {
+      throw new NotFoundException('Payroll run not found.');
+    }
+    return this.runRepository.manager.query<
+      {
+        id: number;
+        component_code: string;
+        amount: string;
+        paid_on: string;
+        reference: string;
+        recorded_at: Date;
+        reversed_at: Date | null;
+        reversal_reason: string | null;
+        replaces_remittance_id: number | null;
+      }[]
+    >(
+      `SELECT id, component_code, amount, paid_on::text, reference, recorded_at,
+         reversed_at, reversal_reason, replaces_remittance_id
+       FROM payroll_statutory_remittances
+       WHERE company_id=$1 AND payroll_run_id=$2
+       ORDER BY paid_on DESC, id DESC`,
+      [companyId, runId],
+    );
+  }
+
+  async reverseRemittance(
+    actor: AuthenticatedUser,
+    runId: number,
+    receiptId: number,
+    reason: string,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const explanation = reason.trim();
+    if (!explanation || explanation.length > 1000) {
+      throw new BadRequestException(
+        'Enter a reversal reason of up to 1000 characters.',
+      );
+    }
+    return this.runRepository.manager.transaction(async (manager) => {
+      // Serialize corrections with recordings so outstanding liability is consistent.
+      const run = await manager.getRepository(PayrollRun).findOne({
+        where: { id: runId, companyId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!run) throw new NotFoundException('Payroll run not found.');
+      requirePayableRun(run);
+      const [receipt] = await manager.query<
+        {
+          id: number;
+          component_code: string;
+          amount: string;
+          reference: string;
+          reversed_at: Date | null;
+          reversal_reason: string | null;
+        }[]
+      >(
+        `SELECT id, component_code, amount, reference, reversed_at, reversal_reason
+         FROM payroll_statutory_remittances WHERE company_id=$1 AND payroll_run_id=$2 AND id=$3`,
+        [companyId, runId, receiptId],
+      );
+      if (!receipt) throw new NotFoundException('Statutory payment not found.');
+      if (receipt.reversed_at) {
+        if (receipt.reversal_reason !== explanation) {
+          throw new ConflictException(
+            'This payment has already been reversed.',
+          );
+        }
+        return { id: receipt.id, reversed_at: receipt.reversed_at };
+      }
+      const reversedAt = new Date();
+      await manager.query(
+        `UPDATE payroll_statutory_remittances SET reversed_at=$4, reversed_by=$5, reversal_reason=$6
+         WHERE company_id=$1 AND payroll_run_id=$2 AND id=$3 AND reversed_at IS NULL`,
+        [
+          companyId,
+          runId,
+          receiptId,
+          reversedAt,
+          actor.companyMembershipId ?? actor.id,
+          explanation,
+        ],
+      );
+      await manager.getRepository(PayrollAuditLog).save({
+        companyId,
+        actorCompanyUserId: actor.companyMembershipId,
+        action: 'payroll.statutory.remittance_reversed',
+        entityType: 'PAYROLL_RUN',
+        entityId: String(runId),
+        summary: {
+          receipt_id: receipt.id,
+          component_code: receipt.component_code,
+          amount: receipt.amount,
+          reference: receipt.reference,
+          reason: explanation,
+        },
+      });
+      return { id: receipt.id, reversed_at: reversedAt };
     });
   }
 
@@ -13038,6 +13241,7 @@ export class PayrollFinalSettlementService {
     private readonly compensationRepository: Repository<EmployeeCompensationVersion>,
     private readonly prorationService: PayrollProrationService,
     private readonly configService: ConfigService,
+    private readonly documents: HrDocumentsService,
     @Optional()
     private readonly eventEmitter?: EventEmitter2,
   ) {}
@@ -13589,7 +13793,192 @@ export class PayrollFinalSettlementService {
         'Only reconciled and paid settlements can be closed.',
       );
     }
+    const evidence = this.verifiedSettlementPayment(settlement);
+    await this.paymentEvidenceFile(settlement, Number(evidence.document_id));
     return this.transition(actor, settlement, 'CLOSED', 'CLOSED');
+  }
+
+  async recordPaymentEvidence(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: RecordFinalSettlementPaymentDto,
+  ) {
+    const settlement = await this.get(actor, id);
+    const legacy =
+      ['PAID', 'RECONCILED'].includes(settlement.status) &&
+      !this.workflowHistory(settlement).some(
+        (entry) =>
+          entry.action === 'PAYMENT' && entry.verified_by_company_user_id,
+      );
+    if (settlement.status !== 'APPROVED' && !legacy) {
+      throw new ConflictException(
+        'Only an approved settlement or a legacy payment without verified evidence can submit payment evidence.',
+      );
+    }
+    if (
+      PayrollMoney.toCents(dto.amount) !==
+        PayrollMoney.toCents(settlement.netSettlement) ||
+      !dto.reference.trim()
+    ) {
+      throw new BadRequestException(
+        'The amount must match the settlement net amount and a reference is required.',
+      );
+    }
+    if (dto.paid_on > dateString(new Date())) {
+      throw new BadRequestException('Evidence cannot be dated in the future.');
+    }
+    const document = await this.documents.upload({
+      companyId: settlement.companyId,
+      entityType: DocumentEntityTypeEnum.PAYROLL_SETTLEMENT,
+      entityId: id,
+      module: DocumentModuleEnum.PAYROLL,
+      documentTypeCode: 'FINAL_SETTLEMENT_PAYMENT_EVIDENCE',
+      title: 'Final settlement payment evidence',
+      file: dto.file,
+      uploadedByCompanyUserId: actor.companyMembershipId ?? null,
+      directorySegments: [
+        'documents',
+        'payroll',
+        'settlements',
+        `company-${settlement.companyId}`,
+      ],
+      fileNamePrefix: `settlement-${id}`,
+    });
+    try {
+      return await this.transition(
+        actor,
+        settlement,
+        'PAYMENT_REVIEW',
+        'PAYMENT_EVIDENCE_SUBMITTED',
+        {
+          document_id: document.id,
+          document_name: document.original_file_name,
+          payment_reference: dto.reference.trim(),
+          paid_on: dto.paid_on,
+          amount: dto.amount,
+          currency: settlement.currency ?? settlement.snapshot.currency ?? null,
+        },
+      );
+    } catch (error) {
+      await this.documents
+        .purgeDocumentForEntity(
+          settlement.companyId,
+          DocumentEntityTypeEnum.PAYROLL_SETTLEMENT,
+          id,
+          document.id,
+        )
+        .catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async decidePaymentEvidence(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: DecideFinalSettlementEvidenceDto,
+  ) {
+    const settlement = await this.get(actor, id);
+    const evidence = this.workflowHistory(settlement).at(-1);
+    if (
+      settlement.status !== 'PAYMENT_REVIEW' ||
+      evidence?.action !== 'PAYMENT_EVIDENCE_SUBMITTED' ||
+      evidence.document_id !== dto.document_id
+    ) {
+      throw new ConflictException(
+        'This evidence changed. Reload the settlement before deciding.',
+      );
+    }
+    const reviewer = actor.companyMembershipId ?? actor.id;
+    if (evidence.actor_company_user_id === reviewer) {
+      throw new ForbiddenException(
+        'A different Finance user must verify the payment evidence.',
+      );
+    }
+    if (dto.decision === PayrollFinalSettlementDecision.REJECT) {
+      const reason = dto.comments?.trim();
+      if (!reason)
+        throw new BadRequestException(
+          'Enter a reason for returning the payment evidence.',
+        );
+      return this.transition(
+        actor,
+        settlement,
+        'APPROVED',
+        'PAYMENT_EVIDENCE_RETURNED',
+        { document_id: dto.document_id, reason },
+      );
+    }
+    await this.paymentEvidenceFile(settlement, dto.document_id);
+    return this.transition(actor, settlement, 'PAID', 'PAYMENT', {
+      document_id: dto.document_id,
+      payment_reference: evidence.payment_reference,
+      paid_on: evidence.paid_on,
+      amount: evidence.amount,
+      currency: evidence.currency,
+      outcome: 'SUCCESS',
+      verified_by_company_user_id: reviewer,
+    });
+  }
+
+  async downloadPaymentEvidence(
+    actor: AuthenticatedUser,
+    id: number,
+    documentId: number,
+  ) {
+    const settlement = await this.get(actor, id);
+    if (
+      !this.workflowHistory(settlement).some(
+        (entry) =>
+          entry.action === 'PAYMENT_EVIDENCE_SUBMITTED' &&
+          entry.document_id === documentId,
+      )
+    ) {
+      throw new NotFoundException(
+        'Payment evidence was not found for this settlement.',
+      );
+    }
+    return this.paymentEvidenceFile(settlement, documentId);
+  }
+
+  private async paymentEvidenceFile(
+    settlement: PayrollFinalSettlement,
+    documentId: number,
+  ) {
+    const document = await this.documents.findOneForEntityOrFail(
+      settlement.companyId,
+      DocumentEntityTypeEnum.PAYROLL_SETTLEMENT,
+      settlement.id,
+      documentId,
+    );
+    const buffer = await this.documents.readFile(document);
+    if (!buffer)
+      throw new ConflictException('The payment evidence file is unavailable.');
+    return { buffer, filename: document.original_file_name };
+  }
+
+  private verifiedSettlementPayment(settlement: PayrollFinalSettlement) {
+    const record = this.workflowHistory(settlement)
+      .reverse()
+      .find((entry) => entry.action === 'PAYMENT');
+    const amount =
+      typeof record?.amount === 'string' || typeof record?.amount === 'number'
+        ? String(record.amount)
+        : null;
+    if (
+      !record ||
+      record.outcome !== 'SUCCESS' ||
+      !record.verified_by_company_user_id ||
+      !Number.isInteger(record.document_id) ||
+      !record.payment_reference ||
+      !amount ||
+      PayrollMoney.toCents(amount) !==
+        PayrollMoney.toCents(settlement.netSettlement)
+    ) {
+      throw new ConflictException(
+        'Verified evidence must match the payment reference and net settlement amount.',
+      );
+    }
+    return record;
   }
 
   async reconcile(actor: AuthenticatedUser, id: number) {
@@ -13599,35 +13988,20 @@ export class PayrollFinalSettlementService {
         'Only successfully paid settlements can be reconciled.',
       );
     }
-    const history = this.workflowHistory(settlement);
-    const payment = [...history]
-      .reverse()
-      .find((entry) => recordFromUnknown(entry).action === 'PAYMENT');
-    const paymentRecord = recordFromUnknown(payment);
-    const paymentAmount =
-      typeof paymentRecord.amount === 'string' ||
-      typeof paymentRecord.amount === 'number'
-        ? String(paymentRecord.amount)
-        : '0';
-    if (
-      paymentRecord.outcome !== 'SUCCESS' ||
-      PayrollMoney.toCents(paymentAmount) !==
-        PayrollMoney.toCents(settlement.netSettlement)
-    ) {
-      throw new ConflictException(
-        'Payment reference and settlement amount do not reconcile.',
-      );
-    }
+    const paymentRecord = this.verifiedSettlementPayment(settlement);
     return this.transition(actor, settlement, 'RECONCILED', 'RECONCILED', {
       payment_reference: paymentRecord.payment_reference,
-      reconciled_amount: paymentAmount,
+      reconciled_amount: paymentRecord.amount,
+      document_id: paymentRecord.document_id,
     });
   }
 
   async statement(actor: AuthenticatedUser, id: number) {
     const settlement = await this.get(actor, id);
     if (
-      !['APPROVED', 'PAID', 'RECONCILED', 'CLOSED'].includes(settlement.status)
+      !['APPROVED', 'PAYMENT_REVIEW', 'PAID', 'RECONCILED', 'CLOSED'].includes(
+        settlement.status,
+      )
     ) {
       throw new ConflictException(
         'Settlement statement is available after approval.',
@@ -13690,8 +14064,9 @@ export class PayrollFinalSettlementService {
     previous: PayrollFinalSettlement,
     changes: Partial<PayrollFinalSettlement> &
       Pick<PayrollFinalSettlement, 'snapshot'>,
+    repository = this.repository,
   ) {
-    const updated = await this.repository
+    const updated = await repository
       .createQueryBuilder()
       .update(PayrollFinalSettlement)
       .set({ ...changes, snapshot: () => 'CAST(:updatedSnapshot AS jsonb)' })
@@ -13739,15 +14114,24 @@ export class PayrollFinalSettlementService {
       ...details,
     });
     const snapshot = { ...settlement.snapshot, workflow_history: history };
-    const saved = await this.updateSettlement(settlement, { status, snapshot });
-    await this.auditService.log({
-      actor,
-      action: `payroll.final_settlement.${action.toLowerCase()}`,
-      entityType: 'PAYROLL_FINAL_SETTLEMENT',
-      entityId: saved.id,
-      summary: { status, ...details },
+    return this.repository.manager.transaction(async (manager) => {
+      const saved = await this.updateSettlement(
+        settlement,
+        { status, snapshot },
+        manager.getRepository(PayrollFinalSettlement),
+      );
+      await this.auditService.log(
+        {
+          actor,
+          action: `payroll.final_settlement.${action.toLowerCase()}`,
+          entityType: 'PAYROLL_FINAL_SETTLEMENT',
+          entityId: saved.id,
+          summary: { status, ...details },
+        },
+        manager,
+      );
+      return saved;
     });
-    return saved;
   }
 
   private absoluteCents(value: bigint) {

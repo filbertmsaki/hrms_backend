@@ -508,6 +508,35 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
   },
   // Employees
   {
+    name: 'recruitment:request',
+    displayName: 'Open hiring requests',
+    description:
+      'Use the hiring request workspace for requests assigned to you',
+  },
+  {
+    name: 'privacy_requests:manage',
+    displayName: 'Manage data protection requests',
+    description:
+      'Assign, verify and resolve the company’s data protection requests',
+  },
+  {
+    name: 'privacy_requests:assign-access',
+    displayName: 'Designate data protection case staff',
+    description: 'Delegate access to the data protection case register',
+  },
+  {
+    name: 'hr_notifications:receive',
+    displayName: 'Receive HR team alerts',
+    description:
+      'Receive company-wide HR onboarding, offboarding and HR event alerts through assigned roles',
+  },
+  {
+    name: 'recruitment:manage',
+    displayName: 'Manage recruitment',
+    description:
+      'Manage recruitment requests and candidates throughout the company',
+  },
+  {
     name: 'employees:read',
     displayName: 'Read employees',
     description: 'Allow listing and viewing employee profiles',

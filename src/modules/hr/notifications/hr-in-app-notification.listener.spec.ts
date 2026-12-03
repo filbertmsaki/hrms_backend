@@ -1,5 +1,5 @@
 import { NotificationsService } from '../../notifications/notifications.service';
-import { In, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { NotificationQueueService } from '../../notifications/notification-queue.service';
 import { SmsNotificationManagementService } from '../../sms/sms-notification-management.service';
@@ -24,7 +24,7 @@ import type { ActionItemsService } from '../action-inbox/action-items.service';
 
 describe('HrInAppNotificationListener', () => {
   let listener: HrInAppNotificationListener;
-  let companyUserRepository: { find: jest.Mock };
+  let companyUserRepository: { manager: { query: jest.Mock } };
   let notificationsService: {
     createAndPush: jest.Mock;
     createAndPushMany: jest.Mock;
@@ -41,7 +41,9 @@ describe('HrInAppNotificationListener', () => {
   };
 
   beforeEach(() => {
-    companyUserRepository = { find: jest.fn().mockResolvedValue([]) };
+    companyUserRepository = {
+      manager: { query: jest.fn().mockResolvedValue([]) },
+    };
     notificationsService = {
       createAndPush: jest.fn().mockResolvedValue(undefined),
       createAndPushMany: jest.fn().mockResolvedValue(undefined),
@@ -69,7 +71,7 @@ describe('HrInAppNotificationListener', () => {
   it.each([false, true])(
     'scopes handoff notifications to HR and employee visibility %s',
     async (employeeVisible) => {
-      companyUserRepository.find.mockResolvedValue([
+      companyUserRepository.manager.query.mockResolvedValue([
         { id: 40 },
         { id: 40 },
         { id: 41 },
@@ -108,7 +110,7 @@ describe('HrInAppNotificationListener', () => {
   );
 
   it('sends HR a stable deduplicated readiness alert with a link to the employee workflow', async () => {
-    companyUserRepository.find.mockResolvedValue([
+    companyUserRepository.manager.query.mockResolvedValue([
       { id: 40 },
       { id: 40 },
       { id: 41 },
@@ -116,10 +118,9 @@ describe('HrInAppNotificationListener', () => {
     await listener.onOnboardingActivationReady(
       new OnboardingActivationReadyEvent(3, 7, 'ONB-7', 'Amina Ali'),
     );
-    expect(companyUserRepository.find).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ company_id: 3, status: 'active' }),
-      }),
+    expect(companyUserRepository.manager.query).toHaveBeenCalledWith(
+      expect.stringContaining("membership.status='active'"),
+      [3, 'hr_notifications:receive'],
     );
     expect(notificationsService.createAndPush).toHaveBeenCalledTimes(2);
     expect(notificationsService.createAndPush).toHaveBeenCalledWith(
@@ -133,7 +134,7 @@ describe('HrInAppNotificationListener', () => {
   });
 
   it('propagates readiness delivery failures so the scheduled check retries', async () => {
-    companyUserRepository.find.mockResolvedValue([{ id: 40 }]);
+    companyUserRepository.manager.query.mockResolvedValue([{ id: 40 }]);
     notificationsService.createAndPush.mockRejectedValueOnce(
       new Error('Delivery unavailable'),
     );
@@ -145,7 +146,7 @@ describe('HrInAppNotificationListener', () => {
   });
 
   it('notifies company HR on onboarding completion without duplicating the creator or employee', async () => {
-    companyUserRepository.find.mockResolvedValue([
+    companyUserRepository.manager.query.mockResolvedValue([
       { id: 44 },
       { id: 55 },
       { id: 66 },
@@ -163,17 +164,10 @@ describe('HrInAppNotificationListener', () => {
         44,
       ),
     );
-    expect(companyUserRepository.find).toHaveBeenCalledWith({
-      where: {
-        company_id: 10,
-        status: 'active',
-        role_assignments: {
-          id: expect.anything(),
-          role: { company_id: 10, name: In(['HR_OFFICER', 'HR_ADMIN']) },
-        },
-      },
-      select: { id: true },
-    });
+    expect(companyUserRepository.manager.query).toHaveBeenCalledWith(
+      expect.stringContaining("assignment.scope_type = 'company'"),
+      [10, 'hr_notifications:receive'],
+    );
     expect(notificationsService.createAndPush).toHaveBeenCalledTimes(3);
     for (const recipient of [44, 55, 66]) {
       expect(notificationsService.createAndPush).toHaveBeenCalledWith(
@@ -228,7 +222,7 @@ describe('HrInAppNotificationListener', () => {
   });
 
   it('notifies each HR recipient and closes assigned actions after offboarding completion', async () => {
-    companyUserRepository.find.mockResolvedValue([
+    companyUserRepository.manager.query.mockResolvedValue([
       { id: 44 },
       { id: 44 },
       { id: 66 },
@@ -322,7 +316,10 @@ describe('HrInAppNotificationListener', () => {
   });
 
   it('alerts company HR about a reported issue without closing the assigned action', async () => {
-    companyUserRepository.find.mockResolvedValue([{ id: 44 }, { id: 66 }]);
+    companyUserRepository.manager.query.mockResolvedValue([
+      { id: 44 },
+      { id: 66 },
+    ]);
     await listener.onActionItemIssueReported(
       new ActionItemIssueReportedEvent(
         10,

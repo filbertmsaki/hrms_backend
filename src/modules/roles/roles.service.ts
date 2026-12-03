@@ -49,6 +49,7 @@ import { SecurityEventOutcome } from '../security/enums/security-event-outcome.e
 import { RoleAssignmentScopeDto } from '../companies/dtos/assign-company-user-role.dto';
 import {
   hasRoleAssignmentScope,
+  mergeRoleAssignmentScope,
   normalizeRoleAssignmentScope,
   roleAssignmentScopeSnapshot,
 } from '../companies/role-assignment-scope';
@@ -508,144 +509,151 @@ export class RolesService {
       roleDelegatedPermissions(role),
       companyId,
     );
-    const normalizedScope = hasRoleAssignmentScope(scope)
-      ? await normalizeRoleAssignmentScope(
-          this.companyUserRoleRepository.manager,
-          companyId,
-          scope,
-          actor,
-        )
-      : null;
-
-    const membership = await this.companyUserRepository.findOne({
-      where: {
-        company_id: companyId,
-        user_id: userId,
-        status: 'active',
-      },
-      relations: {
-        user: true,
-        employee: true,
-      },
-    });
-
-    if (!membership) {
-      throw new NotFoundException(
-        'User is not an active member of this company',
-      );
-    }
-
-    let assignment = await this.companyUserRoleRepository.findOne({
-      where: {
-        company_user_id: membership.id,
-        role_id: role.id,
-      },
-      relations: {
-        company_user: {
-          user: true,
-          employee: true,
-        },
-      },
-    });
-
-    await assertNoRoleConflicts(
-      this.companyUserRoleRepository.manager,
-      membership.id,
-      [
-        {
-          roleId: role.id,
-          name: role.name,
-          permissions: (role.permissions ?? []).map((p) => p.name),
-          validFrom:
-            normalizedScope?.valid_from ?? assignment?.valid_from ?? null,
-          validTo: normalizedScope
-            ? normalizedScope.valid_to
-            : (assignment?.valid_to ?? null),
-        },
-      ],
-    );
-
-    if (assignment && normalizedScope) {
-      const previous = roleAssignmentScopeSnapshot(assignment);
-      if (
-        JSON.stringify(previous) !==
-        JSON.stringify(roleAssignmentScopeSnapshot(normalizedScope))
-      ) {
-        await this.companyUserRoleRepository.update(assignment.id, {
-          ...normalizedScope,
-          assigned_by_user_id: actor.id,
+    return this.companyUserRoleRepository.manager.transaction(
+      async (manager) => {
+        const assignments = manager.getRepository(CompanyUserRole);
+        const membership = await manager.findOne(CompanyUser, {
+          where: {
+            company_id: companyId,
+            user_id: userId,
+            status: 'active',
+          },
+          lock: { mode: 'pessimistic_write' },
         });
-        Object.assign(assignment, normalizedScope);
-        await this.securityEventsService.log({
-          eventType: SecurityEventType.ROLE_ASSIGNED,
-          outcome: SecurityEventOutcome.SUCCESS,
-          actor,
-          companyId,
-          targetUserId: userId,
-          targetCompanyUserId: membership.id,
-          roleId: role.id,
-          resourceType: 'company_user_role',
-          resourceId: assignment.id,
-          oldValues: { role_id: role.id, ...previous },
-          newValues: {
+
+        if (!membership) {
+          throw new NotFoundException(
+            'User is not an active member of this company',
+          );
+        }
+
+        let assignment = await assignments.findOne({
+          where: {
+            company_user_id: membership.id,
             role_id: role.id,
-            role_name: role.name,
-            ...roleAssignmentScopeSnapshot(normalizedScope),
           },
-          context,
+          relations: {
+            company_user: {
+              user: true,
+              employee: true,
+            },
+          },
         });
-      }
-    }
 
-    if (!assignment) {
-      assignment = await this.companyUserRoleRepository.save(
-        this.companyUserRoleRepository.create({
-          company_user_id: membership.id,
-          role_id: role.id,
-          ...(normalizedScope ?? {}),
-          assigned_by_user_id: actor.id,
-        }),
-      );
+        const normalizedScope = hasRoleAssignmentScope(scope)
+          ? await normalizeRoleAssignmentScope(
+              manager,
+              companyId,
+              mergeRoleAssignmentScope(assignment, scope),
+              actor,
+            )
+          : null;
 
-      assignment = await this.companyUserRoleRepository.findOneOrFail({
-        where: { id: assignment.id },
-        relations: {
-          company_user: {
-            user: true,
-            employee: true,
+        const warnings = await assertNoRoleConflicts(manager, membership.id, [
+          {
+            roleId: role.id,
+            name: role.name,
+            displayName: role.display_name,
+            permissions: (role.permissions ?? []).map((p) => p.name),
+            validFrom: normalizedScope
+              ? normalizedScope.valid_from
+              : (assignment?.valid_from ?? null),
+            validTo: normalizedScope
+              ? normalizedScope.valid_to
+              : (assignment?.valid_to ?? null),
           },
-        },
-      });
+        ]);
 
-      await this.securityEventsService.log({
-        eventType: SecurityEventType.ROLE_ASSIGNED,
-        outcome: SecurityEventOutcome.SUCCESS,
-        actor,
-        companyId,
-        targetUserId: userId,
-        targetCompanyUserId: membership.id,
-        roleId: role.id,
-        resourceType: 'company_user_role',
-        resourceId: assignment.id,
-        newValues: {
-          role_id: role.id,
-          role_name: role.name,
-          ...roleAssignmentScopeSnapshot(assignment),
-        },
-        context,
-      });
-    }
+        if (assignment && normalizedScope) {
+          const previous = roleAssignmentScopeSnapshot(assignment);
+          if (
+            JSON.stringify(previous) !==
+            JSON.stringify(roleAssignmentScopeSnapshot(normalizedScope))
+          ) {
+            await assignments.update(assignment.id, {
+              ...normalizedScope,
+              assigned_by_user_id: actor.id,
+            });
+            Object.assign(assignment, normalizedScope);
+            await this.securityEventsService.log(
+              {
+                eventType: SecurityEventType.ROLE_ASSIGNED,
+                outcome: SecurityEventOutcome.SUCCESS,
+                actor,
+                companyId,
+                targetUserId: userId,
+                targetCompanyUserId: membership.id,
+                roleId: role.id,
+                resourceType: 'company_user_role',
+                resourceId: assignment.id,
+                oldValues: { role_id: role.id, ...previous },
+                newValues: {
+                  role_id: role.id,
+                  role_name: role.name,
+                  ...roleAssignmentScopeSnapshot(normalizedScope),
+                },
+                context,
+              },
+              manager,
+            );
+          }
+        }
 
-    return {
-      message: 'User assigned to role successfully',
-      role: {
-        id: role.id,
-        name: role.name,
-        display_name: role.display_name,
-        company_id: role.company_id,
+        if (!assignment) {
+          assignment = await assignments.save(
+            assignments.create({
+              company_user_id: membership.id,
+              role_id: role.id,
+              ...(normalizedScope ?? {}),
+              assigned_by_user_id: actor.id,
+            }),
+          );
+
+          assignment = await assignments.findOneOrFail({
+            where: { id: assignment.id },
+            relations: {
+              company_user: {
+                user: true,
+                employee: true,
+              },
+            },
+          });
+
+          await this.securityEventsService.log(
+            {
+              eventType: SecurityEventType.ROLE_ASSIGNED,
+              outcome: SecurityEventOutcome.SUCCESS,
+              actor,
+              companyId,
+              targetUserId: userId,
+              targetCompanyUserId: membership.id,
+              roleId: role.id,
+              resourceType: 'company_user_role',
+              resourceId: assignment.id,
+              newValues: {
+                role_id: role.id,
+                role_name: role.name,
+                ...roleAssignmentScopeSnapshot(assignment),
+              },
+              context,
+            },
+            manager,
+          );
+        }
+
+        return {
+          message: 'User assigned to role successfully',
+          role: {
+            id: role.id,
+            name: role.name,
+            display_name: role.display_name,
+            company_id: role.company_id,
+          },
+          assignment: await this.mapRoleUserAssignment(assignment),
+          segregation_warnings: warnings,
+        };
       },
-      assignment: await this.mapRoleUserAssignment(assignment),
-    };
+    );
   }
 
   async revokeUserFromRole(

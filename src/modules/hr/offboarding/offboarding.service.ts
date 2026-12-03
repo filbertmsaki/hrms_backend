@@ -118,7 +118,6 @@ import { OffboardingExitInterview } from './entities/offboarding-exit-interview.
 import { OffboardingNumberSequence } from './entities/offboarding-number-sequence.entity';
 import { OffboardingRequest } from './entities/offboarding-request.entity';
 import { OffboardingSettlementItem } from './entities/offboarding-settlement-item.entity';
-import { activeRoleAssignmentSql } from '../../../common/utils/access-grants.util';
 import { OffboardingTask } from './entities/offboarding-task.entity';
 import { OffboardingWorkflowStep } from './entities/offboarding-workflow-step.entity';
 import { OffboardingWorkflow } from './entities/offboarding-workflow.entity';
@@ -137,7 +136,7 @@ import {
 } from '../notifications/events';
 import {
   buildNotificationRecipient,
-  HR_NOTIFICATION_ROLE_NAMES,
+  findHrAlertRecipients,
 } from '../notifications/notification-recipient.util';
 import { FilesService } from '../../files/files.service';
 import {
@@ -1150,44 +1149,17 @@ export class OffboardingService {
     });
   }
 
-  private async resolveCompanyRoleRecipients(
+  private async resolveHrAlertRecipients(
     companyId: number,
-    roleNames: readonly string[],
     manager?: EntityManager,
   ): Promise<NotificationRecipient[]> {
-    const rows = await this.getCompanyUserRoleRepository(manager)
-      .createQueryBuilder('assignment')
-      .innerJoin(Role, 'role', 'role.id = assignment.role_id')
-      .innerJoin(
-        CompanyUser,
-        'membership',
-        'membership.id = assignment.company_user_id AND membership.company_id = :companyId AND membership.status = :status',
-        { companyId, status: 'active' },
-      )
-      .innerJoin('membership.user', 'user')
-      .where('role.company_id = :companyId', { companyId })
-      .andWhere(activeRoleAssignmentSql('assignment'))
-      .andWhere('role.name IN (:...roleNames)', { roleNames: [...roleNames] })
-      .select([
-        'membership.id AS company_user_id',
-        'user.first_name AS first_name',
-        'user.last_name AS last_name',
-        'user.email AS email',
-      ])
-      .groupBy('membership.id')
-      .addGroupBy('user.first_name')
-      .addGroupBy('user.last_name')
-      .addGroupBy('user.email')
-      .getRawMany<{
-        company_user_id: number;
-        first_name: string | null;
-        last_name: string | null;
-        email: string | null;
-      }>();
-
+    const rows = await findHrAlertRecipients(
+      this.getCompanyUserRoleRepository(manager).manager,
+      companyId,
+    );
     return rows.flatMap((user) => {
       const recipient = buildNotificationRecipient(user, {
-        companyUserId: user.company_user_id,
+        companyUserId: user.id,
       });
       return recipient ? [recipient] : [];
     });
@@ -6774,10 +6746,7 @@ export class OffboardingService {
           loaded.last_working_date ?? null,
           managerEmail,
           managerName,
-          await this.resolveCompanyRoleRecipients(
-            companyId,
-            HR_NOTIFICATION_ROLE_NAMES,
-          ),
+          await this.resolveHrAlertRecipients(companyId),
           loaded.id,
           companyId,
           actor.companyMembershipId ?? null,
