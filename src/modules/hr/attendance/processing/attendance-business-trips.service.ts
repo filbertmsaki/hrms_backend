@@ -538,9 +538,10 @@ export class AttendanceBusinessTripsService {
       );
       await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
+      const status = trip.status as AttendanceBusinessTripStatusEnum;
       if (
-        trip.status !== AttendanceBusinessTripStatusEnum.DRAFT &&
-        !(unified && trip.status === AttendanceBusinessTripStatusEnum.REJECTED)
+        status !== AttendanceBusinessTripStatusEnum.DRAFT &&
+        !(unified && status === AttendanceBusinessTripStatusEnum.REJECTED)
       ) {
         throw new BadRequestException(
           'Only draft or returned activity requests can be submitted.',

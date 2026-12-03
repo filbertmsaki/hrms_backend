@@ -13,12 +13,14 @@ import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 
 export const BUSINESS_TRIP_ACTIVITY_TYPE = 'BUSINESS_TRIP';
-export enum OfficialDutyType {
-  BUSINESS_TRIP = 'BUSINESS_TRIP',
-  FIELD_VISIT = 'FIELD_VISIT',
-  TRAINING = 'TRAINING',
-  CONFERENCE = 'CONFERENCE',
-}
+export const OfficialDutyType = {
+  BUSINESS_TRIP: BUSINESS_TRIP_ACTIVITY_TYPE,
+  FIELD_VISIT: 'FIELD_VISIT',
+  TRAINING: 'TRAINING',
+  CONFERENCE: 'CONFERENCE',
+} as const;
+export type OfficialDutyType =
+  (typeof OfficialDutyType)[keyof typeof OfficialDutyType];
 
 // Keep the existing table and IDs for older clients and field visit references.
 @Entity('attendance_business_trips')
