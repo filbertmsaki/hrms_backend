@@ -1528,50 +1528,95 @@ describe('Permission matrix (e2e, real Postgres)', () => {
     const auth = { Authorization: 'Bearer ' + token };
     const path = '/api/official-duty/activities';
     for (const name of [
-      'attendance_business_trips:read', 'attendance_business_trips:create',
-      'attendance_business_trips:approve', 'attendance_business_trips:cancel',
-      'field_visits:self-service-read', 'work_activities:self-service-update',
+      'attendance_business_trips:read',
+      'attendance_business_trips:create',
+      'attendance_business_trips:approve',
+      'attendance_business_trips:cancel',
+      'field_visits:self-service-read',
+      'work_activities:self-service-update',
       'data_scope:company',
     ]) {
-      await grantPermission((await dataSource.getRepository(Permission).findOneByOrFail({ name })).id);
+      await grantPermission(
+        (await dataSource.getRepository(Permission).findOneByOrFail({ name }))
+          .id,
+      );
     }
     await dataSource.getRepository(Employee).update(employeeId, {
       employment_status: EmploymentStatusEnum.ACTIVE,
     });
-    const base = { employee_id: employeeId, location: 'Arusha', reason: 'Client implementation' };
+    const base = {
+      employee_id: employeeId,
+      location: 'Arusha',
+      reason: 'Client implementation',
+    };
     const field = {
-      ...base, activity_type: 'FIELD_VISIT', organizer: 'Example client',
-      start_date: '2031-04-07', end_date: '2031-04-07',
+      ...base,
+      activity_type: 'FIELD_VISIT',
+      organizer: 'Example client',
+      start_date: '2031-04-07',
+      end_date: '2031-04-07',
       field_start_at: '2031-04-07T09:00:00+03:00',
       field_end_at: '2031-04-07T10:00:00+03:00',
     };
-    await api.post('/api/attendance/business-trips').set(auth).send(field).expect(400);
+    await api
+      .post('/api/attendance/business-trips')
+      .set(auth)
+      .send(field)
+      .expect(400);
     const submitted = await api.post(path).set(auth).send(field).expect(201);
-    expect(submitted.body).toMatchObject({ activity_type: 'FIELD_VISIT', status: 'submitted', field_plan_id: null });
+    expect(submitted.body).toMatchObject({
+      activity_type: 'FIELD_VISIT',
+      status: 'submitted',
+      field_plan_id: null,
+    });
     await api.post(path).set(auth).send(field).expect(409);
 
     const fieldId = Number(submitted.body.id);
-    const approved = await api.post(`${path}/${fieldId}/approve`).set(auth).send({}).expect(201);
+    const approved = await api
+      .post(`${path}/${fieldId}/approve`)
+      .set(auth)
+      .send({})
+      .expect(201);
     const planId = Number(approved.body.field_plan_id);
     expect(planId).toBeGreaterThan(0);
     await api.post(`${path}/${fieldId}/approve`).set(auth).send({}).expect(400);
 
-    const plans = await api.get('/api/me/field-visits/plans').set(auth).expect(200);
-    expect(plans.body).toEqual([expect.objectContaining({ id: planId, status: 'APPROVED', officialDutyAssignmentId: fieldId })]);
+    const plans = await api
+      .get('/api/me/field-visits/plans')
+      .set(auth)
+      .expect(200);
+    expect(plans.body).toEqual([
+      expect.objectContaining({
+        id: planId,
+        status: 'APPROVED',
+        officialDutyAssignmentId: fieldId,
+      }),
+    ]);
     const [visit] = await dataSource.query<Array<{ id: number }>>(
-      'SELECT id FROM field_visits WHERE visit_plan_id = $1', [planId],
+      'SELECT id FROM field_visits WHERE visit_plan_id = $1',
+      [planId],
     );
     // Use the completed snapshot to exercise report ingestion independently of location capture.
     await dataSource.query(
-      "UPDATE field_visits SET status = 'COMPLETED', outcome = 'Agreed next visit' WHERE id = $1", [visit.id],
+      "UPDATE field_visits SET status = 'COMPLETED', outcome = 'Agreed next visit' WHERE id = $1",
+      [visit.id],
     );
-    const report = await api.post('/api/me/activities/reports').set(auth)
-      .send({ activity_date: '2031-04-07' }).expect(201);
-    expect(report.body.field_visits).toEqual([{
-      id: visit.id, visitPlanId: planId, name: 'Example client', outcome: 'Agreed next visit',
-    }]);
+    const report = await api
+      .post('/api/me/activities/reports')
+      .set(auth)
+      .send({ activity_date: '2031-04-07' })
+      .expect(201);
+    expect(report.body.field_visits).toEqual([
+      {
+        id: visit.id,
+        visitPlanId: planId,
+        name: 'Example client',
+        outcome: 'Agreed next visit',
+      },
+    ]);
     expect(report.body.entries).toEqual([]);
-    const submittedReport = await api.post(`/api/me/activities/reports/${report.body.id}/submit`)
+    const submittedReport = await api
+      .post(`/api/me/activities/reports/${report.body.id}/submit`)
       .set(auth)
       .send({
         employee_summary: 'Completed the field visit.',
@@ -1579,12 +1624,32 @@ describe('Permission matrix (e2e, real Postgres)', () => {
       })
       .expect(201);
     expect(submittedReport.body.field_visits).toEqual(report.body.field_visits);
-    await api.post(`${path}/${fieldId}/cancel`).set(auth).send({ reason: 'Already completed' }).expect(409);
+    await api
+      .post(`${path}/${fieldId}/cancel`)
+      .set(auth)
+      .send({ reason: 'Already completed' })
+      .expect(409);
 
-    for (const [activity_type, date] of [['TRAINING', '2031-04-08'], ['CONFERENCE', '2031-04-09']]) {
-      const created = await api.post(path).set(auth)
-        .send({ ...base, activity_type, start_date: date, end_date: date, organizer: 'Provider' }).expect(201);
-      await api.post(`${path}/${created.body.id}/approve`).set(auth).send({}).expect(201);
+    for (const [activity_type, date] of [
+      ['TRAINING', '2031-04-08'],
+      ['CONFERENCE', '2031-04-09'],
+    ]) {
+      const created = await api
+        .post(path)
+        .set(auth)
+        .send({
+          ...base,
+          activity_type,
+          start_date: date,
+          end_date: date,
+          organizer: 'Provider',
+        })
+        .expect(201);
+      await api
+        .post(`${path}/${created.body.id}/approve`)
+        .set(auth)
+        .send({})
+        .expect(201);
     }
     const jobs = await dataSource.query<Array<{ activity_type: string }>>(
       `SELECT duty.activity_type FROM attendance_recalculation_jobs job
@@ -1592,19 +1657,32 @@ describe('Permission matrix (e2e, real Postgres)', () => {
        WHERE job.company_id = $1 ORDER BY duty.activity_type`,
       [companyId],
     );
-    expect(jobs.map((job) => job.activity_type)).toEqual(['CONFERENCE', 'TRAINING']);
+    expect(jobs.map((job) => job.activity_type)).toEqual([
+      'CONFERENCE',
+      'TRAINING',
+    ]);
 
-    const legacyPlan = await dataSource.query<Array<{ official_duty_assignment_id: number }>>(
+    const legacyPlan = await dataSource.query<
+      Array<{ official_duty_assignment_id: number }>
+    >(
       `INSERT INTO field_visit_plans (company_id, employee_id, visit_date, status, employee_snapshot, policy_snapshot, version)
        VALUES ($1, $2, '2031-04-10', 'APPROVED', '{}', '{}', 1) RETURNING official_duty_assignment_id`,
       [companyId, employeeId],
     );
     const all = await api.get(path).set(auth).expect(200);
-    expect(all.body.data).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: fieldId, field_plan_id: planId }),
-      expect.objectContaining({ id: legacyPlan[0].official_duty_assignment_id, field_managed: true }),
-    ]));
-    await api.get('/api/attendance/business-trips/' + fieldId).set(auth).expect(404);
+    expect(all.body.data).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: fieldId, field_plan_id: planId }),
+        expect.objectContaining({
+          id: legacyPlan[0].official_duty_assignment_id,
+          field_managed: true,
+        }),
+      ]),
+    );
+    await api
+      .get('/api/attendance/business-trips/' + fieldId)
+      .set(auth)
+      .expect(404);
   });
 
   it('uses the team attendance grant on both manager and self-service routes', async () => {
