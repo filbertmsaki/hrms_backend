@@ -787,7 +787,7 @@ export class WorkActivityReminderService {
           sourceKey: `field-visit:overdue-review:${visit.id}`,
           title: 'Overdue field visit review',
           description: `Field visit ${visit.visitNo} is awaiting your review.`,
-          actionUrl: '/dashboard/field/visits',
+          actionUrl: '/dashboard/official-duty/field/visits',
         },
         { reopenCompleted: false },
       );
@@ -853,7 +853,7 @@ export class WorkActivityReminderService {
               ? 'Overdue field follow-up'
               : 'Field follow-up due soon',
           description: `Field follow-up is due on ${followUp.dueDate}.`,
-          actionUrl: '/dashboard/me/field/follow-ups',
+          actionUrl: '/dashboard/official-duty/my-field/follow-ups',
         },
         { reopenCompleted: false },
       );
@@ -880,7 +880,7 @@ export class WorkActivityReminderService {
               sourceKey: `field-follow-up:escalation:${followUp.id}:${followUp.assignedToEmployeeId}:${followUp.dueDate}`,
               title: 'Team field follow-up overdue',
               description: `A team follow-up due on ${followUp.dueDate} needs attention.`,
-              actionUrl: '/dashboard/field/visits',
+              actionUrl: '/dashboard/official-duty/field/visits',
             },
             { reopenCompleted: false },
           );

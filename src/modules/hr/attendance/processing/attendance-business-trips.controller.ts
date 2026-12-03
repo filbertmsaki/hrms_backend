@@ -33,14 +33,22 @@ import { QueryAttendanceBusinessTripsDto } from './dtos/query-attendance-busines
 import { ReviewAttendanceBusinessTripDto } from './dtos/review-attendance-business-trip.dto';
 import { CancelAttendanceBusinessTripDto } from './dtos/cancel-attendance-business-trip.dto';
 
-@ApiTags('Attendance Business Trips')
+@ApiTags('Official Duty Activities')
 @ApiBearerAuth('access-token')
-@Controller('attendance/business-trips')
+@Controller([
+  'official-duty/activities',
+  'official-duty/business-trips',
+  'attendance/business-trips',
+])
 @UseGuards(AuthGuard('jwt'), TenantGuard)
 export class AttendanceBusinessTripsController {
   constructor(
     private readonly businessTripsService: AttendanceBusinessTripsService,
   ) {}
+
+  private isUnifiedRequest(req: ExpressRequest) {
+    return /\/official-duty\/activities(?:\/|$)/.test(req.path);
+  }
 
   @Post()
   @UseGuards(PermissionsGuard)
@@ -53,7 +61,12 @@ export class AttendanceBusinessTripsController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Body() dto: CreateAttendanceBusinessTripDto,
   ) {
-    return this.businessTripsService.create(req.user.companyId!, dto, req.user);
+    return this.businessTripsService.create(
+      req.user.companyId!,
+      dto,
+      req.user,
+      this.isUnifiedRequest(req),
+    );
   }
 
   @Get()
@@ -71,6 +84,7 @@ export class AttendanceBusinessTripsController {
       req.user.companyId!,
       query,
       req.user,
+      this.isUnifiedRequest(req),
     );
   }
 
@@ -85,7 +99,12 @@ export class AttendanceBusinessTripsController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
   ) {
-    return this.businessTripsService.findOne(req.user.companyId!, id, req.user);
+    return this.businessTripsService.findOne(
+      req.user.companyId!,
+      id,
+      req.user,
+      this.isUnifiedRequest(req),
+    );
   }
 
   @Patch(':id')
@@ -105,6 +124,7 @@ export class AttendanceBusinessTripsController {
       id,
       dto,
       req.user,
+      this.isUnifiedRequest(req),
     );
   }
 
@@ -119,7 +139,12 @@ export class AttendanceBusinessTripsController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
   ) {
-    return this.businessTripsService.submit(req.user.companyId!, id, req.user);
+    return this.businessTripsService.submit(
+      req.user.companyId!,
+      id,
+      req.user,
+      this.isUnifiedRequest(req),
+    );
   }
 
   @Post(':id/approve')
@@ -139,6 +164,7 @@ export class AttendanceBusinessTripsController {
       id,
       dto,
       req.user,
+      this.isUnifiedRequest(req),
     );
   }
 
@@ -159,6 +185,7 @@ export class AttendanceBusinessTripsController {
       id,
       dto,
       req.user,
+      this.isUnifiedRequest(req),
     );
   }
 
@@ -179,6 +206,7 @@ export class AttendanceBusinessTripsController {
       id,
       dto,
       req.user,
+      this.isUnifiedRequest(req),
     );
   }
 
@@ -193,6 +221,11 @@ export class AttendanceBusinessTripsController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
   ) {
-    return this.businessTripsService.remove(req.user.companyId!, id, req.user);
+    return this.businessTripsService.remove(
+      req.user.companyId!,
+      id,
+      req.user,
+      this.isUnifiedRequest(req),
+    );
   }
 }

@@ -34,7 +34,7 @@ import {
   WorkActivityException,
 } from '../src/modules/hr/work-activities/entities/analytics.entities';
 import { DailyActivityReport } from '../src/modules/hr/work-activities/entities/daily-activity.entities';
-import { AttendanceBusinessTrip } from '../src/modules/hr/attendance/processing/entities/attendance-business-trip.entity';
+import { OfficialDutyAssignment } from '../src/modules/hr/official-duty/entities/official-duty-assignment.entity';
 import { ActivityPolicyService } from '../src/modules/hr/work-activities/services/activity-policy.service';
 import { WorkActivityAuditService } from '../src/modules/hr/work-activities/services/work-activity-audit.service';
 import { WorkActivityExceptionService } from '../src/modules/hr/work-activities/services/work-activity-exception.service';
@@ -170,7 +170,7 @@ describe('Field visit opportunity commercial values (e2e, real Postgres)', () =>
       repo(FieldFollowUp),
       repo(FieldVisitExpense),
       repo(FieldLocationAccessLog),
-      repo(AttendanceBusinessTrip),
+      repo(OfficialDutyAssignment),
       repo(FieldVisitCommercialPolicy),
       {} as never,
     );

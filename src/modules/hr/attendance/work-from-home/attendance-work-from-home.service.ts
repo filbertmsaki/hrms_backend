@@ -104,7 +104,7 @@ export class AttendanceWorkFromHomeService {
             related_module: 'attendance',
             entity_type: 'ATTENDANCE_WORK_FROM_HOME_REQUEST',
             entity_id: String(request.id),
-            action_url: '/dashboard/attendance/work-from-home-requests',
+            action_url: '/dashboard/official-duty/work-from-home',
             dedupe_key: `attendance:wfh:review:${request.id}:${reviewer.id}`,
             metadata: {
               request_id: request.id,
@@ -242,7 +242,7 @@ export class AttendanceWorkFromHomeService {
           related_module: 'attendance',
           entity_type: 'ATTENDANCE_WORK_FROM_HOME_REQUEST',
           entity_id: String(request.id),
-          action_url: '/dashboard/attendance/work-from-home-requests',
+          action_url: '/dashboard/official-duty/work-from-home',
           dedupe_key: `attendance:wfh:decision:${request.id}:${approved ? 'approved' : 'rejected'}`,
           metadata: { request_id: request.id, decision: dto.decision },
         }),

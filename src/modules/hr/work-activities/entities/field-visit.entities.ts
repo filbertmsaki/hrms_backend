@@ -18,11 +18,11 @@ import {
 } from '../enums/work-activity.enums';
 
 @Entity('field_visit_plans')
-@Unique('UQ_field_visit_plan_employee_date', [
-  'companyId',
-  'employeeId',
-  'visitDate',
-])
+@Index(
+  'UQ_field_visit_plan_employee_date',
+  ['companyId', 'employeeId', 'visitDate'],
+  { unique: true, where: 'NOT managed_from_duty' },
+)
 @Index('IDX_field_visit_plan_status', ['companyId', 'status'])
 export class FieldVisitPlan {
   @PrimaryGeneratedColumn()
@@ -52,6 +52,17 @@ export class FieldVisitPlan {
 
   @Column({ name: 'business_trip_id', type: 'int', nullable: true })
   businessTripId: number | null;
+
+  @Column({
+    name: 'official_duty_assignment_id',
+    type: 'int',
+    nullable: true,
+    unique: true,
+  })
+  officialDutyAssignmentId: number | null;
+
+  @Column({ name: 'managed_from_duty', type: 'boolean', default: false })
+  managedFromDuty: boolean;
 
   @Column({ name: 'employee_snapshot', type: 'jsonb' })
   employeeSnapshot: Record<string, unknown>;

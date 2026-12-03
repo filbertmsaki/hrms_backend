@@ -3,7 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ActionInboxModule } from '../action-inbox/action-inbox.module';
 import { AttendanceDailySummary } from '../attendance/processing/entities/attendance-daily-summary.entity';
-import { AttendanceBusinessTrip } from '../attendance/processing/entities/attendance-business-trip.entity';
+import { OfficialDutyAssignment } from '../official-duty/entities/official-duty-assignment.entity';
 import { AttendanceProcessingModule } from '../attendance/processing/attendance-processing.module';
 import { AttendanceModule } from '../attendance/attendance.module';
 import { Employee } from '../employees/entities/employee.entity';
@@ -88,7 +88,7 @@ import { FilesModule } from '../../files/files.module';
       EmployeeGrade,
       LeaveRequest,
       AttendanceDailySummary,
-      AttendanceBusinessTrip,
+      OfficialDutyAssignment,
       ActivityCategory,
       ActivityPolicy,
       FieldParty,
