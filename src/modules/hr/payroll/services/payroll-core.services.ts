@@ -2478,9 +2478,12 @@ export class EmployeeSalaryService {
 
   async listSalaryApprovals(actor: AuthenticatedUser) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const employeeIds =
+      await this.hrAccessService.getAccessibleEmployeeIds(actor);
     const rows = await this.compensationRepository.find({
       where: {
         companyId,
+        ...(employeeIds === null ? {} : { employeeId: In(employeeIds) }),
         status: In([
           EmployeeCompensationVersionStatusEnum.PENDING_APPROVAL,
           EmployeeCompensationVersionStatusEnum.ACTIVE,
@@ -2510,6 +2513,7 @@ export class EmployeeSalaryService {
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const employee = await this.findEmployee(companyId, employeeId);
+    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
     const onDate = asOf ?? dateString(new Date());
     const history = await this.compensationRepository.find({
       where: { companyId, employeeId },
@@ -13056,6 +13060,14 @@ export class PayrollFinalSettlementService {
     });
     if (!offboarding)
       throw new NotFoundException('Offboarding request not found.');
+    const employeeIds =
+      await this.hrAccessService.getAccessibleEmployeeIds(actor);
+    if (
+      employeeIds !== null &&
+      !employeeIds.includes(offboarding.employee_id)
+    ) {
+      throw new NotFoundException('Offboarding request not found.');
+    }
     if (
       ![
         OffboardingRequestStatusEnum.READY_FOR_FINALIZATION,
@@ -13401,59 +13413,59 @@ export class PayrollFinalSettlementService {
       itemDeductions,
       unrecoveredFinanceTotal,
     );
-    const settlement = await this.repository.save(
-      this.repository.create({
-        ...(existing ?? {}),
-        companyId,
-        offboardingRequestId: offboarding.id,
-        employeeId: offboarding.employee_id,
+    const calculated = this.repository.create({
+      companyId,
+      offboardingRequestId: offboarding.id,
+      employeeId: offboarding.employee_id,
+      currency: payrollProfile.currency,
+      grossSettlement: gross,
+      deductionTotal: deductions,
+      netSettlement: PayrollMoney.add(gross, deductions),
+      snapshot: {
+        offboarding_request_id: offboarding.id,
+        last_working_date: offboarding.last_working_date,
         currency: payrollProfile.currency,
-        grossSettlement: gross,
-        deductionTotal: deductions,
-        netSettlement: PayrollMoney.add(gross, deductions),
-        snapshot: {
-          offboarding_request_id: offboarding.id,
-          last_working_date: offboarding.last_working_date,
-          currency: payrollProfile.currency,
-          final_salary: {
-            item_id: finalSalaryItem.id,
-            amount: finalSalaryItem.amount,
-            currency: finalSalaryItem.currency,
-            compensation_version_id: compensation.id,
-            monthly_base_salary: compensation.baseSalary,
-            pay_frequency: compensation.payFrequency,
-            proration_method: prorationMethod,
-            proration_ratio: proration,
-          },
-          settlement_item_ids: items.map((item) => item.id),
-          employee_finance_recovery_item_ids: employeeFinanceRecoveryItemIds,
-          employee_finance_recovery_item_total: itemDeductions,
-          unrecovered_employee_finance_accounts: unrecoveredFinanceAccounts.map(
-            (account) => ({
-              account_id: account.id,
-              account_no: account.accountNo,
-              product_type: account.productType,
-              status: account.status,
-              outstanding_total: account.outstandingTotal,
-            }),
-          ),
-          unrecovered_employee_finance_total: unrecoveredFinanceTotal,
-          workflow_history: [
-            ...((existing?.snapshot?.workflow_history as unknown[]) ?? []),
-            {
-              action: 'CALCULATED',
-              actor_company_user_id: actor.companyMembershipId ?? actor.id,
-              at: new Date().toISOString(),
-            },
-          ],
-          created_by_company_user_id:
-            existing?.snapshot?.created_by_company_user_id ??
-            actor.companyMembershipId ??
-            actor.id,
+        final_salary: {
+          item_id: finalSalaryItem.id,
+          amount: finalSalaryItem.amount,
+          currency: finalSalaryItem.currency,
+          compensation_version_id: compensation.id,
+          monthly_base_salary: compensation.baseSalary,
+          pay_frequency: compensation.payFrequency,
+          proration_method: prorationMethod,
+          proration_ratio: proration,
         },
-        status: 'CALCULATED',
-      }),
-    );
+        settlement_item_ids: items.map((item) => item.id),
+        employee_finance_recovery_item_ids: employeeFinanceRecoveryItemIds,
+        employee_finance_recovery_item_total: itemDeductions,
+        unrecovered_employee_finance_accounts: unrecoveredFinanceAccounts.map(
+          (account) => ({
+            account_id: account.id,
+            account_no: account.accountNo,
+            product_type: account.productType,
+            status: account.status,
+            outstanding_total: account.outstandingTotal,
+          }),
+        ),
+        unrecovered_employee_finance_total: unrecoveredFinanceTotal,
+        workflow_history: [
+          ...((existing?.snapshot?.workflow_history as unknown[]) ?? []),
+          {
+            action: 'CALCULATED',
+            actor_company_user_id: actor.companyMembershipId ?? actor.id,
+            at: new Date().toISOString(),
+          },
+        ],
+        created_by_company_user_id:
+          existing?.snapshot?.created_by_company_user_id ??
+          actor.companyMembershipId ??
+          actor.id,
+      },
+      status: 'CALCULATED',
+    });
+    const settlement = existing
+      ? await this.updateSettlement(existing, calculated)
+      : await this.repository.save(calculated);
     await this.auditService.log({
       actor,
       action: 'payroll.final_settlement.calculated',
@@ -13464,21 +13476,67 @@ export class PayrollFinalSettlementService {
     return settlement;
   }
 
+  async listEligibleOffboarding(actor: AuthenticatedUser) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const employeeIds =
+      await this.hrAccessService.getAccessibleEmployeeIds(actor);
+    const requests = await this.offboardingRepository.find({
+      where: {
+        company_id: companyId,
+        status: In([
+          OffboardingRequestStatusEnum.READY_FOR_FINALIZATION,
+          OffboardingRequestStatusEnum.COMPLETED,
+        ]),
+        ...(employeeIds === null ? {} : { employee_id: In(employeeIds) }),
+      },
+      select: {
+        id: true,
+        offboarding_code: true,
+        employee: { id: true, first_name: true, last_name: true },
+      },
+      relations: { employee: true },
+      order: { id: 'DESC' },
+    });
+    return requests.map((request) => ({
+      id: request.id,
+      label: [
+        request.offboarding_code,
+        request.employee.first_name,
+        request.employee.last_name,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    }));
+  }
+
   async list(actor: AuthenticatedUser) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const employeeIds =
+      await this.hrAccessService.getAccessibleEmployeeIds(actor);
     return this.repository.find({
-      where: { companyId: this.hrAccessService.ensureActorCompanyId(actor) },
+      where: {
+        companyId,
+        ...(employeeIds === null ? {} : { employeeId: In(employeeIds) }),
+      },
       order: { id: 'DESC' },
     });
   }
 
   async get(actor: AuthenticatedUser, id: number) {
+    const employeeIds =
+      await this.hrAccessService.getAccessibleEmployeeIds(actor);
     const settlement = await this.repository.findOne({
       where: {
         id,
         companyId: this.hrAccessService.ensureActorCompanyId(actor),
       },
     });
-    if (!settlement) throw new NotFoundException('Final settlement not found.');
+    if (
+      !settlement ||
+      (employeeIds !== null && !employeeIds.includes(settlement.employeeId))
+    ) {
+      throw new NotFoundException('Final settlement not found.');
+    }
     return settlement;
   }
 
@@ -13502,7 +13560,14 @@ export class PayrollFinalSettlementService {
       throw new ConflictException('Only submitted settlements can be decided.');
     }
     const actorId = actor.companyMembershipId ?? actor.id;
-    if (Number(settlement.snapshot.created_by_company_user_id) === actorId) {
+    const preparedByActor =
+      Number(settlement.snapshot.created_by_company_user_id) === actorId ||
+      this.workflowHistory(settlement).some(
+        (entry) =>
+          ['CALCULATED', 'SUBMITTED'].includes(String(entry.action)) &&
+          Number(entry.actor_company_user_id) === actorId,
+      );
+    if (preparedByActor) {
       throw new ForbiddenException(
         'The settlement preparer cannot approve their own settlement.',
       );
@@ -13621,6 +13686,33 @@ export class PayrollFinalSettlementService {
     };
   }
 
+  private async updateSettlement(
+    previous: PayrollFinalSettlement,
+    changes: Partial<PayrollFinalSettlement> &
+      Pick<PayrollFinalSettlement, 'snapshot'>,
+  ) {
+    const updated = await this.repository
+      .createQueryBuilder()
+      .update(PayrollFinalSettlement)
+      .set({ ...changes, snapshot: () => 'CAST(:updatedSnapshot AS jsonb)' })
+      .setParameter('updatedSnapshot', JSON.stringify(changes.snapshot))
+      .where('id = :id AND company_id = :companyId AND status = :status', {
+        id: previous.id,
+        companyId: previous.companyId,
+        status: previous.status,
+      })
+      .andWhere('snapshot = CAST(:snapshot AS jsonb)', {
+        snapshot: JSON.stringify(previous.snapshot),
+      })
+      .execute();
+    if (updated.affected !== 1) {
+      throw new ConflictException(
+        'The settlement changed. Reload and try again.',
+      );
+    }
+    return { ...previous, ...changes };
+  }
+
   private workflowHistory(settlement: PayrollFinalSettlement) {
     const value: unknown = settlement.snapshot['workflow_history'];
     return Array.isArray(value)
@@ -13646,9 +13738,8 @@ export class PayrollFinalSettlementService {
       at: new Date().toISOString(),
       ...details,
     });
-    settlement.status = status;
-    settlement.snapshot = { ...settlement.snapshot, workflow_history: history };
-    const saved = await this.repository.save(settlement);
+    const snapshot = { ...settlement.snapshot, workflow_history: history };
+    const saved = await this.updateSettlement(settlement, { status, snapshot });
     await this.auditService.log({
       actor,
       action: `payroll.final_settlement.${action.toLowerCase()}`,

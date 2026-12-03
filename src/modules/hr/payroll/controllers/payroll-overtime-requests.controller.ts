@@ -19,7 +19,10 @@ import {
   CreatePayrollOvertimeRequestDto,
   DecidePayrollOvertimeRequestDto,
 } from '../dto/payroll-overtime-request.dto';
-import { PayrollOvertimeRequestService } from '../services/payroll-overtime-request.service';
+import {
+  OVERTIME_HR_REVIEW,
+  PayrollOvertimeRequestService,
+} from '../services/payroll-overtime-request.service';
 
 type AuthedRequest = Request & { user: AuthenticatedUser };
 
@@ -67,13 +70,13 @@ export class PayrollOvertimeRequestsController {
   }
 
   @Get('hr')
-  @Permissions('leave_requests:approve')
+  @Permissions(OVERTIME_HR_REVIEW)
   listHr(@Req() req: AuthedRequest) {
     return this.service.listHr(req.user);
   }
 
   @Post('hr/:id/approve')
-  @Permissions('leave_requests:approve')
+  @Permissions(OVERTIME_HR_REVIEW)
   approveHr(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
@@ -83,7 +86,7 @@ export class PayrollOvertimeRequestsController {
   }
 
   @Post('hr/:id/reject')
-  @Permissions('leave_requests:approve')
+  @Permissions(OVERTIME_HR_REVIEW)
   rejectHr(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,

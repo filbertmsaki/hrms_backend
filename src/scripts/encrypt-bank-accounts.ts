@@ -9,8 +9,8 @@
  *   3. Prove decryption works on a restored copy (run with --verify).
  *
  * Usage (from backend/):
- *   npm run payroll:bank-accounts:encrypt -- --dry-run   (deployed build)
- *   npm run payroll:bank-accounts:encrypt:source -- --dry-run   (from source)
+ *   node -r ./deploy/hrms-backend/register-src-alias.cjs dist/scripts/encrypt-bank-accounts.js --dry-run   (deployed build)
+ *   npx ts-node -r tsconfig-paths/register src/scripts/encrypt-bank-accounts.ts --dry-run   (from source)
  *   modes: --dry-run | --apply | --verify | --decrypt --apply
  *
  * Also re-encrypts values written under an older key version (rotation).

@@ -101,7 +101,7 @@ The December 1 snapshot covers 3,154 JS/TS files. Of these, 2,321 are
 reachable from application roots, 259 more from tooling, 552 more from tests,
 one is a standalone declaration, and 21 have no path from a scanned entry point.
 
-Run `npm run audit:source-usage` from `backend` with the frontend checkout
+Run `node scripts/audit-source-usage.cjs --write` from `backend` with the frontend checkout
 alongside it. The resulting `docs/source-usage.json` lists each scanned file
 once. Application roots include Nest bootstrap, TypeORM entities, Next App and
 Pages Router conventions, Expo routes, Electron and the web service worker.

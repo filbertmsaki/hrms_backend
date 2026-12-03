@@ -1,7 +1,7 @@
 /**
  * FRS-11.4.08 historical leave allocation backfill + monthly reconciliation.
  *
- *   npm run leave:allocation-backfill -- --company-id=1 [--from=2025-01-01 --to=2026-12-31]
+ *   npx ts-node -r tsconfig-paths/register src/scripts/leave-allocation-backfill.ts --company-id=1 [--from=2025-01-01 --to=2026-12-31]
  *       Dry run (default): prints the plan, writes plan JSON + before/after CSV.
  *   ... --record             also stores the plan as PROPOSED audit rows.
  *   ... --mode=apply --confirm=<DB_NAME>

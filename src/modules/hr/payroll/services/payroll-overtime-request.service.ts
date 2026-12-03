@@ -9,6 +9,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { hasPermission } from '../../../../common/utils/permission.util';
 import { AttendanceDailySummary } from '../../attendance/processing/entities/attendance-daily-summary.entity';
 import { requiresOvertimeApproval } from '../../attendance/processing/overtime-reconciliation.util';
 import { Employee } from '../../employees/entities/employee.entity';
@@ -28,7 +29,7 @@ import {
 } from '../entities/payroll-configuration.entities';
 import { PayrollPeriodStatusEnum } from '../payroll.enums';
 
-const HR_ROLES = new Set(['HR_ADMIN', 'HR_OFFICER', 'COMPANY_ADMIN']);
+export const OVERTIME_HR_REVIEW = 'overtime_requests:hr-review';
 
 @Injectable()
 export class PayrollOvertimeRequestService {
@@ -198,12 +199,22 @@ export class PayrollOvertimeRequestService {
   async listHr(actor: AuthenticatedUser) {
     this.ensureHrActor(actor);
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const employeeIds =
+      await this.hrAccessService.getAccessibleEmployeeIds(actor);
     const rows = await this.requestRepository.find({
-      where: { companyId, status: 'PENDING_HR' },
+      where: {
+        companyId,
+        status: 'PENDING_HR',
+        ...(employeeIds === null ? {} : { employeeId: In(employeeIds) }),
+      },
       order: { createdAt: 'ASC' },
       take: 100,
     });
-    return this.decorate(companyId, rows);
+    const decorated = await this.decorate(companyId, rows);
+    return decorated.map((request) => ({
+      ...request,
+      hrReviewBlockedReason: this.hrReviewBlockedReason(actor, request),
+    }));
   }
 
   async listPayroll(actor: AuthenticatedUser) {
@@ -261,15 +272,13 @@ export class PayrollOvertimeRequestService {
     this.ensureHrActor(actor);
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const request = await this.findRequest(companyId, id);
-    if (
-      actor.employeeId === request.employeeId ||
-      (actor.companyMembershipId &&
-        actor.companyMembershipId === request.managerDecidedByCompanyUserId)
-    ) {
-      throw new ForbiddenException(
-        'The requester and line manager cannot perform the HR review.',
-      );
+    const employeeIds =
+      await this.hrAccessService.getAccessibleEmployeeIds(actor);
+    if (employeeIds !== null && !employeeIds.includes(request.employeeId)) {
+      throw new NotFoundException('Overtime request not found.');
     }
+    const blockedReason = this.hrReviewBlockedReason(actor, request);
+    if (blockedReason) throw new ForbiddenException(blockedReason);
     return this.transition(
       actor,
       request,
@@ -317,11 +326,27 @@ export class PayrollOvertimeRequestService {
   }
 
   private ensureHrActor(actor: AuthenticatedUser) {
-    if (!actor.roles.some((role) => HR_ROLES.has(role.toUpperCase()))) {
+    if (!hasPermission(actor.permissions, OVERTIME_HR_REVIEW)) {
       throw new ForbiddenException(
-        'An HR role is required to review overtime.',
+        'Overtime HR review permission is required.',
       );
     }
+  }
+
+  private hrReviewBlockedReason(
+    actor: AuthenticatedUser,
+    request: PayrollOvertimeRequest,
+  ) {
+    if (
+      actor.employeeId === request.employeeId ||
+      (actor.employeeId != null &&
+        actor.employeeId === request.managerEmployeeId) ||
+      (actor.companyMembershipId != null &&
+        actor.companyMembershipId === request.managerDecidedByCompanyUserId)
+    ) {
+      return 'The requester and line manager cannot perform the HR review.';
+    }
+    return null;
   }
 
   private async transition(

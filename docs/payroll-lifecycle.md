@@ -133,7 +133,7 @@ Activation per environment:
 
 1. Deploy this backend with the keys configured (encryption on write starts).
 2. Backup; restore it to an isolated database and run the script there first.
-3. `npm run payroll:bank-accounts:encrypt -- --dry-run` (deployed build; `:source` variant runs from source)
+3. `node -r ./deploy/hrms-backend/register-src-alias.cjs dist/scripts/encrypt-bank-accounts.js --dry-run` (deployed build; see [maintenance commands](maintenance-commands.md) for the source command)
 4. `… --apply`, then `… --verify` (counts only; aborts and rolls back on any failure).
 5. Rotation: add `v2`, set active, `--apply` re-encrypts; keep old keys until `--verify` passes.
 6. Recovery / rollback: `--decrypt --apply` (needs every key version used).

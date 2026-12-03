@@ -15,9 +15,6 @@ function run(command, args, options = {}) {
 
 const branchName = run(gitCommand, ['branch', '--show-current']);
 const isMainBranch = branchName === 'main';
-const targetScript = isMainBranch
-  ? 'validate:push:full'
-  : 'validate:push:changed';
 
 console.log(
   isMainBranch
@@ -25,8 +22,17 @@ console.log(
     : `Running changed-file local validation for branch "${branchName || 'detached-head'}".`,
 );
 
-execFileSync(npmCommand, ['run', targetScript], {
-  cwd: process.cwd(),
-  shell: useShell,
-  stdio: 'inherit',
-});
+const commands = isMainBranch
+  ? [
+      [npmCommand, ['run', 'lint:check']],
+      [npmCommand, ['run', 'build']],
+      [npmCommand, ['test', '--', '--runInBand']],
+    ]
+  : [[process.execPath, ['scripts/lint-changed-files.mjs']]];
+for (const [command, args] of commands) {
+  execFileSync(command, args, {
+    cwd: process.cwd(),
+    shell: useShell,
+    stdio: 'inherit',
+  });
+}

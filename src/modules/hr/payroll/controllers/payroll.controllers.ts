@@ -549,7 +549,11 @@ export class EmployeePayrollController {
     return this.salaryService.removeEligibleApprover(req.user, companyUserId);
   }
   @Get('salary-approvals')
-  @PermissionsAny('payroll:salary-approve', 'payroll:profiles-read')
+  @PermissionsAny(
+    'payroll:salary-approve',
+    'payroll:profiles-read',
+    'employee_salary:read',
+  )
   listSalaryApprovals(@Req() req: AuthedRequest) {
     return this.salaryService.listSalaryApprovals(req.user);
   }
@@ -1308,13 +1312,25 @@ export class PayrollReportsController {
   }
 
   @Get('final-settlements')
-  @Permissions('payroll:final-settlements')
+  @PermissionsAny(
+    'payroll:final-settlements',
+    'payroll:final-settlements-approve',
+  )
   listFinalSettlements(@Req() req: AuthedRequest) {
     return this.finalSettlementService.list(req.user);
   }
 
-  @Get('final-settlements/:id')
+  @Get('final-settlements/eligible-offboarding')
   @Permissions('payroll:final-settlements')
+  listEligibleSettlementOffboarding(@Req() req: AuthedRequest) {
+    return this.finalSettlementService.listEligibleOffboarding(req.user);
+  }
+
+  @Get('final-settlements/:id')
+  @PermissionsAny(
+    'payroll:final-settlements',
+    'payroll:final-settlements-approve',
+  )
   getFinalSettlement(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
@@ -1332,7 +1348,7 @@ export class PayrollReportsController {
   }
 
   @Post('final-settlements/:id/decision')
-  @Permissions('payroll:final-settlements')
+  @Permissions('payroll:final-settlements-approve')
   decideFinalSettlement(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
@@ -1360,7 +1376,10 @@ export class PayrollReportsController {
   }
 
   @Get('final-settlements/:id/statement')
-  @Permissions('payroll:final-settlements')
+  @PermissionsAny(
+    'payroll:final-settlements',
+    'payroll:final-settlements-approve',
+  )
   downloadFinalSettlementStatement(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,

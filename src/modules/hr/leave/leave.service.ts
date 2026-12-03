@@ -3797,6 +3797,14 @@ export class LeaveService {
     }
   }
 
+  listLeaveWorkflowApproverRoles(companyId: number) {
+    return this.roleRepository.find({
+      where: { company_id: companyId },
+      select: { id: true, name: true, display_name: true },
+      order: { display_name: 'ASC' },
+    });
+  }
+
   private async validateSupportedLeaveStep(
     companyId: number,
     step: {

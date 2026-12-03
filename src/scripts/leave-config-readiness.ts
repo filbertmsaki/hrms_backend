@@ -1,7 +1,7 @@
 /**
  * FRS-11 configuration readiness report (read-only; changes nothing).
  *
- *   npm run leave:config-readiness -- --company-id=1 [--as-of=2026-11-17] [--out=dir]
+ *   npx ts-node -r tsconfig-paths/register src/scripts/leave-config-readiness.ts --company-id=1 [--as-of=2026-11-17] [--out=dir]
  *
  * Writes <out>/leave-config-readiness-company-<id>.{json,md} and exits 2
  * when blockers exist, so it can gate a deployment checklist.

@@ -42,4 +42,4 @@ defaults (as inactive drafts) when a company is created.
    or finds the company, calls `initializeCompany` with its overrides, and adds
    its own data.
 2. Register it in `companies/index.ts`.
-3. Run `npm run seed:company -- <key> --dry-run`, then without `--dry-run`.
+3. Run `npm run seed:company:built -- <key> --dry-run`, then without `--dry-run`.
