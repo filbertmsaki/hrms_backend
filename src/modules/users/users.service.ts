@@ -18,6 +18,7 @@ import { comparePasswords, hashPassword } from '../../common/utils/hash.util';
 import { hasPermission } from '../../common/utils/permission.util';
 import { normalizeTanzaniaOrUgandaPhone } from '../../common/utils/tanzania-phone.util';
 import { CompaniesService } from '../companies/companies.service';
+import { roleAssignmentScopesById } from '../companies/role-assignment-scope';
 import { CompanyUser } from '../companies/entities/company-user.entity';
 import { AuthSessionsService } from '../auth/auth-sessions.service';
 import { AuthService } from '../auth/auth.service';
@@ -572,8 +573,8 @@ export class UsersService {
     companyId: number,
     createUserDto: CreateUserDto,
     actor?: AuthenticatedUser,
-  ): Promise<UserProfileDto | { message: string; user: UserProfileDto }> {
-    const { roles, password, ...userData } = createUserDto;
+  ) {
+    const { roles, role_scopes, password, ...userData } = createUserDto;
     const normalizedPhone = normalizeTanzaniaOrUgandaPhone(userData.phone);
 
     if (!normalizedPhone) {
@@ -602,6 +603,7 @@ export class UsersService {
 
     const existingUser = existingByEmail ?? existingByPhone;
     const roleIds = this.extractRoleIds(roles);
+    const roleScopes = roleAssignmentScopesById(role_scopes, roleIds ?? []);
 
     if (existingUser) {
       if (existingByEmail && existingByEmail.phone !== userData.phone) {
@@ -624,14 +626,20 @@ export class UsersService {
         throw new ConflictException('User already belongs to this company');
       }
 
-      await this.companiesService.addUserToCompany(existingUser.id, companyId, {
-        roleIds,
-        actor,
-      });
+      const membership = await this.companiesService.addUserToCompany(
+        existingUser.id,
+        companyId,
+        {
+          roleIds,
+          roleScopes,
+          actor,
+        },
+      );
 
       return {
         message: 'Existing user added to company successfully',
         user: await this.findProfileInCompany(existingUser.id, companyId),
+        segregation_warnings: membership.segregation_warnings,
       };
     }
 
@@ -647,23 +655,26 @@ export class UsersService {
       must_set_password: mustSetPassword,
     });
 
-    const savedUser = await this.userRepository.manager.transaction(
-      async (manager) => {
+    const { account, membership } =
+      await this.userRepository.manager.transaction(async (manager) => {
         const account = await manager.getRepository(User).save(user);
-        await this.companiesService.addUserToCompany(
+        const membership = await this.companiesService.addUserToCompany(
           account.id,
           companyId,
           {
             roleIds,
+            roleScopes,
             actor,
           },
           manager,
         );
-        return account;
-      },
-    );
+        return { account, membership };
+      });
 
-    return this.findProfileInCompany(savedUser.id, companyId);
+    const profile = await this.findProfileInCompany(account.id, companyId);
+    return Object.assign(profile, {
+      segregation_warnings: membership.segregation_warnings,
+    });
   }
 
   async findByEmailWithRelations(email: string): Promise<User | null> {
@@ -1350,9 +1361,17 @@ export class UsersService {
     } | null = null,
   ): Promise<User> {
     await this.findOrFail(id);
-    const { roles, first_name, last_name, email, phone, ...otherFields } =
-      updateUserDto as UpdateUserDto & { roles?: unknown };
+    const {
+      roles,
+      role_scopes,
+      first_name,
+      last_name,
+      email,
+      phone,
+      ...otherFields
+    } = updateUserDto as UpdateUserDto & { roles?: unknown };
     void roles;
+    void role_scopes;
     const identity: IdentityValues = { first_name, last_name, email, phone };
     if (typeof phone === 'string') {
       const normalizedPhone = normalizeTanzaniaOrUgandaPhone(phone);

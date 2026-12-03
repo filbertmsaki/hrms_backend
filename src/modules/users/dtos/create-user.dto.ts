@@ -1,14 +1,17 @@
 import {
   IsArray,
+  ArrayMaxSize,
   IsEmail,
   IsNotEmpty,
   IsOptional,
   IsString,
   Matches,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform, TransformFnParams } from 'class-transformer';
+import { Transform, TransformFnParams, Type } from 'class-transformer';
+import { AssignCompanyUserRoleDto } from '../../companies/dtos/assign-company-user-role.dto';
 import { Role } from '../../roles/entities/role.entity';
 import {
   TANZANIA_OR_UGANDA_PHONE_CANONICAL_REGEX,
@@ -89,4 +92,11 @@ export class CreateUserDto {
   @IsArray()
   @IsOptional()
   roles?: Role[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @Type(() => AssignCompanyUserRoleDto)
+  @ValidateNested({ each: true })
+  role_scopes?: AssignCompanyUserRoleDto[];
 }

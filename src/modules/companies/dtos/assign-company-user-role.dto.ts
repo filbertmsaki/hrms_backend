@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsIn,
   IsInt,
@@ -10,6 +11,7 @@ import {
   IsString,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
 import { ROLE_ASSIGNMENT_SCOPE_TYPES } from '../entities/company-user-role.entity';
 import type { RoleAssignmentScopeType } from '../entities/company-user-role.entity';
@@ -61,4 +63,24 @@ export class AssignCompanyUserRoleDto extends RoleAssignmentScopeDto {
   @IsInt()
   @Min(1)
   role_id: number;
+}
+
+export class EditCompanyUserRolesDto {
+  @IsArray()
+  @ArrayMaxSize(200)
+  @Type(() => AssignCompanyUserRoleDto)
+  @ValidateNested({ each: true })
+  assignments: AssignCompanyUserRoleDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  remove_role_ids?: number[];
+
+  @IsOptional()
+  @IsBoolean()
+  preview?: boolean;
 }

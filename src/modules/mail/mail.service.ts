@@ -776,9 +776,9 @@ export class MailService {
     ].join('\n');
     const html = [
       `<p><strong>Ticket:</strong> ${options.ticketId}</p>`,
-      `<p><strong>From:</strong> ${requester}${options.requesterEmail ? ` (${options.requesterEmail})` : ''}</p>`,
-      `<p><strong>Summary</strong></p><p>${options.summary || '(no extra note)'}</p>`,
-      `<p><strong>Chat</strong></p><pre style="white-space:pre-wrap;font-family:inherit">${options.transcript || '(empty)'}</pre>`,
+      `<p><strong>From:</strong> ${this.escapeHtml(requester)}${options.requesterEmail ? ` (${this.escapeHtml(options.requesterEmail)})` : ''}</p>`,
+      `<p><strong>Summary</strong></p><p>${this.escapeHtml(options.summary || '(no extra note)')}</p>`,
+      `<p><strong>Chat</strong></p><pre style="white-space:pre-wrap;font-family:inherit">${this.escapeHtml(options.transcript || '(empty)')}</pre>`,
     ].join('');
 
     return this.sendMail(

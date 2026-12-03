@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   NotFoundException,
@@ -170,7 +171,15 @@ const localOnly =
         db.getRepository(Company),
         access,
         { broadcast: jest.fn().mockResolvedValue(undefined) } as never,
-        { notify: jest.fn().mockResolvedValue(undefined) } as never,
+        {
+          notify: jest.fn(),
+          notifyAssignmentUpdated: jest.fn(),
+          notifyDefinitionArchived: jest.fn(),
+          notifyDefinitionPublished: jest.fn(),
+          notifyProposal: jest.fn(),
+          notifyProposalDecision: jest.fn(),
+          notifyTargetRevision: jest.fn(),
+        } as never,
       );
       const base = {
         id: 1,
@@ -210,7 +219,7 @@ const localOnly =
           ...['data_scope:self'],
         ],
       };
-    });
+    }, 120_000);
     afterAll(async () => {
       if (db?.isInitialized) {
         try {
@@ -222,11 +231,18 @@ const localOnly =
     });
 
     it('persists definitions, immutable published versions, and rejects duplicate identifiers', async () => {
+      const reportingPeriod = await service.createPeriod(admin, {
+        frequency: 'monthly',
+        label: 'October 2026',
+        startDate: '2026-10-01',
+        endDate: '2026-10-31',
+      });
       const created = await service.createDefinition(admin, definition);
       expect(created.currentVersion.version).toBe(1);
       await service.updateDraft(admin, created.id, {
         ...definition,
         name: 'Updated loss ratio',
+        preferredPeriodId: reportingPeriod.id,
       });
       await service.publishDefinition(admin, created.id);
       await expect(
@@ -251,6 +267,7 @@ const localOnly =
       await service.updateDraft(admin, created.id, {
         ...definition,
         name: 'Revised loss ratio',
+        preferredPeriodId: reportingPeriod.id,
       });
       const history = await service.getDefinition(admin, created.id);
       expect(history.versions.map((version) => version.name)).toEqual([
@@ -299,6 +316,7 @@ const localOnly =
         periodId: period.id,
         subjectType: 'employee',
         subjectId: employeeId,
+        managerEmployeeId: managedEmployeeId,
         target: { value: 45 },
       });
       expect(employeeAssignment.currentTarget.revision).toBe(1);
@@ -352,6 +370,7 @@ const localOnly =
           periodId: period.id,
           subjectType: 'employee',
           subjectId: employeeId,
+          managerEmployeeId: managedEmployeeId,
           target: { value: 46 },
         }),
       ).rejects.toBeInstanceOf(ConflictException);
@@ -405,6 +424,98 @@ const localOnly =
         (await service.getAssignment(admin, employeeAssignment.id))
           .definitionVersion?.name,
       ).toBe('Revised loss ratio');
+    });
+
+    it('persists employee proposal edits, rejects stale decisions, and preserves review history', async () => {
+      const period = (await service.listPeriods(admin))[0];
+      const owner = { ...employee, employeeId: managedEmployeeId };
+      const draft = {
+        ...definition,
+        code: `PROPOSAL_${marker}`,
+        periodId: period.id,
+        target: { value: 20 },
+      };
+      const proposal = await service.createEmployeeProposal(owner, draft);
+      const revised = await service.reviseEmployeeProposal(
+        owner,
+        proposal.id,
+        {
+          ...draft,
+          target: { value: 23 },
+          expectedRevision: proposal.proposalRevision!,
+        },
+        false,
+      );
+      await expect(
+        service.reviewEmployeeProposal(
+          manager,
+          proposal.id,
+          true,
+          proposal.proposalRevision!,
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
+      await expect(
+        service.reviewEmployeeProposal(
+          manager,
+          proposal.id,
+          false,
+          revised.proposalRevision,
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      const rejected = await service.reviewEmployeeProposal(
+        manager,
+        proposal.id,
+        false,
+        revised.proposalRevision,
+        'Confirm the target.',
+      );
+      const resubmitted = await service.reviseEmployeeProposal(
+        owner,
+        proposal.id,
+        {
+          ...draft,
+          target: { value: 22 },
+          expectedRevision: rejected.proposalRevision!,
+        },
+        true,
+      );
+      await expect(
+        service.withdrawEmployeeProposal(
+          { ...owner, companyId: otherCompanyId },
+          proposal.id,
+          resubmitted.proposalRevision,
+        ),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      const approved = await service.reviewEmployeeProposal(
+        manager,
+        proposal.id,
+        true,
+        resubmitted.proposalRevision,
+      );
+      expect(approved.status).toBe('active');
+      expect(approved.proposalHistory.map((row) => row.action)).toEqual([
+        'submitted',
+        'edited',
+        'rejected',
+        'resubmitted',
+        'approved',
+      ]);
+      expect(approved.proposalHistory[2].reason).toBe('Confirm the target.');
+      expect(approved.currentTarget?.target).toMatchObject({ value: 22 });
+      const second = await service.createEmployeeProposal(owner, {
+        ...draft,
+        code: `WITHDRAW_${marker}`,
+      });
+      await service.withdrawEmployeeProposal(
+        owner,
+        second.id,
+        second.proposalRevision!,
+      );
+      expect(
+        (await service.personalAssignments(owner)).find(
+          (row) => row.id === second.id,
+        )?.status,
+      ).toBe('withdrawn');
     });
   },
 );

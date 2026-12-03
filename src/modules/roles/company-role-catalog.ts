@@ -54,6 +54,9 @@ const SELF_SERVICE_PERMISSIONS = [
   'leave_requests:cancel',
   'leave_balances:read',
   'leave_balances:read-own',
+  'attendance_business_trips:read',
+  'attendance_business_trips:create',
+  'attendance_business_trips:update',
   'attendance_summaries:read',
   'attendance_mobile_punches:create',
   'shift_change_requests:read',
@@ -92,6 +95,7 @@ const TEAM_APPROVAL_PERMISSIONS = [
   'probation_cases:read-team',
   'probation_reviews:manager-review',
   'leave_requests:approve',
+  'attendance_business_trips:approve',
   // Manager stage of attendance corrections / profile updates (team-scoped).
   'self_service_requests:manager_review',
   'shift_change_requests:update',
@@ -237,6 +241,8 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'Manages company setup, users, branches, departments, roles, and all settings within the company.',
     defaultScope: 'company',
     permissionNames: [
+      'privacy_requests:assign-access',
+      'recruitment:manage',
       'overtime_requests:hr-review',
       // KPI (permission-based)
       'kpi:administer',
@@ -779,6 +785,8 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'Manages HR operations: employees, leave, attendance, onboarding, offboarding, shifts, and reports.',
     defaultScope: 'company',
     permissionNames: [
+      'hr_notifications:receive',
+      'recruitment:manage',
       'overtime_requests:hr-review',
       'branches:create',
       'branches:update',
@@ -1115,6 +1123,8 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'Handles daily HR activities: employee records, documents, leave review, attendance, and onboarding tasks.',
     defaultScope: 'company',
     permissionNames: [
+      'hr_notifications:receive',
+      'recruitment:manage',
       'overtime_requests:hr-review',
       // Admin workspace (matches the backend dashboard type).
       'company_dashboard:read',
@@ -1226,6 +1236,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'Approves and oversees their team: leave, attendance corrections, shift changes, workflow steps and staff loan reviews. Reach is set per assignment (team, department or branch). No HR lifecycle powers.',
     defaultScope: 'department',
     permissionNames: [
+      'recruitment:request',
       // KPI (permission-based)
       'kpi:manage',
       'kpi:read',
@@ -1471,6 +1482,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'Reviews access to personal and sensitive data, identity and security audit trails, and location privacy. No HR or payroll transactions.',
     defaultScope: 'company',
     permissionNames: [
+      'privacy_requests:manage',
       'company_dashboard:read',
       ...SELF_SERVICE_PERMISSIONS,
       ...ORG_STRUCTURE_READ_PERMISSIONS,

@@ -33,14 +33,19 @@ import { Employee } from '../hr/employees/entities/employee.entity';
 import { Company } from './entities/company.entity';
 import { CompanyUser } from './entities/company-user.entity';
 import { CompanyUserRole } from './entities/company-user-role.entity';
-import { RoleAssignmentScopeDto } from './dtos/assign-company-user-role.dto';
+import {
+  EditCompanyUserRolesDto,
+  RoleAssignmentScopeDto,
+} from './dtos/assign-company-user-role.dto';
 import {
   hasRoleAssignmentScope,
+  mergeRoleAssignmentScope,
   normalizeRoleAssignmentScope,
+  roleAssignmentScopesById,
   roleAssignmentScopeSnapshot,
   type RoleAssignmentScopeValues,
 } from './role-assignment-scope';
-import { assertNoRoleConflicts } from './role-conflicts';
+import { assertNoRoleConflicts, evaluateRoleConflicts } from './role-conflicts';
 import { CompanyUserPermission } from './entities/company-user-permission.entity';
 import { initializeCompany } from './company-initialization';
 import { AddCompanyUserDto } from './dtos/add-company-user.dto';
@@ -1023,7 +1028,6 @@ export class CompaniesService {
         );
     }
 
-    // Existing assignments keep their reach and dates; scopes apply to new ones.
     const existingAssignments = new Map<number, CompanyUserRole>();
     for (const roleId of roleIds) {
       const existingAssignment = await companyUserRoleRepository.findOne({
@@ -1038,14 +1042,14 @@ export class CompaniesService {
     const normalizedScopes = new Map<number, RoleAssignmentScopeValues>();
     for (const roleId of roleIds) {
       const scope = options?.roleScopes?.[roleId];
-      if (existingAssignments.has(roleId) || !hasRoleAssignmentScope(scope))
-        continue;
+      if (!hasRoleAssignmentScope(scope)) continue;
+      const existing = existingAssignments.get(roleId);
       normalizedScopes.set(
         roleId,
         await normalizeRoleAssignmentScope(
           manager,
           companyId,
-          scope,
+          mergeRoleAssignmentScope(existing, scope),
           options?.actor,
         ),
       );
@@ -1056,10 +1060,11 @@ export class CompaniesService {
       membership.id,
       requestedRoles.map((role) => {
         const window =
-          existingAssignments.get(role.id) ?? normalizedScopes.get(role.id);
+          normalizedScopes.get(role.id) ?? existingAssignments.get(role.id);
         return {
           roleId: role.id,
           name: role.name,
+          displayName: role.display_name,
           permissions: (role.permissions ?? []).map((p) => p.name),
           validFrom: window?.valid_from ?? null,
           validTo: window?.valid_to ?? null,
@@ -1068,7 +1073,12 @@ export class CompaniesService {
     );
 
     for (const roleId of roleIds) {
-      if (!existingAssignments.has(roleId)) {
+      const existing = existingAssignments.get(roleId);
+      if (existing && normalizedScopes.has(roleId)) {
+        Object.assign(existing, normalizedScopes.get(roleId));
+        if (options?.actor) existing.assigned_by_user_id = options.actor.id;
+        await companyUserRoleRepository.save(existing);
+      } else if (!existing) {
         const scope = normalizedScopes.get(roleId);
         await companyUserRoleRepository.save(
           companyUserRoleRepository.create({
@@ -1090,25 +1100,87 @@ export class CompaniesService {
     );
 
     if (options?.actor) {
-      await this.securityEventsService.log({
-        eventType: SecurityEventType.COMPANY_MEMBERSHIP_ADDED,
-        outcome: SecurityEventOutcome.SUCCESS,
-        actor: options.actor,
-        companyId,
-        targetUserId: userId,
-        targetCompanyUserId: membership.id,
-        newValues: {
-          is_default: membership.is_default,
-          roles: membershipContext.roles,
-          ...(conflictWarnings.length
-            ? { segregation_warnings: conflictWarnings }
-            : {}),
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.COMPANY_MEMBERSHIP_ADDED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor: options.actor,
+          companyId,
+          targetUserId: userId,
+          targetCompanyUserId: membership.id,
+          newValues: {
+            is_default: membership.is_default,
+            roles: membershipContext.roles,
+            ...(conflictWarnings.length
+              ? { segregation_warnings: conflictWarnings }
+              : {}),
+          },
+          context: options.context,
         },
-        context: options.context,
-      });
+        manager,
+      );
     }
 
-    return membershipContext;
+    return { ...membershipContext, segregation_warnings: conflictWarnings };
+  }
+
+  async listRoleAssignments(companyId: number, userId: number) {
+    const membership = await this.companyUserRepository.findOneBy({
+      company_id: companyId,
+      user_id: userId,
+      status: 'active',
+    });
+    if (!membership)
+      throw new NotFoundException('User is not a member of this company');
+    const assignments = await this.companyUserRoleRepository.findBy({
+      company_user_id: membership.id,
+    });
+    return assignments.map((assignment) => ({
+      role_id: assignment.role_id,
+      ...roleAssignmentScopeSnapshot(assignment),
+    }));
+  }
+
+  async previewNewRoleAssignments(
+    companyId: number,
+    dto: EditCompanyUserRolesDto,
+    actor: AuthenticatedUser,
+  ) {
+    const manager = this.companyUserRepository.manager;
+    const byId = new Map(
+      dto.assignments.map(({ role_id, ...scope }) => [role_id, scope]),
+    );
+    const roles = await this.resolveRolesByIdsForCompany(
+      [...byId.keys()],
+      companyId,
+      manager,
+    );
+    const proposed = await Promise.all(
+      roles.map(async (role) => {
+        assertCanDelegatePermissions(
+          actor,
+          roleDelegatedPermissions(role),
+          companyId,
+        );
+        const scope = await normalizeRoleAssignmentScope(
+          manager,
+          companyId,
+          byId.get(role.id) ?? {},
+          actor,
+        );
+        return {
+          roleId: role.id,
+          name: role.name,
+          displayName: role.display_name,
+          permissions: (role.permissions ?? []).map(
+            (permission) => permission.name,
+          ),
+          validFrom: scope.valid_from,
+          validTo: scope.valid_to,
+        };
+      }),
+    );
+    return { conflicts: evaluateRoleConflicts(proposed) };
   }
 
   async assignRole(
@@ -1119,106 +1191,175 @@ export class CompaniesService {
     context?: AuditRequestContext,
     scope?: RoleAssignmentScopeDto,
   ): Promise<CompanyMembershipContext> {
-    const membership = await this.companyUserRepository.findOne({
-      where: {
-        company_id: companyId,
-        user_id: userId,
-        status: 'active',
-      },
+    return this.companyUserRepository.manager.transaction(async (manager) => {
+      const { conflicts } = await this.applyRoleChanges(
+        manager,
+        companyId,
+        userId,
+        { assignments: [{ ...scope, role_id: roleId }] },
+        actor,
+        context,
+      );
+      return {
+        ...(await this.getMembershipContext(userId, companyId, manager)),
+        segregation_warnings: conflicts,
+      };
     });
+  }
 
-    if (!membership) {
+  async editRoleAssignments(
+    companyId: number,
+    userId: number,
+    dto: EditCompanyUserRolesDto,
+    actor: AuthenticatedUser,
+    context?: AuditRequestContext,
+  ) {
+    return this.companyUserRepository.manager.transaction((manager) =>
+      this.applyRoleChanges(manager, companyId, userId, dto, actor, context),
+    );
+  }
+
+  private async applyRoleChanges(
+    manager: EntityManager,
+    companyId: number,
+    userId: number,
+    dto: EditCompanyUserRolesDto,
+    actor?: AuthenticatedUser,
+    context?: AuditRequestContext,
+  ) {
+    const membership = await manager.findOne(CompanyUser, {
+      where: { company_id: companyId, user_id: userId, status: 'active' },
+      ...(dto.preview ? {} : { lock: { mode: 'pessimistic_write' as const } }),
+    });
+    if (!membership)
       throw new NotFoundException('User is not a member of this company');
-    }
 
-    const role = await this.roleRepository.findOne({
-      where: { id: roleId },
-      relations: { permissions: true },
-    });
-    if (!role || role.company_id !== companyId) {
-      throw new NotFoundException('Role not found');
+    const changes = new Map(
+      dto.assignments.map(({ role_id, ...scope }) => [role_id, scope]),
+    );
+    const removed = new Set(dto.remove_role_ids ?? []);
+    if (
+      changes.size !== dto.assignments.length ||
+      [...changes.keys()].some((id) => removed.has(id))
+    ) {
+      throw new BadRequestException(
+        'A role can be changed or removed only once.',
+      );
     }
-
-    assertCompanyScopedRoleAssignment(role);
-    assertCanDelegatePermissions(
-      actor,
-      roleDelegatedPermissions(role),
+    const roles = await this.resolveRolesByIdsForCompany(
+      [...changes.keys()],
       companyId,
+      manager,
     );
-    const normalizedScope = hasRoleAssignmentScope(scope)
-      ? await normalizeRoleAssignmentScope(
-          this.companyUserRoleRepository.manager,
-          companyId,
-          scope,
-          actor,
-        )
-      : null;
-
-    const existingAssignment = await this.companyUserRoleRepository.findOne({
-      where: {
-        company_user_id: membership.id,
-        role_id: roleId,
-      },
+    const repository = manager.getRepository(CompanyUserRole);
+    const current = await repository.find({
+      where: { company_user_id: membership.id },
+      relations: { role: true },
     });
-
-    const previous = existingAssignment
-      ? roleAssignmentScopeSnapshot(existingAssignment)
-      : null;
-    const saved =
-      existingAssignment ??
-      this.companyUserRoleRepository.create({
-        company_user_id: membership.id,
-        role_id: roleId,
-      });
-    if (normalizedScope) Object.assign(saved, normalizedScope);
-    if (actor && (normalizedScope || !existingAssignment)) {
-      saved.assigned_by_user_id = actor.id;
-    }
-    const conflictWarnings = await assertNoRoleConflicts(
-      this.companyUserRoleRepository.manager,
-      membership.id,
-      [
-        {
-          roleId,
-          name: role.name,
-          permissions: (role.permissions ?? []).map((p) => p.name),
-          validFrom: saved.valid_from ?? null,
-          validTo: saved.valid_to ?? null,
-        },
-      ],
+    const existing = new Map(
+      current.map((assignment) => [assignment.role_id, assignment]),
     );
-
-    const changed =
-      !existingAssignment ||
-      JSON.stringify(previous) !==
-        JSON.stringify(roleAssignmentScopeSnapshot(saved));
-    if (changed) {
-      await this.companyUserRoleRepository.save(saved);
-
-      if (actor) {
-        await this.securityEventsService.log({
-          eventType: SecurityEventType.ROLE_ASSIGNED,
-          outcome: SecurityEventOutcome.SUCCESS,
+    const proposed = await Promise.all(
+      roles.map(async (role) => {
+        assertCompanyScopedRoleAssignment(role);
+        assertCanDelegatePermissions(
           actor,
+          roleDelegatedPermissions(role),
           companyId,
-          targetUserId: userId,
-          targetCompanyUserId: membership.id,
-          roleId,
-          ...(previous ? { oldValues: { role_id: roleId, ...previous } } : {}),
-          newValues: {
-            role_id: roleId,
-            role_name: role.name,
-            ...roleAssignmentScopeSnapshot(saved),
-            ...(conflictWarnings.length
-              ? { segregation_warnings: conflictWarnings }
-              : {}),
-          },
-          context,
-        });
-      }
-    }
+        );
+        const assignment = existing.get(role.id);
+        const scope = changes.get(role.id);
+        const window = hasRoleAssignmentScope(scope)
+          ? await normalizeRoleAssignmentScope(
+              manager,
+              companyId,
+              mergeRoleAssignmentScope(assignment, scope),
+              actor,
+            )
+          : roleAssignmentScopeSnapshot(assignment ?? {});
+        return { role, assignment, window };
+      }),
+    );
+    const conflicts = await assertNoRoleConflicts(
+      manager,
+      membership.id,
+      proposed.map(({ role, window }) => ({
+        roleId: role.id,
+        name: role.name,
+        displayName: role.display_name,
+        permissions: (role.permissions ?? []).map(
+          (permission) => permission.name,
+        ),
+        validFrom: window.valid_from,
+        validTo: window.valid_to,
+      })),
+      { removeIds: [...removed], preview: dto.preview },
+    );
+    if (dto.preview) return { conflicts };
 
-    return this.getMembershipContext(userId, companyId);
+    for (const assignment of current.filter((item) =>
+      removed.has(item.role_id),
+    )) {
+      await repository.delete(assignment.id);
+      if (actor)
+        await this.securityEventsService.log(
+          {
+            eventType: SecurityEventType.ROLE_REVOKED,
+            outcome: SecurityEventOutcome.SUCCESS,
+            actor,
+            companyId,
+            targetUserId: userId,
+            targetCompanyUserId: membership.id,
+            roleId: assignment.role_id,
+            oldValues: {
+              role_id: assignment.role_id,
+              role_name: assignment.role.name,
+              ...roleAssignmentScopeSnapshot(assignment),
+            },
+            context,
+          },
+          manager,
+        );
+    }
+    for (const { role, assignment, window } of proposed) {
+      const previous = assignment && roleAssignmentScopeSnapshot(assignment);
+      if (previous && JSON.stringify(previous) === JSON.stringify(window))
+        continue;
+      await repository.save(
+        repository.create({
+          ...(assignment ? { id: assignment.id } : {}),
+          company_user_id: membership.id,
+          role_id: role.id,
+          ...window,
+          assigned_by_user_id:
+            actor?.id ?? assignment?.assigned_by_user_id ?? null,
+        }),
+      );
+      if (actor)
+        await this.securityEventsService.log(
+          {
+            eventType: SecurityEventType.ROLE_ASSIGNED,
+            outcome: SecurityEventOutcome.SUCCESS,
+            actor,
+            companyId,
+            targetUserId: userId,
+            targetCompanyUserId: membership.id,
+            roleId: role.id,
+            context,
+            ...(previous
+              ? { oldValues: { role_id: role.id, ...previous } }
+              : {}),
+            newValues: {
+              role_id: role.id,
+              role_name: role.name,
+              ...window,
+              segregation_warnings: conflicts,
+            },
+          },
+          manager,
+        );
+    }
+    return { conflicts };
   }
 
   async revokeRole(
@@ -1490,6 +1631,7 @@ export class CompaniesService {
       isDefault: dto.is_default,
       roleIds: dto.role_ids,
       roleNames: dto.role_names,
+      roleScopes: roleAssignmentScopesById(dto.role_scopes, dto.role_ids ?? []),
       actor,
       context,
     });

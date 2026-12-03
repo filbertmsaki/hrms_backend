@@ -6,6 +6,7 @@ import {
   PAYROLL_APPROVE_PERMISSIONS,
   PAYROLL_PREPARE_PERMISSIONS,
   PAYROLL_READ_PERMISSIONS,
+  COMPANY_ROLE_SEEDS,
 } from '../roles/company-role-catalog';
 import { CompanyUserRole } from './entities/company-user-role.entity';
 import { Role } from '../roles/entities/role.entity';
@@ -20,6 +21,7 @@ import { Role } from '../roles/entities/role.entity';
 export type RoleForPolicy = {
   roleId?: number;
   name: string;
+  displayName?: string | null;
   permissions: string[];
   validFrom?: string | null;
   validTo?: string | null;
@@ -43,6 +45,20 @@ const HR_AND_PAYROLL_ROLES = [
   'PAYROLL_APPROVER',
 ];
 const AUDITOR_COMPATIBLE_ROLES = ['AUDITOR', 'EMPLOYEE', 'VIEWER'];
+
+function roleLabel(role: RoleForPolicy): string {
+  if (role.displayName?.trim()) return role.displayName.trim();
+  const { name } = role;
+  const builtIn = COMPANY_ROLE_SEEDS.find((role) => role.name === name);
+  if (builtIn) return builtIn.displayName;
+  return /^[A-Z0-9_]+$/.test(name)
+    ? name
+        .toLowerCase()
+        .split('_')
+        .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ''))
+        .join(' ')
+    : name;
+}
 
 /** Validity windows overlap (inclusive dates, null = open-ended). */
 function windowsOverlap(a: RoleForPolicy, b: RoleForPolicy): boolean {
@@ -84,8 +100,8 @@ export function evaluateRoleConflicts(roles: RoleForPolicy[]): RoleConflict[] {
           roles: Array.from(new Set([a.name, b.name])),
           message:
             a.name === b.name
-              ? `Role "${a.name}" can both prepare and approve payroll or staff-loan transactions`
-              : `"${a.name}" prepares payroll and "${b.name}" approves it; one person cannot hold both`,
+              ? `Role "${roleLabel(a)}" can both prepare and approve payroll or staff-loan transactions`
+              : `"${roleLabel(a)}" prepares payroll and "${roleLabel(b)}" approves it; one person cannot hold both`,
         });
       }
       if (a === b) continue;
@@ -94,7 +110,7 @@ export function evaluateRoleConflicts(roles: RoleForPolicy[]): RoleConflict[] {
           rule: 'system-admin-separation',
           severity: 'blocking',
           roles: [a.name, b.name],
-          message: `A system administrator cannot also hold the HR or payroll role "${b.name}"`,
+          message: `A system administrator cannot also hold the HR or payroll role "${roleLabel(b)}"`,
         });
       }
       if (a.name === 'AUDITOR' && !AUDITOR_COMPATIBLE_ROLES.includes(b.name)) {
@@ -102,7 +118,7 @@ export function evaluateRoleConflicts(roles: RoleForPolicy[]): RoleConflict[] {
           rule: 'auditor-independence',
           severity: 'blocking',
           roles: [a.name, b.name],
-          message: `An auditor must stay read-only and cannot also hold "${b.name}"`,
+          message: `An auditor must stay read-only and cannot also hold "${roleLabel(b)}"`,
         });
       }
       if (
@@ -113,7 +129,7 @@ export function evaluateRoleConflicts(roles: RoleForPolicy[]): RoleConflict[] {
           rule: 'hr-and-payroll-preparer',
           severity: 'warning',
           roles: [a.name, b.name],
-          message: `"${a.name}" with "${b.name}" lets one person create an employee and set their pay; review periodically`,
+          message: `"${roleLabel(a)}" with "${roleLabel(b)}" lets one person create an employee and set their pay; review periodically`,
         });
       }
     }
@@ -139,6 +155,7 @@ export async function loadMembershipRolesForPolicy(
     .map((assignment) => ({
       roleId: assignment.role_id,
       name: assignment.role.name,
+      displayName: assignment.role.display_name,
       permissions: (assignment.role.permissions ?? []).map((p) => p.name),
       validFrom: assignment.valid_from,
       validTo: assignment.valid_to,
@@ -156,6 +173,7 @@ export async function loadRoleForPolicy(
   return {
     roleId: role.id,
     name: role.name,
+    displayName: role.display_name,
     permissions: (role.permissions ?? []).map((p) => p.name),
   };
 }
@@ -168,9 +186,11 @@ export async function assertNoRoleConflicts(
   manager: EntityManager,
   companyUserId: number,
   candidates: RoleForPolicy[],
+  options: { removeIds?: number[]; preview?: boolean } = {},
 ): Promise<RoleConflict[]> {
   const current = await loadMembershipRolesForPolicy(manager, companyUserId);
   const replaced = new Set(candidates.map((candidate) => candidate.roleId));
+  for (const id of options.removeIds ?? []) replaced.add(id);
   const conflicts = evaluateRoleConflicts([
     ...current.filter((role) => !replaced.has(role.roleId)),
     ...candidates,
@@ -182,6 +202,11 @@ export async function assertNoRoleConflicts(
   const relevant = blocking.filter((c) =>
     c.roles.some((name) => candidateNames.has(name)),
   );
+  if (options.preview) {
+    return conflicts.filter((conflict) =>
+      conflict.roles.some((name) => candidateNames.has(name)),
+    );
+  }
   if (relevant.length) {
     throw new ConflictException({
       message: 'Role assignment breaks segregation of duties',

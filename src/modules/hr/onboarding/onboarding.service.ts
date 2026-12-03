@@ -21,6 +21,8 @@ import { SortDirection } from '../../../common/dto/pagination.dto';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import type { AuditRequestContext } from '../../../common/interfaces/audit-request-context.interface';
 import { hasPermission } from '../../../common/utils/permission.util';
+import { roleDelegatedPermissions } from '../../../common/utils/access-grants.util';
+import { assertCanDelegatePermissions } from '../../../common/utils/permission-scope.util';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import {
   onboardingPositionId,
@@ -31,10 +33,15 @@ import { buildActivationReadiness } from './utils/activation-readiness';
 import { CompanyUserRole } from '../../companies/entities/company-user-role.entity';
 import {
   hasRoleAssignmentScope,
+  mergeRoleAssignmentScope,
   normalizeRoleAssignmentScope,
+  roleAssignmentScopeSnapshot,
   type RoleAssignmentScopeValues,
 } from '../../companies/role-assignment-scope';
-import { assertNoRoleConflicts } from '../../companies/role-conflicts';
+import {
+  assertNoRoleConflicts,
+  evaluateRoleConflicts,
+} from '../../companies/role-conflicts';
 import {
   roleScopesById,
   type OnboardingRoleScopeDto,
@@ -737,11 +744,7 @@ export class OnboardingService {
         return [
           {
             role_id: roleId,
-            scope_type: scope.scope_type ?? null,
-            scope_ids: scope.scope_ids?.length ? [...scope.scope_ids] : null,
-            valid_from: scope.valid_from ?? null,
-            valid_to: scope.valid_to ?? null,
-            ...(scope.reason ? { reason: scope.reason } : {}),
+            ...scope,
           },
         ];
       });
@@ -888,20 +891,93 @@ export class OnboardingService {
     );
   }
 
+  async listEmployeeProvisioningRoles(
+    companyId: number,
+    employeeId: number,
+    actor: AuthenticatedUser,
+  ) {
+    const employee = await this.findEmployeeOrFail(companyId, employeeId);
+    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+    if (employee.company_user_id == null) return [];
+    const current = await this.getCompanyUserRoleRepository().findBy({
+      company_user_id: employee.company_user_id,
+    });
+    return current.map((assignment) => ({
+      role_id: assignment.role_id,
+      ...roleAssignmentScopeSnapshot(assignment),
+    }));
+  }
+
+  async previewProvisioningRoles(
+    companyId: number,
+    employeeId: number,
+    provisioning: OnboardingProvisioningPayload,
+    actor: AuthenticatedUser,
+  ) {
+    const employee = await this.findEmployeeOrFail(companyId, employeeId);
+    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+    const conflicts = await this.assignProvisioningRoles(
+      companyId,
+      employee,
+      this.normalizeProvisioning(provisioning) ?? {},
+      this.dataSource.manager,
+      actor,
+      true,
+    );
+    return { conflicts };
+  }
+
+  private async checkProvisioningRoles(
+    companyId: number,
+    employee: Employee,
+    provisioning: OnboardingProvisioningPayload | null | undefined,
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+  ) {
+    const normalized = this.normalizeProvisioning(provisioning);
+    if (!normalized?.role_ids?.length) return;
+    const conflicts = await this.assignProvisioningRoles(
+      companyId,
+      employee,
+      normalized,
+      manager,
+      actor,
+      true,
+    );
+    const blocking = conflicts.filter(
+      (conflict) => conflict.severity === 'blocking',
+    );
+    if (blocking.length)
+      throw new ConflictException({
+        message: 'Role assignment breaks segregation of duties',
+        conflicts: blocking,
+      });
+  }
+
   private async assignProvisioningRoles(
     companyId: number,
     employee: Employee,
     provisioning: OnboardingProvisioningPayload,
     manager: EntityManager,
     actor?: AuthenticatedUser,
-  ): Promise<void> {
+    preview = false,
+  ) {
     if (!provisioning.role_ids?.length) {
-      return;
+      return [];
     }
-    if (employee.company_user_id === null) {
-      throw new BadRequestException(
-        'Employee must have a linked company account before assigning roles',
-      );
+    const companyUserId = employee.company_user_id;
+    if (!preview) {
+      const membership =
+        companyUserId == null
+          ? null
+          : await manager.findOne(CompanyUser, {
+              where: { id: companyUserId, company_id: companyId },
+              lock: { mode: 'pessimistic_write' },
+            });
+      if (!membership)
+        throw new BadRequestException(
+          'Employee must have a linked company account before assigning roles',
+        );
     }
 
     const roleRepository = this.getRoleRepository(manager);
@@ -914,57 +990,82 @@ export class OnboardingService {
       throw new BadRequestException('One or more selected roles are invalid');
     }
 
-    const invalidRole = roles.find(
-      (role) => role.company_id !== null && role.company_id !== companyId,
-    );
+    const invalidRole = roles.find((role) => role.company_id !== companyId);
     if (invalidRole) {
       throw new BadRequestException(
         `Role ${invalidRole.id} is not available in this company`,
       );
     }
 
-    const companyUserId = employee.company_user_id;
     const roleAssignmentRepository = this.getCompanyUserRoleRepository(manager);
     const scopesByRole = roleScopesById(provisioning.role_scopes);
-    // Existing assignments keep their reach and dates; scopes apply to new ones.
     const existing = new Map<number, CompanyUserRole>();
     const normalizedScopes = new Map<number, RoleAssignmentScopeValues>();
     for (const roleId of provisioning.role_ids) {
-      const assignment = await roleAssignmentRepository.findOne({
-        where: { company_user_id: companyUserId, role_id: roleId },
-      });
+      const assignment =
+        companyUserId == null
+          ? null
+          : await roleAssignmentRepository.findOne({
+              where: { company_user_id: companyUserId, role_id: roleId },
+            });
       if (assignment) {
         existing.set(roleId, assignment);
-        continue;
       }
       const scope = scopesByRole?.[roleId];
       if (hasRoleAssignmentScope(scope)) {
         normalizedScopes.set(
           roleId,
-          await normalizeRoleAssignmentScope(manager, companyId, scope, actor),
+          await normalizeRoleAssignmentScope(
+            manager,
+            companyId,
+            mergeRoleAssignmentScope(assignment, scope),
+            actor,
+          ),
         );
       }
     }
 
-    // Same segregation-of-duties check as the role-assignment endpoints.
-    await assertNoRoleConflicts(
-      manager,
-      companyUserId,
-      roles.map((role) => {
-        const window = existing.get(role.id) ?? normalizedScopes.get(role.id);
+    const candidates = roles
+      .filter((role) => !existing.has(role.id) || normalizedScopes.has(role.id))
+      .map((role) => {
+        const window = normalizedScopes.get(role.id) ?? existing.get(role.id);
         return {
           roleId: role.id,
           name: role.name,
+          displayName: role.display_name,
           permissions: (role.permissions ?? []).map((p) => p.name),
           validFrom: window?.valid_from ?? null,
           validTo: window?.valid_to ?? null,
         };
-      }),
-    );
+      });
+    const conflicts =
+      companyUserId == null
+        ? evaluateRoleConflicts(candidates)
+        : await assertNoRoleConflicts(manager, companyUserId, candidates, {
+            preview,
+          });
+    for (const role of roles) {
+      if (actor && (!existing.has(role.id) || normalizedScopes.has(role.id))) {
+        assertCanDelegatePermissions(
+          actor,
+          roleDelegatedPermissions(role),
+          companyId,
+        );
+      }
+    }
+    if (preview || companyUserId == null) return conflicts;
 
     for (const roleId of provisioning.role_ids) {
-      if (existing.has(roleId)) continue;
       const scope = normalizedScopes.get(roleId);
+      const prior = existing.get(roleId);
+      if (prior) {
+        if (scope) {
+          Object.assign(prior, scope);
+          if (actor) prior.assigned_by_user_id = actor.id;
+          await roleAssignmentRepository.save(prior);
+        }
+        continue;
+      }
       await roleAssignmentRepository.save(
         roleAssignmentRepository.create({
           company_user_id: companyUserId,
@@ -974,6 +1075,7 @@ export class OnboardingService {
         }),
       );
     }
+    return conflicts;
   }
 
   private async assignProvisioningBranchAccess(
@@ -3656,6 +3758,13 @@ export class OnboardingService {
     const run = async (transactionManager: EntityManager) => {
       const requestRepository =
         this.getOnboardingRequestRepository(transactionManager);
+      await this.checkProvisioningRoles(
+        companyId,
+        employee,
+        dto.provisioning,
+        transactionManager,
+        actor,
+      );
       if (dto.candidate_id) {
         const candidate = await transactionManager
           .getRepository(RecruitmentCandidate)
@@ -3902,6 +4011,13 @@ export class OnboardingService {
         current.planned_completion_date = dto.planned_completion_date ?? null;
       }
       if (dto.provisioning !== undefined) {
+        await this.checkProvisioningRoles(
+          companyId,
+          request.employee,
+          dto.provisioning,
+          manager,
+          actor,
+        );
         current.metadata = this.withProvisioningMetadata(
           current.metadata,
           dto.provisioning,

@@ -1,15 +1,19 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { isEmail } from 'class-validator';
 import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import { MailService } from '../mail/mail.service';
 
-const SUPPORT_ESCALATION_RECIPIENTS = [
-  'filbert@alliance.co.tz',
-  'inocent@alliance.co.tz',
-];
-
 @Injectable()
 export class SupportService {
-  constructor(private readonly mailService: MailService) {}
+  constructor(
+    private readonly mailService: MailService,
+    private readonly config: ConfigService,
+  ) {}
 
   async escalate(
     actor: AuthenticatedUser,
@@ -33,11 +37,25 @@ export class SupportService {
       throw new BadRequestException('Add a short note or chat first.');
     }
 
+    const recipients = [
+      ...new Set(
+        (this.config.get<string>('SUPPORT_ESCALATION_RECIPIENTS') ?? '')
+          .split(',')
+          .map((value) => value.trim())
+          .filter(Boolean),
+      ),
+    ];
+    if (!recipients.length || recipients.some((email) => !isEmail(email))) {
+      throw new ServiceUnavailableException(
+        'Support escalation is not configured. Contact your administrator.',
+      );
+    }
+
     const ticketId = `IT-${Date.now().toString(36).toUpperCase()}`;
     const requesterName = [actor.email].filter(Boolean).join(' ');
 
     await this.mailService.sendSupportEscalationEmail({
-      to: SUPPORT_ESCALATION_RECIPIENTS,
+      to: recipients,
       ticketId,
       summary,
       transcript,
@@ -47,8 +65,7 @@ export class SupportService {
 
     return {
       ticketId,
-      message:
-        'IT support has this chat. Filbert and Innocent will follow up by email.',
+      message: 'Your request was sent to the configured IT support team.',
     };
   }
 }

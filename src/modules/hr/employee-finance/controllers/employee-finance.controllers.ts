@@ -956,6 +956,24 @@ export class EmployeeFinanceReconciliationController {
 export class EmployeeFinancePayrollController {
   constructor(private readonly service: EmployeeFinancePayrollOpsService) {}
 
+  @Get('periods/options')
+  @Permissions('employee_finance:payroll')
+  periodOptions(@Req() req: AuthedRequest, @Query('search') search?: string) {
+    return this.service.periodOptions(
+      req.user,
+      typeof search === 'string' ? search : '',
+    );
+  }
+
+  @Get('runs/options')
+  @Permissions('employee_finance:payroll')
+  runOptions(@Req() req: AuthedRequest, @Query('search') search?: string) {
+    return this.service.runOptions(
+      req.user,
+      typeof search === 'string' ? search : '',
+    );
+  }
+
   @Get('preview')
   @Permissions('employee_finance:payroll')
   preview(
@@ -1004,6 +1022,15 @@ export class EmployeeFinancePayrollController {
 @UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
 export class EmployeeFinanceDelegationsController {
   constructor(private readonly service: EmployeeFinanceDelegationService) {}
+
+  @Get('options')
+  @Permissions('employee_finance:delegations')
+  searchDelegates(@Req() req: AuthedRequest, @Query('search') search?: string) {
+    return this.service.searchDelegates(
+      req.user,
+      typeof search === 'string' ? search : '',
+    );
+  }
 
   /** Delegations I gave and delegations given to me. */
   @Get()

@@ -15,7 +15,10 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { AuthGuard } from '@nestjs/passport';
 import type { Request as ExpressRequest } from 'express';
 import { CurrentAuditContext } from '../../common/decorators/audit-request-context.decorator';
-import { Permissions } from '../../common/decorators/permissions.decorator';
+import {
+  Permissions,
+  PermissionsAny,
+} from '../../common/decorators/permissions.decorator';
 import { PlatformGuard } from '../../common/guards/platform.guard';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { TenantGuard } from '../../common/guards/tenant.guard';
@@ -24,7 +27,10 @@ import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.in
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import { AddCompanyUserDto } from './dtos/add-company-user.dto';
 import { AssignCompanyUserPermissionDto } from './dtos/assign-company-user-permission.dto';
-import { AssignCompanyUserRoleDto } from './dtos/assign-company-user-role.dto';
+import {
+  AssignCompanyUserRoleDto,
+  EditCompanyUserRolesDto,
+} from './dtos/assign-company-user-role.dto';
 import { CreateCompanyDto } from './dtos/create-company.dto';
 import { UpdateCompanyModulesDto } from './dtos/update-company-modules.dto';
 import { UpdateCompanyDto } from './dtos/update-company.dto';
@@ -157,6 +163,51 @@ export class CompaniesController {
       req.user,
       context,
       scope,
+    );
+  }
+
+  @Get('current/users/:userId/roles')
+  @UseGuards(TenantGuard, PermissionsGuard)
+  @Permissions('company_users:read')
+  listRoleAssignments(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('userId', ParseIntPipe) userId: number,
+  ) {
+    return this.companiesService.listRoleAssignments(
+      req.user.companyId!,
+      userId,
+    );
+  }
+
+  @Post('current/roles/preview')
+  @UseGuards(TenantGuard, PermissionsGuard)
+  @PermissionsAny('users:create', 'company_users:create')
+  previewNewRoleAssignments(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Body() dto: EditCompanyUserRolesDto,
+  ) {
+    return this.companiesService.previewNewRoleAssignments(
+      req.user.companyId!,
+      dto,
+      req.user,
+    );
+  }
+
+  @Patch('current/users/:userId/roles')
+  @UseGuards(TenantGuard, PermissionsGuard)
+  @Permissions('company_users:update')
+  editRoleAssignments(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @CurrentAuditContext() context: AuditRequestContext,
+    @Param('userId', ParseIntPipe) userId: number,
+    @Body() dto: EditCompanyUserRolesDto,
+  ) {
+    return this.companiesService.editRoleAssignments(
+      req.user.companyId!,
+      userId,
+      dto,
+      req.user,
+      context,
     );
   }
 

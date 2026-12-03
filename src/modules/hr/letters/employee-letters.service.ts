@@ -592,7 +592,7 @@ export class EmployeeLettersService {
       });
     }
     await this.notifyRecipient(letter, recipient, membershipId);
-    if (sendEmail && recipient.email) {
+    if (sendEmail && recipient.email && !letter.candidate_id) {
       await this.emailLetter(letter, recipient, context, pdf, actor);
     }
     return this.detail(actor, letter);
@@ -1117,12 +1117,19 @@ export class EmployeeLettersService {
         row.candidate_id &&
         (row.letter_type as LetterTypeEnum) === LetterTypeEnum.OFFER
       ) {
-        await em
-          .getRepository(RecruitmentCandidate)
-          .update(
-            { id: row.candidate_id, companyId: input.companyId },
-            { offerDocumentId: document.id },
+        const attachment = await em.getRepository(RecruitmentCandidate).update(
+          {
+            id: row.candidate_id,
+            companyId: input.companyId,
+            status: RecruitmentCandidateStatus.OFFER_DRAFT,
+          },
+          { offerDocumentId: document.id },
+        );
+        if (!attachment.affected) {
+          throw new ConflictException(
+            'Open a draft offer in Recruitment before issuing its letter.',
           );
+        }
       }
       return { letter: row, document, pdf };
     } catch (error) {

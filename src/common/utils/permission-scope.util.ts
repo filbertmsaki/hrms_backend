@@ -60,6 +60,18 @@ export function assertCanDelegatePermissions(
   const owned = new Set(effectivePermissions(actor.permissions));
   for (const { name } of permissions) {
     if (owned.has(name)) continue;
+    // Managing notification routing includes selecting HR team recipients.
+    // It does not subscribe the administrator to HR alerts.
+    if (
+      name === 'hr_notifications:receive' &&
+      owned.has('notifications:settings-update')
+    )
+      continue;
+    if (
+      name === 'privacy_requests:manage' &&
+      owned.has('privacy_requests:assign-access')
+    )
+      continue;
     if (name.startsWith('data_scope:') && owned.has('data_scope:company'))
       continue;
     throw new ForbiddenException(

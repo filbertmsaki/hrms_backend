@@ -1,4 +1,5 @@
 import type { AttendanceDeductionRules } from '../services/payroll-attendance-deductions.util';
+import { Base64FileDto } from '../../../files/dtos/base64-file.dto';
 import {
   PayrollApprovalDelegation,
   PayrollApprovalWorkflowScopeEnum,
@@ -15,6 +16,7 @@ import {
   IsArray,
   IsBoolean,
   IsDateString,
+  IsDefined,
   IsEnum,
   IsInt,
   IsNumber,
@@ -509,6 +511,18 @@ export class RecordStatutoryRemittanceDto {
   @Matches(/\S/)
   @MaxLength(150)
   reference: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  replaces_remittance_id?: number;
+}
+
+export class ReverseStatutoryRemittanceDto {
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(1000)
+  reason: string;
 }
 
 export class ActivatePayrollSetupDto {
@@ -1300,6 +1314,32 @@ export class DecidePayrollFinalSettlementDto {
   @IsString()
   @MaxLength(1000)
   comments?: string;
+}
+
+export class RecordFinalSettlementPaymentDto {
+  @IsString()
+  @Matches(/^-?\d{1,18}(\.\d{1,2})?$/)
+  amount: string;
+
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  paid_on: string;
+
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(150)
+  reference: string;
+
+  @IsDefined()
+  @ValidateNested()
+  @Type(() => Base64FileDto)
+  file: Base64FileDto;
+}
+
+export class DecideFinalSettlementEvidenceDto extends DecidePayrollFinalSettlementDto {
+  @IsInt()
+  @Min(1)
+  document_id: number;
 }
 
 export class ImportPayrollBankStatementRowDto {

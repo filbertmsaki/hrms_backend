@@ -6,6 +6,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
 } from 'class-validator';
@@ -83,6 +84,18 @@ export class AssignmentDto {
 export class EmployeeKpiProposalDto extends DefinitionDto {
   @Type(() => Number) @IsInt() @Min(1) periodId: number;
   @IsObject() target: Record<string, unknown>;
+}
+
+export class ReviseKpiProposalDto extends EmployeeKpiProposalDto {
+  @Type(() => Number) @IsInt() @Min(1) expectedRevision: number;
+}
+
+export class KpiProposalRevisionDto {
+  @Type(() => Number) @IsInt() @Min(1) expectedRevision: number;
+}
+
+export class RejectKpiProposalDto extends KpiProposalRevisionDto {
+  @IsString() @Matches(/\S/) @MaxLength(2000) reason: string;
 }
 
 export class TargetRevisionDto {

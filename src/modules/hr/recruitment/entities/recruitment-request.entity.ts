@@ -74,6 +74,15 @@ export class RecruitmentRequest {
   })
   financeApprovedByCompanyUserId: number | null;
 
+  @Column({ name: 'rejected_by_company_user_id', type: 'int', nullable: true })
+  rejectedByCompanyUserId: number | null;
+
+  @Column({ name: 'rejection_reason', type: 'text', nullable: true })
+  rejectionReason: string | null;
+
+  @Column({ name: 'rejected_at', type: 'timestamp', nullable: true })
+  rejectedAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 

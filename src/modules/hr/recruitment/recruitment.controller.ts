@@ -24,6 +24,7 @@ import {
   RecruitmentInterviewDto,
   RecruitmentOfferDto,
   RecruitmentScoreDto,
+  RejectRecruitmentRequestDto,
 } from './dto/recruitment.dto';
 import { RecruitmentService } from './recruitment.service';
 
@@ -58,6 +59,15 @@ export class RecruitmentController {
   @Post('requests/:id/post')
   post(@Req() req: AuthedRequest, @Param('id', ParseIntPipe) id: number) {
     return this.service.post(req.user, id);
+  }
+
+  @Post('requests/:id/reject')
+  rejectRequest(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RejectRecruitmentRequestDto,
+  ) {
+    return this.service.rejectRequest(req.user, id, dto.reason);
   }
 
   @Post('requests/:id/close')

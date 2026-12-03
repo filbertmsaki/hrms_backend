@@ -17,11 +17,10 @@ import {
 } from '../../notifications/events';
 import {
   buildNotificationRecipient,
-  HR_NOTIFICATION_ROLE_NAMES,
+  findHrAlertRecipients,
 } from '../../notifications/notification-recipient.util';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { CompanyUserRole } from '../../../companies/entities/company-user-role.entity';
-import { Role } from '../../../roles/entities/role.entity';
 import { Department } from '../../departments/entities/department.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import { EmployeeDepartment } from '../../employees/entities/employee-department.entity';
@@ -102,44 +101,17 @@ export class OnboardingWorkflowService {
     return map.get(entity) as Repository<T>;
   }
 
-  private async resolveCompanyRoleRecipients(
+  private async resolveHrAlertRecipients(
     companyId: number,
-    roleNames: readonly string[],
     manager?: EntityManager,
   ): Promise<NotificationRecipient[]> {
-    const rows = await this.repo(CompanyUserRole, manager)
-      .createQueryBuilder('assignment')
-      .innerJoin(Role, 'role', 'role.id = assignment.role_id')
-      .innerJoin(
-        CompanyUser,
-        'membership',
-        'membership.id = assignment.company_user_id AND membership.company_id = :companyId AND membership.status = :status',
-        { companyId, status: 'active' },
-      )
-      .innerJoin('membership.user', 'user')
-      .where('role.company_id = :companyId', { companyId })
-      .andWhere(activeRoleAssignmentSql('assignment'))
-      .andWhere('role.name IN (:...roleNames)', { roleNames: [...roleNames] })
-      .select([
-        'membership.id AS company_user_id',
-        'user.first_name AS first_name',
-        'user.last_name AS last_name',
-        'user.email AS email',
-      ])
-      .groupBy('membership.id')
-      .addGroupBy('user.first_name')
-      .addGroupBy('user.last_name')
-      .addGroupBy('user.email')
-      .getRawMany<{
-        company_user_id: number;
-        first_name: string | null;
-        last_name: string | null;
-        email: string | null;
-      }>();
-
+    const rows = await findHrAlertRecipients(
+      this.repo(CompanyUserRole, manager).manager,
+      companyId,
+    );
     return rows.flatMap((user) => {
       const recipient = buildNotificationRecipient(user, {
-        companyUserId: user.company_user_id,
+        companyUserId: user.id,
       });
       return recipient ? [recipient] : [];
     });
@@ -625,11 +597,7 @@ export class OnboardingWorkflowService {
         new OnboardingApprovedEvent(
           employeeName,
           employeeEmail,
-          await this.resolveCompanyRoleRecipients(
-            loaded.company_id,
-            HR_NOTIFICATION_ROLE_NAMES,
-            manager,
-          ),
+          await this.resolveHrAlertRecipients(loaded.company_id, manager),
           dashboardUrl,
           loaded.id,
           loaded.company_id,

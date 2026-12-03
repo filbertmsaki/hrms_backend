@@ -2,12 +2,15 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsArray,
+  ArrayMaxSize,
   IsBoolean,
   IsInt,
   IsOptional,
   IsString,
   Min,
+  ValidateNested,
 } from 'class-validator';
+import { AssignCompanyUserRoleDto } from './assign-company-user-role.dto';
 
 export class AddCompanyUserDto {
   @ApiProperty({ example: 12 })
@@ -29,6 +32,13 @@ export class AddCompanyUserDto {
   @Min(1, { each: true })
   @IsOptional()
   role_ids?: number[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @Type(() => AssignCompanyUserRoleDto)
+  @ValidateNested({ each: true })
+  role_scopes?: AssignCompanyUserRoleDto[];
 
   @ApiPropertyOptional({ example: ['COMPANY_ADMIN'] })
   @IsArray()

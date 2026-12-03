@@ -17,7 +17,10 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthGuard } from '@nestjs/passport';
 import type { Request as ExpressRequest } from 'express';
 import { CurrentAuditContext } from '../../../common/decorators/audit-request-context.decorator';
-import { Permissions } from '../../../common/decorators/permissions.decorator';
+import {
+  Permissions,
+  PermissionsAny,
+} from '../../../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
@@ -49,6 +52,7 @@ import { OnboardingService } from './onboarding.service';
 import { OnboardingWorkspaceService } from './services/onboarding-workspace.service';
 import { OnboardingWorkspaceNoteDto } from './dtos/onboarding-workspace-note.dto';
 import { OnboardingOverviewQueryDto } from './dtos/onboarding-overview-query.dto';
+import { OnboardingProvisioningDto } from './dtos/onboarding-provisioning.dto';
 import { createDownloadStream } from '../../files/file-download.util';
 
 @ApiTags('Onboarding')
@@ -60,6 +64,40 @@ export class OnboardingController {
     private readonly onboardingService: OnboardingService,
     private readonly workspace: OnboardingWorkspaceService,
   ) {}
+
+  @Get('employees/:employeeId/role-assignments')
+  @UseGuards(PermissionsGuard)
+  @PermissionsAny('onboarding_requests:create', 'onboarding_requests:update')
+  employeeRoleAssignments(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+  ) {
+    return this.onboardingService.listEmployeeProvisioningRoles(
+      req.user.companyId!,
+      employeeId,
+      req.user,
+    );
+  }
+
+  @Post('employees/:employeeId/role-assignments/preview')
+  @UseGuards(PermissionsGuard)
+  @PermissionsAny(
+    'onboarding_requests:create',
+    'onboarding_requests:update',
+    'onboarding_requests:complete',
+  )
+  previewEmployeeRoles(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Body() dto: OnboardingProvisioningDto,
+  ) {
+    return this.onboardingService.previewProvisioningRoles(
+      req.user.companyId!,
+      employeeId,
+      dto,
+      req.user,
+    );
+  }
 
   @Get('requests/:id/workspace/notes')
   @UseGuards(PermissionsGuard)

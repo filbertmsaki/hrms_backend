@@ -356,13 +356,28 @@ export class EmployeeFinancePermissionDirectoryService {
       `
         SELECT membership."id", membership."user_id", account."email", employee."id" AS employee_id
         FROM "company_users" membership
-        LEFT JOIN "users" account ON account."id" = membership."user_id"
+        JOIN "users" account ON account."id" = membership."user_id" AND account."status" = 'active'
         LEFT JOIN "employees" employee ON employee."company_user_id" = membership."id"
         WHERE membership."id" = $2 AND membership."company_id" = $1 AND membership."status" = 'active'
       `,
       [companyId, membershipId],
     );
     return rows[0] ?? null;
+  }
+
+  searchDelegateOptions(
+    companyId: number,
+    delegatorId: number,
+    search: string,
+  ) {
+    return this.dataSource.query<{ id: number; label: string }[]>(
+      `SELECT membership.id, concat_ws(' ', account.first_name, account.last_name) AS label
+       FROM company_users membership JOIN users account ON account.id=membership.user_id
+       WHERE membership.company_id=$1 AND membership.id<>$2 AND membership.status='active' AND account.status='active'
+         AND strpos(lower(concat_ws(' ', account.first_name, account.last_name)), lower($3))>0
+       ORDER BY label, membership.id LIMIT 50`,
+      [companyId, delegatorId, search.trim().slice(0, 100)],
+    );
   }
 
   /**
@@ -767,6 +782,14 @@ export class EmployeeFinanceDelegationService {
     @InjectRepository(EmployeeFinanceApprovalDelegation)
     private readonly repository: Repository<EmployeeFinanceApprovalDelegation>,
   ) {}
+
+  searchDelegates(actor: AuthenticatedUser, search: string) {
+    return this.directory.searchDelegateOptions(
+      actor.companyId!,
+      actorMembershipId(actor),
+      search,
+    );
+  }
 
   async create(
     actor: AuthenticatedUser,

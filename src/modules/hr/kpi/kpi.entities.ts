@@ -161,7 +161,28 @@ export class KpiAssignment {
     | 'active'
     | 'inactive'
     | 'pending_approval'
-    | 'rejected';
+    | 'rejected'
+    | 'withdrawn';
+  @Column({ name: 'proposal_revision', type: 'int', nullable: true })
+  proposalRevision: number | null;
+  @Column({
+    name: 'proposal_history',
+    type: 'jsonb',
+    default: () => "'[]'::jsonb",
+  })
+  proposalHistory: {
+    action:
+      | 'submitted'
+      | 'edited'
+      | 'withdrawn'
+      | 'resubmitted'
+      | 'approved'
+      | 'rejected';
+    actorId: number;
+    at: string;
+    reason?: string;
+    definitionVersionId: number;
+  }[];
   @Column({ name: 'created_by', type: 'int' }) createdBy: number;
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
