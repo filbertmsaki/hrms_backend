@@ -673,6 +673,16 @@ export class OffboardingService {
         .andWhere('request.company_id = :companyId', { companyId })
         .getOneOrFail();
 
+      if (
+        current.status !==
+          OffboardingRequestStatusEnum.READY_FOR_FINALIZATION ||
+        !current.access_terminated_at
+      ) {
+        throw new ConflictException(
+          'Offboarding is no longer ready for finalization. Refresh the request.',
+        );
+      }
+
       const employee = await employeeRepository
         .createQueryBuilder('employee')
         .setLock('pessimistic_write')

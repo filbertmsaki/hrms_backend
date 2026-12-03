@@ -380,6 +380,21 @@ export class LeaveController {
     return this.leaveService.findAllLeaveWorkflows(req.user.companyId!, query);
   }
 
+  @Get('workflows/approver-roles')
+  @UseGuards(PermissionsGuard)
+  @PermissionsAny(
+    'leave_workflows:read',
+    'leave_workflows:create',
+    'leave_workflows:update',
+  )
+  listLeaveWorkflowApproverRoles(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+  ) {
+    return this.leaveService.listLeaveWorkflowApproverRoles(
+      req.user.companyId!,
+    );
+  }
+
   @Get('workflows/:id')
   @UseGuards(PermissionsGuard)
   @Permissions('leave_workflows:read')

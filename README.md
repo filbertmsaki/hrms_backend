@@ -34,10 +34,7 @@ $ npm install
 ## Compile and run the project
 
 ```bash
-# development
-$ npm run start
-
-# watch mode
+# development (watch mode)
 $ npm run start:dev
 
 # production mode
@@ -54,12 +51,14 @@ $ npm run test
 $ npm run test:e2e
 
 # test coverage
-$ npm run test:cov
+$ npm test -- --coverage
 ```
+
+Occasional administrative commands are documented in [maintenance commands](docs/maintenance-commands.md).
 
 ## Browser notifications
 
-Browser push needs a VAPID key pair and the web push subscriptions migration on each backend environment. Generate a pair once with `npx web-push generate-vapid-keys`, then set `WEB_PUSH_VAPID_PUBLIC_KEY`, `WEB_PUSH_VAPID_PRIVATE_KEY`, and `WEB_PUSH_SUBJECT` (for example `mailto:admin@example.com`) in the backend environment. Keep the private key secret and keep the same pair across restarts so existing browser subscriptions remain valid. Run the normal migration command (`npm run migration:run` or `npm run migration:run:built`) before starting the updated backend.
+Browser push needs a VAPID key pair and the web push subscriptions migration on each backend environment. Generate a pair once with `npx web-push generate-vapid-keys`, then set `WEB_PUSH_VAPID_PUBLIC_KEY`, `WEB_PUSH_VAPID_PRIVATE_KEY`, and `WEB_PUSH_SUBJECT` (for example `mailto:admin@example.com`) in the backend environment. Keep the private key secret and keep the same pair across restarts so existing browser subscriptions remain valid. Run the normal migration command (`npm run migration:run:built`) before starting the updated backend.
 
 Users enable system alerts per browser in Notification settings. The browser requires a secure origin (HTTPS or localhost) and notification permission. When the app has focus, alerts appear in the app; when it is minimized or closed, the service worker displays a system notification. Existing notification preferences still control which alerts are delivered.
 

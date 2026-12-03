@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   ParseIntPipe,
   Patch,
@@ -286,6 +287,7 @@ export class EmploymentContractsController {
   }
 
   @Post(':id/preview')
+  @Header('Cache-Control', 'private, no-store')
   @Permissions(MANAGE)
   preview(
     @Req() req: AuthedRequest,

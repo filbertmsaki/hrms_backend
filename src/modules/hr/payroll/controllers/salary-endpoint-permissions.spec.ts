@@ -59,11 +59,26 @@ describe('salary endpoint permissions', () => {
     expect(reachable).toEqual([]);
   });
 
+  it.each(['HR_ADMIN', 'HR_OFFICER'])(
+    '%s cannot approve salaries by default',
+    (name) => {
+      expect(
+        routePermissions(
+          EmployeePayrollController.prototype,
+          'approveSalary',
+        ).some((permission) =>
+          hasPermission(role(name).permissionNames, permission),
+        ),
+      ).toBe(false);
+    },
+  );
+
   it.each(SALARY_ROLES)('%s can read and assign salaries', (name) => {
     const granted = role(name).permissionNames;
     for (const handler of [
       'getSalary',
       'assignSalary',
+      'listSalaryApprovals',
       'listSalaryApprovers',
     ]) {
       expect(

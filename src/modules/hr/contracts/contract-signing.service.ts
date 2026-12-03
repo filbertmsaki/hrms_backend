@@ -239,7 +239,10 @@ export class ContractSigningService {
   ) {
     // PDFs may contain salary in clauses and cannot be reliably redacted after
     // rendering. Do not return one to an actor whose salary view is masked.
-    if (!canSeeSalary(actor, contract.employeeId))
+    if (
+      actor.companyId !== contract.companyId ||
+      !canSeeSalary(actor, contract.employeeId)
+    )
       throw new ForbiddenException({
         code: 'CONTRACT_PREVIEW_SALARY_ACCESS_REQUIRED',
         message:
@@ -964,6 +967,7 @@ export class ContractSigningService {
 
   async files(actor: AuthenticatedUser, id: number) {
     const contract = await this.loadReadable(actor, id);
+    if (!(await this.canViewDocument(actor, contract))) return [];
     const rows = await this.documentRepository.find({
       where: {
         company_id: contract.companyId,

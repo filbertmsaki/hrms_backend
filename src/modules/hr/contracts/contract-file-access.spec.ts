@@ -42,6 +42,39 @@ describe('contract document access policy', () => {
     });
     return instance;
   }
+  it('blocks current and explicit PDFs before reading storage for a salary-masked HR user', async () => {
+    const signer = service(true, false);
+    const findOneForEntityOrFail = jest.fn();
+    Object.assign(signer, {
+      loadReadable: async () => contract,
+      documents: { findOneForEntityOrFail },
+      documentRepository: { find: jest.fn() },
+      securityEvents: { logBestEffort: jest.fn() },
+    });
+    for (const documentId of [null, 7]) {
+      await expect(
+        signer.readFile(actor, contract.id, documentId),
+      ).rejects.toMatchObject({
+        response: { code: 'CONTRACT_DOCUMENT_SALARY_ACCESS_REQUIRED' },
+      });
+    }
+    expect(findOneForEntityOrFail).not.toHaveBeenCalled();
+    await expect(signer.files(actor, contract.id)).resolves.toEqual([]);
+  });
+
+  it('denies salary-authorized users from another company', async () => {
+    await expect(
+      service(true, true).canViewDocument(
+        {
+          ...actor,
+          companyId: 2,
+          permissions: ['employee_salary:read'],
+        },
+        contract,
+      ),
+    ).resolves.toBe(false);
+  });
+
   it('allows the employee and a salary-permission reader', async () => {
     expect(
       await service(true, false).canViewDocument(

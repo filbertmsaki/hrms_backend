@@ -236,9 +236,8 @@ npm ci \
 require_package_script 'migration:run:built'
 
 if [[ "$APP_ENV" == "uat" ]]; then
-  require_package_script 'kpi:uat-preflight:built'
   log "Checking UAT migration history and KPI schema in a read-only transaction."
-  NODE_ENV=production APP_ENV=uat npm run kpi:uat-preflight:built
+  NODE_ENV=production APP_ENV=uat node dist/database/kpi-uat-preflight.js
 fi
 
 if [[ "$BACKUP_BEFORE_MIGRATION" == "true" ]]; then

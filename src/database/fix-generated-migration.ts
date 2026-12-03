@@ -19,19 +19,23 @@ async function getLatestMigrationFile(): Promise<MigrationFile | null> {
     return null;
   }
 
-  const candidates = files
-    .filter((name) => /^\d+-.+\.(ts|js)$/.test(name))
-    .sort((a, b) => {
-      const ta = Number(a.split('-')[0]);
-      const tb = Number(b.split('-')[0]);
-      return tb - ta;
-    });
+  const candidates = await Promise.all(
+    files
+      .filter((name) => /^\d+-.+\.(ts|js)$/.test(name))
+      .map(async (name) => ({
+        name,
+        modifiedAt: (await fs.stat(path.join(MIGRATIONS_DIR, name))).mtimeMs,
+      })),
+  );
+  candidates.sort(
+    (a, b) => b.modifiedAt - a.modifiedAt || b.name.localeCompare(a.name),
+  );
 
   if (!candidates.length) {
     return null;
   }
 
-  const name = candidates[0];
+  const { name } = candidates[0];
   return {
     name,
     filePath: path.join(MIGRATIONS_DIR, name),

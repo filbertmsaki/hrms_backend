@@ -191,6 +191,7 @@ export const PAYROLL_PREPARE_PERMISSIONS = [
 
 /** Approval side of payroll and staff finance: held only by PAYROLL_APPROVER. */
 export const PAYROLL_APPROVE_PERMISSIONS = [
+  'payroll:final-settlements-approve',
   'payroll:inputs-approve',
   'payroll:runs-approve',
   'payroll:runs-lock',
@@ -236,6 +237,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'Manages company setup, users, branches, departments, roles, and all settings within the company.',
     defaultScope: 'company',
     permissionNames: [
+      'overtime_requests:hr-review',
       // KPI (permission-based)
       'kpi:administer',
       'kpi:manage',
@@ -777,6 +779,36 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'Manages HR operations: employees, leave, attendance, onboarding, offboarding, shifts, and reports.',
     defaultScope: 'company',
     permissionNames: [
+      'overtime_requests:hr-review',
+      'branches:create',
+      'branches:update',
+      'departments:create',
+      'departments:update',
+      'positions:create',
+      'positions:update',
+      'positions:assign-department',
+      'employee_movements:read',
+      'employee_movements:create',
+      'employee_movements:submit',
+      'employee_movements:cancel',
+      'employee_movements:apply',
+      'employee_movements:generate-letter',
+      'employee_movements:retry',
+      'probation_cases:read',
+      'probation_cases:create',
+      'probation_cases:update',
+      'probation_objectives:create',
+      'probation_letters:generate',
+      'probation_policies:read',
+      'probation_policies:create',
+      'probation_policies:update',
+      'probation_reviews:hr-decision',
+      'offboarding_requests:finalize',
+      'offboarding_access:read',
+      'offboarding_access:retry',
+      'offboarding_assets:verify',
+      'offboarding_settlements:verify',
+      'offboarding_letters:read',
       // KPI (permission-based)
       'kpi:administer',
       'kpi:manage',
@@ -1083,6 +1115,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'Handles daily HR activities: employee records, documents, leave review, attendance, and onboarding tasks.',
     defaultScope: 'company',
     permissionNames: [
+      'overtime_requests:hr-review',
       // Admin workspace (matches the backend dashboard type).
       'company_dashboard:read',
       // HR home dashboard cards (headcount, today present/absent/leave)
@@ -1359,6 +1392,18 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'Runs attendance and leave: shifts, timetables, devices, attendance processing and corrections, leave balances, types, policies, workflows and HR leave approvals.',
     defaultScope: 'company',
     permissionNames: [
+      'positions:read',
+      'attendance_mobile_punches:read',
+      'shifts:create',
+      'shifts:update',
+      'timetables:create',
+      'timetables:update',
+      'timetable_days:read',
+      'timetable_days:create',
+      'timetable_days:update',
+      'timetable_shift_rules:read',
+      'timetable_shift_rules:create',
+      'timetable_shift_rules:update',
       // Admin workspace (matches the backend dashboard type).
       'company_dashboard:read',
       'employees:read',

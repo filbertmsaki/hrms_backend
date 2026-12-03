@@ -2728,9 +2728,19 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
   },
   {
     name: 'payroll:final-settlements',
-    displayName: 'Manage payroll final settlements',
+    displayName: 'Prepare payroll final settlements',
     description:
-      'Allow calculating payroll-linked final settlements for offboarding',
+      'Allow calculating, submitting, reconciling and closing final settlements',
+  },
+  {
+    name: 'overtime_requests:hr-review',
+    displayName: 'Review overtime requests',
+    description: 'Allow reviewing overtime requests after the manager decision',
+  },
+  {
+    name: 'payroll:final-settlements-approve',
+    displayName: 'Approve payroll final settlements',
+    description: 'Allow reviewing and deciding submitted final settlements',
   },
   {
     name: 'employee_finance:products',

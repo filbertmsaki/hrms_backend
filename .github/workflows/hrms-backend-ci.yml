@@ -287,9 +287,6 @@ jobs:
             'db:backup:built',
             'migration:run:built',
             'migration:show:built',
-            'kpi:uat-preflight:built',
-            'kpi:uat-metadata:built',
-            'migration:revert:built',
             'seed:run:built',
             'seed:avatars:built',
           ];
@@ -723,7 +720,7 @@ jobs:
           DOTENV_CONFIG_PATH="$BASE_DIR/shared/.env" \
           NODE_OPTIONS='-r dotenv/config' \
           APP_ENV=uat BASE_DIR="$BASE_DIR" \
-          npm run kpi:uat-metadata:built -- \
+          node dist/database/kpi-uat-metadata-export.js \
             --output "$BASE_DIR/shared/kpi-uat-metadata-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
           echo 'Metadata saved in protected UAT shared storage for authorized review.'
 

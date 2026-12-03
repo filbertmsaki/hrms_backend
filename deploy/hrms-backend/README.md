@@ -64,15 +64,18 @@ Run seeders from the active release (`current`) with their `:built`
 commands, so the compiled code and the environment's `shared/.env` are used.
 
 ```bash
-npm run seed:system:built                 # global data only
+node dist/database/seeds/run-seed.js system                 # global data only
 npm run seed:company:built -- alliance    # one company pack
 npm run seed:run:built                    # system + every company pack, one transaction
 npm run seed:avatars:built                # repair built-in avatars (runs on every deploy)
 ```
 
-Add `-- --dry-run` (or `--dry-run` after the company key) to report what
+Add `-- --dry-run` to npm commands, or `--dry-run` to the direct system command, to report what
 would be created and then roll everything back. Run a dry run before seeding
 UAT or production.
+
+On a fresh database, apply the system seed before running a company seed; a
+system dry run rolls its changes back and does not satisfy that prerequisite.
 
 Every seed only inserts rows that are missing, matched on natural keys, and
 never updates or deletes existing configuration or employee data. Each command
@@ -116,6 +119,12 @@ For a fresh installation:
 npm run migration:run:built && npm run seed:run:built
 ```
 
+For backup recovery from an active release, preview the latest backup with
+`npm run db:restore:dry-run:built`. After verifying the target and recovery
+plan, `npm run db:restore:latest:built -- --yes` restores it. Use PostgreSQL
+backup and restore tools compatible with the server version, and verify that
+backups can be restored to an isolated database before relying on them.
+
 The explicit UAT workflow option (`run_uat_seed`) runs `seed:run:built`.
 `RUN_SEEDER_ON_STARTUP` is off by default; when enabled, the application runs
 the same seed at startup.
@@ -158,7 +167,7 @@ Manual database reset:
 Manually import an explicitly selected PostgreSQL custom-format dump:
 
 - From the active release, preview the operation with
-  `npm run db:drop-import-migrate-seed -- --database hrms_db --file /path/to/approved-backup.dump`.
+  `node dist/scripts/drop-import-migrate-seed.js --database hrms_db --file /path/to/approved-backup.dump`.
 - The import tool requires a readable regular `.dump` file and checks its
   archive with `pg_restore --list` before any database changes. No historical
   database dump is included in release artifacts.
@@ -168,7 +177,7 @@ Manually import an explicitly selected PostgreSQL custom-format dump:
   database. The importer checks these permissions before backing up or dropping
   the target.
 - To execute on UAT, run
-  `npm run db:drop-import-migrate-seed -- --database hrms_db --file /path/to/approved-backup.dump --execute --confirm-drop hrms_db`.
+  `node dist/scripts/drop-import-migrate-seed.js --database hrms_db --file /path/to/approved-backup.dump --execute --confirm-drop hrms_db`.
 - The command backs up an existing target database, imports the selected dump,
   then runs compiled migrations and the compiled standard seed chain. It is
   manual and is not part of deployment automation.
