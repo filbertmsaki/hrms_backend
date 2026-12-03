@@ -3,14 +3,38 @@ import { Type } from 'class-transformer';
 import {
   IsBoolean,
   IsDateString,
+  IsEnum,
   IsInt,
   IsOptional,
   IsString,
   MaxLength,
+  Matches,
   Min,
 } from 'class-validator';
+import { OfficialDutyType } from '../../../official-duty/entities/official-duty-assignment.entity';
 
 export class CreateAttendanceBusinessTripDto {
+  @IsOptional()
+  @IsEnum(OfficialDutyType)
+  activity_type?: OfficialDutyType;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(250)
+  location?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  organizer?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  field_start_at?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  field_end_at?: string;
   @ApiProperty({ example: 123 })
   @Type(() => Number)
   @IsInt()
@@ -18,11 +42,13 @@ export class CreateAttendanceBusinessTripDto {
   employee_id: number;
 
   @ApiProperty({ example: '2026-06-15' })
-  @IsDateString()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
   start_date: string;
 
   @ApiProperty({ example: '2026-06-17' })
-  @IsDateString()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
   end_date: string;
 
   @ApiPropertyOptional({ example: 'Client visit in Arusha' })

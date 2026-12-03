@@ -3,9 +3,16 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import {
+  EntityManager,
+  LessThanOrEqual,
+  MoreThanOrEqual,
+  Repository,
+} from 'typeorm';
 import { SortDirection } from '../../../../common/dto/pagination.dto';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { Employee } from '../../employees/entities/employee.entity';
@@ -13,7 +20,15 @@ import { EmploymentStatusEnum } from '../../employees/enums/employment-status.en
 import { HrAccessService } from '../../shared/hr-access.service';
 import { buildPaginationMeta } from '../../shared/hr.utils';
 import { AttendanceRecalculationJob } from './entities/attendance-recalculation-job.entity';
-import { AttendanceBusinessTrip } from './entities/attendance-business-trip.entity';
+import {
+  BUSINESS_TRIP_ACTIVITY_TYPE,
+  OfficialDutyAssignment,
+  OfficialDutyType,
+} from '../../official-duty/entities/official-duty-assignment.entity';
+import { LeaveRequest } from '../../leave/entities/leave-request.entity';
+import { LeaveStatusEnum } from '../../leave/enums/leave-status.enum';
+import { FieldVisitPlan } from '../../work-activities/entities/field-visit.entities';
+import { FieldVisitService } from '../../work-activities/services/field-visit.service';
 import { AttendanceProcessingJobStatusEnum } from './enums/attendance-processing-job-status.enum';
 import { AttendanceBusinessTripStatusEnum } from './enums/attendance-business-trip-status.enum';
 import { CreateAttendanceBusinessTripDto } from './dtos/create-attendance-business-trip.dto';
@@ -25,20 +40,27 @@ import { CancelAttendanceBusinessTripDto } from './dtos/cancel-attendance-busine
 @Injectable()
 export class AttendanceBusinessTripsService {
   constructor(
-    @InjectRepository(AttendanceBusinessTrip)
-    private readonly businessTripRepository: Repository<AttendanceBusinessTrip>,
+    @InjectRepository(OfficialDutyAssignment)
+    private readonly businessTripRepository: Repository<OfficialDutyAssignment>,
     @InjectRepository(Employee)
     private readonly employeeRepository: Repository<Employee>,
-    @InjectRepository(AttendanceRecalculationJob)
-    private readonly recalculationJobRepository: Repository<AttendanceRecalculationJob>,
     private readonly hrAccessService: HrAccessService,
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
 
-  private map(item: AttendanceBusinessTrip) {
+  private map(item: OfficialDutyAssignment) {
     return {
       id: item.id,
       company_id: item.companyId,
       employee_id: item.employeeId,
+      activity_type: item.activityType,
+      location: item.location,
+      organizer: item.organizer,
+      field_start_at: item.fieldStartAt,
+      field_end_at: item.fieldEndAt,
+      field_plan_id: item.fieldPlan?.id ?? null,
+      field_plan_status: item.fieldPlan?.status ?? null,
+      field_managed: item.fieldManaged ?? false,
       start_date: item.startDate,
       end_date: item.endDate,
       reason: item.reason,
@@ -48,6 +70,94 @@ export class AttendanceBusinessTripsService {
       created_at: item.createdAt,
       updated_at: item.updatedAt,
     };
+  }
+
+  private applyDetails(
+    activity: OfficialDutyAssignment,
+    dto: Partial<CreateAttendanceBusinessTripDto>,
+  ) {
+    if (dto.location !== undefined)
+      activity.location = dto.location?.trim() || null;
+    if (dto.organizer !== undefined)
+      activity.organizer = dto.organizer?.trim() || null;
+    if (dto.field_start_at !== undefined) {
+      activity.fieldStartAt = dto.field_start_at
+        ? new Date(dto.field_start_at)
+        : null;
+    }
+    if (dto.field_end_at !== undefined) {
+      activity.fieldEndAt = dto.field_end_at
+        ? new Date(dto.field_end_at)
+        : null;
+    }
+  }
+
+  private assertActivityDetails(activity: OfficialDutyAssignment) {
+    if (!activity.location || !activity.reason) {
+      throw new BadRequestException('Location and purpose are required.');
+    }
+    if (
+      (activity.activityType === OfficialDutyType.TRAINING ||
+        activity.activityType === OfficialDutyType.CONFERENCE) &&
+      !activity.organizer
+    ) {
+      throw new BadRequestException(
+        'Enter the training provider or conference organizer.',
+      );
+    }
+    if (activity.activityType === OfficialDutyType.FIELD_VISIT) {
+      const day = Date.parse(activity.startDate + 'T00:00:00Z');
+      const earliest = day - 14 * 60 * 60 * 1000;
+      const latest = day + 36 * 60 * 60 * 1000;
+      if (
+        !activity.organizer ||
+        activity.startDate !== activity.endDate ||
+        !activity.fieldStartAt ||
+        !activity.fieldEndAt ||
+        !Number.isFinite(activity.fieldStartAt.getTime()) ||
+        !Number.isFinite(activity.fieldEndAt.getTime()) ||
+        activity.fieldStartAt.getTime() < earliest ||
+        activity.fieldEndAt.getTime() > latest ||
+        activity.fieldStartAt >= activity.fieldEndAt ||
+        activity.fieldEndAt.getTime() - activity.fieldStartAt.getTime() >
+          24 * 60 * 60 * 1000
+      ) {
+        throw new BadRequestException(
+          'Field visits require a client or contact and start and end times on one day.',
+        );
+      }
+    } else if (activity.fieldStartAt || activity.fieldEndAt) {
+      throw new BadRequestException(
+        'Only Field Visit requests accept visit times.',
+      );
+    }
+  }
+
+  private get fieldVisits() {
+    return this.moduleRef!.get(FieldVisitService, { strict: false });
+  }
+
+  private async assertNoApprovedLeave(
+    activity: OfficialDutyAssignment,
+    manager: EntityManager,
+  ) {
+    const leave = await manager.getRepository(LeaveRequest).existsBy({
+      company_id: activity.companyId,
+      employee_id: activity.employeeId,
+      status: LeaveStatusEnum.APPROVED,
+      start_date: LessThanOrEqual(activity.endDate),
+      end_date: MoreThanOrEqual(activity.startDate),
+    });
+    if (leave)
+      throw new ConflictException('The activity overlaps approved leave.');
+  }
+
+  private assertManagedHere(activity: OfficialDutyAssignment) {
+    if (activity.fieldManaged) {
+      throw new ConflictException(
+        'Manage this existing visit plan from Field Visits.',
+      );
+    }
   }
 
   private async findEmployeeOrFail(
@@ -101,13 +211,22 @@ export class AttendanceBusinessTripsService {
   }
 
   private async ensureNoOverlap(
-    companyId: number,
-    employeeId: number,
-    startDate: string,
-    endDate: string,
-    ignoreId?: number,
+    activity: OfficialDutyAssignment,
+    manager?: EntityManager,
   ): Promise<void> {
-    const qb = this.businessTripRepository
+    const {
+      companyId,
+      employeeId,
+      startDate,
+      endDate,
+      activityType,
+      fieldStartAt,
+      fieldEndAt,
+    } = activity;
+    const qb = (
+      manager?.getRepository(OfficialDutyAssignment) ??
+      this.businessTripRepository
+    )
       .createQueryBuilder('trip')
       .where('trip.company_id = :companyId', { companyId })
       .andWhere('trip.employee_id = :employeeId', { employeeId })
@@ -119,39 +238,53 @@ export class AttendanceBusinessTripsService {
       })
       .andWhere('trip.start_date <= :endDate', { endDate })
       .andWhere('trip.end_date >= :startDate', { startDate });
-
-    if (ignoreId) {
-      qb.andWhere('trip.id != :ignoreId', { ignoreId });
+    if (activityType === OfficialDutyType.FIELD_VISIT) {
+      qb.andWhere('trip.activity_type != :businessTrip', {
+        businessTrip: OfficialDutyType.BUSINESS_TRIP,
+      });
+      qb.andWhere(
+        '(trip.activity_type != :fieldVisit OR trip.field_start_at IS NULL OR trip.field_end_at IS NULL OR (trip.field_start_at < :fieldEndAt AND trip.field_end_at > :fieldStartAt))',
+        { fieldVisit: OfficialDutyType.FIELD_VISIT, fieldStartAt, fieldEndAt },
+      );
+    } else if (activityType === BUSINESS_TRIP_ACTIVITY_TYPE) {
+      qb.andWhere('trip.activity_type != :fieldVisit', {
+        fieldVisit: OfficialDutyType.FIELD_VISIT,
+      });
     }
+
+    if (activity.id) qb.andWhere('trip.id != :id', { id: activity.id });
 
     const overlap = await qb.getOne();
     if (overlap) {
       throw new ConflictException(
-        `Business trip overlaps with request ${overlap.id}`,
+        `Activity overlaps with request ${overlap.id}`,
       );
     }
   }
 
   private async queueAttendanceRecalculation(
-    companyId: number,
-    employeeId: number,
-    startDate: string,
-    endDate: string,
+    activity: OfficialDutyAssignment,
     reason: string,
     actor: AuthenticatedUser,
+    manager: EntityManager,
   ): Promise<void> {
-    await this.recalculationJobRepository.save(
-      this.recalculationJobRepository.create({
-        companyId,
-        employeeId,
-        dateFrom: startDate,
-        dateTo: endDate,
+    const jobs = manager.getRepository(AttendanceRecalculationJob);
+    await jobs.save(
+      jobs.create({
+        companyId: activity.companyId,
+        employeeId: activity.employeeId,
+        dateFrom: activity.startDate,
+        dateTo: activity.endDate,
         reason,
         status: AttendanceProcessingJobStatusEnum.PENDING,
         attempts: 0,
         requestedByCompanyUserId: actor.companyMembershipId ?? null,
         metadata: {
-          source: 'business_trip',
+          source:
+            activity.activityType === BUSINESS_TRIP_ACTIVITY_TYPE
+              ? 'business_trip'
+              : 'official_duty',
+          official_duty_assignment_id: activity.id,
         },
       }),
     );
@@ -161,43 +294,53 @@ export class AttendanceBusinessTripsService {
     companyId: number,
     dto: CreateAttendanceBusinessTripDto,
     actor: AuthenticatedUser,
+    unified = false,
   ) {
+    if (
+      !unified &&
+      dto.activity_type &&
+      dto.activity_type !== BUSINESS_TRIP_ACTIVITY_TYPE
+    ) {
+      throw new BadRequestException(
+        'Use Activity Requests to create other official duty types.',
+      );
+    }
+    const activityType = unified
+      ? (dto.activity_type ?? OfficialDutyType.BUSINESS_TRIP)
+      : BUSINESS_TRIP_ACTIVITY_TYPE;
     this.assertDateOrder(dto.start_date, dto.end_date);
     const employee = await this.findEmployeeOrFail(companyId, dto.employee_id);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
     this.assertEmployeeEligible(employee, dto.start_date, dto.end_date);
-    await this.ensureNoOverlap(
-      companyId,
-      dto.employee_id,
-      dto.start_date,
-      dto.end_date,
-    );
-
     const status =
       (dto.submit ?? true)
         ? AttendanceBusinessTripStatusEnum.SUBMITTED
         : AttendanceBusinessTripStatusEnum.DRAFT;
 
-    const created = await this.businessTripRepository.save(
-      this.businessTripRepository.create({
-        companyId,
-        employeeId: dto.employee_id,
-        startDate: dto.start_date,
-        endDate: dto.end_date,
-        reason: dto.reason?.trim() || null,
-        status,
-        approvedByCompanyUserId: null,
-        metadata: dto.metadata ?? null,
-      }),
-    );
-
-    return this.map(created);
+    const activity = this.businessTripRepository.create({
+      companyId,
+      employeeId: dto.employee_id,
+      activityType,
+      startDate: dto.start_date,
+      endDate: dto.end_date,
+      reason: dto.reason?.trim() || null,
+      status,
+      approvedByCompanyUserId: null,
+      metadata: unified ? null : (dto.metadata ?? null),
+    });
+    if (unified) {
+      this.applyDetails(activity, dto);
+      this.assertActivityDetails(activity);
+    }
+    await this.ensureNoOverlap(activity);
+    return this.map(await this.businessTripRepository.save(activity));
   }
 
   async findAll(
     companyId: number,
     query: QueryAttendanceBusinessTripsDto,
     actor: AuthenticatedUser,
+    unified = false,
   ) {
     const {
       page = 1,
@@ -213,6 +356,19 @@ export class AttendanceBusinessTripsService {
     const qb = this.businessTripRepository
       .createQueryBuilder('trip')
       .where('trip.company_id = :companyId', { companyId });
+    const activityType = unified
+      ? query.activity_type
+      : BUSINESS_TRIP_ACTIVITY_TYPE;
+    if (activityType)
+      qb.andWhere('trip.activity_type = :activityType', { activityType });
+    if (unified) {
+      qb.leftJoinAndMapOne(
+        'trip.fieldPlan',
+        FieldVisitPlan,
+        'fieldPlan',
+        'fieldPlan.officialDutyAssignmentId = trip.id AND fieldPlan.companyId = trip.companyId AND fieldPlan.employeeId = trip.employeeId',
+      );
+    }
 
     const employeeIds =
       await this.hrAccessService.getAccessibleEmployeeIds(actor);
@@ -255,9 +411,19 @@ export class AttendanceBusinessTripsService {
   private async findOneOrFail(
     companyId: number,
     id: number,
-  ): Promise<AttendanceBusinessTrip> {
-    const trip = await this.businessTripRepository.findOne({
-      where: { id, companyId },
+    manager?: EntityManager,
+    unified = false,
+  ): Promise<OfficialDutyAssignment> {
+    const repository =
+      manager?.getRepository(OfficialDutyAssignment) ??
+      this.businessTripRepository;
+    const trip = await repository.findOne({
+      ...(manager ? { lock: { mode: 'pessimistic_write' } } : {}),
+      where: {
+        id,
+        companyId,
+        ...(unified ? {} : { activityType: BUSINESS_TRIP_ACTIVITY_TYPE }),
+      },
     });
 
     if (!trip) {
@@ -267,10 +433,25 @@ export class AttendanceBusinessTripsService {
     return trip;
   }
 
-  async findOne(companyId: number, id: number, actor: AuthenticatedUser) {
-    const trip = await this.findOneOrFail(companyId, id);
+  async findOne(
+    companyId: number,
+    id: number,
+    actor: AuthenticatedUser,
+    unified = false,
+  ) {
+    const trip = await this.findOneOrFail(companyId, id, undefined, unified);
     const employee = await this.findEmployeeOrFail(companyId, trip.employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+    if (unified && trip.activityType === OfficialDutyType.FIELD_VISIT) {
+      trip.fieldPlan =
+        (await this.businessTripRepository.manager
+          .getRepository(FieldVisitPlan)
+          .findOneBy({
+            companyId,
+            employeeId: trip.employeeId,
+            officialDutyAssignmentId: trip.id,
+          })) ?? undefined;
+    }
     return this.map(trip);
   }
 
@@ -279,81 +460,102 @@ export class AttendanceBusinessTripsService {
     id: number,
     dto: UpdateAttendanceBusinessTripDto,
     actor: AuthenticatedUser,
+    unified = false,
   ) {
-    const trip = await this.findOneOrFail(companyId, id);
-    if (dto.employee_id != null && dto.employee_id !== trip.employeeId) {
-      const original = await this.findEmployeeOrFail(
+    return this.businessTripRepository.manager.transaction(async (manager) => {
+      const trip = await this.findOneOrFail(companyId, id, manager, unified);
+      this.assertManagedHere(trip);
+      if (dto.employee_id != null && dto.employee_id !== trip.employeeId) {
+        const original = await this.findEmployeeOrFail(
+          companyId,
+          trip.employeeId,
+        );
+        await this.hrAccessService.assertCanAccessEmployee(actor, original);
+      }
+      const employee = await this.findEmployeeOrFail(
+        companyId,
+        dto.employee_id ?? trip.employeeId,
+      );
+      await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+
+      if (
+        ![
+          AttendanceBusinessTripStatusEnum.DRAFT,
+          AttendanceBusinessTripStatusEnum.SUBMITTED,
+          AttendanceBusinessTripStatusEnum.REJECTED,
+        ].includes(trip.status as AttendanceBusinessTripStatusEnum)
+      ) {
+        throw new BadRequestException(
+          'Only draft, submitted, or rejected business trips can be updated.',
+        );
+      }
+
+      const nextStartDate = dto.start_date ?? trip.startDate;
+      const nextEndDate = dto.end_date ?? trip.endDate;
+      this.assertDateOrder(nextStartDate, nextEndDate);
+      this.assertEmployeeEligible(employee, nextStartDate, nextEndDate);
+      if (
+        unified &&
+        dto.activity_type &&
+        dto.activity_type !== trip.activityType
+      ) {
+        throw new BadRequestException(
+          'The activity type cannot be changed. Create a new request for a different type.',
+        );
+      }
+      trip.employeeId = dto.employee_id ?? trip.employeeId;
+      trip.startDate = nextStartDate;
+      trip.endDate = nextEndDate;
+      if (dto.reason !== undefined) {
+        trip.reason = dto.reason?.trim() || null;
+      }
+      if (unified) {
+        this.applyDetails(trip, dto);
+        this.assertActivityDetails(trip);
+      } else if (dto.metadata !== undefined) {
+        trip.metadata = dto.metadata ?? null;
+      }
+      await this.ensureNoOverlap(trip, manager);
+
+      return this.map(
+        await manager.getRepository(OfficialDutyAssignment).save(trip),
+      );
+    });
+  }
+
+  async submit(
+    companyId: number,
+    id: number,
+    actor: AuthenticatedUser,
+    unified = false,
+  ) {
+    return this.businessTripRepository.manager.transaction(async (manager) => {
+      const trip = await this.findOneOrFail(companyId, id, manager, unified);
+      this.assertManagedHere(trip);
+      const employee = await this.findEmployeeOrFail(
         companyId,
         trip.employeeId,
       );
-      await this.hrAccessService.assertCanAccessEmployee(actor, original);
-    }
-    const employee = await this.findEmployeeOrFail(
-      companyId,
-      dto.employee_id ?? trip.employeeId,
-    );
-    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+      await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
-    if (
-      ![
-        AttendanceBusinessTripStatusEnum.DRAFT,
-        AttendanceBusinessTripStatusEnum.SUBMITTED,
-        AttendanceBusinessTripStatusEnum.REJECTED,
-      ].includes(trip.status as AttendanceBusinessTripStatusEnum)
-    ) {
-      throw new BadRequestException(
-        'Only draft, submitted, or rejected business trips can be updated.',
+      if (
+        trip.status !== AttendanceBusinessTripStatusEnum.DRAFT &&
+        !(unified && trip.status === AttendanceBusinessTripStatusEnum.REJECTED)
+      ) {
+        throw new BadRequestException(
+          'Only draft or returned activity requests can be submitted.',
+        );
+      }
+
+      await this.ensureNoOverlap(trip, manager);
+      if (unified && trip.activityType !== BUSINESS_TRIP_ACTIVITY_TYPE) {
+        this.assertActivityDetails(trip);
+      }
+      trip.status = AttendanceBusinessTripStatusEnum.SUBMITTED;
+      return this.map(
+        await manager.getRepository(OfficialDutyAssignment).save(trip),
       );
-    }
-
-    const nextStartDate = dto.start_date ?? trip.startDate;
-    const nextEndDate = dto.end_date ?? trip.endDate;
-    this.assertDateOrder(nextStartDate, nextEndDate);
-    this.assertEmployeeEligible(employee, nextStartDate, nextEndDate);
-    await this.ensureNoOverlap(
-      companyId,
-      dto.employee_id ?? trip.employeeId,
-      nextStartDate,
-      nextEndDate,
-      trip.id,
-    );
-
-    trip.employeeId = dto.employee_id ?? trip.employeeId;
-    trip.startDate = nextStartDate;
-    trip.endDate = nextEndDate;
-    if (dto.reason !== undefined) {
-      trip.reason = dto.reason?.trim() || null;
-    }
-    if (dto.metadata !== undefined) {
-      trip.metadata = dto.metadata ?? null;
-    }
-
-    return this.map(await this.businessTripRepository.save(trip));
-  }
-
-  async submit(companyId: number, id: number, actor: AuthenticatedUser) {
-    const trip = await this.findOneOrFail(companyId, id);
-    const employee = await this.findEmployeeOrFail(companyId, trip.employeeId);
-    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-
-    if (
-      (trip.status as AttendanceBusinessTripStatusEnum) !==
-      AttendanceBusinessTripStatusEnum.DRAFT
-    ) {
-      throw new BadRequestException(
-        'Only draft business trips can be submitted.',
-      );
-    }
-
-    await this.ensureNoOverlap(
-      companyId,
-      trip.employeeId,
-      trip.startDate,
-      trip.endDate,
-      trip.id,
-    );
-    trip.status = AttendanceBusinessTripStatusEnum.SUBMITTED;
-    return this.map(await this.businessTripRepository.save(trip));
+    });
   }
 
   async approve(
@@ -361,38 +563,64 @@ export class AttendanceBusinessTripsService {
     id: number,
     dto: ReviewAttendanceBusinessTripDto,
     actor: AuthenticatedUser,
+    unified = false,
   ) {
-    const trip = await this.findOneOrFail(companyId, id);
-    const employee = await this.findEmployeeOrFail(companyId, trip.employeeId);
-    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-
-    if (
-      (trip.status as AttendanceBusinessTripStatusEnum) !==
-      AttendanceBusinessTripStatusEnum.SUBMITTED
-    ) {
-      throw new BadRequestException(
-        'Only submitted business trips can be approved.',
+    return this.businessTripRepository.manager.transaction(async (manager) => {
+      const trip = await this.findOneOrFail(companyId, id, manager, unified);
+      this.assertManagedHere(trip);
+      const employee = await this.findEmployeeOrFail(
+        companyId,
+        trip.employeeId,
       );
-    }
+      await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
-    trip.status = AttendanceBusinessTripStatusEnum.APPROVED;
-    trip.approvedByCompanyUserId = actor.companyMembershipId ?? null;
-    trip.metadata = {
-      ...(trip.metadata ?? {}),
-      approval_note: dto.note ?? null,
-      approved_at: new Date().toISOString(),
-    };
-    const saved = await this.businessTripRepository.save(trip);
-    await this.queueAttendanceRecalculation(
-      companyId,
-      trip.employeeId,
-      trip.startDate,
-      trip.endDate,
-      'Business trip approved',
-      actor,
-    );
+      if (
+        (trip.status as AttendanceBusinessTripStatusEnum) !==
+        AttendanceBusinessTripStatusEnum.SUBMITTED
+      ) {
+        throw new BadRequestException(
+          'Only submitted business trips can be approved.',
+        );
+      }
 
-    return this.map(saved);
+      if (unified) {
+        await this.assertNoApprovedLeave(trip, manager);
+        await manager.query('SELECT pg_advisory_xact_lock(hashtext($1), $2)', [
+          'official-duty:' + companyId,
+          trip.employeeId,
+        ]);
+        await this.ensureNoOverlap(trip, manager);
+      }
+      trip.status = AttendanceBusinessTripStatusEnum.APPROVED;
+      trip.approvedByCompanyUserId = actor.companyMembershipId ?? null;
+      trip.metadata = {
+        ...(trip.metadata ?? {}),
+        approval_note: dto.note ?? null,
+        approved_at: new Date().toISOString(),
+      };
+      const saved = await manager
+        .getRepository(OfficialDutyAssignment)
+        .save(trip);
+      if (saved.activityType === OfficialDutyType.FIELD_VISIT) {
+        this.assertActivityDetails(saved);
+        saved.fieldPlan = await this.fieldVisits.provisionOfficialDutyPlan(
+          actor,
+          saved,
+          manager,
+        );
+      } else {
+        await this.queueAttendanceRecalculation(
+          saved,
+          trip.activityType === BUSINESS_TRIP_ACTIVITY_TYPE
+            ? 'Business trip approved'
+            : 'Official duty approved',
+          actor,
+          manager,
+        );
+      }
+
+      return this.map(saved);
+    });
   }
 
   async reject(
@@ -400,29 +628,38 @@ export class AttendanceBusinessTripsService {
     id: number,
     dto: ReviewAttendanceBusinessTripDto,
     actor: AuthenticatedUser,
+    unified = false,
   ) {
-    const trip = await this.findOneOrFail(companyId, id);
-    const employee = await this.findEmployeeOrFail(companyId, trip.employeeId);
-    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-
-    if (
-      (trip.status as AttendanceBusinessTripStatusEnum) !==
-      AttendanceBusinessTripStatusEnum.SUBMITTED
-    ) {
-      throw new BadRequestException(
-        'Only submitted business trips can be rejected.',
+    return this.businessTripRepository.manager.transaction(async (manager) => {
+      const trip = await this.findOneOrFail(companyId, id, manager, unified);
+      this.assertManagedHere(trip);
+      const employee = await this.findEmployeeOrFail(
+        companyId,
+        trip.employeeId,
       );
-    }
+      await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
-    trip.status = AttendanceBusinessTripStatusEnum.REJECTED;
-    trip.approvedByCompanyUserId = null;
-    trip.metadata = {
-      ...(trip.metadata ?? {}),
-      rejection_note: dto.note ?? null,
-      rejected_at: new Date().toISOString(),
-    };
+      if (
+        (trip.status as AttendanceBusinessTripStatusEnum) !==
+        AttendanceBusinessTripStatusEnum.SUBMITTED
+      ) {
+        throw new BadRequestException(
+          'Only submitted business trips can be rejected.',
+        );
+      }
 
-    return this.map(await this.businessTripRepository.save(trip));
+      trip.status = AttendanceBusinessTripStatusEnum.REJECTED;
+      trip.approvedByCompanyUserId = null;
+      trip.metadata = {
+        ...(trip.metadata ?? {}),
+        rejection_note: dto.note ?? null,
+        rejected_at: new Date().toISOString(),
+      };
+
+      return this.map(
+        await manager.getRepository(OfficialDutyAssignment).save(trip),
+      );
+    });
   }
 
   async cancel(
@@ -430,68 +667,89 @@ export class AttendanceBusinessTripsService {
     id: number,
     dto: CancelAttendanceBusinessTripDto,
     actor: AuthenticatedUser,
+    unified = false,
   ) {
-    const trip = await this.findOneOrFail(companyId, id);
-    const employee = await this.findEmployeeOrFail(companyId, trip.employeeId);
-    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-
-    if (
-      ![
-        AttendanceBusinessTripStatusEnum.DRAFT,
-        AttendanceBusinessTripStatusEnum.SUBMITTED,
-        AttendanceBusinessTripStatusEnum.APPROVED,
-        AttendanceBusinessTripStatusEnum.REJECTED,
-      ].includes(trip.status as AttendanceBusinessTripStatusEnum)
-    ) {
-      throw new BadRequestException('Business trip is already closed.');
-    }
-
-    const wasApproved =
-      (trip.status as AttendanceBusinessTripStatusEnum) ===
-      AttendanceBusinessTripStatusEnum.APPROVED;
-    trip.status = AttendanceBusinessTripStatusEnum.CANCELLED;
-    trip.approvedByCompanyUserId = null;
-    trip.metadata = {
-      ...(trip.metadata ?? {}),
-      cancellation_reason: dto.reason ?? null,
-      cancelled_at: new Date().toISOString(),
-    };
-    const saved = await this.businessTripRepository.save(trip);
-
-    if (wasApproved) {
-      await this.queueAttendanceRecalculation(
+    return this.businessTripRepository.manager.transaction(async (manager) => {
+      const trip = await this.findOneOrFail(companyId, id, manager, unified);
+      this.assertManagedHere(trip);
+      const employee = await this.findEmployeeOrFail(
         companyId,
         trip.employeeId,
-        trip.startDate,
-        trip.endDate,
-        'Business trip cancelled',
-        actor,
       );
-    }
+      await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
-    return this.map(saved);
+      if (
+        ![
+          AttendanceBusinessTripStatusEnum.DRAFT,
+          AttendanceBusinessTripStatusEnum.SUBMITTED,
+          AttendanceBusinessTripStatusEnum.APPROVED,
+          AttendanceBusinessTripStatusEnum.REJECTED,
+        ].includes(trip.status as AttendanceBusinessTripStatusEnum)
+      ) {
+        throw new BadRequestException('Business trip is already closed.');
+      }
+
+      const wasApproved =
+        (trip.status as AttendanceBusinessTripStatusEnum) ===
+        AttendanceBusinessTripStatusEnum.APPROVED;
+      trip.status = AttendanceBusinessTripStatusEnum.CANCELLED;
+      trip.metadata = {
+        ...(trip.metadata ?? {}),
+        cancellation_reason: dto.reason ?? null,
+        cancelled_at: new Date().toISOString(),
+        cancelled_by_company_user_id: actor.companyMembershipId ?? null,
+        was_approved: wasApproved,
+      };
+      const saved = await manager
+        .getRepository(OfficialDutyAssignment)
+        .save(trip);
+
+      if (wasApproved && trip.activityType === OfficialDutyType.FIELD_VISIT) {
+        await this.fieldVisits.cancelOfficialDutyPlan(trip, manager);
+      } else if (wasApproved) {
+        await this.queueAttendanceRecalculation(
+          saved,
+          trip.activityType === BUSINESS_TRIP_ACTIVITY_TYPE
+            ? 'Business trip cancelled'
+            : 'Official duty cancelled',
+          actor,
+          manager,
+        );
+      }
+
+      return this.map(saved);
+    });
   }
 
-  async remove(companyId: number, id: number, actor: AuthenticatedUser) {
-    const trip = await this.findOneOrFail(companyId, id);
-    const employee = await this.findEmployeeOrFail(companyId, trip.employeeId);
-    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-
-    if (
-      (trip.status as AttendanceBusinessTripStatusEnum) ===
-      AttendanceBusinessTripStatusEnum.APPROVED
-    ) {
-      await this.queueAttendanceRecalculation(
+  async remove(
+    companyId: number,
+    id: number,
+    actor: AuthenticatedUser,
+    unified = false,
+  ) {
+    return this.businessTripRepository.manager.transaction(async (manager) => {
+      const trip = await this.findOneOrFail(companyId, id, manager, unified);
+      this.assertManagedHere(trip);
+      const employee = await this.findEmployeeOrFail(
         companyId,
         trip.employeeId,
-        trip.startDate,
-        trip.endDate,
-        'Business trip deleted',
-        actor,
       );
-    }
+      await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
-    await this.businessTripRepository.remove(trip);
-    return { message: 'Attendance business trip deleted successfully' };
+      if (
+        (trip.status as AttendanceBusinessTripStatusEnum) ===
+          AttendanceBusinessTripStatusEnum.APPROVED ||
+        trip.approvedByCompanyUserId != null ||
+        trip.metadata?.was_approved === true ||
+        typeof trip.metadata?.approved_at === 'string'
+      ) {
+        throw new BadRequestException(
+          'Cancel an approved business trip to keep its history.',
+        );
+      }
+
+      await manager.getRepository(OfficialDutyAssignment).remove(trip);
+      return { message: 'Attendance business trip deleted successfully' };
+    });
   }
 }

@@ -2,7 +2,7 @@ import { EntityManager, Repository } from 'typeorm';
 import { AttendanceDailySummaryService } from './attendance-daily-summary.service';
 import { AttendanceProcessedEvent } from './entities/attendance-processed-event.entity';
 import { AttendanceDailySummary } from './entities/attendance-daily-summary.entity';
-import { AttendanceBusinessTrip } from './entities/attendance-business-trip.entity';
+import { OfficialDutyAssignment } from '../../official-duty/entities/official-duty-assignment.entity';
 import { AttendanceDailyStatusEnum } from './enums/attendance-daily-status.enum';
 import { AttendanceScheduleResolverService } from './attendance-schedule-resolver.service';
 import { AttendanceMobilePunch } from '../mobile-punches/entities/attendance-mobile-punch.entity';
@@ -101,7 +101,7 @@ describe('AttendanceDailySummaryService', () => {
   let mobilePunchRepository: MockRepo<AttendanceMobilePunch>;
   let leaveRequestRepository: MockRepo<LeaveRequest>;
   let leaveTypeRepository: MockRepo<LeaveType>;
-  let businessTripRepository: MockRepo<AttendanceBusinessTrip>;
+  let businessTripRepository: MockRepo<OfficialDutyAssignment>;
   let employeeRepository: MockRepo<Employee>;
   let employeeDeviceAssignmentRepository: MockRepo<EmployeeDeviceAssignment>;
   let employeeTimetableRepository: MockRepo<EmployeeTimetable>;
@@ -208,7 +208,7 @@ describe('AttendanceDailySummaryService', () => {
       mobilePunchRepository as unknown as Repository<AttendanceMobilePunch>,
       leaveRequestRepository as unknown as Repository<LeaveRequest>,
       leaveTypeRepository as unknown as Repository<LeaveType>,
-      businessTripRepository as unknown as Repository<AttendanceBusinessTrip>,
+      businessTripRepository as unknown as Repository<OfficialDutyAssignment>,
       employeeRepository as unknown as Repository<Employee>,
       employeeDeviceAssignmentRepository as unknown as Repository<EmployeeDeviceAssignment>,
       employeeTimetableRepository as unknown as Repository<EmployeeTimetable>,
@@ -452,6 +452,50 @@ describe('AttendanceDailySummaryService', () => {
       expect.any(Array),
     ]);
   });
+
+  it.each([
+    [{}, AttendanceDailyStatusEnum.BUSINESS_TRIP],
+    [{ isOffDay: true }, AttendanceDailyStatusEnum.OFF_DAY],
+    [{ isHoliday: true }, AttendanceDailyStatusEnum.HOLIDAY],
+  ] as const)(
+    'applies approved trip coverage to the work calendar (%#)',
+    async (day, status) => {
+      employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+      dailySummaryRepository.findOne.mockResolvedValue(null);
+      timezoneBuilder.getRawOne.mockResolvedValue(null);
+      scheduleResolver.resolveForDate.mockResolvedValue(buildSchedule(day));
+      processedEventBuilder.getMany.mockResolvedValue([]);
+      mobilePunchBuilder.getMany.mockResolvedValue([]);
+      leaveBuilder.getOne.mockResolvedValue(null);
+      tripBuilder.getOne.mockResolvedValue({
+        id: 18,
+        activityType: 'BUSINESS_TRIP',
+      });
+      shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
+      shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
+      timetableExpectationBuilder.getOne.mockResolvedValue(null);
+      adjustmentRepository.findOne.mockResolvedValue(null);
+      shiftBreakRepository.find.mockResolvedValue([]);
+
+      await service.recomputeForEmployeeDate(10, 1, '2026-06-12');
+
+      expect(dailySummaryRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attendanceStatus: status,
+          lateMinutes: 0,
+          earlyDepartureMinutes: 0,
+          overtimeMinutes: 0,
+          flags: expect.objectContaining({ officialDutyAssignmentId: 18 }),
+        }),
+      );
+      expect(exceptionService.replaceForEmployeeDate).toHaveBeenCalledWith(
+        10,
+        1,
+        '2026-06-12',
+        [],
+      );
+    },
+  );
 
   it('records exempt no-show days as not tracked without exceptions', async () => {
     employeeRepository.findOne.mockResolvedValue({

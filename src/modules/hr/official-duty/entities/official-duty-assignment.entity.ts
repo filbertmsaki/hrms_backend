@@ -8,16 +8,25 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
-import { Company } from '../../../../companies/entities/company.entity';
-import { CompanyUser } from '../../../../companies/entities/company-user.entity';
-import { Employee } from '../../../employees/entities/employee.entity';
+import { Company } from '../../../companies/entities/company.entity';
+import { CompanyUser } from '../../../companies/entities/company-user.entity';
+import { Employee } from '../../employees/entities/employee.entity';
 
+export const BUSINESS_TRIP_ACTIVITY_TYPE = 'BUSINESS_TRIP';
+export enum OfficialDutyType {
+  BUSINESS_TRIP = 'BUSINESS_TRIP',
+  FIELD_VISIT = 'FIELD_VISIT',
+  TRAINING = 'TRAINING',
+  CONFERENCE = 'CONFERENCE',
+}
+
+// Keep the existing table and IDs for older clients and field visit references.
 @Entity('attendance_business_trips')
 @Index('IDX_attendance_business_trips_company_id', ['companyId'])
 @Index('IDX_attendance_business_trips_employee_id', ['employeeId'])
 @Index('IDX_attendance_business_trips_status', ['status'])
 @Index('IDX_attendance_business_trips_date_range', ['startDate', 'endDate'])
-export class AttendanceBusinessTrip {
+export class OfficialDutyAssignment {
   @PrimaryGeneratedColumn({ name: 'id' })
   id: number;
 
@@ -26,6 +35,31 @@ export class AttendanceBusinessTrip {
 
   @Column({ name: 'employee_id', type: 'int' })
   employeeId: number;
+
+  @Column({
+    name: 'activity_type',
+    type: 'varchar',
+    length: 50,
+    default: BUSINESS_TRIP_ACTIVITY_TYPE,
+  })
+  activityType: string;
+
+  @Column({ type: 'varchar', length: 250, nullable: true })
+  location: string | null;
+
+  @Column({ type: 'varchar', length: 200, nullable: true })
+  organizer: string | null;
+
+  @Column({ name: 'field_start_at', type: 'timestamptz', nullable: true })
+  fieldStartAt: Date | null;
+
+  @Column({ name: 'field_end_at', type: 'timestamptz', nullable: true })
+  fieldEndAt: Date | null;
+
+  @Column({ name: 'field_managed', type: 'boolean', default: false })
+  fieldManaged: boolean;
+
+  fieldPlan?: { id: number; status: string };
 
   @Column({ name: 'start_date', type: 'date' })
   startDate: string;

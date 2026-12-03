@@ -38,6 +38,7 @@ import {
 } from '../dto/activity.dto';
 import { WorkActivityQueryDto } from '../dto/queries.dto';
 import { ActivityCategory } from '../entities/activity-config.entities';
+import { FieldVisit } from '../entities/field-visit.entities';
 import {
   DailyActivityEntry,
   DailyActivityEvidence,
@@ -52,6 +53,7 @@ import {
   DailyActivityReviewDecisionEnum,
   DailyActivitySourceEnum,
   DailyActivityStatusEnum,
+  FieldVisitStatusEnum,
 } from '../enums/work-activity.enums';
 import { ActivityPolicyService } from './activity-policy.service';
 import { WorkActivityAuditService } from './work-activity-audit.service';
@@ -926,7 +928,7 @@ export class DailyActivityService {
         related_module: 'WORK_ACTIVITIES',
         entity_type: 'DAILY_ACTIVITY_ENTRY',
         entity_id: entry.id,
-        action_url: `/dashboard/me/activities/today?task=${entry.id}`,
+        action_url: `/dashboard/official-duty/daily-activities?task=${entry.id}`,
         dedupe_key: `activity-assigned:${entry.id}`,
       });
     } catch {
@@ -1471,7 +1473,7 @@ export class DailyActivityService {
         related_module: 'activities',
         entity_type: 'DAILY_ACTIVITY_ENTRY',
         entity_id: entry.id,
-        action_url: `/dashboard/activities/team?task=${entry.id}`,
+        action_url: `/dashboard/official-duty/team-activities?task=${entry.id}`,
         is_mandatory: true,
         metadata: {
           task_title: entry.title,
@@ -1685,7 +1687,14 @@ export class DailyActivityService {
         policy.minimum_completed_activity_count ?? 1,
       );
 
-      if (entries.length < minimumCount) {
+      const linkedIds = new Set(
+        entries.map((entry) => entry.linkedFieldVisitId),
+      );
+      const fieldVisits = (
+        await this.completedFieldVisits(report, manager)
+      ).filter((visit) => !linkedIds.has(visit.id));
+
+      if (entries.length + fieldVisits.length < minimumCount) {
         throw new BadRequestException(
           `At least ${minimumCount} activities are required.`,
         );
@@ -1695,7 +1704,7 @@ export class DailyActivityService {
         (entry) => entry.status === DailyActivityStatusEnum.COMPLETED,
       );
 
-      if (completed.length < minimumCompleted) {
+      if (completed.length + fieldVisits.length < minimumCompleted) {
         throw new BadRequestException(
           `At least ${minimumCompleted} completed activities are required.`,
         );
@@ -1729,6 +1738,7 @@ export class DailyActivityService {
           : 0;
 
       report.employeeSummary = dto.employee_summary.trim();
+      report.fieldVisitSnapshot = fieldVisits;
       report.overallRemarks = dto.overall_remarks?.trim() ?? null;
       report.attendanceSnapshot = attendance
         ? {
@@ -2449,7 +2459,7 @@ export class DailyActivityService {
         related_module: 'WORK_ACTIVITIES',
         entity_type: 'DAILY_ACTIVITY_REPORT',
         entity_id: report.id,
-        action_url: `/dashboard/activities/team?report=${report.id}`,
+        action_url: `/dashboard/official-duty/team-activities?report=${report.id}`,
         dedupe_key: `daily-activity-submitted:${report.id}:${report.version}`,
       });
     } catch {
@@ -2480,12 +2490,44 @@ export class DailyActivityService {
         related_module: 'WORK_ACTIVITIES',
         entity_type: 'DAILY_ACTIVITY_REPORT',
         entity_id: report.id,
-        action_url: `/dashboard/me/activities/reports?report=${report.id}`,
+        action_url: `/dashboard/official-duty/daily-activities?report=${report.id}`,
         dedupe_key: `daily-activity-reviewed:${report.id}:${report.version}`,
       });
     } catch {
       this.logger.warn('Daily activity review notification failed.');
     }
+  }
+
+  private async completedFieldVisits(
+    report: DailyActivityReport,
+    manager: EntityManager,
+  ) {
+    const visits = await manager.getRepository(FieldVisit).find({
+      where: {
+        companyId: report.companyId,
+        employeeId: report.employeeId,
+        visitDate: report.activityDate,
+        status: In([
+          FieldVisitStatusEnum.COMPLETED,
+          FieldVisitStatusEnum.MANAGER_REVIEW_PENDING,
+          FieldVisitStatusEnum.REVIEWED,
+        ]),
+      },
+      select: {
+        id: true,
+        visitName: true,
+        purpose: true,
+        outcome: true,
+        visitPlanId: true,
+      },
+      order: { id: 'ASC' },
+    });
+    return visits.map((visit) => ({
+      id: visit.id,
+      visitPlanId: visit.visitPlanId,
+      name: visit.visitName ?? visit.purpose,
+      outcome: visit.outcome,
+    }));
   }
 
   private async getReportResponse(
@@ -2573,8 +2615,18 @@ export class DailyActivityService {
       commentsByEntryId.set(item.dailyActivityEntryId, bucket);
     }
 
+    const fieldVisits =
+      report.status === DailyActivityReportStatusEnum.DRAFT ||
+      report.status === DailyActivityReportStatusEnum.RETURNED_FOR_CORRECTION
+        ? (await this.completedFieldVisits(report, manager)).filter(
+            (visit) =>
+              !entries.some((entry) => entry.linkedFieldVisitId === visit.id),
+          )
+        : (report.fieldVisitSnapshot ?? []);
+
     return {
       ...report,
+      field_visits: fieldVisits,
       entries: entries.map((entry) => ({
         ...entry,
         kpi_assignment_name:

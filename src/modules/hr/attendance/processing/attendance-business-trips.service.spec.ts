@@ -1,6 +1,6 @@
 import { Repository } from 'typeorm';
 import { AttendanceBusinessTripsService } from './attendance-business-trips.service';
-import { AttendanceBusinessTrip } from './entities/attendance-business-trip.entity';
+import { OfficialDutyAssignment } from '../../official-duty/entities/official-duty-assignment.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import { AttendanceRecalculationJob } from './entities/attendance-recalculation-job.entity';
 import { HrAccessService } from '../../shared/hr-access.service';
@@ -45,6 +45,18 @@ describe('AttendanceBusinessTripsService', () => {
     businessTripRepository = createRepositoryMock();
     employeeRepository = createRepositoryMock();
     recalculationJobRepository = createRepositoryMock();
+    const manager = {
+      getRepository: jest.fn((entity) =>
+        entity === AttendanceRecalculationJob
+          ? recalculationJobRepository
+          : businessTripRepository,
+      ),
+    };
+    Object.assign(businessTripRepository, {
+      manager: {
+        transaction: jest.fn(async (run) => run(manager)),
+      },
+    });
     hrAccessService = {
       assertCanAccessEmployee: jest.fn(),
       getAccessibleEmployeeIds: jest.fn().mockResolvedValue(null),
@@ -61,9 +73,8 @@ describe('AttendanceBusinessTripsService', () => {
     };
 
     service = new AttendanceBusinessTripsService(
-      businessTripRepository as unknown as Repository<AttendanceBusinessTrip>,
+      businessTripRepository as unknown as Repository<OfficialDutyAssignment>,
       employeeRepository as unknown as Repository<Employee>,
-      recalculationJobRepository as unknown as Repository<AttendanceRecalculationJob>,
       hrAccessService as unknown as HrAccessService,
     );
   });
@@ -97,6 +108,7 @@ describe('AttendanceBusinessTripsService', () => {
     expect(businessTripRepository.save).toHaveBeenCalledWith(
       expect.objectContaining({
         employeeId: 501,
+        activityType: 'BUSINESS_TRIP',
         startDate: '2026-06-15',
         endDate: '2026-06-17',
         status: AttendanceBusinessTripStatusEnum.SUBMITTED,
@@ -112,6 +124,7 @@ describe('AttendanceBusinessTripsService', () => {
       startDate: '2026-06-15',
       endDate: '2026-06-17',
       reason: 'Client visit',
+      activityType: 'BUSINESS_TRIP',
       status: AttendanceBusinessTripStatusEnum.SUBMITTED,
       approvedByCompanyUserId: null,
       metadata: null,
@@ -140,6 +153,7 @@ describe('AttendanceBusinessTripsService', () => {
         dateFrom: '2026-06-15',
         dateTo: '2026-06-17',
         reason: 'Business trip approved',
+        metadata: expect.objectContaining({ official_duty_assignment_id: 7 }),
         status: AttendanceProcessingJobStatusEnum.PENDING,
       }),
     );
@@ -153,6 +167,7 @@ describe('AttendanceBusinessTripsService', () => {
       startDate: '2026-06-20',
       endDate: '2026-06-20',
       reason: 'Site meeting',
+      activityType: 'BUSINESS_TRIP',
       status: AttendanceBusinessTripStatusEnum.APPROVED,
       approvedByCompanyUserId: 42,
       metadata: null,
@@ -169,6 +184,7 @@ describe('AttendanceBusinessTripsService', () => {
     const result = await service.cancel(10, 8, { reason: 'Postponed' }, actor);
 
     expect(result.status).toBe(AttendanceBusinessTripStatusEnum.CANCELLED);
+    expect(result.approved_by_company_user_id).toBe(42);
     expect(recalculationJobRepository.save).toHaveBeenCalledWith(
       expect.objectContaining({
         companyId: 10,

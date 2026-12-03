@@ -11,10 +11,14 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'crypto';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { ActionItemTypeEnum } from '../../action-inbox/enums/action-item-type.enum';
 import { ActionItemsService } from '../../action-inbox/action-items.service';
-import { AttendanceBusinessTrip } from '../../attendance/processing/entities/attendance-business-trip.entity';
+import {
+  BUSINESS_TRIP_ACTIVITY_TYPE,
+  OfficialDutyAssignment,
+} from '../../official-duty/entities/official-duty-assignment.entity';
+import { findApprovedFullDayDuty } from '../../official-duty/approved-official-duty';
 import { AttendanceMobilePunchesService } from '../../attendance/mobile-punches/attendance-mobile-punches.service';
 import { AttendanceMobilePunch } from '../../attendance/mobile-punches/entities/attendance-mobile-punch.entity';
 import { AttendancePunchTypeEnum } from '../../attendance/mobile-punches/enums/attendance-punch-type.enum';
@@ -73,6 +77,7 @@ import {
   FieldVisitPlanStatusEnum,
   FieldVisitReviewDecisionEnum,
   FieldVisitStatusEnum,
+  FieldVisitTypeEnum,
 } from '../enums/work-activity.enums';
 import { ActivityPolicyService } from './activity-policy.service';
 import { WorkActivityAuditService } from './work-activity-audit.service';
@@ -113,8 +118,8 @@ export class FieldVisitService {
     private readonly expenseRepository: Repository<FieldVisitExpense>,
     @InjectRepository(FieldLocationAccessLog)
     private readonly accessLogRepository: Repository<FieldLocationAccessLog>,
-    @InjectRepository(AttendanceBusinessTrip)
-    private readonly businessTripRepository: Repository<AttendanceBusinessTrip>,
+    @InjectRepository(OfficialDutyAssignment)
+    private readonly businessTripRepository: Repository<OfficialDutyAssignment>,
     @InjectRepository(FieldVisitCommercialPolicy)
     private readonly commercialPolicyRepository: Repository<FieldVisitCommercialPolicy>,
     private readonly locationPrivacyService: LocationPrivacyService,
@@ -186,6 +191,7 @@ export class FieldVisitService {
         companyId,
         employeeId: dto.employee_id,
         visitDate: dto.visit_date,
+        managedFromDuty: false,
       },
     });
     const plan = existing
@@ -205,7 +211,7 @@ export class FieldVisitService {
           sourceKey: `field-visit-plan:assigned:${plan.id}:${dto.client_request_id ?? randomUUID()}`,
           title: 'Field visit assigned',
           description: `A field plan has been assigned for ${plan.visitDate}.`,
-          actionUrl: '/dashboard/me/field/plans',
+          actionUrl: '/dashboard/official-duty/my-field/plans',
         },
         { reopenCompleted: false },
       );
@@ -365,6 +371,8 @@ export class FieldVisitService {
     dto: CreateFieldVisitPlanDto,
     employeeId: number,
     assignedByManager: boolean,
+    transaction?: EntityManager,
+    officialDutyAssignmentId?: number,
   ) {
     const companyId = this.getCompanyId(actor);
     const employee = await this.getEmployee(companyId, employeeId);
@@ -382,7 +390,7 @@ export class FieldVisitService {
       throw new ForbiddenException('Field visits are currently disabled.');
     }
 
-    return this.dataSource.transaction(async (manager) => {
+    const create = async (manager: EntityManager) => {
       if (dto.client_request_id) {
         const existingByRequest = await manager
           .getRepository(FieldVisitPlan)
@@ -398,14 +406,20 @@ export class FieldVisitService {
         }
       }
 
-      const existing = await manager.getRepository(FieldVisitPlan).findOne({
-        where: { companyId, employeeId, visitDate: dto.visit_date },
-      });
-
-      if (existing) {
-        throw new ConflictException(
-          'A visit plan already exists for this date.',
-        );
+      if (!officialDutyAssignmentId) {
+        const existing = await manager.getRepository(FieldVisitPlan).findOne({
+          where: {
+            companyId,
+            employeeId,
+            visitDate: dto.visit_date,
+            managedFromDuty: false,
+          },
+        });
+        if (existing) {
+          throw new ConflictException(
+            'A visit plan already exists for this date.',
+          );
+        }
       }
 
       const businessTripId = await this.findBusinessTripId(
@@ -425,6 +439,8 @@ export class FieldVisitService {
           managerEmployeeId: employee.reports_to ?? null,
           managerCompanyUserId,
           businessTripId,
+          officialDutyAssignmentId: officialDutyAssignmentId ?? null,
+          managedFromDuty: Boolean(officialDutyAssignmentId),
           employeeSnapshot: this.buildEmployeeSnapshot(employee),
           policySnapshot: this.buildPolicySnapshot(
             policy as Record<string, unknown>,
@@ -442,22 +458,99 @@ export class FieldVisitService {
       );
 
       await this.replacePlanItemsAndVisits(manager, plan, dto.items);
-      await this.auditService.log({
-        action: assignedByManager
-          ? 'FIELD_VISIT_PLAN_ASSIGNED'
-          : 'FIELD_VISIT_PLAN_CREATED',
-        actor,
-        companyId,
-        employeeId,
-        entityType: 'FIELD_VISIT_PLAN',
-        entityId: plan.id,
-        afterValues: {
-          visit_date: plan.visitDate,
-          item_count: dto.items.length,
+      await this.auditService.log(
+        {
+          action: assignedByManager
+            ? 'FIELD_VISIT_PLAN_ASSIGNED'
+            : 'FIELD_VISIT_PLAN_CREATED',
+          actor,
+          companyId,
+          employeeId,
+          entityType: 'FIELD_VISIT_PLAN',
+          entityId: plan.id,
+          afterValues: {
+            visit_date: plan.visitDate,
+            item_count: dto.items.length,
+          },
         },
-      });
+        manager,
+      );
       return this.getPlanResponse(plan, manager);
+    };
+    return transaction
+      ? create(transaction)
+      : this.dataSource.transaction(create);
+  }
+
+  async provisionOfficialDutyPlan(
+    actor: AuthenticatedUser,
+    assignment: OfficialDutyAssignment,
+    manager: EntityManager,
+  ) {
+    return this.createPlanForEmployee(
+      actor,
+      {
+        visit_date: assignment.startDate,
+        plan_summary: assignment.reason ?? undefined,
+        items: [
+          {
+            visit_type: FieldVisitTypeEnum.OTHER,
+            visit_name: assignment.organizer ?? undefined,
+            purpose: assignment.reason!,
+            planned_address: assignment.location ?? undefined,
+            planned_start_time: assignment.fieldStartAt?.toISOString(),
+            planned_end_time: assignment.fieldEndAt?.toISOString(),
+          },
+        ],
+      },
+      assignment.employeeId,
+      true,
+      manager,
+      assignment.id,
+    );
+  }
+
+  async cancelOfficialDutyPlan(
+    assignment: OfficialDutyAssignment,
+    manager: EntityManager,
+  ): Promise<void> {
+    const plans = manager.getRepository(FieldVisitPlan);
+    const plan = await plans.findOneBy({
+      companyId: assignment.companyId,
+      employeeId: assignment.employeeId,
+      officialDutyAssignmentId: assignment.id,
     });
+    if (!plan)
+      throw new NotFoundException('The linked field visit plan was not found.');
+    const visits = manager.getRepository(FieldVisit);
+    const records = await visits
+      .createQueryBuilder('visit')
+      .where('visit.companyId = :companyId', {
+        companyId: assignment.companyId,
+      })
+      .andWhere('visit.visitPlanId = :planId', { planId: plan.id })
+      .setLock('pessimistic_write')
+      .getMany();
+    if (
+      records.some(
+        (visit) =>
+          visit.checkInAt ||
+          visit.checkOutAt ||
+          ![
+            FieldVisitStatusEnum.PLANNED,
+            FieldVisitStatusEnum.CANCELLED,
+          ].includes(visit.status),
+      )
+    ) {
+      throw new ConflictException(
+        'A field visit with activity already recorded cannot be cancelled.',
+      );
+    }
+    await visits.update(
+      { companyId: assignment.companyId, visitPlanId: plan.id },
+      { status: FieldVisitStatusEnum.CANCELLED },
+    );
+    await plans.update(plan.id, { status: FieldVisitPlanStatusEnum.CANCELLED });
   }
 
   async getMyPlan(actor: AuthenticatedUser, id: number) {
@@ -644,7 +737,7 @@ export class FieldVisitService {
         sourceKey: `field-visit-plan-review:${saved.id}`,
         title: 'Review field visit plan',
         description: `Field visit plan for ${saved.visitDate} requires review.`,
-        actionUrl: '/dashboard/field/visits',
+        actionUrl: '/dashboard/official-duty/field/visits',
       });
     }
 
@@ -1654,7 +1747,7 @@ export class FieldVisitService {
         sourceKey: `field-checkout-correction:${request.id}`,
         title: 'Review field checkout correction',
         description: `Review a checkout correction for ${visit.visitNo}.`,
-        actionUrl: '/dashboard/field/visits',
+        actionUrl: '/dashboard/official-duty/field/visits',
       });
     return request;
   }
@@ -1772,7 +1865,7 @@ export class FieldVisitService {
           sourceKey: `field-checkout-correction:decision:${saved.request.id}`,
           title: 'Field checkout correction reviewed',
           description: `Your field checkout correction was ${saved.request.status.toLowerCase()}. ${saved.request.reviewComments ?? ''}`,
-          actionUrl: '/dashboard/me/field/visits',
+          actionUrl: '/dashboard/official-duty/my-field/visits',
         },
         { reopenCompleted: false },
       );
@@ -2248,7 +2341,7 @@ export class FieldVisitService {
           sourceKey: `field-follow-up:assignment:${id}:${assignee.id}`,
           title: 'Field follow-up assigned',
           description: `A field follow-up is due on ${saved.dueDate}.`,
-          actionUrl: '/dashboard/me/field/follow-ups',
+          actionUrl: '/dashboard/official-duty/my-field/follow-ups',
         },
         { reopenCompleted: true },
       );
@@ -2501,7 +2594,7 @@ export class FieldVisitService {
           sourceKey: `field-visit-plan:decision:${saved.id}:${saved.status}`,
           title: 'Field plan reviewed',
           description: `Your field plan for ${saved.visitDate} was ${saved.status.toLowerCase()}. ${saved.managerComments ?? ''}`,
-          actionUrl: '/dashboard/me/field/plans',
+          actionUrl: '/dashboard/official-duty/my-field/plans',
         },
         { reopenCompleted: true },
       );
@@ -2695,7 +2788,7 @@ export class FieldVisitService {
             sourceKey: `field-visit:decision:${saved.id}:${saved.status}`,
             title: 'Field visit reviewed',
             description: `Visit ${saved.visitNo} was ${saved.managerReviewStatus.toLowerCase()}. ${saved.managerComments ?? ''}`,
-            actionUrl: '/dashboard/me/field/visits',
+            actionUrl: '/dashboard/official-duty/my-field/visits',
           },
           { reopenCompleted: true },
         );
@@ -3258,14 +3351,13 @@ export class FieldVisitService {
     employeeId: number,
     visitDate: string,
   ) {
-    const trip = await this.businessTripRepository
-      .createQueryBuilder('trip')
-      .where('trip.company_id = :companyId', { companyId })
-      .andWhere('trip.employee_id = :employeeId', { employeeId })
-      .andWhere('trip.status = :status', { status: 'approved' })
-      .andWhere('trip.start_date <= :visitDate', { visitDate })
-      .andWhere('trip.end_date >= :visitDate', { visitDate })
-      .getOne();
+    const trip = await findApprovedFullDayDuty(
+      this.businessTripRepository,
+      companyId,
+      employeeId,
+      visitDate,
+      BUSINESS_TRIP_ACTIVITY_TYPE,
+    );
 
     return trip?.id ?? null;
   }
@@ -3455,7 +3547,7 @@ export class FieldVisitService {
       sourceKey: `field-visit-review:${visit.id}`,
       title: 'Review field visit',
       description: `Field visit ${visit.visitNo} is awaiting manager review.`,
-      actionUrl: '/dashboard/field/visits',
+      actionUrl: '/dashboard/official-duty/field/visits',
     });
   }
 

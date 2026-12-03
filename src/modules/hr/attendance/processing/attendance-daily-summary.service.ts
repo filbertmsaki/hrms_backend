@@ -33,7 +33,11 @@ import { EmployeeTimetableStatusEnum } from '../timetable/employee-timetables/en
 import { TimetableDay } from '../timetable/timetable-days/entities/timetable-day.entity';
 import { Timetable } from '../timetable/timetables/entities/timetable.entity';
 import { TimetableStatusEnum } from '../timetable/timetables/enums/timetable-status.enum';
-import { AttendanceBusinessTrip } from './entities/attendance-business-trip.entity';
+import {
+  BUSINESS_TRIP_ACTIVITY_TYPE,
+  OfficialDutyAssignment,
+} from '../../official-duty/entities/official-duty-assignment.entity';
+import { findApprovedFullDayDuty } from '../../official-duty/approved-official-duty';
 import { AttendanceDailySummaryAdjustment } from './entities/attendance-daily-summary-adjustment.entity';
 import { AttendanceDailySummary } from './entities/attendance-daily-summary.entity';
 import { AttendanceProcessedEvent } from './entities/attendance-processed-event.entity';
@@ -103,7 +107,7 @@ type SummaryCalculationInput = {
   breakMinutes: number;
   /** null = no approved leave; a status value = approved leave of that type */
   leaveStatus: AttendanceDailyStatusEnum | null;
-  hasApprovedBusinessTrip: boolean;
+  approvedDuty: OfficialDutyAssignment | null;
   eventCount: number;
   hasScheduleExpectation: boolean;
   noScheduleFound: boolean;
@@ -157,8 +161,8 @@ export class AttendanceDailySummaryService {
     private readonly leaveRequestRepository: Repository<LeaveRequest>,
     @InjectRepository(LeaveType)
     private readonly leaveTypeRepository: Repository<LeaveType>,
-    @InjectRepository(AttendanceBusinessTrip)
-    private readonly businessTripRepository: Repository<AttendanceBusinessTrip>,
+    @InjectRepository(OfficialDutyAssignment)
+    private readonly officialDutyRepository: Repository<OfficialDutyAssignment>,
     @InjectRepository(Employee)
     private readonly employeeRepository: Repository<Employee>,
     @InjectRepository(EmployeeDeviceAssignment)
@@ -191,7 +195,7 @@ export class AttendanceDailySummaryService {
       manager.getRepository(AttendanceMobilePunch),
       manager.getRepository(LeaveRequest),
       manager.getRepository(LeaveType),
-      manager.getRepository(AttendanceBusinessTrip),
+      manager.getRepository(OfficialDutyAssignment),
       manager.getRepository(Employee),
       manager.getRepository(EmployeeDeviceAssignment),
       manager.getRepository(EmployeeTimetable),
@@ -491,7 +495,7 @@ export class AttendanceDailySummaryService {
       processedEvents,
       mobilePunches,
       approvedLeave,
-      hasApprovedBusinessTrip,
+      approvedDuty,
       scheduledBreakMinutes,
       activeAdjustment,
     ] = await Promise.all([
@@ -512,7 +516,8 @@ export class AttendanceDailySummaryService {
         employeeId,
         normalizedAttendanceDate,
       ),
-      this.hasApprovedBusinessTrip(
+      findApprovedFullDayDuty(
+        this.officialDutyRepository,
         companyId,
         employeeId,
         normalizedAttendanceDate,
@@ -558,7 +563,7 @@ export class AttendanceDailySummaryService {
       checkOutAt: punchAnalysis.checkOutAt,
       breakMinutes: effectiveBreakMinutes,
       leaveStatus,
-      hasApprovedBusinessTrip,
+      approvedDuty,
       eventCount: punchAnalysis.effectivePunches.length,
       hasScheduleExpectation,
       noScheduleFound,
@@ -588,7 +593,7 @@ export class AttendanceDailySummaryService {
       },
       {
         leaveStatus,
-        hasApprovedBusinessTrip,
+        approvedDuty,
         eventCount: punchAnalysis.effectivePunches.length,
         hasScheduleExpectation,
         noScheduleFound,
@@ -783,6 +788,7 @@ export class AttendanceDailySummaryService {
             attendanceDate: normalizedAttendanceDate,
             employeeNo: processedEvents[0]?.employeeNo ?? '',
             summaryId: savedSummary.id,
+            coveredByDuty: summaryValues.flags?.coveredByDuty === true,
             punchAnalysis,
             schedule,
             hasScheduleExpectation,
@@ -2596,7 +2602,7 @@ export class AttendanceDailySummaryService {
       checkOutAt,
       breakMinutes,
       leaveStatus,
-      hasApprovedBusinessTrip,
+      approvedDuty,
       eventCount,
       hasScheduleExpectation,
       noScheduleFound,
@@ -2609,6 +2615,11 @@ export class AttendanceDailySummaryService {
     } = input;
 
     const hasApprovedLeave = leaveStatus !== null;
+    const coveredByDuty =
+      !!approvedDuty &&
+      !hasApprovedLeave &&
+      !schedule.isHoliday &&
+      !schedule.isOffDay;
 
     let attendanceStatus = AttendanceDailyStatusEnum.ABSENT;
     const remarks: AttendanceDailyRemarkEnum[] = [];
@@ -2617,9 +2628,11 @@ export class AttendanceDailySummaryService {
     let workMinutes = 0;
     let overtimeMinutes = 0;
 
-    // ── Priority 1: Business trip overrides everything ──────────────────────
-    if (hasApprovedBusinessTrip) {
-      attendanceStatus = AttendanceDailyStatusEnum.BUSINESS_TRIP;
+    if (coveredByDuty) {
+      attendanceStatus =
+        approvedDuty.activityType === BUSINESS_TRIP_ACTIVITY_TYPE
+          ? AttendanceDailyStatusEnum.BUSINESS_TRIP
+          : AttendanceDailyStatusEnum.OFFICIAL_DUTY;
 
       // ── Priority 2: Approved leave (type-aware) ──────────────────────────────
     } else if (hasApprovedLeave) {
@@ -2685,7 +2698,7 @@ export class AttendanceDailySummaryService {
     }
 
     // ── Late / half-day / absent threshold checks ────────────────────────────
-    if (checkInAt && schedule.scheduleStartAt) {
+    if (!coveredByDuty && checkInAt && schedule.scheduleStartAt) {
       const baseline =
         schedule.scheduleStartAt.getTime() + schedule.graceInMinutes * 60000;
       const lateThreshold = baseline + schedule.lateAfterMinutes * 60000;
@@ -2704,7 +2717,6 @@ export class AttendanceDailySummaryService {
         schedule.absentAfterMinutes > 0 &&
         checkInAt.getTime() > absentThreshold &&
         !hasApprovedLeave &&
-        !hasApprovedBusinessTrip &&
         !schedule.isHoliday &&
         !schedule.isOffDay
       ) {
@@ -2728,7 +2740,7 @@ export class AttendanceDailySummaryService {
     }
 
     // ── Early departure (only when both check-in and check-out are present) ──
-    if (checkInAt && checkOutAt && schedule.scheduleEndAt) {
+    if (!coveredByDuty && checkInAt && checkOutAt && schedule.scheduleEndAt) {
       const allowedEarlyLeaveTime =
         schedule.scheduleEndAt.getTime() -
         (schedule.graceOutMinutes + schedule.earlyLeaveAfterMinutes) * 60000;
@@ -2749,7 +2761,7 @@ export class AttendanceDailySummaryService {
     }
 
     // ── Overtime ─────────────────────────────────────────────────────────────
-    if (checkInAt && checkOutAt && schedule.scheduleEndAt) {
+    if (!coveredByDuty && checkInAt && checkOutAt && schedule.scheduleEndAt) {
       const overtimeStartTime =
         schedule.scheduleEndAt.getTime() +
         schedule.overtimeStartAfterMinutes * 60000;
@@ -2825,7 +2837,7 @@ export class AttendanceDailySummaryService {
       attendanceStatus !== AttendanceDailyStatusEnum.OFF_DAY &&
       attendanceStatus !== AttendanceDailyStatusEnum.OFF_DAY_PRESENT &&
       !hasApprovedLeave &&
-      !hasApprovedBusinessTrip
+      !coveredByDuty
     ) {
       if (missingPunchCount >= 2) {
         if (
@@ -2855,7 +2867,7 @@ export class AttendanceDailySummaryService {
     const shouldPersist =
       eventCount > 0 ||
       hasApprovedLeave ||
-      hasApprovedBusinessTrip ||
+      coveredByDuty ||
       schedule.isHoliday ||
       schedule.isOffDay ||
       noScheduleFound ||
@@ -2873,7 +2885,11 @@ export class AttendanceDailySummaryService {
       flags: {
         hasApprovedLeave,
         leaveStatus,
-        hasApprovedBusinessTrip,
+        hasApprovedBusinessTrip:
+          approvedDuty?.activityType === BUSINESS_TRIP_ACTIVITY_TYPE,
+        officialDutyAssignmentId: approvedDuty?.id ?? null,
+        officialDutyActivityType: approvedDuty?.activityType ?? null,
+        coveredByDuty,
         isHoliday: schedule.isHoliday,
         isOffDay: schedule.isOffDay,
         eventCount,
@@ -2972,7 +2988,7 @@ export class AttendanceDailySummaryService {
       checkOutAt: adjustedPunches.checkOutAt,
       breakMinutes: adjustedPunches.breakMinutes,
       leaveStatus: context.leaveStatus,
-      hasApprovedBusinessTrip: context.hasApprovedBusinessTrip,
+      approvedDuty: context.approvedDuty,
       eventCount: context.eventCount,
       hasScheduleExpectation: context.hasScheduleExpectation,
       noScheduleFound: context.noScheduleFound,
@@ -3035,6 +3051,7 @@ export class AttendanceDailySummaryService {
     attendanceDate: string;
     employeeNo: string;
     summaryId: number;
+    coveredByDuty: boolean;
     punchAnalysis: PreparedPunchAnalysis;
     schedule: ResolvedAttendanceSchedule;
     hasScheduleExpectation: boolean;
@@ -3116,7 +3133,11 @@ export class AttendanceDailySummaryService {
       });
     }
 
-    if (!input.punchAnalysis.checkInAt && input.punchAnalysis.checkOutAt) {
+    if (
+      !input.coveredByDuty &&
+      !input.punchAnalysis.checkInAt &&
+      input.punchAnalysis.checkOutAt
+    ) {
       drafts.push({
         companyId: input.companyId,
         branchId: input.branchId,
@@ -3132,6 +3153,7 @@ export class AttendanceDailySummaryService {
     }
 
     if (
+      !input.coveredByDuty &&
       input.punchAnalysis.checkInAt &&
       !input.punchAnalysis.checkOutAt &&
       input.schedule.requiresCheckout
@@ -3320,23 +3342,6 @@ export class AttendanceDailySummaryService {
     }
 
     return AttendanceDailyStatusEnum.LEAVE;
-  }
-
-  private async hasApprovedBusinessTrip(
-    companyId: number,
-    employeeId: number,
-    date: string,
-  ): Promise<boolean> {
-    const trip = await this.businessTripRepository
-      .createQueryBuilder('trip')
-      .where('trip.company_id = :companyId', { companyId })
-      .andWhere('trip.employee_id = :employeeId', { employeeId })
-      .andWhere('LOWER(trip.status) = :status', { status: 'approved' })
-      .andWhere('trip.start_date <= :date', { date })
-      .andWhere('trip.end_date >= :date', { date })
-      .getOne();
-
-    return !!trip;
   }
 
   private buildDateRange(startDate: string, endDate: string): string[] {

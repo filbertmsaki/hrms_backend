@@ -139,6 +139,9 @@ function classifyPunches(
   }
   if (input.hasInvalidPunches) return AttendancePunchStatus.INVALID;
   if (checkInAt && checkOutAt) return AttendancePunchStatus.COMPLETE;
+  if (primary === AttendanceStatus.OFFICIAL_DUTY) {
+    return AttendancePunchStatus.NOT_REQUIRED;
+  }
   if (checkInAt) {
     if (!input.requiresCheckout) return AttendancePunchStatus.COMPLETE;
     return input.cutoffPassed
@@ -159,6 +162,7 @@ function classifyArrival(
   const { checkInAt, checkOutAt, scheduleStartAt } = input;
   const hasAnyPunch = !!checkInAt || !!checkOutAt;
   if (
+    primary === AttendanceStatus.OFFICIAL_DUTY ||
     (!hasAnyPunch && NOT_REQUIRED_PRIMARY.has(primary)) ||
     input.attendanceExempt
   ) {
@@ -189,6 +193,7 @@ function classifyDeparture(
   const { checkInAt, checkOutAt, scheduleEndAt } = input;
   const hasAnyPunch = !!checkInAt || !!checkOutAt;
   if (
+    primary === AttendanceStatus.OFFICIAL_DUTY ||
     (!hasAnyPunch && NOT_REQUIRED_PRIMARY.has(primary)) ||
     input.attendanceExempt
   ) {

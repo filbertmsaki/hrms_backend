@@ -17,6 +17,13 @@ import {
   DailyActivityEntryReviewStatusEnum,
 } from '../enums/work-activity.enums';
 
+export type DailyReportFieldVisit = {
+  id: number;
+  visitPlanId: number | null;
+  name: string;
+  outcome: string | null;
+};
+
 @Entity('daily_activity_reports')
 @Unique('UQ_daily_activity_employee_date', [
   'companyId',
@@ -59,6 +66,9 @@ export class DailyActivityReport {
 
   @Column({ name: 'attendance_snapshot', type: 'jsonb', nullable: true })
   attendanceSnapshot: Record<string, unknown> | null;
+
+  @Column({ name: 'field_visit_snapshot', type: 'jsonb', nullable: true })
+  fieldVisitSnapshot: DailyReportFieldVisit[] | null;
 
   @Column({ name: 'overall_remarks', type: 'text', nullable: true })
   overallRemarks: string | null;

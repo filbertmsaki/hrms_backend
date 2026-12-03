@@ -27,7 +27,7 @@ import { Timetable } from '../timetable/timetables/entities/timetable.entity';
 import { TimetableDay } from '../timetable/timetable-days/entities/timetable-day.entity';
 import { TimetableDayShiftOption } from '../timetable/timetable-days/entities/timetable-day-shift-option.entity';
 import { EmployeeWorkSchedule } from '../schedules/entities/employee-work-schedule.entity';
-import { AttendanceBusinessTrip } from './entities/attendance-business-trip.entity';
+import { OfficialDutyAssignment } from '../../official-duty/entities/official-duty-assignment.entity';
 import { AttendanceDailySummaryAdjustment } from './entities/attendance-daily-summary-adjustment.entity';
 import { AttendanceDailySummary } from './entities/attendance-daily-summary.entity';
 import { AttendanceProcessingException } from './entities/attendance-processing-exception.entity';
@@ -107,7 +107,7 @@ import { FieldVisitLocationEvent } from '../../work-activities/entities/field-vi
       AttendanceDailySummary,
       AttendanceDailySummaryAdjustment,
       AttendanceRecalculationJob,
-      AttendanceBusinessTrip,
+      OfficialDutyAssignment,
       AttendanceDataRetentionHold,
       AttendanceRetentionPurgeApproval,
     ]),
