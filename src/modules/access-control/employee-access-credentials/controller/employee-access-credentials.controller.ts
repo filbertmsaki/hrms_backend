@@ -77,8 +77,9 @@ export class EmployeeAccessCredentialsController {
   findOne(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.credentialsService.findById(req.user.companyId!, id);
+    return this.credentialsService.findById(req.user.companyId!, id, deviceId);
   }
 
   @Get('access-credentials/:id/device-action-routes')
@@ -109,8 +110,14 @@ export class EmployeeAccessCredentialsController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CredentialStatusActionDto,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.credentialsService.enable(req.user.companyId!, id, dto);
+    return this.credentialsService.enable(
+      req.user.companyId!,
+      id,
+      dto,
+      deviceId,
+    );
   }
 
   @Patch('access-credentials/:id/disable')
@@ -124,8 +131,14 @@ export class EmployeeAccessCredentialsController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CredentialStatusActionDto,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.credentialsService.disable(req.user.companyId!, id, dto);
+    return this.credentialsService.disable(
+      req.user.companyId!,
+      id,
+      dto,
+      deviceId,
+    );
   }
 
   @Patch('access-credentials/:id/lost')
@@ -139,8 +152,14 @@ export class EmployeeAccessCredentialsController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CredentialStatusActionDto,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.credentialsService.markLost(req.user.companyId!, id, dto);
+    return this.credentialsService.markLost(
+      req.user.companyId!,
+      id,
+      dto,
+      deviceId,
+    );
   }
 
   @Patch('access-credentials/:id/block')
@@ -151,8 +170,14 @@ export class EmployeeAccessCredentialsController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CredentialStatusActionDto,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.credentialsService.block(req.user.companyId!, id, dto);
+    return this.credentialsService.block(
+      req.user.companyId!,
+      id,
+      dto,
+      deviceId,
+    );
   }
 
   @Patch('access-credentials/:id/revoke')
@@ -166,7 +191,13 @@ export class EmployeeAccessCredentialsController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CredentialStatusActionDto,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.credentialsService.revoke(req.user.companyId!, id, dto);
+    return this.credentialsService.revoke(
+      req.user.companyId!,
+      id,
+      dto,
+      deviceId,
+    );
   }
 }
