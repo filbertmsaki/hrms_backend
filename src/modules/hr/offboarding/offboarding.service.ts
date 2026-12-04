@@ -36,8 +36,8 @@ import {
 } from '../employee-movements/entities/employee-compensation-version.entity';
 import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
 import { LeaveBalanceService } from '../leave/services/leave-balance.service';
-import { PayrollProrationService } from '../payroll/services/payroll-core.services';
 import { PayrollMoney } from '../payroll/services/payroll-money.util';
+import { prorateFinalSalaryByCalendarDays } from './utils/final-salary-proration.util';
 import {
   EmployeeFinanceAccount,
   EmployeeFinanceLedgerEntry,
@@ -247,7 +247,6 @@ export class OffboardingService {
     private readonly leaveBalanceRepository: Repository<LeaveBalance>,
     private readonly leaveBalanceLedgerService: LeaveBalanceLedgerService,
     private readonly leaveBalanceService: LeaveBalanceService,
-    private readonly payrollProrationService: PayrollProrationService,
     @Optional()
     private readonly contractExitService?: ContractExitService,
     @Optional()
@@ -5160,19 +5159,12 @@ export class OffboardingService {
           );
         }
         const lastDate = request.last_working_date;
-        const periodStart = `${lastDate.slice(0, 7)}-01`;
-        const periodEnd = `${lastDate.slice(0, 7)}-${new Date(Date.UTC(Number(lastDate.slice(0, 4)), Number(lastDate.slice(5, 7)), 0)).getUTCDate().toString().padStart(2, '0')}`;
-        const prorationMethod = this.configService.get<string>(
-          'PAYROLL_DEFAULT_PRORATION_METHOD',
-          'CALENDAR_DAYS',
-        );
-        const ratio = this.payrollProrationService.calculateRatio({
-          periodStart,
-          periodEnd,
+        // Calendar-day proration of the exit month's salary; replaced by the
+        // payroll engine's final settlement once payroll is rebuilt.
+        const ratio = prorateFinalSalaryByCalendarDays({
+          lastWorkingDate: lastDate,
           hireDate: employee.hire_date,
-          exitDate: lastDate,
           compensationEffectiveFrom: compensation.effectiveFrom,
-          method: prorationMethod,
         });
         amount = PayrollMoney.multiplyRatio(
           compensation.baseSalary,
@@ -5183,15 +5175,18 @@ export class OffboardingService {
         sourceType = OffboardingSettlementSourceEnum.PAYROLL_EXTERNAL;
         sourceReference = `FINAL-SALARY:${employee.id}:${lastDate}:${compensation.id}`;
         calculationSnapshot = {
-          calculation: 'PAYROLL_POLICY_PRORATION',
+          calculation: 'CALENDAR_DAY_PRORATION',
           compensation_version_id: compensation.id,
           base_salary: compensation.baseSalary,
           pay_frequency: compensation.payFrequency,
           effective_from: compensation.effectiveFrom,
-          period_start: periodStart,
-          period_end: periodEnd,
-          proration_method: prorationMethod,
-          proration_ratio: ratio,
+          period_start: ratio.period_start,
+          period_end: ratio.period_end,
+          proration_method: 'CALENDAR_DAYS',
+          proration_ratio: {
+            numerator: ratio.numerator,
+            denominator: ratio.denominator,
+          },
           currency,
         };
       }
@@ -5272,22 +5267,31 @@ export class OffboardingService {
         settlementItem.item_type ===
         OffboardingSettlementItemTypeEnum.FINAL_SALARY
       ) {
-        if (dto.status !== undefined && dto.status !== settlementItem.status) {
+        // No payroll run settles final salary any more, so HR resolves the
+        // item by status; the calculated amount itself stays locked.
+        if (
+          (dto.item_type !== undefined &&
+            dto.item_type !== settlementItem.item_type) ||
+          (dto.amount !== undefined &&
+            String(Number(dto.amount ?? 0)) !==
+              String(Number(settlementItem.amount ?? 0))) ||
+          (dto.currency !== undefined &&
+            this.normalizeOptionalString(dto.currency) !==
+              settlementItem.currency)
+        ) {
           throw new BadRequestException(
-            'Final salary status is controlled by payroll reconciliation.',
+            'Final salary is calculated from the effective compensation and cannot be edited manually; remove and recreate it to recalculate.',
           );
         }
+      } else if (
+        dto.item_type === OffboardingSettlementItemTypeEnum.FINAL_SALARY
+      ) {
+        throw new BadRequestException(
+          'Final salary cannot be set manually; create it as a new final salary item.',
+        );
       }
 
       if (dto.item_type !== undefined) settlementItem.item_type = dto.item_type;
-      if (
-        settlementItem.item_type ===
-        OffboardingSettlementItemTypeEnum.FINAL_SALARY
-      ) {
-        throw new BadRequestException(
-          'Final salary is payroll-calculated and cannot be edited manually; remove and recreate it from the current effective payroll rule.',
-        );
-      }
       if (dto.title !== undefined) settlementItem.title = dto.title.trim();
       if (dto.owner_company_user_id !== undefined)
         settlementItem.owner_company_user_id =

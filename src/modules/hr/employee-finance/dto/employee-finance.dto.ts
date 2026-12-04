@@ -24,7 +24,6 @@ import {
   EmployeeFinanceInterestMethodEnum,
   EmployeeFinanceProductTypeEnum,
   EmployeeFinanceRequestStatusEnum,
-  EmployeeFinanceShortfallResolutionEnum,
 } from '../employee-finance.enums';
 
 export class EmployeeFinanceQueryDto extends PaginationDto {
@@ -548,36 +547,6 @@ export class CreateEmployeeFinanceAdjustmentDto {
   @IsString()
   @MaxLength(2000)
   reason: string;
-}
-
-export class ResolveEmployeeFinanceShortfallDto {
-  @IsIn(Object.values(EmployeeFinanceShortfallResolutionEnum))
-  resolution: EmployeeFinanceShortfallResolutionEnum;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(150)
-  payment_reference?: string;
-
-  @IsOptional()
-  @IsDateString()
-  payment_date?: string;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  new_term_months?: number;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(2000)
-  comments?: string;
-}
-
-export class EmployeeFinancePayrollPreviewQueryDto {
-  @Type(() => Number)
-  @IsInt()
-  payroll_period_id: number;
 }
 
 export class MarkEmployeeFinanceOverdueDto {

@@ -1,0 +1,435 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { DataSource, In, Repository } from 'typeorm';
+import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { CompanyUser } from '../../../companies/entities/company-user.entity';
+import { Role } from '../../../roles/entities/role.entity';
+import { HrAccessService } from '../../shared/hr-access.service';
+import {
+  SaveAccountingMappingsDto,
+  SaveApprovalWorkflowDto,
+  SaveGlAccountDto,
+} from '../dto/payroll-setup.dto';
+import {
+  PayrollAccountingMapping,
+  PayrollGlAccount,
+} from '../entities/payroll-accounting.entities';
+import {
+  PayrollApprovalLevel,
+  PayrollApprovalWorkflow,
+} from '../entities/payroll-approval.entities';
+import { SalaryComponent } from '../entities/salary-component.entity';
+import {
+  PayrollApprovalWorkflowTypeEnum,
+  PayrollApproverTypeEnum,
+  PayrollPostingEventEnum,
+  PayrollRecordStatusEnum,
+} from '../payroll.enums';
+import { PayrollAuditService } from './payroll-audit.service';
+import { assertExpectedVersion, cleanText } from './payroll-setup.helpers';
+
+@Injectable()
+export class PayrollAccountingService {
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly hrAccessService: HrAccessService,
+    private readonly auditService: PayrollAuditService,
+    @InjectRepository(PayrollGlAccount)
+    private readonly accountRepository: Repository<PayrollGlAccount>,
+    @InjectRepository(PayrollAccountingMapping)
+    private readonly mappingRepository: Repository<PayrollAccountingMapping>,
+    @InjectRepository(PayrollApprovalWorkflow)
+    private readonly workflowRepository: Repository<PayrollApprovalWorkflow>,
+  ) {}
+
+  /* ---------- GL accounts ---------- */
+
+  listAccounts(actor: AuthenticatedUser) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    return this.accountRepository.find({
+      where: { companyId },
+      order: { accountType: 'ASC', code: 'ASC' },
+    });
+  }
+
+  async createAccount(actor: AuthenticatedUser, dto: SaveGlAccountDto) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    if (await this.accountRepository.existsBy({ companyId, code: dto.code }))
+      throw new ConflictException(`GL account ${dto.code} already exists.`);
+    const account = await this.accountRepository.save(
+      this.accountRepository.create({
+        companyId,
+        code: dto.code,
+        name: dto.name.trim(),
+        accountType: dto.account_type,
+        status:
+          dto.is_active === false
+            ? PayrollRecordStatusEnum.INACTIVE
+            : PayrollRecordStatusEnum.ACTIVE,
+      }),
+    );
+    await this.auditService.log({
+      actor,
+      companyId,
+      action: 'payroll.gl_account.created',
+      entityType: 'PAYROLL_GL_ACCOUNT',
+      entityId: account.id,
+      afterValues: { ...account },
+    });
+    return account;
+  }
+
+  async updateAccount(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: SaveGlAccountDto,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const account = await this.accountRepository.findOneBy({ id, companyId });
+    if (!account) throw new NotFoundException('GL account not found.');
+    assertExpectedVersion(account, dto.expected_version, 'The account');
+    if (dto.code !== account.code) {
+      if (await this.accountRepository.existsBy({ companyId, code: dto.code }))
+        throw new ConflictException(`GL account ${dto.code} already exists.`);
+    }
+    if (dto.is_active === false) {
+      const used = await this.mappingRepository
+        .createQueryBuilder('mapping')
+        .where('mapping.companyId = :companyId', { companyId })
+        .andWhere(
+          '(mapping.debitAccountId = :id OR mapping.creditAccountId = :id)',
+          { id },
+        )
+        .getCount();
+      if (used)
+        throw new BadRequestException(
+          'This account is used by accounting mappings; remap them first.',
+        );
+    }
+    const before = { ...account };
+    account.code = dto.code;
+    account.name = dto.name.trim();
+    account.accountType = dto.account_type;
+    if (dto.is_active !== undefined)
+      account.status = dto.is_active
+        ? PayrollRecordStatusEnum.ACTIVE
+        : PayrollRecordStatusEnum.INACTIVE;
+    const saved = await this.accountRepository.save(account);
+    await this.auditService.log({
+      actor,
+      companyId,
+      action: 'payroll.gl_account.updated',
+      entityType: 'PAYROLL_GL_ACCOUNT',
+      entityId: saved.id,
+      beforeValues: before,
+      afterValues: { ...saved },
+    });
+    return saved;
+  }
+
+  /* ---------- Accounting mappings ---------- */
+
+  async listMappings(actor: AuthenticatedUser) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const [mappings, components] = await Promise.all([
+      this.mappingRepository.find({
+        where: { companyId },
+        relations: { component: true, debitAccount: true, creditAccount: true },
+      }),
+      this.dataSource.getRepository(SalaryComponent).find({
+        where: { companyId, status: PayrollRecordStatusEnum.ACTIVE },
+        order: { category: 'ASC', displayOrder: 'ASC', code: 'ASC' },
+      }),
+    ]);
+    const mapped = new Set(
+      mappings.map((mapping) => mapping.componentId).filter(Boolean),
+    );
+    return {
+      mappings,
+      unmapped_components: components
+        .filter((component) => !mapped.has(component.id))
+        .map((component) => ({
+          id: component.id,
+          code: component.code,
+          name: component.name,
+          category: component.category,
+        })),
+      net_salary_payment_mapped: mappings.some(
+        (mapping) =>
+          mapping.postingEvent === PayrollPostingEventEnum.NET_SALARY_PAYMENT,
+      ),
+    };
+  }
+
+  /** Upserts the given mappings (one per component / posting event). */
+  async saveMappings(actor: AuthenticatedUser, dto: SaveAccountingMappingsDto) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    return this.dataSource.transaction(async (manager) => {
+      const accounts = await manager
+        .getRepository(PayrollGlAccount)
+        .find({ where: { companyId } });
+      const accountByCode = new Map(accounts.map((item) => [item.code, item]));
+      const componentCodes = dto.mappings
+        .map((item) => item.component_code?.trim().toUpperCase())
+        .filter((code): code is string => Boolean(code));
+      const components = componentCodes.length
+        ? await manager
+            .getRepository(SalaryComponent)
+            .find({ where: { companyId, code: In(componentCodes) } })
+        : [];
+      const componentByCode = new Map(
+        components.map((item) => [item.code, item]),
+      );
+      const repository = manager.getRepository(PayrollAccountingMapping);
+      const seen = new Set<string>();
+      const saved: PayrollAccountingMapping[] = [];
+      for (const item of dto.mappings) {
+        const componentCode = item.component_code?.trim().toUpperCase() ?? null;
+        const isComponent =
+          item.posting_event === PayrollPostingEventEnum.COMPONENT;
+        if (isComponent !== Boolean(componentCode))
+          throw new BadRequestException(
+            isComponent
+              ? 'A component mapping needs a component code.'
+              : `${item.posting_event} is not mapped to a component.`,
+          );
+        const key = componentCode ?? item.posting_event;
+        if (seen.has(key))
+          throw new BadRequestException(`${key} is mapped more than once.`);
+        seen.add(key);
+        const component = componentCode
+          ? componentByCode.get(componentCode)
+          : null;
+        if (componentCode && !component)
+          throw new BadRequestException(
+            `Component ${componentCode} does not exist.`,
+          );
+        const debit = accountByCode.get(
+          item.debit_account_code.trim().toUpperCase(),
+        );
+        const credit = accountByCode.get(
+          item.credit_account_code.trim().toUpperCase(),
+        );
+        if (!debit || !credit)
+          throw new BadRequestException(
+            `${key}: unknown GL account ${!debit ? item.debit_account_code : item.credit_account_code}.`,
+          );
+        if (debit.id === credit.id)
+          throw new BadRequestException(
+            `${key}: debit and credit accounts must differ.`,
+          );
+        if (
+          debit.status !== PayrollRecordStatusEnum.ACTIVE ||
+          credit.status !== PayrollRecordStatusEnum.ACTIVE
+        )
+          throw new BadRequestException(`${key}: GL account is inactive.`);
+        const existing = await repository.findOne({
+          where: component
+            ? { companyId, componentId: component.id }
+            : { companyId, postingEvent: item.posting_event },
+        });
+        const mapping =
+          existing ??
+          repository.create({
+            companyId,
+            postingEvent: item.posting_event,
+            componentId: component?.id ?? null,
+          });
+        mapping.debitAccountId = debit.id;
+        mapping.creditAccountId = credit.id;
+        mapping.updatedByCompanyUserId = actor.companyMembershipId ?? null;
+        saved.push(await repository.save(mapping));
+      }
+      await this.auditService.log(
+        {
+          actor,
+          companyId,
+          action: 'payroll.accounting_mappings.saved',
+          entityType: 'PAYROLL_ACCOUNTING_MAPPING',
+          entityId: 'bulk',
+          afterValues: { mappings: dto.mappings },
+        },
+        manager,
+      );
+      return saved;
+    });
+  }
+
+  async deleteMapping(actor: AuthenticatedUser, id: number) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const mapping = await this.mappingRepository.findOneBy({ id, companyId });
+    if (!mapping) throw new NotFoundException('Mapping not found.');
+    await this.mappingRepository.delete({ id, companyId });
+    await this.auditService.log({
+      actor,
+      companyId,
+      action: 'payroll.accounting_mapping.deleted',
+      entityType: 'PAYROLL_ACCOUNTING_MAPPING',
+      entityId: id,
+      beforeValues: { ...mapping },
+    });
+    return { deleted: true };
+  }
+
+  /* ---------- Approval workflows ---------- */
+
+  async getWorkflow(
+    actor: AuthenticatedUser,
+    type: PayrollApprovalWorkflowTypeEnum,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const workflow = await this.workflowRepository.findOne({
+      where: { companyId, workflowType: type },
+      relations: { levels: { role: true, companyUser: { user: true } } },
+    });
+    if (!workflow) return null;
+    return {
+      ...workflow,
+      levels: [...workflow.levels]
+        .sort((a, b) => a.levelOrder - b.levelOrder)
+        .map((level) => ({
+          id: level.id,
+          level_order: level.levelOrder,
+          name: level.name,
+          responsibility: level.responsibility,
+          approver_type: level.approverType,
+          role_id: level.roleId,
+          role_name: level.role?.display_name ?? level.role?.name ?? null,
+          company_user_id: level.companyUserId,
+          company_user_name: level.companyUser?.user
+            ? [
+                level.companyUser.user.first_name,
+                level.companyUser.user.last_name,
+              ]
+                .filter(Boolean)
+                .join(' ')
+            : null,
+        })),
+    };
+  }
+
+  async saveWorkflow(
+    actor: AuthenticatedUser,
+    type: PayrollApprovalWorkflowTypeEnum,
+    dto: SaveApprovalWorkflowDto,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    await this.dataSource.transaction(async (manager) => {
+      for (const [index, level] of dto.levels.entries()) {
+        const label = `Level ${index + 1} (${level.name})`;
+        if (level.approver_type === PayrollApproverTypeEnum.ROLE) {
+          if (!level.role_id || level.company_user_id)
+            throw new BadRequestException(`${label}: choose a role.`);
+          const role = await manager.getRepository(Role).findOneBy({
+            id: level.role_id,
+            company_id: companyId,
+          });
+          if (!role) throw new BadRequestException(`${label}: role not found.`);
+        } else {
+          if (!level.company_user_id || level.role_id)
+            throw new BadRequestException(`${label}: choose a user.`);
+          const member = await manager.getRepository(CompanyUser).findOneBy({
+            id: level.company_user_id,
+            company_id: companyId,
+            status: 'active',
+          });
+          if (!member)
+            throw new BadRequestException(`${label}: user not found.`);
+        }
+      }
+      const repository = manager.getRepository(PayrollApprovalWorkflow);
+      const existing = await repository.findOne({
+        where: { companyId, workflowType: type },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (existing)
+        assertExpectedVersion(existing, dto.expected_version, 'The workflow');
+      const levelRepository = manager.getRepository(PayrollApprovalLevel);
+      const before = existing
+        ? {
+            ...existing,
+            levels: await levelRepository.find({
+              where: { workflowId: existing.id },
+              order: { levelOrder: 'ASC' },
+            }),
+          }
+        : null;
+      const workflow =
+        existing ?? repository.create({ companyId, workflowType: type });
+      workflow.name = dto.name.trim();
+      workflow.isActive = dto.is_active;
+      workflow.updatedByCompanyUserId = actor.companyMembershipId ?? null;
+      const saved = await repository.save(workflow);
+      await levelRepository.delete({ workflowId: saved.id });
+      await levelRepository.save(
+        dto.levels.map((level, index) =>
+          levelRepository.create({
+            companyId,
+            workflowId: saved.id,
+            levelOrder: index + 1,
+            name: level.name.trim(),
+            responsibility: cleanText(level.responsibility),
+            approverType: level.approver_type,
+            roleId:
+              level.approver_type === PayrollApproverTypeEnum.ROLE
+                ? level.role_id!
+                : null,
+            companyUserId:
+              level.approver_type === PayrollApproverTypeEnum.USER
+                ? level.company_user_id!
+                : null,
+          }),
+        ),
+      );
+      await this.auditService.log(
+        {
+          actor,
+          companyId,
+          action: 'payroll.approval_workflow.saved',
+          entityType: 'PAYROLL_APPROVAL_WORKFLOW',
+          entityId: saved.id,
+          beforeValues: before,
+          afterValues: { ...saved, levels: dto.levels },
+        },
+        manager,
+      );
+    });
+    return this.getWorkflow(actor, type);
+  }
+
+  /** Company roles and active users that can be chosen as approvers. */
+  async approverOptions(actor: AuthenticatedUser) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const [roles, members] = await Promise.all([
+      this.dataSource.getRepository(Role).find({
+        where: { company_id: companyId },
+        order: { name: 'ASC' },
+      }),
+      this.dataSource.getRepository(CompanyUser).find({
+        where: { company_id: companyId, status: 'active' },
+        relations: { user: true },
+      }),
+    ]);
+    return {
+      roles: roles.map((role) => ({
+        id: role.id,
+        name: role.name,
+        display_name: role.display_name ?? role.name,
+      })),
+      users: members
+        .map((member) => ({
+          id: member.id,
+          name: [member.user?.first_name, member.user?.last_name]
+            .filter(Boolean)
+            .join(' '),
+          email: member.user?.email ?? null,
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    };
+  }
+}

@@ -17,13 +17,6 @@ import { ActionItemTypeEnum } from '../action-inbox/enums/action-item-type.enum'
 import { AttendanceDailySummary } from '../attendance/processing/entities/attendance-daily-summary.entity';
 import { AttendanceDailyStatusEnum } from '../attendance/processing/enums/attendance-daily-status.enum';
 import { Employee } from '../employees/entities/employee.entity';
-import { EmployeeFinancePayrollInstruction } from '../employee-finance/entities/employee-finance-account.entities';
-import { EmployeeFinancePayrollInstructionStatusEnum } from '../employee-finance/employee-finance.enums';
-import { PayrollRun, Payslip } from '../payroll/entities/payroll-run.entities';
-import {
-  PayrollOutputStatusEnum,
-  PayrollRunStatusEnum,
-} from '../payroll/payroll.enums';
 import { DailyActivityReport } from '../work-activities/entities/daily-activity.entities';
 import { FieldVisit } from '../work-activities/entities/field-visit.entities';
 import {
@@ -55,12 +48,6 @@ export class HrAlertSchedulerService {
     private readonly dailyActivityReportRepository: Repository<DailyActivityReport>,
     @InjectRepository(FieldVisit)
     private readonly fieldVisitRepository: Repository<FieldVisit>,
-    @InjectRepository(PayrollRun)
-    private readonly payrollRunRepository: Repository<PayrollRun>,
-    @InjectRepository(Payslip)
-    private readonly payslipRepository: Repository<Payslip>,
-    @InjectRepository(EmployeeFinancePayrollInstruction)
-    private readonly financePayrollInstructionRepository: Repository<EmployeeFinancePayrollInstruction>,
     @InjectRepository(ActionItem)
     private readonly actionItemRepository: Repository<ActionItem>,
     @InjectRepository(Employee)
@@ -91,10 +78,6 @@ export class HrAlertSchedulerService {
     );
     await this.runStep('approval overdue alerts', () =>
       this.scanOverdueApprovals(),
-    );
-    await this.runStep('payroll alerts', () => this.scanPayrollAlerts());
-    await this.runStep('employee finance alerts', () =>
-      this.scanEmployeeFinanceAlerts(),
     );
   }
 
@@ -369,11 +352,6 @@ export class HrAlertSchedulerService {
     }
   }
 
-  private async scanPayrollAlerts(): Promise<void> {
-    await this.scanProcessedPayrollRuns();
-    await this.scanPublishedPayslips();
-  }
-
   private async scanOverdueApprovals(): Promise<void> {
     const today = formatDateOnly(new Date());
     const actionItems = await this.actionItemRepository
@@ -417,161 +395,6 @@ export class HrAlertSchedulerService {
           source_key: item.sourceKey,
           due_at: item.dueAt,
           source_module: item.sourceModule,
-        },
-      });
-    }
-  }
-
-  private async scanProcessedPayrollRuns(): Promise<void> {
-    const runs = await this.payrollRunRepository
-      .createQueryBuilder('run')
-      .where('run.status IN (:...statuses)', {
-        statuses: [
-          PayrollRunStatusEnum.CALCULATED,
-          PayrollRunStatusEnum.PENDING_HR_APPROVAL,
-          PayrollRunStatusEnum.PENDING_FINANCE_APPROVAL,
-          PayrollRunStatusEnum.PENDING_MANAGEMENT_APPROVAL,
-          PayrollRunStatusEnum.APPROVED,
-          PayrollRunStatusEnum.LOCKED,
-          PayrollRunStatusEnum.PAID,
-        ],
-      })
-      .andWhere(
-        '(run.calculated_at >= :since OR run.approved_at >= :since OR run.locked_at >= :since)',
-        { since: this.sinceDays(14) },
-      )
-      .orderBy('run.id', 'DESC')
-      .take(100)
-      .getMany();
-
-    for (const run of runs) {
-      await this.notify({
-        company_id: run.companyId,
-        receiver_company_user_id: run.createdByCompanyUserId,
-        type: NotificationTypeEnum.PAYROLL_PROCESSED,
-        category: NotificationCategoryEnum.HR,
-        priority: NotificationPriorityEnum.HIGH,
-        title: 'Payroll Processed',
-        message: `Payroll run ${run.runNo} is ${run.status.toLowerCase().replace(/_/g, ' ')}.`,
-        related_module: 'payroll',
-        entity_type: 'PAYROLL_RUN',
-        entity_id: run.id,
-        action_url: `/payroll/runs/${run.id}`,
-        channels: [
-          NotificationChannelEnum.IN_APP,
-          NotificationChannelEnum.EMAIL,
-        ],
-        dedupe_key: `payroll:processed:${run.id}:${run.status}:${run.createdByCompanyUserId}`,
-        metadata: {
-          template_code: 'payroll.processed',
-          payroll_run_no: run.runNo,
-          payroll_status: run.status,
-          employee_count: run.employeeCount,
-        },
-      });
-    }
-  }
-
-  private async scanPublishedPayslips(): Promise<void> {
-    const payslips = await this.payslipRepository
-      .createQueryBuilder('payslip')
-      .where('payslip.status = :status', {
-        status: PayrollOutputStatusEnum.PUBLISHED,
-      })
-      .andWhere('payslip.published_at >= :since', { since: this.sinceDays(14) })
-      .orderBy('payslip.published_at', 'DESC')
-      .take(200)
-      .getMany();
-
-    const employees = await this.loadEmployees(
-      payslips.map((payslip) => payslip.employeeId),
-    );
-
-    for (const payslip of payslips) {
-      const employee = employees.get(payslip.employeeId);
-      if (!employee?.company_user_id) continue;
-
-      await this.notify({
-        company_id: payslip.companyId,
-        receiver_company_user_id: employee.company_user_id,
-        type: NotificationTypeEnum.PAYSLIP_AVAILABLE,
-        category: NotificationCategoryEnum.HR,
-        priority: NotificationPriorityEnum.MEDIUM,
-        title: 'Payslip Available',
-        message: 'Your payslip is available.',
-        related_module: 'payroll',
-        entity_type: 'PAYSLIP',
-        entity_id: payslip.id,
-        action_url: '/me/payslips',
-        channels: [
-          NotificationChannelEnum.IN_APP,
-          NotificationChannelEnum.EMAIL,
-        ],
-        dedupe_key: `payroll:payslip-available:${payslip.id}:${employee.company_user_id}`,
-        metadata: {
-          template_code: 'payroll.payslip_available',
-          payslip_no: payslip.payslipNo,
-          published_at: payslip.publishedAt,
-          employee_name: this.employeeName(employee),
-        },
-      });
-    }
-  }
-
-  private async scanEmployeeFinanceAlerts(): Promise<void> {
-    const instructions = await this.financePayrollInstructionRepository.find({
-      where: {
-        status: EmployeeFinancePayrollInstructionStatusEnum.POSTED,
-      },
-      order: { id: 'DESC' },
-      take: 200,
-    });
-    const employeeIds = instructions.map(
-      (instruction) => instruction.employeeId,
-    );
-    const employees = await this.loadEmployees(employeeIds);
-    const payrollRunIds = [
-      ...new Set(
-        instructions
-          .map((instruction) => instruction.payrollRunId)
-          .filter((id): id is number => typeof id === 'number'),
-      ),
-    ];
-    const payrollRuns = payrollRunIds.length
-      ? await this.payrollRunRepository.findBy({ id: In(payrollRunIds) })
-      : [];
-    const runMap = new Map(payrollRuns.map((run) => [run.id, run]));
-
-    for (const instruction of instructions) {
-      const employee = employees.get(instruction.employeeId);
-      if (!employee?.company_user_id) continue;
-
-      const run = instruction.payrollRunId
-        ? runMap.get(instruction.payrollRunId)
-        : null;
-      await this.notify({
-        company_id: instruction.companyId,
-        receiver_company_user_id: employee.company_user_id,
-        type: NotificationTypeEnum.STAFF_LOAN_INSTALLMENT_DEDUCTED,
-        category: NotificationCategoryEnum.HR,
-        priority: NotificationPriorityEnum.MEDIUM,
-        title: 'Finance Installment Posted',
-        message: 'An employee finance installment was posted to payroll.',
-        related_module: 'employee-finance',
-        entity_type: 'EMPLOYEE_FINANCE_PAYROLL_INSTRUCTION',
-        entity_id: instruction.id,
-        action_url: '/me/employee-finance',
-        channels: [
-          NotificationChannelEnum.IN_APP,
-          NotificationChannelEnum.EMAIL,
-        ],
-        dedupe_key: `employee-finance:installment-posted:${instruction.id}:${employee.company_user_id}`,
-        metadata: {
-          template_code: 'employee_finance.installment_posted',
-          payroll_run_no: run?.runNo ?? null,
-          component_code: instruction.componentCode,
-          amount: instruction.postedAmount || instruction.amount,
-          employee_name: this.employeeName(employee),
         },
       });
     }
@@ -627,12 +450,6 @@ export class HrAlertSchedulerService {
     const date = new Date();
     date.setDate(date.getDate() - days);
     return formatDateOnly(date);
-  }
-
-  private sinceDays(days: number): Date {
-    const date = new Date();
-    date.setDate(date.getDate() - days);
-    return date;
   }
 
   private isNumber(value: unknown): value is number {

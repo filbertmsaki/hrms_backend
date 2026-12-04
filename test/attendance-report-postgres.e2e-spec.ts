@@ -14,9 +14,7 @@ import { EmploymentStatusEnum } from '../src/modules/hr/employees/enums/employme
 import { AttendanceDailySummary } from '../src/modules/hr/attendance/processing/entities/attendance-daily-summary.entity';
 import { AttendanceDailySummaryService } from '../src/modules/hr/attendance/processing/attendance-daily-summary.service';
 import { QueryAttendanceDailySummariesDto } from '../src/modules/hr/attendance/processing/dtos/query-attendance-daily-summaries.dto';
-import { EmployeePayrollCalculationService } from '../src/modules/hr/payroll/services/payroll-core.services';
 import { PayrollOvertimeRequest } from '../src/modules/hr/payroll/entities/payroll-overtime-request.entity';
-import { PayrollOvertimePolicy } from '../src/modules/hr/payroll/entities/payroll-configuration.entities';
 import { AttendanceHoliday } from '../src/modules/hr/attendance/holidays/entities/holiday.entity';
 import { AttendanceHolidayTypeEnum } from '../src/modules/hr/attendance/holidays/enums/attendance-holiday-type.enum';
 import { HolidayGroup } from '../src/modules/hr/attendance/holidays/entities/holiday-group.entity';
@@ -26,7 +24,7 @@ import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 import { PassThrough } from 'stream';
 
-describe('Attendance report and payroll reconciliation (real Postgres)', () => {
+describe('Attendance report and overtime approvals (real Postgres)', () => {
   let dataSource: DataSource;
   let company: Company;
   let employee: Employee;
@@ -157,7 +155,7 @@ describe('Attendance report and payroll reconciliation (real Postgres)', () => {
     if (dataSource?.isInitialized) await dataSource.destroy();
   });
 
-  it('filters persisted late/early/overtime rows and reconciles payroll buckets', async () => {
+  it('filters persisted late/early/overtime rows and counts approved overtime', async () => {
     const report = Object.create(
       AttendanceDailySummaryService.prototype,
     ) as AttendanceDailySummaryService;
@@ -212,45 +210,6 @@ describe('Attendance report and payroll reconciliation (real Postgres)', () => {
       (await collect({ late_only: true, early_departure_only: true })).total,
     ).toBe(1);
     expect((await collect({ overtime_only: true })).total).toBe(3);
-
-    const payroll = Object.create(
-      EmployeePayrollCalculationService.prototype,
-    ) as EmployeePayrollCalculationService;
-    Object.assign(payroll, {
-      attendanceRepository: dataSource.getRepository(AttendanceDailySummary),
-      overtimeRequestRepository: dataSource.getRepository(
-        PayrollOvertimeRequest,
-      ),
-      overtimePolicyRepository: dataSource.getRepository(PayrollOvertimePolicy),
-      holidayRepository: dataSource.getRepository(AttendanceHoliday),
-    });
-    const totals = await (
-      payroll as unknown as {
-        summarizeAttendance(
-          companyId: number,
-          employeeId: number,
-          period: { startDate: string; endDate: string },
-        ): Promise<{
-          overtimeMinutes: number;
-          payableOvertimeMinutes: number;
-          pendingOvertimeApprovalMinutes: number;
-          regularOvertimeMinutes: number;
-          weekendOvertimeMinutes: number;
-          holidayOvertimeMinutes: number;
-        }>;
-      }
-    ).summarizeAttendance(company.id, employee.id, {
-      startDate: '2026-10-01',
-      endDate: '2026-10-31',
-    });
-    expect(totals).toMatchObject({
-      overtimeMinutes: 165,
-      payableOvertimeMinutes: 125,
-      pendingOvertimeApprovalMinutes: 40,
-      regularOvertimeMinutes: 80,
-      weekendOvertimeMinutes: 30,
-      holidayOvertimeMinutes: 15,
-    });
 
     const reportContext = {
       companyName: 'Synthetic Attendance UAT',

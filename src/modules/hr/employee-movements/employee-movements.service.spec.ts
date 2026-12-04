@@ -24,10 +24,10 @@ import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum'
 import { EmploymentTypeEnum } from '../employees/enums/employment-type.enum';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import {
-  PayrollComponent,
   SalaryStructure,
-  SalaryStructureComponent,
-} from '../payroll/entities/payroll-configuration.entities';
+  SalaryStructureLine,
+} from '../payroll/entities/salary-structure.entities';
+import { SalaryComponentCalculationEnum } from '../payroll/payroll.enums';
 
 type MockRepo = Record<string, jest.Mock>;
 
@@ -880,18 +880,20 @@ describe('EmployeeMovementsService', () => {
       );
       const lineRepo = createRepositoryMock();
       lineRepo.find.mockImplementation(
-        ({ where }: { where: { salaryStructureId: number } }) =>
+        ({ where }: { where: { structureId: number } }) =>
           Promise.resolve(
-            componentIdsByStructure[where.salaryStructureId].map(
-              (componentId) => ({ componentId }),
-            ),
-          ),
-      );
-      const componentRepo = createRepositoryMock();
-      componentRepo.find.mockImplementation(
-        ({ where }: { where: { id: { value: number[] } } }) =>
-          Promise.resolve(
-            where.id.value.map((id) => ({ id, code: codeByComponentId[id] })),
+            componentIdsByStructure[where.structureId].map((componentId) => ({
+              componentId,
+              component: {
+                id: componentId,
+                code: codeByComponentId[componentId],
+                allowEmployeeOverride: true,
+                calculationMethod:
+                  codeByComponentId[componentId] === 'BASIC'
+                    ? SalaryComponentCalculationEnum.EMPLOYEE_SPECIFIC
+                    : SalaryComponentCalculationEnum.FIXED_AMOUNT,
+              },
+            })),
           ),
       );
       const compensationRepo = createRepositoryMock();
@@ -909,8 +911,7 @@ describe('EmployeeMovementsService', () => {
       const manager = {
         getRepository: jest.fn((entity: unknown) => {
           if (entity === SalaryStructure) return structureRepo;
-          if (entity === SalaryStructureComponent) return lineRepo;
-          if (entity === PayrollComponent) return componentRepo;
+          if (entity === SalaryStructureLine) return lineRepo;
           if (entity === EmployeeCompensationVersion) return compensationRepo;
           if (entity === EmployeeMovementChange) return changeRepo;
           throw new Error('Unexpected repository requested');

@@ -32,7 +32,6 @@ import {
   EmployeeFinanceExitRecovery,
   EmployeeFinanceInstallment,
   EmployeeFinanceLedgerEntry,
-  EmployeeFinancePayrollInstruction,
   EmployeeFinanceRepayment,
   EmployeeFinanceRepaymentAllocation,
   EmployeeFinanceReschedule,
@@ -332,7 +331,6 @@ describe('Employee finance phases 5-7: reports, integrations, migration (e2e, re
     reconciliation = new EmployeeFinanceReconciliationService(
       repo(EmployeeFinanceAccount),
       repo(EmployeeFinanceInstallment),
-      repo(EmployeeFinancePayrollInstruction),
       ledger,
       repo(EmployeeFinanceLedgerEntry),
       audit,
@@ -344,7 +342,6 @@ describe('Employee finance phases 5-7: reports, integrations, migration (e2e, re
       repo(OffboardingSettlementItem),
       ledger,
       repo(EmployeeFinanceInstallment),
-      repo(EmployeeFinancePayrollInstruction),
       audit,
     );
 

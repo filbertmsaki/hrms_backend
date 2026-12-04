@@ -21,11 +21,9 @@ import { Position } from '../positions/entities/position.entity';
 import { HrSharedModule } from '../shared/hr-shared.module';
 import { EmployeesModule } from '../employees/employees.module';
 import { LeaveModule } from '../leave/leave.module';
-import { PayrollModule } from '../payroll/payroll.module';
 import { EmployeeFinanceModule } from '../employee-finance/employee-finance.module';
 import { AccessGroupsModule } from '../../access-control/access-groups/access-groups.module';
 import { PostgresAdvisoryLockService } from '../../../common/database/postgres-advisory-lock.service';
-import { PayrollProrationService } from '../payroll/services/payroll-core.services';
 import { OffboardingController } from './offboarding.controller';
 import { OffboardingService } from './offboarding.service';
 import { OffboardingApproval } from './entities/offboarding-approval.entity';
@@ -90,14 +88,12 @@ import { OffboardingAccessTerminationDispatcherService } from './services/offboa
     HrSharedModule,
     forwardRef(() => EmployeesModule),
     LeaveModule,
-    PayrollModule,
     EmployeeFinanceModule,
     AccessGroupsModule,
   ],
   controllers: [OffboardingController],
   providers: [
     OffboardingService,
-    PayrollProrationService,
     OffboardingAuditService,
     OffboardingNoticeService,
     OffboardingWorkflowService,

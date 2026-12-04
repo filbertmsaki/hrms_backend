@@ -119,12 +119,6 @@ export enum EmployeeFinanceAdjustmentTypeEnum {
   WRITE_OFF = 'WRITE_OFF',
 }
 
-export enum EmployeeFinanceShortfallResolutionEnum {
-  CARRY_FORWARD = 'CARRY_FORWARD',
-  COLLECT_DIRECT = 'COLLECT_DIRECT',
-  RESCHEDULE = 'RESCHEDULE',
-}
-
 export enum EmployeeFinanceLetterTemplateTypeEnum {
   SANCTION_LETTER = 'SANCTION_LETTER',
 }

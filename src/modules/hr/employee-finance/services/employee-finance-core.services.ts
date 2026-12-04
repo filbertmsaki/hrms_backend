@@ -21,15 +21,12 @@ import { EmployeeCompensationVersion } from '../../employee-movements/entities/e
 import { Employee } from '../../employees/entities/employee.entity';
 import { EmployeeConfirmationStatusEnum } from '../../employees/enums/employee-confirmation-status.enum';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
-import { EmployeePayrollResult } from '../../payroll/entities/payroll-run.entities';
-import { PayrollPeriod } from '../../payroll/entities/payroll-configuration.entities';
 import { HrAccessService } from '../../shared/hr-access.service';
 import { OffboardingRequest } from '../../offboarding/entities/offboarding-request.entity';
 import { OffboardingSettlementItem } from '../../offboarding/entities/offboarding-settlement-item.entity';
 import { OffboardingSettlementItemTypeEnum } from '../../offboarding/enums/offboarding-settlement-item-type.enum';
 import { OffboardingSettlementSourceEnum } from '../../offboarding/enums/offboarding-settlement-source.enum';
 import { OffboardingSettlementStatusEnum } from '../../offboarding/enums/offboarding-settlement-status.enum';
-import { EmployeePayrollResultStatusEnum } from '../../payroll/payroll.enums';
 import {
   ApproveEmployeeFinanceApplicationDto,
   CreateEmployeeFinanceApplicationDocumentDto,
@@ -70,7 +67,6 @@ import {
   EmployeeFinanceExitRecovery,
   EmployeeFinanceInstallment,
   EmployeeFinanceLedgerEntry,
-  EmployeeFinancePayrollInstruction,
   EmployeeFinanceRepayment,
   EmployeeFinanceRepaymentAllocation,
   EmployeeFinanceReschedule,
@@ -91,7 +87,6 @@ import {
   EmployeeFinanceInstallmentStatusEnum,
   EmployeeFinanceInterestMethodEnum,
   EmployeeFinanceLedgerEntryTypeEnum,
-  EmployeeFinancePayrollInstructionStatusEnum,
   EmployeeFinanceProductTypeEnum,
   EmployeeFinanceRepaymentStatusEnum,
   EmployeeFinanceRequestStatusEnum,
@@ -828,8 +823,6 @@ export class EmployeeFinanceEligibilityService {
     private readonly employeeRepository: Repository<Employee>,
     @InjectRepository(EmployeeCompensationVersion)
     private readonly compensationRepository: Repository<EmployeeCompensationVersion>,
-    @InjectRepository(EmployeePayrollResult)
-    private readonly payrollResultRepository: Repository<EmployeePayrollResult>,
     @InjectRepository(EmployeeFinanceAccount)
     private readonly accountRepository: Repository<EmployeeFinanceAccount>,
     @InjectRepository(EmployeeFinanceProductApplicability)
@@ -889,9 +882,6 @@ export class EmployeeFinanceEligibilityService {
     const compensations =
       manager?.withRepository(this.compensationRepository) ??
       this.compensationRepository;
-    const payroll =
-      manager?.withRepository(this.payrollResultRepository) ??
-      this.payrollResultRepository;
     const accounts =
       manager?.withRepository(this.accountRepository) ?? this.accountRepository;
     const employee = await employees.findOne({
@@ -907,14 +897,6 @@ export class EmployeeFinanceEligibilityService {
       })
       .orderBy('compensation.effectiveFrom', 'DESC')
       .getOne();
-    const latestPayroll = await payroll.findOne({
-      where: {
-        companyId,
-        employeeId,
-        status: EmployeePayrollResultStatusEnum.LOCKED,
-      },
-      order: { id: 'DESC' },
-    });
     const activeAccounts = await accounts.find({
       where: {
         companyId,
@@ -924,7 +906,8 @@ export class EmployeeFinanceEligibilityService {
       },
     });
     const baseSalary = compensation?.baseSalary ?? '0.00';
-    const netPay = latestPayroll?.netPay ?? baseSalary;
+    // Payroll results are not available yet, so affordability uses salary.
+    const netPay = baseSalary;
     const maximumAffordableInstallment = EmployeeFinanceMoney.multiplyPercent(
       netPay,
       product.maximumInstallmentPercentage,
@@ -1114,7 +1097,7 @@ export class EmployeeFinanceEligibilityService {
       employee_id: employee.id,
       product_id: product.id,
       base_salary: baseSalary,
-      latest_net_pay: latestPayroll?.netPay ?? null,
+      latest_net_pay: null,
       existing_finance_installments: existingInstallments,
       maximum_affordable_installment: maximumAffordableInstallment,
       available_installment: availableInstallment,
@@ -1565,8 +1548,8 @@ export class EmployeeFinanceAccountService {
       (sum, item) => EmployeeFinanceMoney.add(sum, item.interest_due),
       '0.00',
     );
-    // The processing fee is collected with the first instalment through
-    // payroll rather than netted off the disbursement.
+    // The processing fee is collected with the first instalment rather than
+    // netted off the disbursement.
     const processingFee = processingFeeFor(
       recordValue(application.productSnapshot),
       approvedAmount,
@@ -3665,7 +3648,7 @@ export class EmployeeFinanceDisbursementService {
     });
     await this.notifier?.notifyEmployee(account.companyId, account.employeeId, {
       title: 'Loan disbursed',
-      message: `${item.amount} for ${account.accountNo} was paid on ${item.paymentDate} (reference ${item.paymentReference}). Repayments start ${account.firstRepaymentDate} through payroll.`,
+      message: `${item.amount} for ${account.accountNo} was paid on ${item.paymentDate} (reference ${item.paymentReference}). Repayments start ${account.firstRepaymentDate}.`,
       entityType: 'EMPLOYEE_FINANCE_ACCOUNT',
       entityId: account.id,
       actionUrl: '/dashboard/me/finance',
@@ -3673,463 +3656,6 @@ export class EmployeeFinanceDisbursementService {
     });
 
     return saved;
-  }
-}
-
-@Injectable()
-export class EmployeeFinancePayrollInstructionService {
-  constructor(
-    private readonly ledgerService: EmployeeFinanceLedgerService,
-    @InjectRepository(PayrollPeriod)
-    private readonly periodRepository: Repository<PayrollPeriod>,
-    @InjectRepository(EmployeeFinanceAccount)
-    private readonly accountRepository: Repository<EmployeeFinanceAccount>,
-    @InjectRepository(EmployeeFinanceInstallment)
-    private readonly installmentRepository: Repository<EmployeeFinanceInstallment>,
-    @InjectRepository(EmployeeFinancePayrollInstruction)
-    private readonly instructionRepository: Repository<EmployeeFinancePayrollInstruction>,
-    @Optional()
-    private readonly accountStatusService?: EmployeeFinanceAccountStatusService,
-    @Optional()
-    private readonly notifier?: EmployeeFinanceNotifierService,
-  ) {}
-
-  async generateForPeriod(
-    companyId: number,
-    payrollPeriodId: number,
-    previewEmployeeId?: number,
-  ) {
-    const period = await this.periodRepository.findOne({
-      where: { id: payrollPeriodId, companyId },
-    });
-    if (!period) throw new NotFoundException('Payroll period not found.');
-    const query = this.installmentRepository
-      .createQueryBuilder('installment')
-      .innerJoin(
-        EmployeeFinanceAccount,
-        'account',
-        'account.id = installment.accountId',
-      )
-      .where('installment.companyId = :companyId', { companyId })
-      .andWhere('installment.dueDate <= :endDate', { endDate: period.endDate })
-      .andWhere('installment.status IN (:...statuses)', {
-        statuses: [
-          EmployeeFinanceInstallmentStatusEnum.SCHEDULED,
-          EmployeeFinanceInstallmentStatusEnum.PARTIALLY_PAID,
-          EmployeeFinanceInstallmentStatusEnum.OVERDUE,
-        ],
-      })
-      .andWhere('account.status IN (:...accountStatuses)', {
-        accountStatuses: [
-          EmployeeFinanceAccountStatusEnum.ACTIVE,
-          EmployeeFinanceAccountStatusEnum.IN_ARREARS,
-          EmployeeFinanceAccountStatusEnum.RESTRUCTURED,
-        ],
-      });
-    if (previewEmployeeId !== undefined)
-      query.andWhere('installment.employeeId = :employeeId', {
-        employeeId: previewEmployeeId,
-      });
-    const installments = await query.orderBy('installment.id', 'ASC').getMany();
-    const instructions: EmployeeFinancePayrollInstruction[] = [];
-    for (const installment of installments) {
-      const existing = await this.instructionRepository.findOne({
-        where: { installmentId: installment.id, payrollPeriodId },
-      });
-      if (existing) {
-        if (
-          previewEmployeeId === undefined ||
-          [
-            EmployeeFinancePayrollInstructionStatusEnum.OPEN,
-            EmployeeFinancePayrollInstructionStatusEnum.RESERVED,
-          ].includes(existing.status)
-        )
-          instructions.push(existing);
-        continue;
-      }
-      // A deduction locked in an earlier run is awaiting payment confirmation;
-      // collecting the instalment again would double-deduct it.
-      const awaitingPayment = await this.instructionRepository.findOne({
-        where: {
-          companyId,
-          installmentId: installment.id,
-          status: EmployeeFinancePayrollInstructionStatusEnum.LOCKED,
-        },
-      });
-      if (awaitingPayment) continue;
-      // An instruction from an earlier period that payroll never picked up
-      // is superseded by this one, so the instalment is collected once.
-      if (previewEmployeeId === undefined)
-        await this.instructionRepository.update(
-          {
-            companyId,
-            installmentId: installment.id,
-            status: EmployeeFinancePayrollInstructionStatusEnum.OPEN,
-            payrollRunId: IsNull(),
-          },
-          {
-            status: EmployeeFinancePayrollInstructionStatusEnum.CANCELLED,
-            resolution: 'SUPERSEDED',
-          },
-        );
-      const account = await this.accountRepository.findOne({
-        where: { id: installment.accountId, companyId },
-      });
-      if (!account) continue;
-      const instruction = this.instructionRepository.create({
-        companyId,
-        employeeId: installment.employeeId,
-        accountId: installment.accountId,
-        installmentId: installment.id,
-        payrollPeriodId,
-        componentCode:
-          account.productType === EmployeeFinanceProductTypeEnum.SALARY_ADVANCE
-            ? 'SALARY_ADVANCE'
-            : 'STAFF_LOAN',
-        amount: EmployeeFinanceMoney.subtract(
-          installment.totalDue,
-          installment.paidAmount,
-        ),
-        snapshot: {
-          account_no: account.accountNo,
-          installment_number: installment.installmentNumber,
-          due_date: installment.dueDate,
-        },
-      });
-      if (previewEmployeeId === undefined)
-        instructions.push(await this.instructionRepository.save(instruction));
-      else instructions.push(instruction);
-    }
-    return instructions;
-  }
-
-  async reserveForPayrollRun(
-    companyId: number,
-    payrollPeriodId: number,
-    payrollRunId: number,
-    employeeId: number,
-  ) {
-    await this.generateForPeriod(companyId, payrollPeriodId);
-    const instructions = await this.instructionRepository.find({
-      where: {
-        companyId,
-        payrollPeriodId,
-        employeeId,
-        status: In([
-          EmployeeFinancePayrollInstructionStatusEnum.OPEN,
-          EmployeeFinancePayrollInstructionStatusEnum.RESERVED,
-        ]),
-      },
-      order: { id: 'ASC' },
-    });
-    for (const instruction of instructions) {
-      if (
-        instruction.payrollRunId &&
-        instruction.payrollRunId !== payrollRunId
-      ) {
-        throw new ConflictException(
-          'Payroll instruction is already reserved by another run.',
-        );
-      }
-      instruction.payrollRunId = payrollRunId;
-      instruction.reservedAmount = instruction.amount;
-      instruction.status = EmployeeFinancePayrollInstructionStatusEnum.RESERVED;
-      await this.instructionRepository.save(instruction);
-    }
-    return instructions;
-  }
-
-  async setReservedAmount(
-    instruction: EmployeeFinancePayrollInstruction,
-    reservedAmount: string,
-  ) {
-    const deferredAmount = EmployeeFinanceMoney.subtract(
-      instruction.amount,
-      reservedAmount,
-    );
-    instruction.reservedAmount = reservedAmount;
-    instruction.status = EmployeeFinancePayrollInstructionStatusEnum.RESERVED;
-    instruction.snapshot = {
-      ...(instruction.snapshot ?? {}),
-      requested_amount: instruction.amount,
-      reserved_amount: reservedAmount,
-      deferred_amount: deferredAmount,
-      deduction_shortfall: EmployeeFinanceMoney.toCents(deferredAmount) > 0n,
-    };
-    return this.instructionRepository.save(instruction);
-  }
-
-  /**
-   * Freezes the run's reserved deductions when payroll is locked. Nothing is
-   * posted to the loan ledger here: a deduction only reduces the balance once
-   * the employee's net pay is confirmed paid (postForPaidPayrollResult).
-   */
-  async lockForPayrollRun(companyId: number, payrollRunId: number) {
-    const instructions = await this.instructionRepository.find({
-      where: {
-        companyId,
-        payrollRunId,
-        status: EmployeeFinancePayrollInstructionStatusEnum.RESERVED,
-      },
-      order: { id: 'ASC' },
-    });
-    for (const instruction of instructions) {
-      instruction.status =
-        EmployeeFinanceMoney.toCents(instruction.reservedAmount) <= 0n
-          ? EmployeeFinancePayrollInstructionStatusEnum.SHORTFALL
-          : EmployeeFinancePayrollInstructionStatusEnum.LOCKED;
-      await this.instructionRepository.save(instruction);
-    }
-  }
-
-  /**
-   * Posts an employee's locked payroll deductions after their full net pay is
-   * confirmed. Partial salary payment posts nothing — the deduction stays
-   * LOCKED until the whole net pay is confirmed. Re-running is safe: posted
-   * instructions are skipped and ledger entries use idempotency keys.
-   */
-  async postForPaidPayrollResult(
-    companyId: number,
-    payrollRunId: number,
-    employeeId: number,
-  ) {
-    const instructions = await this.instructionRepository.find({
-      where: {
-        companyId,
-        payrollRunId,
-        employeeId,
-        status: EmployeeFinancePayrollInstructionStatusEnum.LOCKED,
-      },
-      order: { id: 'ASC' },
-    });
-    for (const instruction of instructions) {
-      await this.postPayrollInstruction(instruction);
-    }
-    return instructions.length;
-  }
-
-  /**
-   * Returns unposted reservations of a cancelled run to OPEN so the next run
-   * can deduct them. Posted instructions are never touched here.
-   */
-  async releaseForPayrollRun(companyId: number, payrollRunId: number) {
-    const instructions = await this.instructionRepository.find({
-      where: {
-        companyId,
-        payrollRunId,
-        status: In([
-          EmployeeFinancePayrollInstructionStatusEnum.RESERVED,
-          EmployeeFinancePayrollInstructionStatusEnum.LOCKED,
-        ]),
-      },
-      order: { id: 'ASC' },
-    });
-    for (const instruction of instructions) {
-      instruction.status = EmployeeFinancePayrollInstructionStatusEnum.OPEN;
-      instruction.payrollRunId = null;
-      instruction.reservedAmount = '0';
-      await this.instructionRepository.save(instruction);
-    }
-    return instructions.length;
-  }
-
-  /** Reverses posted loan deductions when Finance reverses a payroll run. */
-  async reversePayrollRun(companyId: number, payrollRunId: number) {
-    const instructions = await this.instructionRepository.find({
-      where: {
-        companyId,
-        payrollRunId,
-        status: EmployeeFinancePayrollInstructionStatusEnum.POSTED,
-      },
-      order: { id: 'ASC' },
-    });
-    const today = todayString();
-    for (const instruction of instructions) {
-      const original = await this.ledgerService.findByIdempotencyKey(
-        companyId,
-        `payroll:${payrollRunId}:${instruction.id}`,
-      );
-      if (!original) continue;
-      const reversalKey = `payroll-reversal:${payrollRunId}:${instruction.id}`;
-      const reversed = await this.ledgerService.findByIdempotencyKey(
-        companyId,
-        reversalKey,
-      );
-      if (reversed) continue;
-      const balance = await this.ledgerService.calculateBalance(
-        companyId,
-        instruction.accountId,
-      );
-      const principal = EmployeeFinanceMoney.toCents(original.principalAmount);
-      const interest = EmployeeFinanceMoney.toCents(original.interestAmount);
-      const fees = EmployeeFinanceMoney.toCents(original.feeAmount);
-      if (
-        EmployeeFinanceMoney.toCents(balance.principal) < principal ||
-        EmployeeFinanceMoney.toCents(balance.interest) < interest ||
-        EmployeeFinanceMoney.toCents(balance.fees) < fees
-      ) {
-        throw new ConflictException(
-          'Payroll deduction cannot be reversed because later repayments or adjustments have used the balance. Reconcile the loan manually.',
-        );
-      }
-      await this.ledgerService.post({
-        companyId,
-        accountId: instruction.accountId,
-        installmentId: original.installmentId,
-        entryType: EmployeeFinanceLedgerEntryTypeEnum.REVERSAL,
-        direction: 'DEBIT',
-        principalAmount: original.principalAmount,
-        interestAmount: original.interestAmount,
-        feeAmount: original.feeAmount,
-        effectiveDate: today,
-        sourceType: 'PAYROLL_REVERSAL',
-        sourceId: String(payrollRunId),
-        idempotencyKey: reversalKey,
-        reversesEntryId: original.id,
-        description: `Reversal of payroll deduction ledger entry ${original.id}`,
-      });
-      if (original.installmentId) {
-        const installment = await this.installmentRepository.findOne({
-          where: {
-            id: original.installmentId,
-            companyId,
-            accountId: instruction.accountId,
-          },
-        });
-        if (installment) {
-          installment.paidAmount = EmployeeFinanceMoney.subtract(
-            installment.paidAmount,
-            original.totalAmount,
-          );
-          installment.status =
-            EmployeeFinanceMoney.toCents(installment.paidAmount) <= 0n
-              ? EmployeeFinanceInstallmentStatusEnum.SCHEDULED
-              : EmployeeFinanceInstallmentStatusEnum.PARTIALLY_PAID;
-          await this.installmentRepository.save(installment);
-        }
-      }
-      instruction.status =
-        EmployeeFinancePayrollInstructionStatusEnum.CANCELLED;
-      instruction.resolution = 'PAYROLL_REVERSED';
-      await this.instructionRepository.save(instruction);
-      await this.accountStatusService?.refresh(
-        companyId,
-        instruction.accountId,
-      );
-    }
-    // Deductions locked but never posted (salary not confirmed paid) carry no
-    // ledger effect; return them to OPEN so a later run can collect them.
-    const releasedCount = await this.releaseForPayrollRun(
-      companyId,
-      payrollRunId,
-    );
-    return {
-      reversed_count: instructions.length,
-      released_count: releasedCount,
-    };
-  }
-
-  private async postPayrollInstruction(
-    instruction: EmployeeFinancePayrollInstruction,
-  ) {
-    const currentInstruction = await this.instructionRepository.findOne({
-      where: {
-        id: instruction.id,
-        companyId: instruction.companyId,
-      },
-    });
-    if (
-      currentInstruction?.status ===
-      EmployeeFinancePayrollInstructionStatusEnum.POSTED
-    ) {
-      return currentInstruction;
-    }
-    const installment = await this.installmentRepository.findOne({
-      where: {
-        id: instruction.installmentId,
-        companyId: instruction.companyId,
-        accountId: instruction.accountId,
-      },
-    });
-    if (!installment)
-      throw new NotFoundException('Finance installment not found.');
-    // The deduction targets this instalment first. If a direct repayment
-    // already reduced it, the rest moves on to the next instalments instead
-    // of being booked twice against the same fee and interest.
-    const laterInstallments = (
-      await this.installmentRepository.find({
-        where: {
-          companyId: instruction.companyId,
-          accountId: instruction.accountId,
-          status: In(OPEN_INSTALLMENT_STATUSES),
-        },
-        order: { dueDate: 'ASC', id: 'ASC' },
-      })
-    ).filter((item) => item.id !== installment.id);
-    const allocation = allocateCreditToInstallments(
-      [installment, ...laterInstallments],
-      EmployeeFinanceMoney.toCents(instruction.reservedAmount),
-    );
-    const appliedCents =
-      allocation.totals.fee +
-      allocation.totals.interest +
-      allocation.totals.principal;
-    if (appliedCents > 0n) {
-      await this.ledgerService.post({
-        companyId: instruction.companyId,
-        accountId: instruction.accountId,
-        installmentId: instruction.installmentId,
-        entryType: EmployeeFinanceLedgerEntryTypeEnum.PAYROLL_REPAYMENT,
-        direction: 'CREDIT',
-        principalAmount: EmployeeFinanceMoney.fromCents(
-          allocation.totals.principal,
-        ),
-        interestAmount: EmployeeFinanceMoney.fromCents(
-          allocation.totals.interest,
-        ),
-        feeAmount: EmployeeFinanceMoney.fromCents(allocation.totals.fee),
-        effectiveDate: todayString(),
-        sourceType: 'PAYROLL',
-        sourceId: String(instruction.payrollRunId),
-        idempotencyKey: `payroll:${instruction.payrollRunId}:${instruction.id}`,
-      });
-    }
-    await this.installmentRepository.save(
-      allocation.allocations.map((item) => item.installment),
-    );
-    instruction.postedAmount = EmployeeFinanceMoney.fromCents(appliedCents);
-    instruction.status = EmployeeFinancePayrollInstructionStatusEnum.POSTED;
-    if (allocation.unapplied > 0n) {
-      // Payroll deducted more than the loan still owed; Finance must refund.
-      instruction.snapshot = {
-        ...(instruction.snapshot ?? {}),
-        overcollected_amount: EmployeeFinanceMoney.fromCents(
-          allocation.unapplied,
-        ),
-      };
-    }
-    await this.instructionRepository.save(instruction);
-    await this.accountStatusService?.refresh(
-      instruction.companyId,
-      instruction.accountId,
-    );
-    if (appliedCents > 0n) {
-      const account = await this.accountRepository.findOne({
-        where: { id: instruction.accountId, companyId: instruction.companyId },
-      });
-      await this.notifier?.notifyEmployee(
-        instruction.companyId,
-        instruction.employeeId,
-        {
-          title: 'Loan instalment deducted',
-          message: `${formatMoney(EmployeeFinanceMoney.fromCents(appliedCents))} was deducted from your salary for ${account?.accountNo ?? 'your loan'}. Remaining balance: ${formatMoney(account?.outstandingTotal ?? '0')}.`,
-          entityType: 'EMPLOYEE_FINANCE_ACCOUNT',
-          entityId: instruction.accountId,
-          actionUrl: '/dashboard/me/finance',
-          dedupeKey: `ef-deducted:${instruction.id}`,
-        },
-      );
-    }
   }
 }
 
@@ -4657,9 +4183,6 @@ export class EmployeeFinanceDefermentService {
     @InjectRepository(EmployeeFinanceDefermentRequest)
     private readonly defermentRepository: Repository<EmployeeFinanceDefermentRequest>,
     @Optional()
-    @InjectRepository(EmployeeFinancePayrollInstruction)
-    private readonly instructionRepository?: Repository<EmployeeFinancePayrollInstruction>,
-    @Optional()
     private readonly auditService?: EmployeeFinanceAuditService,
     @Optional()
     private readonly accountStatusService?: EmployeeFinanceAccountStatusService,
@@ -4760,20 +4283,6 @@ export class EmployeeFinanceDefermentService {
         'A deferment request for this instalment is already pending.',
       );
     }
-    if (this.instructionRepository) {
-      const reserved = await this.instructionRepository.count({
-        where: {
-          companyId: account.companyId,
-          installmentId: installment.id,
-          status: EmployeeFinancePayrollInstructionStatusEnum.RESERVED,
-        },
-      });
-      if (reserved > 0) {
-        throw new ConflictException(
-          'This instalment is reserved by a payroll run in progress.',
-        );
-      }
-    }
     const request = await this.defermentRepository.save(
       this.defermentRepository.create({
         companyId: account.companyId,
@@ -4869,17 +4378,6 @@ export class EmployeeFinanceDefermentService {
           ? EmployeeFinanceInstallmentStatusEnum.PARTIALLY_PAID
           : EmployeeFinanceInstallmentStatusEnum.SCHEDULED;
       await this.installmentRepository.save(installment);
-      await this.instructionRepository?.update(
-        {
-          companyId: account.companyId,
-          installmentId: installment.id,
-          status: EmployeeFinancePayrollInstructionStatusEnum.OPEN,
-        },
-        {
-          status: EmployeeFinancePayrollInstructionStatusEnum.CANCELLED,
-          resolution: 'DEFERRED',
-        },
-      );
       if (newDueDate > account.maturityDate) {
         account.maturityDate = newDueDate;
         await this.accountRepository.update(
@@ -4942,9 +4440,6 @@ export class EmployeeFinanceRescheduleService {
     @Optional()
     @InjectRepository(EmployeeFinanceInstallment)
     private readonly installmentRepository?: Repository<EmployeeFinanceInstallment>,
-    @Optional()
-    @InjectRepository(EmployeeFinancePayrollInstruction)
-    private readonly instructionRepository?: Repository<EmployeeFinancePayrollInstruction>,
     @Optional()
     private readonly auditService?: EmployeeFinanceAuditService,
     @Optional()
@@ -5241,19 +4736,6 @@ export class EmployeeFinanceRescheduleService {
       installment.status = EmployeeFinanceInstallmentStatusEnum.CANCELLED;
     }
     await installmentRepository.save(open);
-    if (open.length && this.instructionRepository) {
-      await this.instructionRepository.update(
-        {
-          companyId: account.companyId,
-          installmentId: In(open.map((item) => item.id)),
-          status: EmployeeFinancePayrollInstructionStatusEnum.OPEN,
-        },
-        {
-          status: EmployeeFinancePayrollInstructionStatusEnum.CANCELLED,
-          resolution: 'RESCHEDULED',
-        },
-      );
-    }
     if (EmployeeFinanceMoney.toCents(preview.unearned_interest_rebate) > 0n) {
       await ledgerService.post({
         companyId: account.companyId,
@@ -5340,9 +4822,6 @@ export class EmployeeFinanceExitRecoveryService {
     @Optional()
     @InjectRepository(EmployeeFinanceInstallment)
     private readonly installmentRepository?: Repository<EmployeeFinanceInstallment>,
-    @Optional()
-    @InjectRepository(EmployeeFinancePayrollInstruction)
-    private readonly instructionRepository?: Repository<EmployeeFinancePayrollInstruction>,
     @Optional()
     private readonly auditService?: EmployeeFinanceAuditService,
     @Optional()
@@ -5458,18 +4937,6 @@ export class EmployeeFinanceExitRecoveryService {
         account.status = EmployeeFinanceAccountStatusEnum.EXIT_RECOVERY;
         await this.accountRepository.save(account);
       }
-      // Regular payroll deductions stop; the final settlement recovers it.
-      await this.instructionRepository?.update(
-        {
-          companyId,
-          accountId: account.id,
-          status: EmployeeFinancePayrollInstructionStatusEnum.OPEN,
-        },
-        {
-          status: EmployeeFinancePayrollInstructionStatusEnum.CANCELLED,
-          resolution: 'EXIT_RECOVERY',
-        },
-      );
       recoveries.push(recovery);
     }
     return recoveries;
@@ -6360,13 +5827,6 @@ export class EmployeeFinanceReportsService {
         required: true,
       },
       {
-        code: 'employee_finance.installment.deducted',
-        recipient: 'Employee',
-        channel: 'in-app/email',
-        trigger: 'Payroll deducted an instalment (FRS 17.12)',
-        required: true,
-      },
-      {
         code: 'employee_finance.installment.overdue',
         recipient: 'Employee',
         channel: 'in-app/email',
@@ -6920,8 +6380,6 @@ export class EmployeeFinanceReconciliationService {
     private readonly accountRepository: Repository<EmployeeFinanceAccount>,
     @InjectRepository(EmployeeFinanceInstallment)
     private readonly installmentRepository: Repository<EmployeeFinanceInstallment>,
-    @InjectRepository(EmployeeFinancePayrollInstruction)
-    private readonly instructionRepository: Repository<EmployeeFinancePayrollInstruction>,
     private readonly ledgerService: EmployeeFinanceLedgerService,
     @Optional()
     @InjectRepository(EmployeeFinanceLedgerEntry)
@@ -7080,73 +6538,6 @@ export class EmployeeFinanceReconciliationService {
           ledger_owed: balance.total,
         });
       }
-    }
-    const instructions = await this.instructionRepository.find({
-      where: { companyId, accountId },
-    });
-    const postedByPayroll = instructions
-      .filter(
-        (instruction) =>
-          instruction.status ===
-          EmployeeFinancePayrollInstructionStatusEnum.POSTED,
-      )
-      .reduce(
-        (sum, instruction) =>
-          sum + EmployeeFinanceMoney.toCents(instruction.postedAmount),
-        0n,
-      );
-    const payrollLedger = ledgerEntries
-      .filter(
-        (entry) =>
-          entry.entryType ===
-          EmployeeFinanceLedgerEntryTypeEnum.PAYROLL_REPAYMENT,
-      )
-      .reduce(
-        (sum, entry) => sum + EmployeeFinanceMoney.toCents(entry.totalAmount),
-        0n,
-      );
-    if (this.ledgerRepository && postedByPayroll !== payrollLedger) {
-      issues.push({
-        code: 'PAYROLL_POSTINGS_DIFFER_FROM_LEDGER',
-        account_id: accountId,
-        payroll_posted: EmployeeFinanceMoney.fromCents(postedByPayroll),
-        ledger_payroll_credits: EmployeeFinanceMoney.fromCents(payrollLedger),
-      });
-    }
-    for (const instruction of instructions) {
-      const overcollected = recordValue(
-        instruction.snapshot,
-      ).overcollected_amount;
-      if (overcollected) {
-        issues.push({
-          code: 'PAYROLL_OVERCOLLECTED',
-          account_id: accountId,
-          instruction_id: instruction.id,
-          payroll_run_id: instruction.payrollRunId,
-          amount: overcollected,
-        });
-      }
-    }
-    const activeInstructionPeriods = new Map<number, number>();
-    for (const instruction of instructions) {
-      if (
-        instruction.status ===
-          EmployeeFinancePayrollInstructionStatusEnum.RESERVED ||
-        instruction.status === EmployeeFinancePayrollInstructionStatusEnum.OPEN
-      ) {
-        activeInstructionPeriods.set(
-          instruction.installmentId,
-          (activeInstructionPeriods.get(instruction.installmentId) ?? 0) + 1,
-        );
-      }
-    }
-    if (
-      Array.from(activeInstructionPeriods.values()).some((count) => count > 1)
-    ) {
-      issues.push({
-        code: 'PAYROLL_INSTRUCTION_INCLUDED_TWICE',
-        account_id: accountId,
-      });
     }
     return { account_id: accountId, issue_count: issues.length, issues };
   }

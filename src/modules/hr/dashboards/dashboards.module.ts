@@ -16,7 +16,6 @@ import { ManagerDashboardService } from './manager-dashboard.service';
 import { HrDashboardService } from './hr-dashboard.service';
 import { ManagementDashboardService } from './management-dashboard.service';
 import { WorkActivitiesModule } from '../work-activities/work-activities.module';
-import { PayrollModule } from '../payroll/payroll.module';
 import { EmployeeFinanceModule } from '../employee-finance/employee-finance.module';
 import { ProbationModule } from '../probation/probation.module';
 import { ActionInboxModule } from '../action-inbox/action-inbox.module';
@@ -40,7 +39,6 @@ import { DashboardLeaveService } from './dashboard-leave.service';
     EmployeeSelfServiceModule,
     ManagerSelfServiceModule,
     WorkActivitiesModule,
-    PayrollModule,
     EmployeeFinanceModule,
     ProbationModule,
     ActionInboxModule,

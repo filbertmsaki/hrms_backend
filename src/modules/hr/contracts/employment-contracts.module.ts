@@ -19,7 +19,6 @@ import { ContractDocumentService } from './contract-document.service';
 import { ContractExitModule } from './contract-exit.module';
 import { ContractMovementListener } from './contract-movement.listener';
 import { ContractNotifierService } from './contract-notifier.service';
-import { ContractPayrollModule } from './contract-payroll.module';
 import { ContractRemindersService } from './contract-reminders.service';
 import { ContractSettingsService } from './contract-settings.service';
 import { ContractSignatoriesService } from './contract-signatories.service';
@@ -59,7 +58,6 @@ import { EmploymentContractsService } from './employment-contracts.service';
     MailModule,
     TwoFaModule,
     ContractExitModule,
-    ContractPayrollModule,
   ],
   controllers: [EmploymentContractsController, ContractSignatoriesController],
   providers: [

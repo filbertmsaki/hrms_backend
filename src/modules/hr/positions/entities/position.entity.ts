@@ -16,6 +16,7 @@ import { Department } from '../../departments/entities/department.entity';
 import { DepartmentPosition } from '../../departments/entities/department-position.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import { EmployeePosition } from '../../employees/entities/employee-position.entity';
+import { SalaryGrade } from '../../payroll/entities/salary-grade.entity';
 
 @Entity('positions')
 @Index('IDX_position_company', ['company_id'])
@@ -39,6 +40,9 @@ export class Position {
 
   @Column({ type: 'int', nullable: true })
   reports_to_position_id: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  payroll_salary_grade_id: number | null;
 
   @Column({ length: 100 })
   name: string;
@@ -85,6 +89,13 @@ export class Position {
   })
   @JoinColumn({ name: 'department_id' })
   department: Department | null;
+
+  @ManyToOne(() => SalaryGrade, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({
+    name: 'payroll_salary_grade_id',
+    foreignKeyConstraintName: 'FK_position_payroll_salary_grade',
+  })
+  payroll_salary_grade: SalaryGrade | null;
 
   @ManyToOne(() => Position, (position) => position.subordinate_positions, {
     onDelete: 'SET NULL',

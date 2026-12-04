@@ -1,0 +1,636 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseEnumPipe,
+  ParseIntPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import { AuthGuard } from '@nestjs/passport';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Request as ExpressRequest } from 'express';
+import {
+  Permissions,
+  PermissionsAny,
+} from '../../../../common/decorators/permissions.decorator';
+import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
+import { TenantGuard } from '../../../../common/guards/tenant.guard';
+import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import {
+  ApproveStatutoryVersionDto,
+  CreatePayrollCalendarDto,
+  CreateStatutorySchemeDto,
+  ExpectedVersionDto,
+  ExtendPayrollCalendarDto,
+  NewSalaryStructureVersionDto,
+  OptionalReasonDto,
+  PayrollAuditQueryDto,
+  PayrollSetupStatusQueryDto,
+  ReasonDto,
+  SaveAccountingMappingsDto,
+  SaveApprovalWorkflowDto,
+  SaveGlAccountDto,
+  SavePayrollPolicyDto,
+  SavePayrollSettingsDto,
+  SaveSalaryComponentDto,
+  SaveSalaryGradeDto,
+  MapPositionSalaryGradeDto,
+  SaveSalaryStructureDto,
+  SaveStatutoryVersionDto,
+  SalaryStructureQueryDto,
+  StatutoryPreviewDto,
+  UpdatePayrollCalendarDto,
+  UpdateStatutorySchemeDto,
+} from '../dto/payroll-setup.dto';
+import {
+  PayrollApprovalWorkflowTypeEnum,
+  PayrollRecordStatusEnum,
+} from '../payroll.enums';
+import { PayrollAccountingService } from '../services/payroll-accounting.service';
+import { PayrollAuditService } from '../services/payroll-audit.service';
+import { PayrollSettingsService } from '../services/payroll-settings.service';
+import { PayrollSetupStatusService } from '../services/payroll-setup-status.service';
+import { SalaryCatalogService } from '../services/salary-catalog.service';
+import { SalaryStructuresService } from '../services/salary-structures.service';
+import { StatutoryConfigurationService } from '../services/statutory-configuration.service';
+
+type AuthedRequest = ExpressRequest & { user: AuthenticatedUser };
+
+const READ = 'payroll:config-read';
+const WRITE = 'payroll:config';
+
+/** Payroll → Setup: company payroll configuration (performed once). */
+@ApiTags('Payroll Setup')
+@ApiBearerAuth('access-token')
+@Controller('payroll/setup')
+@UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
+export class PayrollSetupController {
+  constructor(
+    private readonly status: PayrollSetupStatusService,
+    private readonly settings: PayrollSettingsService,
+    private readonly statutory: StatutoryConfigurationService,
+    private readonly catalog: SalaryCatalogService,
+    private readonly structures: SalaryStructuresService,
+    private readonly accounting: PayrollAccountingService,
+    private readonly audit: PayrollAuditService,
+  ) {}
+
+  @Get('status')
+  @Permissions(READ)
+  getStatus(
+    @Req() req: AuthedRequest,
+    @Query() query: PayrollSetupStatusQueryDto,
+  ) {
+    return this.status.status(req.user, query.target_date);
+  }
+
+  @Get('audit')
+  @Permissions(READ)
+  listAudit(@Req() req: AuthedRequest, @Query() query: PayrollAuditQueryDto) {
+    return this.audit.list(req.user, {
+      entityType: query.entity_type,
+      entityId: query.entity_id,
+      limit: query.limit,
+    });
+  }
+
+  /* Step 1: General settings */
+
+  @Get('settings')
+  @Permissions(READ)
+  getSettings(@Req() req: AuthedRequest) {
+    return this.settings.getSettings(req.user);
+  }
+
+  @Put('settings')
+  @Permissions(WRITE)
+  saveSettings(@Req() req: AuthedRequest, @Body() dto: SavePayrollSettingsDto) {
+    return this.settings.saveSettings(req.user, dto);
+  }
+
+  @Post('settings/activate')
+  @Permissions(WRITE)
+  activateSettings(@Req() req: AuthedRequest) {
+    return this.settings.activateSettings(req.user);
+  }
+
+  /* Step 2: Calendars */
+
+  @Get('calendars')
+  @Permissions(READ)
+  listCalendars(@Req() req: AuthedRequest) {
+    return this.settings.listCalendars(req.user);
+  }
+
+  @Post('calendars')
+  @Permissions(WRITE)
+  createCalendar(
+    @Req() req: AuthedRequest,
+    @Body() dto: CreatePayrollCalendarDto,
+  ) {
+    return this.settings.createCalendar(req.user, dto);
+  }
+
+  @Patch('calendars/:id')
+  @Permissions(WRITE)
+  updateCalendar(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdatePayrollCalendarDto,
+  ) {
+    return this.settings.updateCalendar(req.user, id, dto);
+  }
+
+  @Delete('calendars/:id')
+  @Permissions(WRITE)
+  deleteCalendar(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.settings.deleteCalendar(req.user, id);
+  }
+
+  @Post('calendars/:id/activate')
+  @Permissions(WRITE)
+  activateCalendar(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.settings.activateCalendar(req.user, id);
+  }
+
+  @Post('calendars/:id/extend')
+  @Permissions(WRITE)
+  extendCalendar(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ExtendPayrollCalendarDto,
+  ) {
+    return this.settings.extendCalendar(req.user, id, dto);
+  }
+
+  @Post('calendars/:id/close')
+  @Permissions(WRITE)
+  closeCalendar(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.settings.closeCalendar(req.user, id);
+  }
+
+  @Get('calendars/:id/periods')
+  @Permissions(READ)
+  listPeriods(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.settings.listPeriods(req.user, id);
+  }
+
+  /* Step 3: Statutory configuration */
+
+  @Get('statutory/schemes')
+  @Permissions(READ)
+  listSchemes(@Req() req: AuthedRequest, @Query('as_of') asOf?: string) {
+    return this.statutory.listSchemes(
+      req.user,
+      typeof asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(asOf)
+        ? asOf
+        : undefined,
+    );
+  }
+
+  @Post('statutory/schemes')
+  @Permissions(WRITE)
+  createScheme(
+    @Req() req: AuthedRequest,
+    @Body() dto: CreateStatutorySchemeDto,
+  ) {
+    return this.statutory.createScheme(req.user, dto);
+  }
+
+  @Patch('statutory/schemes/:id')
+  @Permissions(WRITE)
+  updateScheme(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateStatutorySchemeDto,
+  ) {
+    return this.statutory.updateScheme(req.user, id, dto);
+  }
+
+  @Post('statutory/schemes/:id/versions')
+  @Permissions(WRITE)
+  createVersion(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SaveStatutoryVersionDto,
+  ) {
+    return this.statutory.createVersion(req.user, id, dto);
+  }
+
+  @Put('statutory/versions/:id')
+  @Permissions(WRITE)
+  updateVersion(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SaveStatutoryVersionDto,
+  ) {
+    return this.statutory.updateVersion(req.user, id, dto);
+  }
+
+  @Delete('statutory/versions/:id')
+  @Permissions(WRITE)
+  deleteVersion(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.statutory.deleteVersion(req.user, id);
+  }
+
+  @Post('statutory/versions/:id/submit')
+  @Permissions(WRITE)
+  submitVersion(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.statutory.submitVersion(req.user, id);
+  }
+
+  @Post('statutory/versions/:id/withdraw')
+  @Permissions(WRITE)
+  withdrawVersion(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ExpectedVersionDto,
+  ) {
+    return this.statutory.withdrawVersion(req.user, id, dto.expected_version);
+  }
+
+  @Post('statutory/versions/:id/approve')
+  @Permissions('payroll:statutory-approve')
+  approveVersion(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ApproveStatutoryVersionDto,
+  ) {
+    return this.statutory.approveVersion(req.user, id, dto);
+  }
+
+  @Post('statutory/versions/:id/reject')
+  @Permissions('payroll:statutory-approve')
+  rejectVersion(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReasonDto,
+  ) {
+    return this.statutory.rejectVersion(req.user, id, dto.reason);
+  }
+
+  @Post('statutory/preview')
+  @Permissions(READ)
+  previewStatutory(
+    @Req() req: AuthedRequest,
+    @Body() dto: StatutoryPreviewDto,
+  ) {
+    return this.statutory.preview(req.user, dto);
+  }
+
+  /* Step 4: Salary components */
+
+  @Get('components')
+  @PermissionsAny(READ, 'employee_salary:read', 'employee_salary:assign')
+  listComponents(@Req() req: AuthedRequest) {
+    return this.catalog.listComponents(req.user);
+  }
+
+  @Post('components')
+  @Permissions(WRITE)
+  createComponent(
+    @Req() req: AuthedRequest,
+    @Body() dto: SaveSalaryComponentDto,
+  ) {
+    return this.catalog.createComponent(req.user, dto);
+  }
+
+  @Put('components/:id')
+  @Permissions(WRITE)
+  updateComponent(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SaveSalaryComponentDto,
+  ) {
+    return this.catalog.updateComponent(req.user, id, dto);
+  }
+
+  @Post('components/:id/activate')
+  @Permissions(WRITE)
+  activateComponent(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.catalog.setComponentStatus(
+      req.user,
+      id,
+      PayrollRecordStatusEnum.ACTIVE,
+    );
+  }
+
+  @Post('components/:id/deactivate')
+  @Permissions(WRITE)
+  deactivateComponent(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.catalog.setComponentStatus(
+      req.user,
+      id,
+      PayrollRecordStatusEnum.INACTIVE,
+    );
+  }
+
+  /* Step 5: Salary grades */
+
+  @Get('grades')
+  @PermissionsAny(READ, 'employee_salary:read', 'employee_salary:assign')
+  listGrades(@Req() req: AuthedRequest) {
+    return this.catalog.listGrades(req.user);
+  }
+
+  @Get('grades/positions')
+  @Permissions(READ)
+  listPositionGrades(@Req() req: AuthedRequest) {
+    return this.catalog.listPositionGrades(req.user);
+  }
+
+  @Put('grades/positions/:id')
+  @Permissions(WRITE)
+  mapPositionGrade(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: MapPositionSalaryGradeDto,
+  ) {
+    return this.catalog.mapPositionGrade(req.user, id, dto);
+  }
+
+  @Post('grades')
+  @Permissions(WRITE)
+  createGrade(@Req() req: AuthedRequest, @Body() dto: SaveSalaryGradeDto) {
+    return this.catalog.createGrade(req.user, dto);
+  }
+
+  @Put('grades/:id')
+  @Permissions(WRITE)
+  updateGrade(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SaveSalaryGradeDto,
+  ) {
+    return this.catalog.updateGrade(req.user, id, dto);
+  }
+
+  @Post('grades/:id/activate')
+  @Permissions(WRITE)
+  activateGrade(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.catalog.setGradeStatus(
+      req.user,
+      id,
+      PayrollRecordStatusEnum.ACTIVE,
+    );
+  }
+
+  @Post('grades/:id/deactivate')
+  @Permissions(WRITE)
+  deactivateGrade(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.catalog.setGradeStatus(
+      req.user,
+      id,
+      PayrollRecordStatusEnum.INACTIVE,
+    );
+  }
+
+  /* Step 6: Salary structures */
+
+  @Get('salary-structures')
+  @PermissionsAny(READ, 'employee_salary:read', 'employee_salary:assign')
+  listStructures(
+    @Req() req: AuthedRequest,
+    @Query() query: SalaryStructureQueryDto,
+  ) {
+    return this.structures.list(req.user, query.versions);
+  }
+
+  @Get('salary-structures/:id')
+  @PermissionsAny(READ, 'employee_salary:read', 'employee_salary:assign')
+  getStructure(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.structures.get(req.user, id);
+  }
+
+  @Get('salary-structures/:id/preview')
+  @PermissionsAny(READ, 'employee_salary:read', 'employee_salary:assign')
+  previewStructure(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Query('basic') basic?: string,
+  ) {
+    return this.structures.preview(
+      req.user,
+      id,
+      typeof basic === 'string' && basic.trim() ? basic : undefined,
+    );
+  }
+
+  @Post('salary-structures')
+  @Permissions(WRITE)
+  createStructure(
+    @Req() req: AuthedRequest,
+    @Body() dto: SaveSalaryStructureDto,
+  ) {
+    return this.structures.create(req.user, dto);
+  }
+
+  @Put('salary-structures/:id')
+  @Permissions(WRITE)
+  updateStructure(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SaveSalaryStructureDto,
+  ) {
+    return this.structures.update(req.user, id, dto);
+  }
+
+  @Delete('salary-structures/:id')
+  @Permissions(WRITE)
+  deleteStructure(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.structures.remove(req.user, id);
+  }
+
+  @Post('salary-structures/:id/versions')
+  @Permissions(WRITE)
+  newStructureVersion(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: NewSalaryStructureVersionDto,
+  ) {
+    return this.structures.newVersion(req.user, id, dto);
+  }
+
+  @Post('salary-structures/:id/submit')
+  @Permissions(WRITE)
+  submitStructure(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.structures.submit(req.user, id);
+  }
+
+  @Post('salary-structures/:id/withdraw')
+  @Permissions(WRITE)
+  withdrawStructure(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.structures.withdraw(req.user, id);
+  }
+
+  @Post('salary-structures/:id/approve')
+  @Permissions('payroll:structure-approve')
+  approveStructure(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.structures.approve(req.user, id);
+  }
+
+  @Post('salary-structures/:id/reject')
+  @Permissions('payroll:structure-approve')
+  rejectStructure(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReasonDto,
+  ) {
+    return this.structures.reject(req.user, id, dto.reason);
+  }
+
+  @Post('salary-structures/:id/retire')
+  @Permissions(WRITE)
+  retireStructure(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: OptionalReasonDto,
+  ) {
+    return this.structures.retire(req.user, id, dto.reason);
+  }
+
+  /* Step 7: Payroll policies */
+
+  @Get('policies')
+  @Permissions(READ)
+  listPolicies(@Req() req: AuthedRequest) {
+    return this.settings.listPolicies(req.user);
+  }
+
+  @Put('policies/:key')
+  @Permissions(WRITE)
+  savePolicy(
+    @Req() req: AuthedRequest,
+    @Param('key') key: string,
+    @Body() dto: SavePayrollPolicyDto,
+  ) {
+    return this.settings.savePolicy(req.user, key, dto);
+  }
+
+  /* Step 8: Accounting & approvals */
+
+  @Get('gl-accounts')
+  @Permissions(READ)
+  listAccounts(@Req() req: AuthedRequest) {
+    return this.accounting.listAccounts(req.user);
+  }
+
+  @Post('gl-accounts')
+  @Permissions(WRITE)
+  createAccount(@Req() req: AuthedRequest, @Body() dto: SaveGlAccountDto) {
+    return this.accounting.createAccount(req.user, dto);
+  }
+
+  @Put('gl-accounts/:id')
+  @Permissions(WRITE)
+  updateAccount(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SaveGlAccountDto,
+  ) {
+    return this.accounting.updateAccount(req.user, id, dto);
+  }
+
+  @Get('accounting-mappings')
+  @Permissions(READ)
+  listMappings(@Req() req: AuthedRequest) {
+    return this.accounting.listMappings(req.user);
+  }
+
+  @Put('accounting-mappings')
+  @Permissions(WRITE)
+  saveMappings(
+    @Req() req: AuthedRequest,
+    @Body() dto: SaveAccountingMappingsDto,
+  ) {
+    return this.accounting.saveMappings(req.user, dto);
+  }
+
+  @Delete('accounting-mappings/:id')
+  @Permissions(WRITE)
+  deleteMapping(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.accounting.deleteMapping(req.user, id);
+  }
+
+  @Get('approval-workflows/approver-options')
+  @Permissions(READ)
+  approverOptions(@Req() req: AuthedRequest) {
+    return this.accounting.approverOptions(req.user);
+  }
+
+  @Get('approval-workflows/:type')
+  @Permissions(READ)
+  getWorkflow(
+    @Req() req: AuthedRequest,
+    @Param('type', new ParseEnumPipe(PayrollApprovalWorkflowTypeEnum))
+    type: PayrollApprovalWorkflowTypeEnum,
+  ) {
+    return this.accounting.getWorkflow(req.user, type);
+  }
+
+  @Put('approval-workflows/:type')
+  @Permissions(WRITE)
+  saveWorkflow(
+    @Req() req: AuthedRequest,
+    @Param('type', new ParseEnumPipe(PayrollApprovalWorkflowTypeEnum))
+    type: PayrollApprovalWorkflowTypeEnum,
+    @Body() dto: SaveApprovalWorkflowDto,
+  ) {
+    return this.accounting.saveWorkflow(req.user, type, dto);
+  }
+}

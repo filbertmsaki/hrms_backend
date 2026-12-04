@@ -2620,6 +2620,18 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
       'Allow authorized Finance approvers to approve sourced statutory payroll rule versions',
   },
   {
+    name: 'payroll:structure-approve',
+    displayName: 'Approve salary structures',
+    description:
+      'Allow independently approving submitted salary structure versions',
+  },
+  {
+    name: 'payroll:activate',
+    displayName: 'Activate payroll',
+    description:
+      'Allow validating and activating employee payroll enrollments and opening payroll periods',
+  },
+  {
     name: 'payroll:profiles',
     displayName: 'Manage payroll profiles',
     description:

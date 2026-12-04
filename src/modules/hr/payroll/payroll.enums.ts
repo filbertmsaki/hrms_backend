@@ -1,143 +1,217 @@
-export enum UnpaidLeaveTreatment {
-  AFTER_TAX_DEDUCTION = 'AFTER_TAX_DEDUCTION',
-  REDUCE_BASIC_BEFORE_TAX = 'REDUCE_BASIC_BEFORE_TAX',
+/**
+ * Company payroll configuration (Payroll → Setup). Everything an employee's
+ * payroll is calculated from is configured once per company here and reused.
+ */
+
+export enum PayrollFrequencyEnum {
+  MONTHLY = 'MONTHLY',
 }
 
-export enum PayrollComponentTypeEnum {
+export enum PayrollProrationMethodEnum {
+  /** Actual calendar days in the period. */
+  CALENDAR_DAYS = 'CALENDAR_DAYS',
+  /** Scheduled working days in the period. */
+  WORKING_DAYS = 'WORKING_DAYS',
+  /** A fixed 30-day month. */
+  FIXED_30_DAYS = 'FIXED_30_DAYS',
+}
+
+export enum PayrollPaymentMethodEnum {
+  BANK_TRANSFER = 'BANK_TRANSFER',
+  MOBILE_MONEY = 'MOBILE_MONEY',
+  CHEQUE = 'CHEQUE',
+  CASH = 'CASH',
+}
+
+export enum NegativeNetSalaryPolicyEnum {
+  /** Payroll cannot be finalized while any employee has a negative net. */
+  BLOCK_PAYROLL = 'BLOCK_PAYROLL',
+  /** Hold the shortfall and recover it in the next period. */
+  CARRY_FORWARD = 'CARRY_FORWARD',
+}
+
+export enum PayrollSettingsStatusEnum {
+  DRAFT = 'DRAFT',
+  ACTIVE = 'ACTIVE',
+}
+
+export enum PayrollCalendarStatusEnum {
+  DRAFT = 'DRAFT',
+  ACTIVE = 'ACTIVE',
+  CLOSED = 'CLOSED',
+}
+
+export enum PayrollPeriodStatusEnum {
+  SCHEDULED = 'SCHEDULED',
+  OPEN = 'OPEN',
+  PROCESSING = 'PROCESSING',
+  LOCKED = 'LOCKED',
+  CLOSED = 'CLOSED',
+}
+
+export enum StatutorySchemeTypeEnum {
+  INCOME_TAX = 'INCOME_TAX',
+  PENSION = 'PENSION',
+  HEALTH_INSURANCE = 'HEALTH_INSURANCE',
+  STUDENT_LOAN = 'STUDENT_LOAN',
+  EMPLOYER_LEVY = 'EMPLOYER_LEVY',
+  WORKERS_COMPENSATION = 'WORKERS_COMPENSATION',
+}
+
+export enum StatutoryCalculationMethodEnum {
+  /** Flat employee/employer percentages of the calculation base. */
+  PERCENTAGE = 'PERCENTAGE',
+  /** Banded progressive tax table (PAYE). */
+  PROGRESSIVE = 'PROGRESSIVE',
+}
+
+/**
+ * The amount a statutory rate applies to. Component inclusion flags decide
+ * which earnings make up each base.
+ */
+export enum StatutoryCalculationBaseEnum {
+  /** Gross earnings. */
+  GROSS = 'GROSS',
+  /** Basic salary only. */
+  BASIC = 'BASIC',
+  /** Pensionable earnings (components flagged for pension). */
+  PENSIONABLE = 'PENSIONABLE',
+  /** Taxable income after qualifying pre-tax deductions. */
+  TAXABLE_INCOME = 'TAXABLE_INCOME',
+  /** Earnings flagged for SDL. */
+  SDL_BASE = 'SDL_BASE',
+  /** Earnings flagged for WCF. */
+  WCF_BASE = 'WCF_BASE',
+}
+
+export enum StatutoryVersionStatusEnum {
+  DRAFT = 'DRAFT',
+  PENDING_APPROVAL = 'PENDING_APPROVAL',
+  APPROVED = 'APPROVED',
+  SUPERSEDED = 'SUPERSEDED',
+  REJECTED = 'REJECTED',
+}
+
+/** Who a statutory scheme applies to; checked during enrollment. */
+export enum StatutoryApplicabilityEnum {
+  ALL_EMPLOYEES = 'ALL_EMPLOYEES',
+  /** Employees enrolled in the scheme (membership number on file). */
+  ENROLLED_MEMBERS = 'ENROLLED_MEMBERS',
+  /** Employees flagged as loan beneficiaries (HESLB). */
+  LOAN_BENEFICIARIES = 'LOAN_BENEFICIARIES',
+  /** Company-level obligation, not per employee choice. */
+  EMPLOYER = 'EMPLOYER',
+}
+
+export enum ContributionFrequencyEnum {
+  MONTHLY = 'MONTHLY',
+}
+
+export enum SalaryComponentCategoryEnum {
   EARNING = 'EARNING',
   DEDUCTION = 'DEDUCTION',
   EMPLOYER_CONTRIBUTION = 'EMPLOYER_CONTRIBUTION',
-  EMPLOYER_LEVY = 'EMPLOYER_LEVY',
-  REIMBURSEMENT = 'REIMBURSEMENT',
-  TAXABLE_BENEFIT = 'TAXABLE_BENEFIT',
-  INFORMATIONAL = 'INFORMATIONAL',
+}
+
+export enum SalaryComponentCalculationEnum {
+  /** Amount set per employee (Basic Salary). */
+  EMPLOYEE_SPECIFIC = 'EMPLOYEE_SPECIFIC',
+  FIXED_AMOUNT = 'FIXED_AMOUNT',
+  PERCENTAGE = 'PERCENTAGE',
+  /** Hours × hourly rate × multiplier (overtime). */
+  HOURLY_FORMULA = 'HOURLY_FORMULA',
+  /** Days × daily rate (per diem). */
+  DAILY_RATE = 'DAILY_RATE',
+  /** Entered per period (bonus, commission). */
+  VARIABLE = 'VARIABLE',
+  /** Computed by the engine (arrears). */
+  CALCULATED = 'CALCULATED',
+  /** From a statutory scheme (PAYE, NSSF, SDL…). */
+  STATUTORY = 'STATUTORY',
+  /** Approved repayment schedule (loans, advances, recoveries). */
+  INSTALMENT = 'INSTALMENT',
+  /** Driven by a payroll or benefit policy (leave allowance, medical). */
+  POLICY_BASED = 'POLICY_BASED',
+}
+
+export enum SalaryComponentBaseEnum {
+  BASIC = 'BASIC',
+  GROSS = 'GROSS',
+}
+
+export enum SalaryComponentFrequencyEnum {
+  MONTHLY = 'MONTHLY',
+  ONE_OFF = 'ONE_OFF',
+  ANNUAL = 'ANNUAL',
+}
+
+export enum PayrollRecordStatusEnum {
+  ACTIVE = 'ACTIVE',
+  INACTIVE = 'INACTIVE',
 }
 
 export enum SalaryStructureStatusEnum {
   DRAFT = 'DRAFT',
+  PENDING_APPROVAL = 'PENDING_APPROVAL',
   ACTIVE = 'ACTIVE',
   RETIRED = 'RETIRED',
-}
-
-export enum PayrollComponentFrequencyEnum {
-  RECURRING = 'RECURRING',
-  ONE_TIME = 'ONE_TIME',
-  DAILY = 'DAILY',
-  HOURLY = 'HOURLY',
-  ANNUAL = 'ANNUAL',
-}
-
-export enum PayrollCalculationMethodEnum {
-  FIXED_AMOUNT = 'FIXED_AMOUNT',
-  PERCENTAGE_OF_BASE = 'PERCENTAGE_OF_BASE',
-  PERCENTAGE_OF_GROSS = 'PERCENTAGE_OF_GROSS',
-  PERCENTAGE_OF_COMPONENTS = 'PERCENTAGE_OF_COMPONENTS',
-  QUANTITY_TIMES_RATE = 'QUANTITY_TIMES_RATE',
-  PROGRESSIVE_BANDS = 'PROGRESSIVE_BANDS',
-  THRESHOLD_BANDS = 'THRESHOLD_BANDS',
-  FORMULA_TEMPLATE = 'FORMULA_TEMPLATE',
-  EXTERNAL_INPUT = 'EXTERNAL_INPUT',
-}
-
-export enum PayrollPaymentDayAdjustment {
-  NONE = 'NONE',
-  PREVIOUS_WORKDAY = 'PREVIOUS_WORKDAY',
-  NEXT_WORKDAY = 'NEXT_WORKDAY',
-}
-
-export enum PayrollPeriodStatusEnum {
-  DRAFT = 'DRAFT',
-  OPEN = 'OPEN',
-  INPUT_CLOSED = 'INPUT_CLOSED',
-  PROCESSING = 'PROCESSING',
-  REVIEW = 'REVIEW',
-  APPROVED = 'APPROVED',
-  LOCKED = 'LOCKED',
-  PAID = 'PAID',
-  CLOSED = 'CLOSED',
-  CANCELLED = 'CANCELLED',
-}
-
-export enum PayrollRunTypeEnum {
-  REGULAR = 'REGULAR',
-  SUPPLEMENTARY = 'SUPPLEMENTARY',
-  OFF_CYCLE = 'OFF_CYCLE',
-  FINAL_SETTLEMENT = 'FINAL_SETTLEMENT',
-  BONUS = 'BONUS',
-  ARREARS = 'ARREARS',
-  ADJUSTMENT = 'ADJUSTMENT',
-  REVERSAL = 'REVERSAL',
-  PARALLEL_TEST = 'PARALLEL_TEST',
-}
-
-export enum PayrollRunStatusEnum {
-  DRAFT = 'DRAFT',
-  INPUT_VALIDATION = 'INPUT_VALIDATION',
-  READY_TO_PROCESS = 'READY_TO_PROCESS',
-  PROCESSING = 'PROCESSING',
-  CALCULATED = 'CALCULATED',
-  VALIDATION_FAILED = 'VALIDATION_FAILED',
-  PENDING_HR_APPROVAL = 'PENDING_HR_APPROVAL',
-  PENDING_FINANCE_APPROVAL = 'PENDING_FINANCE_APPROVAL',
-  PENDING_MANAGEMENT_APPROVAL = 'PENDING_MANAGEMENT_APPROVAL',
-  APPROVED = 'APPROVED',
-  LOCKED = 'LOCKED',
-  PAYMENT_FILE_GENERATED = 'PAYMENT_FILE_GENERATED',
-  PAID = 'PAID',
-  CLOSED = 'CLOSED',
-  REVERSED = 'REVERSED',
-  CANCELLED = 'CANCELLED',
-}
-
-export enum EmployeePayrollResultStatusEnum {
-  PENDING = 'PENDING',
-  CALCULATED = 'CALCULATED',
-  WARNING = 'WARNING',
-  ERROR = 'ERROR',
-  EXCLUDED = 'EXCLUDED',
-  APPROVED = 'APPROVED',
-  LOCKED = 'LOCKED',
-  PAID = 'PAID',
-  REVERSED = 'REVERSED',
-}
-
-export enum PayrollTaxTreatmentEnum {
-  TAXABLE = 'TAXABLE',
-  NON_TAXABLE = 'NON_TAXABLE',
-  PARTIALLY_TAXABLE = 'PARTIALLY_TAXABLE',
-  TAX_EXEMPT = 'TAX_EXEMPT',
-}
-
-export enum StatutorySchemeTypeEnum {
-  PAYE = 'PAYE',
-  PENSION = 'PENSION',
-  HEALTH_INSURANCE = 'HEALTH_INSURANCE',
-  EMPLOYER_LEVY = 'EMPLOYER_LEVY',
-  OTHER = 'OTHER',
-}
-
-export enum PayrollInputStatusEnum {
-  DRAFT = 'DRAFT',
-  APPROVED = 'APPROVED',
-  REJECTED = 'REJECTED',
-  LOCKED = 'LOCKED',
-  PENDING_LOAN_INTEGRATION = 'PENDING_LOAN_INTEGRATION',
-}
-
-export enum PayrollApprovalStageEnum {
-  HR = 'HR',
-  FINANCE = 'FINANCE',
-  MANAGEMENT = 'MANAGEMENT',
-}
-
-export enum PayrollApprovalDecisionEnum {
-  APPROVED = 'APPROVED',
   REJECTED = 'REJECTED',
 }
 
-export enum PayrollOutputStatusEnum {
-  GENERATED = 'GENERATED',
-  PUBLISHED = 'PUBLISHED',
-  POSTED = 'POSTED',
+/** Whether a structure line always applies or only when the employee qualifies. */
+export enum StructureLineApplicabilityEnum {
+  ALWAYS = 'ALWAYS',
+  IF_APPLICABLE = 'IF_APPLICABLE',
+}
+
+export enum GlAccountTypeEnum {
+  EXPENSE = 'EXPENSE',
+  LIABILITY = 'LIABILITY',
+  ASSET = 'ASSET',
+  BANK = 'BANK',
+}
+
+/** Postings that are not a salary component. */
+export enum PayrollPostingEventEnum {
+  COMPONENT = 'COMPONENT',
+  NET_SALARY_PAYMENT = 'NET_SALARY_PAYMENT',
+}
+
+export enum PayrollApprovalWorkflowTypeEnum {
+  EMPLOYEE_ENROLLMENT = 'EMPLOYEE_ENROLLMENT',
+}
+
+export enum PayrollApproverTypeEnum {
+  ROLE = 'ROLE',
+  USER = 'USER',
+}
+
+/** Phase 2: an employee's enrollment on payroll (Payroll → Enrollment). */
+export enum EmployeePayrollEnrollmentStatusEnum {
+  /** Being prepared; editable. */
+  DRAFT = 'DRAFT',
+  /** Moving through the EMPLOYEE_ENROLLMENT approval levels. */
+  PENDING_APPROVAL = 'PENDING_APPROVAL',
+  /** Every level approved; waiting for validation and activation (phase 3). */
+  APPROVED = 'APPROVED',
+  /** Approved and waiting for its payroll start date. */
+  SCHEDULED = 'SCHEDULED',
+  /** Validated and activated: the employee is on payroll (phase 3). */
+  ACTIVE = 'ACTIVE',
+  /** Rejected at a level; the preparer may edit and resubmit (back to DRAFT). */
+  REJECTED = 'REJECTED',
+  /** Returned by an approver for correction and a new submission. */
+  RETURNED = 'RETURNED',
+  /** Closed without taking effect. */
   CANCELLED = 'CANCELLED',
+  /** Replaced by a newer enrollment or taken off payroll (phase 3). */
+  ENDED = 'ENDED',
+}
+
+export enum EnrollmentApprovalDecisionEnum {
+  APPROVED = 'APPROVED',
+  REJECTED = 'REJECTED',
+  RETURNED = 'RETURNED',
+  /** Recorded when no active workflow/levels exist and submit approves directly. */
+  AUTO_APPROVED = 'AUTO_APPROVED',
 }

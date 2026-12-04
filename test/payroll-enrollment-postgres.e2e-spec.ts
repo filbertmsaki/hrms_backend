@@ -1,0 +1,554 @@
+import 'reflect-metadata';
+import { INestApplication } from '@nestjs/common';
+import request from 'supertest';
+import type { App } from 'supertest/types';
+import { DataSource, In } from 'typeorm';
+import { hashPassword } from '../src/common/utils/hash.util';
+import { Company } from '../src/modules/companies/entities/company.entity';
+import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
+import { CompanyUserRole } from '../src/modules/companies/entities/company-user-role.entity';
+import { provisionPayroll } from '../src/modules/companies/templates/payroll';
+import {
+  EmploymentContract,
+  EmploymentContractStatus,
+  EmploymentContractType,
+} from '../src/modules/hr/contracts/entities/employment-contract.entity';
+import {
+  EmployeeFinanceAccountStatusEnum,
+  EmployeeFinanceProductTypeEnum,
+} from '../src/modules/hr/employee-finance/employee-finance.enums';
+import {
+  EmployeeFinanceAccount,
+  EmployeeFinanceInstallment,
+} from '../src/modules/hr/employee-finance/entities/employee-finance-account.entities';
+import {
+  EmployeeCompensationVersion,
+  EmployeeCompensationVersionStatusEnum,
+} from '../src/modules/hr/employee-movements/entities/employee-compensation-version.entity';
+import { EmployeeBankAccount } from '../src/modules/hr/employees/entities/employee-bank-account.entity';
+import { EmployeeIdentification } from '../src/modules/hr/employees/entities/employee-identification.entity';
+import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
+import { EmploymentStatusEnum } from '../src/modules/hr/employees/enums/employment-status.enum';
+import { IdentificationTypeEnum } from '../src/modules/hr/employees/enums/identification-type.enum';
+import {
+  PayrollApprovalLevel,
+  PayrollApprovalWorkflow,
+} from '../src/modules/hr/payroll/entities/payroll-approval.entities';
+import {
+  PayrollCalendar,
+  PayrollPeriod,
+} from '../src/modules/hr/payroll/entities/payroll-calendar.entities';
+import { EmployeePayrollProfile } from '../src/modules/hr/payroll/entities/employee-payroll-profile.entity';
+import { EmployeePayrollEnrollment } from '../src/modules/hr/payroll/entities/employee-payroll-enrollment.entities';
+import { PayrollPolicy } from '../src/modules/hr/payroll/entities/payroll-policy.entity';
+import { SalaryGrade } from '../src/modules/hr/payroll/entities/salary-grade.entity';
+import { Position } from '../src/modules/hr/positions/entities/position.entity';
+import { SalaryStructure } from '../src/modules/hr/payroll/entities/salary-structure.entities';
+import {
+  StatutoryScheme,
+  StatutorySchemeVersion,
+} from '../src/modules/hr/payroll/entities/statutory.entities';
+import {
+  PayrollApproverTypeEnum,
+  SalaryStructureStatusEnum,
+  StatutoryVersionStatusEnum,
+} from '../src/modules/hr/payroll/payroll.enums';
+import { PayrollActivationService } from '../src/modules/hr/payroll/services/payroll-activation.service';
+import { generateMonthlyPeriods } from '../src/modules/hr/payroll/services/payroll-period-generator';
+import { payrollBusinessDate } from '../src/modules/hr/payroll/services/payroll-setup.helpers';
+import { Permission } from '../src/modules/permissions/entities/permission.entity';
+import { Role } from '../src/modules/roles/entities/role.entity';
+import { User } from '../src/modules/users/entities/user.entity';
+import { createE2eApp } from './helpers/create-e2e-app';
+
+describe('Payroll enrollment through activation (real Postgres)', () => {
+  let app: INestApplication;
+  let db: DataSource;
+  let companyId: number;
+  const userIds: number[] = [];
+  const suffix = `pay-${Date.now()}`;
+  const password = 'PayrollFixture!2027';
+  const year = Number(payrollBusinessDate().slice(0, 4)) + 1;
+  const start = `${year}-01-01`;
+  const end = `${year}-12-31`;
+  const call = () => request(app.getHttpServer() as App);
+  const base = '/api/payroll/enrollments';
+  const transitions = (date: string) =>
+    app.get(PayrollActivationService).applyScheduledTransitions(new Date(date));
+
+  beforeAll(async () => {
+    app = await createE2eApp();
+    db = app.get(DataSource);
+  });
+
+  afterAll(async () => {
+    if (db?.isInitialized && companyId) {
+      // The test creates one isolated company. Tables without a company FK
+      // need explicit cleanup before removing it.
+      for (const table of [
+        'employee_finance_installments',
+        'employee_finance_accounts',
+        'employee_payroll_enrollment_approvals',
+        'employee_payroll_enrollments',
+        'employee_statutory_memberships',
+        'employee_payroll_profiles',
+        'employment_contracts',
+        'payroll_approval_levels',
+        'payroll_approval_workflows',
+        'payroll_accounting_mappings',
+        'payroll_gl_accounts',
+        'payroll_policies',
+        'salary_structure_lines',
+        'salary_structures',
+        'salary_grades',
+        'salary_components',
+        'statutory_tax_bands',
+        'statutory_scheme_versions',
+        'statutory_schemes',
+        'payroll_periods',
+        'payroll_calendars',
+        'payroll_settings',
+        'payroll_audit_logs',
+      ])
+        await db.query(`DELETE FROM "${table}" WHERE company_id = $1`, [
+          companyId,
+        ]);
+      await db.getRepository(Company).delete(companyId);
+      if (userIds.length)
+        await db.getRepository(User).delete({ id: In(userIds) });
+    }
+    await app?.close();
+  });
+
+  async function member(label: string, grants: string[], encoded: string) {
+    const email = `${suffix}.${label}@example.test`;
+    const user = await db.getRepository(User).save({
+      email,
+      user_no: `${suffix.slice(-11)}-${label}`,
+      first_name: 'Payroll',
+      last_name: label,
+      phone: `+2557${suffix.slice(-8)}${userIds.length}`,
+      password: encoded,
+      status: 'active',
+      user_type: 'COMPANY_USER',
+      is_email_verified: true,
+      auth_token_version: 1,
+    });
+    userIds.push(user.id);
+    const person = await db.getRepository(CompanyUser).save({
+      company_id: companyId,
+      user_id: user.id,
+      status: 'active',
+      is_default: true,
+    });
+    const permissions = await db
+      .getRepository(Permission)
+      .findBy({ name: In(grants) });
+    expect(permissions).toHaveLength(grants.length);
+    const role = await db.getRepository(Role).save({
+      name: `E2E_${label.toUpperCase()}`,
+      display_name: label,
+      company_id: companyId,
+      default_scope_type: 'company',
+      permissions,
+    });
+    await db.getRepository(CompanyUserRole).save({
+      company_user_id: person.id,
+      role_id: role.id,
+      scope_type: 'company',
+    });
+    const auth = await call()
+      .post('/api/auth/login')
+      .send({ email, password })
+      .expect(201);
+    return {
+      companyUserId: person.id,
+      authorization: `Bearer ${auth.body.access_token as string}`,
+    };
+  }
+
+  it('stages data, simulates the example, enforces reapproval, and activates once on the due date', async () => {
+    const company = await db.getRepository(Company).save({
+      name: 'Payroll enrollment fixture',
+      slug: suffix,
+      status: 'active',
+    });
+    companyId = company.id;
+    await provisionPayroll(db.manager, company, {
+      mode: 'active',
+      log: () => undefined,
+      overrides: { payroll: { employerSector: 'PRIVATE' } },
+    });
+    const encoded = await hashPassword(password);
+    const maker = await member(
+      'maker',
+      [
+        'payroll:profiles',
+        'payroll:config',
+        'payroll:config-read',
+        'payroll:activate',
+      ],
+      encoded,
+    );
+    const hr = await member('hr', ['company_dashboard:read'], encoded);
+    const finance = await member(
+      'finance',
+      ['company_dashboard:read'],
+      encoded,
+    );
+    const final = await member('final', ['company_dashboard:read'], encoded);
+    const workflow = await db
+      .getRepository(PayrollApprovalWorkflow)
+      .findOneByOrFail({ companyId });
+    await db.getRepository(PayrollApprovalLevel).delete({ companyId });
+    await db
+      .getRepository(PayrollApprovalWorkflow)
+      .update(workflow.id, { isActive: true });
+    await db.getRepository(PayrollApprovalLevel).save(
+      [hr, finance, final].map((person, index) => ({
+        companyId,
+        workflowId: workflow.id,
+        levelOrder: index + 1,
+        name: ['HR review', 'Finance review', 'Final authorization'][index],
+        approverType: PayrollApproverTypeEnum.USER,
+        companyUserId: person.companyUserId,
+      })),
+    );
+    await db.getRepository(StatutorySchemeVersion).update(
+      { companyId },
+      {
+        effectiveFrom: start,
+        status: StatutoryVersionStatusEnum.APPROVED,
+        requiresVerification: false,
+      },
+    );
+    await db
+      .getRepository(StatutoryScheme)
+      .update({ companyId }, { isActive: true });
+    await db.getRepository(SalaryStructure).update(
+      { companyId, code: 'STR003' },
+      {
+        effectiveFrom: start,
+        status: SalaryStructureStatusEnum.ACTIVE,
+      },
+    );
+    await db
+      .getRepository(PayrollPolicy)
+      .update({ companyId }, { effectiveFrom: start });
+    const calendar = await db
+      .getRepository(PayrollCalendar)
+      .findOneByOrFail({ companyId });
+    await db
+      .getRepository(PayrollCalendar)
+      .update(calendar.id, { startDate: start, endDate: end });
+    await db.getRepository(PayrollPeriod).delete({ companyId });
+    const periods = await db.getRepository(PayrollPeriod).save(
+      generateMonthlyPeriods({
+        calendarCode: calendar.code,
+        startDate: start,
+        endDate: end,
+        paymentDay: 25,
+        cutoffDay: 20,
+      }).map((period) => ({ ...period, companyId, calendarId: calendar.id })),
+    );
+
+    const position = await db.getRepository(Position).save({
+      company_id: companyId,
+      name: 'Senior IT Officer',
+      code: 'SENIOR_IT',
+    });
+    const grade = await db
+      .getRepository(SalaryGrade)
+      .findOneByOrFail({ companyId, code: 'G04' });
+    const positionUpdate = () =>
+      call()
+        .put(`/api/payroll/setup/grades/positions/${position.id}`)
+        .set('Authorization', maker.authorization)
+        .send({
+          salary_grade_id: grade.id,
+          expected_updated_at: position.updated_at.toISOString(),
+        });
+    await positionUpdate().expect(200);
+    await positionUpdate().expect(409);
+    const employees = await db.getRepository(Employee).save(
+      Array.from({ length: 10 }, (_, index) => ({
+        company_id: companyId,
+        employee_no: `AICL/${125 + index}`,
+        first_name: index === 0 ? 'John' : 'Fixture',
+        last_name: index === 0 ? 'Mwakalinga' : `Employee ${index}`,
+        primary_position_id: index === 0 ? position.id : null,
+        gender: 'male',
+        hire_date: start,
+        employment_status: EmploymentStatusEnum.ACTIVE,
+      })),
+    );
+    const employee = employees[0];
+    const employeeId = employee.id;
+    const bank = await db.getRepository(EmployeeBankAccount).save({
+      employee_id: employeeId,
+      bank_name: 'Fixture Bank',
+      account_name: 'John Mwakalinga',
+      account_number: '000000004521',
+      is_primary: true,
+    });
+    await db.getRepository(EmployeeIdentification).save({
+      employee_id: employeeId,
+      identification_type: IdentificationTypeEnum.TAX_ID,
+      identification_number: '123456789',
+      is_verified: true,
+      verified_by_company_user_id: hr.companyUserId,
+    });
+    await db.getRepository(EmploymentContract).save({
+      companyId,
+      employeeId,
+      version: 1,
+      contractType: EmploymentContractType.UNSPECIFIED,
+      startDate: start,
+      particulars: {},
+      issuedByCompanyUserId: hr.companyUserId,
+      status: EmploymentContractStatus.SIGNED,
+    });
+    const salary = await db.getRepository(EmployeeCompensationVersion).save({
+      companyId,
+      employeeId,
+      baseSalary: '2000000',
+      currency: 'TZS',
+      salaryStructureCode: 'STR003',
+      effectiveFrom: start,
+      status: EmployeeCompensationVersionStatusEnum.SCHEDULED,
+      approvedByCompanyUserId: hr.companyUserId,
+    });
+    const account = await db.getRepository(EmployeeFinanceAccount).save({
+      companyId,
+      employeeId,
+      applicationId: 1,
+      productId: 1,
+      accountNo: suffix,
+      productType: EmployeeFinanceProductTypeEnum.STAFF_LOAN,
+      status: EmployeeFinanceAccountStatusEnum.ACTIVE,
+      principalAmount: '1200000',
+      totalPayable: '1200000',
+      outstandingPrincipal: '1200000',
+      outstandingTotal: '1200000',
+      scheduledMonthlyInstallment: '100000',
+      termMonths: 12,
+      firstRepaymentDate: `${year}-01-25`,
+      maturityDate: end,
+      productSnapshot: {},
+      agreementSnapshot: {},
+    });
+    const installment = await db
+      .getRepository(EmployeeFinanceInstallment)
+      .save({
+        companyId,
+        employeeId,
+        accountId: account.id,
+        installmentNumber: 1,
+        dueDate: `${year}-01-25`,
+        principalDue: '100000',
+        totalDue: '100000',
+      });
+
+    await call()
+      .get(`${base}/employee/${employeeId}`)
+      .set('Authorization', maker.authorization)
+      .expect(200, '');
+    const draft = await call()
+      .post(base)
+      .set('Authorization', maker.authorization)
+      .send({
+        employee_id: employeeId,
+        effective_from: start,
+        compensation_version_id: salary.id,
+        bank_account_id: bank.id,
+        memberships: [
+          {
+            scheme_code: 'NSSF',
+            membership_number: 'NSSF-FIXTURE-1',
+            verification_reference: 'Fixture pension confirmation',
+          },
+          {
+            scheme_code: 'HESLB',
+            membership_number: 'LOAN-FIXTURE-1',
+            verification_reference: 'Fixture student loan obligation',
+          },
+        ],
+        deductions: [
+          {
+            component_code: 'WELFARE',
+            amount: '20000',
+            authorization_reference: 'Fixture consent',
+            effective_from: start,
+          },
+        ],
+      })
+      .expect(201);
+    const id = draft.body.id as number;
+    expect(draft.body.status).toBe('DRAFT');
+    expect(draft.body.gradeCode).toBe('G04');
+    expect(draft.body.profile.taxpayerIdentificationNumber).not.toBe(
+      '123456789',
+    );
+    if (process.env.FIELD_ENCRYPTION_ENABLED === 'true') {
+      const [encryption] = await db.query<{ staged: boolean; bank: boolean }[]>(
+        `SELECT
+            (SELECT starts_with(payload, 'fenc:') FROM payroll_enrollment_inputs WHERE enrollment_id = $1) AS staged,
+            (SELECT starts_with(account_number, 'fenc:') FROM employee_bank_accounts WHERE id = $2) AS bank`,
+        [id, bank.id],
+      );
+      expect(encryption).toEqual({ staged: true, bank: true });
+    }
+    expect(
+      await db
+        .getRepository(EmployeePayrollProfile)
+        .existsBy({ companyId, employeeId }),
+    ).toBe(false);
+    const submit = () =>
+      call()
+        .post(`${base}/${id}/submit`)
+        .set('Authorization', maker.authorization)
+        .send({});
+    const approve = (authorization: string) =>
+      call()
+        .post(`${base}/${id}/approve`)
+        .set('Authorization', authorization)
+        .send({});
+    const returned = await submit().expect(400);
+    expect(returned.body.validation.checks).toContainEqual(
+      expect.objectContaining({ code: 'BANK_VERIFIED', passed: false }),
+    );
+    await db.getRepository(EmployeeBankAccount).update(bank.id, {
+      verification_status: 'VERIFIED',
+      verified_at: new Date(),
+      verified_by_company_user_id: hr.companyUserId,
+    });
+    const summary = await call()
+      .post(`${base}/${id}/preview`)
+      .set('Authorization', maker.authorization)
+      .expect(201);
+    expect(summary.body.ready).toBe(true);
+    expect(summary.body.firstPeriod.id).toBe(periods[0].id);
+    expect(summary.body.preview).toMatchObject({
+      grossPay: '2800000.00',
+      taxableIncome: '2520000.00',
+      totalDeductions: '1284000.00',
+      netPay: '1516000.00',
+      employerCost: '3192000.00',
+    });
+    expect(
+      await db
+        .getRepository(EmployeeFinanceInstallment)
+        .findOneByOrFail({ id: installment.id }),
+    ).toMatchObject({
+      status: 'SCHEDULED',
+      paidAmount: '0.00',
+      payrollPeriodId: null,
+    });
+    await submit().expect(201);
+    await approve(maker.authorization).expect(403);
+    const approvals = await call()
+      .get(`${base}/approvals/mine`)
+      .set('Authorization', hr.authorization)
+      .expect(200);
+    expect(approvals.body).toEqual([
+      expect.objectContaining({ id, status: 'PENDING_APPROVAL' }),
+    ]);
+    await call()
+      .get(`${base}/${id}`)
+      .set('Authorization', finance.authorization)
+      .expect(403);
+    await approve(hr.authorization).expect(201);
+    await db
+      .getRepository(EmployeeBankAccount)
+      .update(bank.id, { verification_status: 'PENDING' });
+    await approve(finance.authorization).expect(409);
+    const sentBack = await call()
+      .post(`${base}/${id}/return`)
+      .set('Authorization', finance.authorization)
+      .send({ reason: 'Verify the updated bank details.' })
+      .expect(201);
+    expect(sentBack.body.status).toBe('RETURNED');
+    await db
+      .getRepository(EmployeeBankAccount)
+      .update(bank.id, { verification_status: 'VERIFIED' });
+    await call()
+      .put(`${base}/${id}`)
+      .set('Authorization', maker.authorization)
+      .send({
+        expected_version: sentBack.body.version,
+        notes: 'Bank verification reconfirmed.',
+      })
+      .expect(200);
+    await submit().expect(201);
+    await approve(hr.authorization).expect(201);
+    await approve(finance.authorization).expect(201);
+    expect((await approve(final.authorization).expect(201)).body.status).toBe(
+      'SCHEDULED',
+    );
+    const openJanuary = () =>
+      call()
+        .post(`/api/payroll/activation/periods/${periods[0].id}/open`)
+        .set('Authorization', maker.authorization)
+        .send({});
+    await openJanuary().expect(400);
+    await transitions(`${year - 1}-12-31T20:59:00Z`);
+    expect(
+      await db.getRepository(EmployeePayrollEnrollment).findOneByOrFail({ id }),
+    ).toMatchObject({ status: 'SCHEDULED' });
+    await transitions(`${year - 1}-12-31T21:00:00Z`);
+    const activated = await db
+      .getRepository(EmployeePayrollEnrollment)
+      .findOneByOrFail({ id });
+    expect(activated.status).toBe('ACTIVE');
+    await transitions(`${year - 1}-12-31T21:01:00Z`);
+    expect(
+      await db.getRepository(EmployeePayrollEnrollment).findOneByOrFail({ id }),
+    ).toMatchObject({ status: 'ACTIVE', activatedAt: activated.activatedAt });
+    expect(
+      await db
+        .getRepository(EmployeePayrollProfile)
+        .findOneByOrFail({ companyId, employeeId }),
+    ).toMatchObject({ payrollEnabled: true, primaryBankAccountId: bank.id });
+    const opened = await openJanuary().expect(201);
+    expect(opened.body).toMatchObject({ status: 'OPEN', ready: true });
+
+    const replacement = await call()
+      .post(base)
+      .set('Authorization', maker.authorization)
+      .send({
+        employee_id: employeeId,
+        effective_from: `${year}-02-01`,
+      })
+      .expect(201);
+    const replacementId = replacement.body.id as number;
+    expect(replacement.body.memberships).toHaveLength(2);
+    await call()
+      .post(`${base}/${replacementId}/submit`)
+      .set('Authorization', maker.authorization)
+      .send({})
+      .expect(201);
+    for (const reviewer of [hr, finance, final])
+      await call()
+        .post(`${base}/${replacementId}/approve`)
+        .set('Authorization', reviewer.authorization)
+        .send({})
+        .expect(201);
+    await transitions(`${year}-01-31T20:59:00Z`);
+    const enrollments = db.getRepository(EmployeePayrollEnrollment);
+    expect(await enrollments.findOneByOrFail({ id })).toMatchObject({
+      status: 'ACTIVE',
+      effectiveTo: null,
+    });
+    expect(
+      await enrollments.findOneByOrFail({ id: replacementId }),
+    ).toMatchObject({ status: 'SCHEDULED' });
+    await transitions(`${year}-01-31T21:00:00Z`);
+    expect(await enrollments.findOneByOrFail({ id })).toMatchObject({
+      status: 'ENDED',
+      effectiveTo: `${year}-01-31`,
+    });
+    expect(
+      await enrollments.findOneByOrFail({ id: replacementId }),
+    ).toMatchObject({ status: 'ACTIVE' });
+  });
+});

@@ -24,14 +24,12 @@ import { OffboardingTypeEnum } from '../offboarding/enums/offboarding-type.enum'
 import { ProbationService } from '../probation/probation.service';
 import { ActionItemsService } from '../action-inbox/action-items.service';
 import { WorkActivityInsightsService } from '../work-activities/services/work-activity-insights.service';
-import { PayrollReportsService } from '../payroll/services/payroll-core.services';
 import { DashboardDateService } from './dashboard-date.service';
 import { DashboardQueryDto } from './dtos/dashboard-query.dto';
 import {
   buildDashboardEmployeeSubquery,
   DashboardEmployeeSubquery,
 } from './dashboard-employee-scope';
-import { resolveCompanyAggregateAccess } from './dashboard-sensitive-access';
 import { EmployeeDocumentRequirement } from './entities/employee-document-requirement.entity';
 import { CreateEmployeeDocumentRequirementDto } from './dtos/employee-document-requirement.dto';
 import { DashboardLeaveService } from './dashboard-leave.service';
@@ -70,7 +68,6 @@ export class HrDashboardService {
     @InjectRepository(OffboardingRequest)
     private readonly offboardingRequestRepository: Repository<OffboardingRequest>,
     private readonly workActivityInsightsService: WorkActivityInsightsService,
-    private readonly payrollReportsService: PayrollReportsService,
     private readonly probationService: ProbationService,
     private readonly actionItemsService: ActionItemsService,
     private readonly dashboardLeaveService: DashboardLeaveService,
@@ -86,10 +83,6 @@ export class HrDashboardService {
       query,
       accessScope,
     );
-    const payrollAccess = resolveCompanyAggregateAccess(actor, query, [
-      'payroll:reports',
-      'payroll:runs-read',
-    ]);
 
     const [
       workforceSummary,
@@ -106,7 +99,6 @@ export class HrDashboardService {
       documentComplianceResult,
       manpower,
       workActivitySummaryResult,
-      payrollSummaryResult,
     ] = await Promise.all([
       this.getWorkforceSummary(companyId, scopedEmployees),
       this.countJoiners(
@@ -211,13 +203,6 @@ export class HrDashboardService {
         ),
         null,
       ),
-      isolateDashboardSource(
-        'PAYROLL',
-        payrollAccess.allowed
-          ? this.payrollReportsService.dashboard(actor)
-          : Promise.resolve(null),
-        null,
-      ),
     ]);
     const headcount =
       workforceSummary.status_counts[EmploymentStatusEnum.ACTIVE] ?? 0;
@@ -226,13 +211,11 @@ export class HrDashboardService {
     const approvedLeaveDaysByType = approvedLeaveDaysByTypeResult.value;
     const documentCompliance = documentComplianceResult.value;
     const workActivitySummary = workActivitySummaryResult.value;
-    const payrollSummary = payrollSummaryResult.value;
     const partialErrors = [
       probationResult.unavailableWidget,
       approvedLeaveDaysByTypeResult.unavailableWidget,
       documentComplianceResult.unavailableWidget,
       workActivitySummaryResult.unavailableWidget,
-      payrollSummaryResult.unavailableWidget,
     ].flatMap((widget) => (widget ? [widget] : []));
     const partialErrorCodes = new Set(
       partialErrors.map((widget) => widget.code),
@@ -290,18 +273,8 @@ export class HrDashboardService {
       employee_document_inventory: documentCompliance,
       manpower,
       work_activities: workActivitySummary,
-      payroll: payrollSummary,
       unavailable_widgets: [
         ...partialErrors,
-        ...(!payrollAccess.allowed
-          ? [
-              {
-                code: 'PAYROLL',
-                available: false,
-                reason: payrollAccess.reason,
-              },
-            ]
-          : []),
         ...('reason' in documentCompliance.compliance &&
         !partialErrorCodes.has('DOCUMENT_COMPLIANCE')
           ? [

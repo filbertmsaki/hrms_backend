@@ -5,7 +5,6 @@ import {
   EmployeeFinanceInstallmentStatusEnum,
   EmployeeFinanceInterestMethodEnum,
   EmployeeFinanceLedgerEntryTypeEnum,
-  EmployeeFinancePayrollInstructionStatusEnum,
   EmployeeFinanceProductTypeEnum,
   EmployeeFinanceRepaymentStatusEnum,
 } from '../employee-finance.enums';
@@ -17,7 +16,6 @@ import {
   EmployeeFinanceEligibilityService,
   EmployeeFinanceInterestService,
   EmployeeFinanceLedgerService,
-  EmployeeFinancePayrollInstructionService,
   EmployeeFinanceProductService,
   EmployeeFinanceRepaymentService,
   EmployeeFinanceScheduleItem,
@@ -100,7 +98,7 @@ describe('employee finance servicing lifecycle', () => {
   const disbursementMaker = actor(10, 500);
   const disbursementChecker = actor(10, 600);
 
-  it('gates support records, approves, accepts, disburses, repays, and reserves payroll deductions', async () => {
+  it('gates support records, approves, accepts, disburses, and repays', async () => {
     const productRepository = new MemoryRepository([
       {
         id: 7,
@@ -165,15 +163,6 @@ describe('employee finance servicing lifecycle', () => {
         baseSalary: '2000.00',
       },
     ]);
-    const payrollResultRepository = new MemoryRepository([
-      {
-        id: 1,
-        companyId: 10,
-        employeeId: 501,
-        status: 'LOCKED',
-        netPay: '1800.00',
-      },
-    ]);
     const applicationRepository = new MemoryRepository();
     let applicationNumber = 0;
     const transaction = {
@@ -197,15 +186,6 @@ describe('employee finance servicing lifecycle', () => {
     const disbursementRepository = new MemoryRepository();
     const repaymentRepository = new MemoryRepository();
     const allocationRepository = new MemoryRepository();
-    const periodRepository = new MemoryRepository([
-      {
-        id: 88,
-        companyId: 10,
-        startDate: '2020-01-01',
-        endDate: '2100-12-31',
-      },
-    ]);
-    const instructionRepository = new MemoryRepository();
     const emptyRepository = new MemoryRepository();
     const configService = config({
       EMPLOYEE_FINANCE_REQUIRE_MANAGER_RECOMMENDATION: true,
@@ -250,7 +230,6 @@ describe('employee finance servicing lifecycle', () => {
       productService,
       employeeRepository as any,
       compensationRepository as any,
-      payrollResultRepository as any,
       accountRepository as any,
       emptyRepository as any,
     );
@@ -323,13 +302,6 @@ describe('employee finance servicing lifecycle', () => {
       installmentRepository as any,
       repaymentRepository as any,
       allocationRepository as any,
-    );
-    const instructionService = new EmployeeFinancePayrollInstructionService(
-      ledgerService,
-      periodRepository as any,
-      accountRepository as any,
-      installmentRepository as any,
-      instructionRepository as any,
     );
 
     const eligibility = await eligibilityService.evaluateMine(employeeActor, {
@@ -443,7 +415,7 @@ describe('employee finance servicing lifecycle', () => {
     );
     expect(sanctionLetterRepository.rows).toHaveLength(1);
 
-    payrollResultRepository.rows[0].netPay = '100.00';
+    compensationRepository.rows[0].baseSalary = '100.00';
     await expect(
       applicationService.acceptMine(employeeActor, application.id),
     ).rejects.toMatchObject({
@@ -453,7 +425,7 @@ describe('employee finance servicing lifecycle', () => {
       }),
     });
     expect(accountRepository.rows).toHaveLength(0);
-    payrollResultRepository.rows[0].netPay = '1800.00';
+    compensationRepository.rows[0].baseSalary = '2000.00';
 
     const account = await applicationService.acceptMine(
       employeeActor,
@@ -507,168 +479,6 @@ describe('employee finance servicing lifecycle', () => {
     expect(allocationRepository.rows).toHaveLength(1);
     expect(installmentRepository.rows[0].status).toBe(
       EmployeeFinanceInstallmentStatusEnum.PARTIALLY_PAID,
-    );
-
-    const instructions = await instructionService.reserveForPayrollRun(
-      10,
-      88,
-      9001,
-      501,
-    );
-    expect(instructions.length).toBeGreaterThan(0);
-    expect(instructions[0].status).toBe(
-      EmployeeFinancePayrollInstructionStatusEnum.RESERVED,
-    );
-    await instructionService.setReservedAmount(instructions[0], '50.00');
-    await instructionService.lockForPayrollRun(10, 9001);
-    // Locking freezes the deduction but does not touch the loan ledger.
-    expect(instructionRepository.rows[0].status).toBe(
-      EmployeeFinancePayrollInstructionStatusEnum.LOCKED,
-    );
-    expect(
-      ledgerRepository.rows.some(
-        (entry) =>
-          entry.entryType ===
-          EmployeeFinanceLedgerEntryTypeEnum.PAYROLL_REPAYMENT,
-      ),
-    ).toBe(false);
-    await instructionService.postForPaidPayrollResult(10, 9001, 501);
-    expect(instructionRepository.rows[0].status).toBe(
-      EmployeeFinancePayrollInstructionStatusEnum.POSTED,
-    );
-    expect(
-      ledgerRepository.rows.some(
-        (entry) =>
-          entry.entryType ===
-          EmployeeFinanceLedgerEntryTypeEnum.PAYROLL_REPAYMENT,
-      ),
-    ).toBe(true);
-  });
-});
-
-describe('EmployeeFinancePayrollInstructionService payroll recovery edges', () => {
-  it('carries forward unpaid installments due before the current payroll period ends', async () => {
-    const periodRepository = new MemoryRepository([
-      {
-        id: 88,
-        companyId: 10,
-        startDate: '2026-10-01',
-        endDate: '2026-10-31',
-      },
-    ]);
-    const accountRepository = new MemoryRepository([
-      {
-        id: 20,
-        companyId: 10,
-        employeeId: 501,
-        productType: EmployeeFinanceProductTypeEnum.STAFF_LOAN,
-        accountNo: 'EF-20',
-        status: EmployeeFinanceAccountStatusEnum.ACTIVE,
-      },
-    ]);
-    const installment = {
-      id: 30,
-      companyId: 10,
-      employeeId: 501,
-      accountId: 20,
-      dueDate: '2026-09-28',
-      installmentNumber: 1,
-      totalDue: '120.00',
-      paidAmount: '20.00',
-      status: EmployeeFinanceInstallmentStatusEnum.PARTIALLY_PAID,
-    };
-    const installmentRepository = new MemoryRepository([installment]);
-    const instructionRepository = new MemoryRepository();
-    const service = new EmployeeFinancePayrollInstructionService(
-      {} as any,
-      periodRepository as any,
-      accountRepository as any,
-      installmentRepository as any,
-      instructionRepository as any,
-    );
-
-    const instructions = await service.reserveForPayrollRun(10, 88, 9001, 501);
-
-    expect(instructions).toEqual([
-      expect.objectContaining({
-        payrollPeriodId: 88,
-        payrollRunId: 9001,
-        employeeId: 501,
-        installmentId: 30,
-        amount: '100.00',
-        reservedAmount: '100.00',
-        status: EmployeeFinancePayrollInstructionStatusEnum.RESERVED,
-      }),
-    ]);
-  });
-
-  it('does not increment an installment twice when a stale payroll instruction is posted again', async () => {
-    const periodRepository = new MemoryRepository();
-    const accountRepository = new MemoryRepository();
-    const installmentRepository = new MemoryRepository([
-      {
-        id: 30,
-        companyId: 10,
-        accountId: 20,
-        totalDue: '100.00',
-        paidAmount: '0.00',
-        feeDue: '0.00',
-        interestDue: '0.00',
-        principalDue: '100.00',
-        status: EmployeeFinanceInstallmentStatusEnum.SCHEDULED,
-      },
-    ]);
-    const instructionRepository = new MemoryRepository([
-      {
-        id: 40,
-        companyId: 10,
-        employeeId: 501,
-        accountId: 20,
-        installmentId: 30,
-        payrollPeriodId: 88,
-        payrollRunId: 9001,
-        componentCode: 'STAFF_LOAN',
-        amount: '100.00',
-        reservedAmount: '100.00',
-        postedAmount: '0.00',
-        status: EmployeeFinancePayrollInstructionStatusEnum.RESERVED,
-      },
-    ]);
-    const ledgerService = {
-      post: jest.fn(async () => ({ id: 1 })),
-    };
-    const service = new EmployeeFinancePayrollInstructionService(
-      ledgerService as any,
-      periodRepository as any,
-      accountRepository as any,
-      installmentRepository as any,
-      instructionRepository as any,
-    );
-
-    await service.lockForPayrollRun(10, 9001);
-    expect(ledgerService.post).not.toHaveBeenCalled();
-    // Payment confirmation retried twice still posts once.
-    await service.postForPaidPayrollResult(10, 9001, 501);
-    await service.postForPaidPayrollResult(10, 9001, 501);
-    await (service as any).postPayrollInstruction({
-      id: 40,
-      companyId: 10,
-      employeeId: 501,
-      accountId: 20,
-      installmentId: 30,
-      payrollPeriodId: 88,
-      payrollRunId: 9001,
-      componentCode: 'STAFF_LOAN',
-      amount: '100.00',
-      reservedAmount: '100.00',
-      postedAmount: '0.00',
-      status: EmployeeFinancePayrollInstructionStatusEnum.RESERVED,
-    });
-
-    expect(ledgerService.post).toHaveBeenCalledTimes(1);
-    expect(installmentRepository.rows[0].paidAmount).toBe('100.00');
-    expect(instructionRepository.rows[0].status).toBe(
-      EmployeeFinancePayrollInstructionStatusEnum.POSTED,
     );
   });
 });
@@ -736,7 +546,6 @@ class MemoryRepository<T extends Record<string, any> = Record<string, any>> {
         T[]
       >;
     }
-    this.applyDefaults(value);
     if (!value.id) value.id = this.sequence++;
     const existingIndex = this.rows.findIndex((row) => row.id === value.id);
     if (existingIndex >= 0) {
@@ -814,14 +623,5 @@ class MemoryRepository<T extends Record<string, any> = Record<string, any>> {
       }
       return actual === expected;
     });
-  }
-
-  private applyDefaults(value: T) {
-    if ('componentCode' in value && !value.status) {
-      value.status = EmployeeFinancePayrollInstructionStatusEnum.OPEN;
-      value.reservedAmount ??= '0.00';
-      value.postedAmount ??= '0.00';
-      value.payrollRunId ??= null;
-    }
   }
 }

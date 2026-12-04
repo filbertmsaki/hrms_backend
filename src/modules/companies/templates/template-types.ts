@@ -25,6 +25,10 @@ export interface CompanyTemplateOverrides {
     policyName?: string;
     timetableDescription?: string;
   };
+  payroll?: {
+    /** Seeds the payroll settings' employer sector (active mode only). */
+    employerSector?: 'PUBLIC' | 'PRIVATE';
+  };
 }
 
 export const DRAFT_REVIEW_PREFIX = 'DRAFT - HR/legal review required. ';

@@ -21,7 +21,6 @@ import { hasPermission } from '../../../common/utils/permission.util';
 import { EmployeeFinanceMoney } from '../../hr/employee-finance/services/employee-finance-money.util';
 import { EmployeeFinanceLedgerService } from '../../hr/employee-finance/services/employee-finance-core.services';
 import { LeaveBalanceService } from '../../hr/leave/services/leave-balance.service';
-import { PayrollMoney } from '../../hr/payroll/services/payroll-money.util';
 import {
   AccessibleEmployeeSqlScope,
   HrAccessService,
@@ -48,7 +47,6 @@ import {
   AnalyticsExportJob,
   AnalyticsGenericFact,
   AnalyticsMetricDefinition,
-  AnalyticsPayrollEmployeePeriodFact,
   AnalyticsRefreshCheckpoint,
   AnalyticsSavedReport,
   AnalyticsSnapshotRun,
@@ -162,19 +160,6 @@ type AttendanceSummaryRow = {
   finalized_at: SqlDateValue;
 };
 
-type PayrollResultRow = {
-  id: number;
-  employee_id: number;
-  payroll_run_id: number;
-  payroll_period_id: number;
-  gross_pay: SqlMoneyValue;
-  net_pay: SqlMoneyValue;
-  employee_deductions: SqlMoneyValue;
-  employer_cost: SqlMoneyValue;
-  currency: string | null;
-  calculation_hash: string;
-};
-
 type EmployeeFinanceAccountRow = {
   id: number;
   employee_id: number;
@@ -220,13 +205,6 @@ type LeaveSummaryRow = {
   employees_currently_on_leave?: unknown;
 };
 
-type PayrollAggregateRow = {
-  locked_runs: unknown;
-  gross_pay: SqlMoneyValue;
-  net_pay: SqlMoneyValue;
-  employer_cost: SqlMoneyValue;
-};
-
 type FinanceAggregateRow = {
   product_type: string | null;
   closing_balance: SqlMoneyValue;
@@ -243,34 +221,14 @@ type GenericCountRow = {
   count?: unknown;
 };
 
-type PayrollReconciliationRow = {
-  id: number;
-  gross_total: SqlMoneyValue;
-  net_pay_total: SqlMoneyValue;
-  analytics_gross: SqlMoneyValue;
-  analytics_net: SqlMoneyValue;
-};
-
 type EmployeeFinanceReconciliationRow = {
   id: number;
   outstanding_total: SqlMoneyValue;
   ledger_balance: SqlMoneyValue;
 };
 
-type StatutoryPayrollTotalsRow = {
-  gross_pay: SqlMoneyValue;
-  deductions: SqlMoneyValue;
-  net_pay: SqlMoneyValue;
-};
-
 type AnalyticsRiskSummary = {
   attendance?: { late_rate?: unknown };
-  payroll?: {
-    locked_runs?: unknown;
-    gross_pay?: unknown;
-    net_pay?: unknown;
-    employer_cost?: unknown;
-  };
   finance?: { arrears_ratio?: unknown };
   approvals?: { pending_actions?: unknown };
 };
@@ -825,20 +783,6 @@ export class AnalyticsSourceRegistryService {
         ['follow_up_count'],
       ),
       source(
-        'EMPLOYEE_PAYROLL_RESULTS',
-        'Payroll',
-        'employee_payroll_results',
-        ['payroll_period_id', 'status'],
-        ['gross_pay', 'net_pay'],
-      ),
-      source(
-        'EMPLOYEE_PAYROLL_LINE_ITEMS',
-        'Payroll',
-        'employee_payroll_line_items',
-        ['component_code'],
-        ['amount'],
-      ),
-      source(
         'EMPLOYEE_FINANCE_ACCOUNTS',
         'Employee finance',
         'employee_finance_accounts',
@@ -1173,15 +1117,6 @@ export class AnalyticsMetricService {
         ['finalized summaries only'],
       ),
       metric(
-        'PAYROLL_NET_PAY',
-        'Locked payroll net pay',
-        'EMPLOYEE_PAYROLL_RESULTS',
-        AnalyticsAggregationEnum.SUM,
-        'SUM_MEASURE',
-        ['payroll_period_id'],
-        ['locked payroll only'],
-      ),
-      metric(
         'LOAN_OUTSTANDING',
         'Employee finance outstanding',
         'EMPLOYEE_FINANCE_ACCOUNTS',
@@ -1400,8 +1335,6 @@ export class AnalyticsSnapshotService {
     private readonly workforceRepository: Repository<AnalyticsWorkforceDailyFact>,
     @InjectRepository(AnalyticsAttendanceDailyFact)
     private readonly attendanceRepository: Repository<AnalyticsAttendanceDailyFact>,
-    @InjectRepository(AnalyticsPayrollEmployeePeriodFact)
-    private readonly payrollRepository: Repository<AnalyticsPayrollEmployeePeriodFact>,
     @InjectRepository(AnalyticsEmployeeFinanceMonthlyFact)
     private readonly financeRepository: Repository<AnalyticsEmployeeFinanceMonthlyFact>,
     @InjectRepository(AnalyticsGenericFact)
@@ -1445,7 +1378,6 @@ export class AnalyticsSnapshotService {
         : [
             'WORKFORCE_DAILY',
             'ATTENDANCE_DAILY',
-            'PAYROLL_EMPLOYEE_PERIOD',
             'EMPLOYEE_FINANCE_MONTHLY',
             'APPROVAL_SLA',
           ];
@@ -1485,21 +1417,14 @@ export class AnalyticsSnapshotService {
           ? await this.loadWorkforce(companyId, dateFrom, dateTo, run)
           : datasetCode === 'ATTENDANCE_DAILY'
             ? await this.loadAttendance(companyId, dateFrom, dateTo, run)
-            : datasetCode === 'PAYROLL_EMPLOYEE_PERIOD'
-              ? await this.loadPayroll(companyId, run)
-              : datasetCode === 'EMPLOYEE_FINANCE_MONTHLY'
-                ? await this.loadEmployeeFinance(
-                    companyId,
-                    dateFrom,
-                    dateTo,
-                    run,
-                  )
-                : await this.loadGenericApprovalFacts(
-                    companyId,
-                    dateFrom,
-                    dateTo,
-                    run,
-                  );
+            : datasetCode === 'EMPLOYEE_FINANCE_MONTHLY'
+              ? await this.loadEmployeeFinance(companyId, dateFrom, dateTo, run)
+              : await this.loadGenericApprovalFacts(
+                  companyId,
+                  dateFrom,
+                  dateTo,
+                  run,
+                );
       run.status = AnalyticsSnapshotStatusEnum.COMPLETED;
       run.completedAt = new Date();
       run.sourceRecordCount = String(result.source_count);
@@ -1695,39 +1620,6 @@ export class AnalyticsSnapshotService {
       'companyId',
       'employeeId',
       'attendanceDate',
-    ]);
-    return { source_count: rows.length, upserted: facts.length };
-  }
-
-  private async loadPayroll(companyId: number, run: AnalyticsSnapshotRun) {
-    const rows = await queryRows<PayrollResultRow>(
-      this.dataSource,
-      `SELECT result.*, profile.currency
-       FROM employee_payroll_results result
-       JOIN payroll_runs payroll_run ON payroll_run.id = result.payroll_run_id
-       LEFT JOIN employee_payroll_profiles profile ON profile.employee_id = result.employee_id AND profile.company_id = result.company_id
-       WHERE result.company_id = $1 AND payroll_run.status = 'LOCKED' AND result.status = 'LOCKED'`,
-      [companyId],
-    );
-    const facts: DeepPartial<AnalyticsPayrollEmployeePeriodFact>[] = rows.map(
-      (row) => ({
-        companyId,
-        employeeId: row.employee_id,
-        payrollRunId: row.payroll_run_id,
-        payrollPeriodId: row.payroll_period_id,
-        payrollResultId: row.id,
-        grossPay: sqlMoneyString(row.gross_pay),
-        netPay: sqlMoneyString(row.net_pay),
-        employeeDeductions: sqlMoneyString(row.employee_deductions),
-        totalEmployerCost: sqlMoneyString(row.employer_cost),
-        currency: row.currency ?? 'TZS',
-        sourceSnapshotHash: row.calculation_hash,
-        snapshotRunId: run.id,
-      }),
-    );
-    await this.payrollRepository.upsert(facts, [
-      'companyId',
-      'payrollResultId',
     ]);
     return { source_count: rows.length, upserted: facts.length };
   }
@@ -1964,7 +1856,6 @@ export class AnalyticsDashboardService {
       workforce,
       attendance,
       leave,
-      payroll,
       finance,
       activities,
       approvals,
@@ -1974,7 +1865,6 @@ export class AnalyticsDashboardService {
       this.workforce(scope, range),
       this.attendance(scope, range),
       this.leave(scope, range),
-      this.payroll(scope),
       this.finance(scope, range),
       this.activities(scope, range),
       this.approvals(scope),
@@ -2002,7 +1892,6 @@ export class AnalyticsDashboardService {
       workforce,
       attendance,
       leave,
-      payroll,
       employee_finance: finance,
       activities,
       approvals,
@@ -2021,7 +1910,6 @@ export class AnalyticsDashboardService {
         : {}),
       risk_indicators: this.riskIndicators({
         attendance,
-        payroll,
         finance,
         approvals,
       }),
@@ -2392,70 +2280,6 @@ export class AnalyticsDashboardService {
       params,
     );
     return numberFrom(result[0]?.count);
-  }
-
-  private async payroll(scope: AnalyticsResolvedScope) {
-    const params: unknown[] = [scope.companyId];
-    const scopedWhere = scopeSql(scope, params, {
-      employeeColumn: 'employee_id',
-    });
-    const result = await queryRows<PayrollAggregateRow>(
-      this.dataSource,
-      `SELECT COUNT(DISTINCT payroll_run_id) AS locked_runs,
-        COALESCE(SUM(gross_pay), 0) AS gross_pay,
-        COALESCE(SUM(net_pay), 0) AS net_pay,
-        COALESCE(SUM(total_employer_cost), 0) AS employer_cost
-       FROM analytics.fact_payroll_employee_period WHERE company_id = $1${scopedWhere}`,
-      params,
-    );
-    const summary = {
-      locked_runs: numberFrom(result[0]?.locked_runs),
-      gross_pay: result[0]?.gross_pay ?? '0',
-      net_pay: result[0]?.net_pay ?? '0',
-      employer_cost: result[0]?.employer_cost ?? '0',
-    };
-    if (
-      summary.locked_runs === 0 &&
-      EmployeeFinanceMoney.toCents(summary.gross_pay) === 0n &&
-      EmployeeFinanceMoney.toCents(summary.net_pay) === 0n &&
-      EmployeeFinanceMoney.toCents(summary.employer_cost) === 0n
-    ) {
-      const fallback = await this.payrollFromSourceTables(scope);
-      if (
-        fallback.locked_runs > 0 ||
-        EmployeeFinanceMoney.toCents(fallback.gross_pay) > 0n ||
-        EmployeeFinanceMoney.toCents(fallback.net_pay) > 0n ||
-        EmployeeFinanceMoney.toCents(fallback.employer_cost) > 0n
-      ) {
-        return fallback;
-      }
-    }
-    return summary;
-  }
-
-  private async payrollFromSourceTables(scope: AnalyticsResolvedScope) {
-    const params: unknown[] = [scope.companyId];
-    const scopedWhere = scopeSql(scope, params, {
-      employeeColumn: 'result.employee_id',
-    });
-    const result = await queryRows<PayrollAggregateRow>(
-      this.dataSource,
-      `SELECT COUNT(DISTINCT result.payroll_run_id) AS locked_runs,
-        COALESCE(SUM(result.gross_pay), 0) AS gross_pay,
-        COALESCE(SUM(result.net_pay), 0) AS net_pay,
-        COALESCE(SUM(result.employer_cost), 0) AS employer_cost
-       FROM employee_payroll_results result
-       INNER JOIN payroll_runs run ON run.id = result.payroll_run_id
-       WHERE result.company_id = $1
-         AND lower(run.status::text) IN ('approved', 'locked', 'paid', 'posted')${scopedWhere}`,
-      params,
-    );
-    return {
-      locked_runs: numberFrom(result[0]?.locked_runs),
-      gross_pay: result[0]?.gross_pay ?? '0',
-      net_pay: result[0]?.net_pay ?? '0',
-      employer_cost: result[0]?.employer_cost ?? '0',
-    };
   }
 
   private async finance(
@@ -2938,71 +2762,6 @@ export class AnalyticsReportService {
             ['work_activities:manager-review'],
           ),
         ]),
-        catalogCategory('Payroll Reports', [
-          catalogReport(
-            'PAYROLL_REGISTER',
-            'Payroll Register',
-            'EMPLOYEE_PAYROLL_RESULTS',
-            ['payroll:reports'],
-          ),
-          catalogReport(
-            'SALARY_SHEET',
-            'Salary Sheet',
-            'EMPLOYEE_PAYROLL_RESULTS',
-            ['payroll:reports'],
-          ),
-          catalogReport(
-            'PAYSLIP',
-            'Payslip Report',
-            'EMPLOYEE_PAYROLL_RESULTS',
-            ['payroll:payslips-read'],
-          ),
-          catalogReport('BANK_TRANSFER', 'Bank Transfer Report', null, [
-            'payroll:banking',
-          ]),
-          catalogReport(
-            'PAYROLL_VARIANCE',
-            'Payroll Variance Report',
-            'EMPLOYEE_PAYROLL_RESULTS',
-            ['payroll:reports'],
-          ),
-          catalogReport(
-            'SALARY_COST_DEPARTMENT',
-            'Salary Cost by Department',
-            'EMPLOYEE_PAYROLL_RESULTS',
-            ['payroll:reports'],
-          ),
-          catalogReport(
-            'SALARY_COST_BRANCH',
-            'Salary Cost by Branch',
-            'EMPLOYEE_PAYROLL_RESULTS',
-            ['payroll:reports'],
-          ),
-          catalogReport(
-            'LOAN_DEDUCTION',
-            'Loan Deduction Report',
-            'EMPLOYEE_PAYROLL_LINE_ITEMS',
-            ['payroll:reports'],
-          ),
-          catalogReport(
-            'LWP_DEDUCTION',
-            'Leave Without Pay Deduction Report',
-            'EMPLOYEE_PAYROLL_LINE_ITEMS',
-            ['payroll:reports'],
-          ),
-          catalogReport(
-            'STATUTORY_DEDUCTION',
-            'Statutory Deduction Report',
-            'EMPLOYEE_PAYROLL_LINE_ITEMS',
-            ['analytics:statutory-reports'],
-          ),
-          catalogReport(
-            'FINAL_SETTLEMENT',
-            'Full and Final Settlement Report',
-            'EMPLOYEE_PAYROLL_RESULTS',
-            ['payroll:final-settlements'],
-          ),
-        ]),
         catalogCategory('Staff Loan Reports', [
           catalogReport(
             'LOAN_APPLICATION',
@@ -3084,21 +2843,6 @@ export class AnalyticsReportService {
          WHERE company_id = $1 AND attendance_date BETWEEN $2 AND $3${scopedWhere}
          GROUP BY attendance_date, branch_id, status
          ORDER BY attendance_date DESC LIMIT $4`,
-        params,
-      );
-    }
-    if (datasetCode === 'EMPLOYEE_PAYROLL_RESULTS') {
-      const params: unknown[] = [scope.companyId, limit];
-      const scopedWhere = scopeSql(scope, params, {
-        employeeColumn: 'employee_id',
-      });
-      return queryRows<AnalyticsQueryRow>(
-        this.dataSource,
-        `SELECT payroll_period_id, COUNT(*)::int AS employee_count,
-          SUM(gross_pay) AS gross_pay, SUM(net_pay) AS net_pay
-         FROM analytics.fact_payroll_employee_period
-         WHERE company_id = $1${scopedWhere}
-         GROUP BY payroll_period_id ORDER BY payroll_period_id DESC LIMIT $2`,
         params,
       );
     }
@@ -3550,13 +3294,6 @@ function fullNameSql(alias: string) {
   return `concat_ws(' ', ${alias}.first_name, ${alias}.middle_name, ${alias}.last_name)`;
 }
 
-function maskAccountSql(expression: string) {
-  return `CASE
-    WHEN ${expression} IS NULL OR length(${expression}) <= 4 THEN ${expression}
-    ELSE concat(repeat('*', greatest(length(${expression}) - 4, 0)), right(${expression}, 4))
-  END`;
-}
-
 function addParam(params: unknown[], value: unknown) {
   params.push(value);
   return `$${params.length}`;
@@ -3848,8 +3585,15 @@ function offboardingReport(onlyResignation: boolean) {
         ${employeeJoins()}
         LEFT JOIN offboarding_exit_interviews exit_interview
           ON exit_interview.offboarding_request_id = request.id
-        LEFT JOIN payroll_final_settlements settlement
-          ON settlement.offboarding_request_id = request.id
+        LEFT JOIN LATERAL (
+          SELECT CASE
+            WHEN bool_and(item.status::text IN ('completed', 'waived')) THEN 'COMPLETED'
+            ELSE 'IN_PROGRESS'
+          END AS status
+          FROM offboarding_settlement_items item
+          WHERE item.offboarding_request_id = request.id
+          HAVING COUNT(*) > 0
+        ) settlement ON true
         WHERE ${conditions.join(' AND ')}
         ORDER BY request.last_working_date DESC, request.id DESC
       `),
@@ -3957,82 +3701,6 @@ function buildLeavePending(args: OperationalReportQueryArgs) {
       JOIN leave_types leave_type ON leave_type.id = request.leave_type_id
       WHERE ${conditions.join(' AND ')}
       ORDER BY request.created_at ASC
-    `),
-  };
-}
-
-function buildPayrollRegister(args: OperationalReportQueryArgs) {
-  const params: unknown[] = [args.companyId];
-  const conditions = [
-    'result.company_id = $1',
-    "run.status IN ('LOCKED','PAID','CLOSED')",
-  ];
-  appendScopedEmployeeFilters(conditions, params, args.scope, {
-    employeeColumn: 'result.employee_id',
-    branchColumn: 'e.primary_branch_id',
-    departmentColumn: 'e.primary_department_id',
-  });
-  if (args.query.payroll_period_id) {
-    conditions.push(
-      `result.payroll_period_id = ${addParam(params, args.query.payroll_period_id)}`,
-    );
-  }
-  if (args.query.payroll_run_id) {
-    conditions.push(
-      `result.payroll_run_id = ${addParam(params, args.query.payroll_run_id)}`,
-    );
-  }
-  return {
-    params,
-    sql: compactSql(`
-      SELECT run.run_no, result.payroll_period_id, ${employeeJoinSelect()},
-        (result.compensation_snapshot ->> 'basicSalary') AS basic_salary,
-        result.gross_pay AS gross_pay,
-        result.employee_deductions AS deductions,
-        result.net_pay AS net_pay,
-        result.employer_cost AS employer_cost,
-        result.status
-      FROM employee_payroll_results result
-      JOIN payroll_runs run ON run.id = result.payroll_run_id
-      JOIN employees e ON e.id = result.employee_id
-      ${employeeJoins()}
-      WHERE ${conditions.join(' AND ')}
-      ORDER BY result.payroll_period_id DESC, e.employee_no ASC
-    `),
-  };
-}
-
-function buildBankTransfer(args: OperationalReportQueryArgs) {
-  const params: unknown[] = [args.companyId];
-  const conditions = [
-    'result.company_id = $1',
-    "run.status IN ('LOCKED','PAID','CLOSED')",
-  ];
-  appendScopedEmployeeFilters(conditions, params, args.scope, {
-    employeeColumn: 'result.employee_id',
-    branchColumn: 'e.primary_branch_id',
-    departmentColumn: 'e.primary_department_id',
-  });
-  if (args.query.payroll_period_id) {
-    conditions.push(
-      `result.payroll_period_id = ${addParam(params, args.query.payroll_period_id)}`,
-    );
-  }
-  const accountExpr = "result.bank_account_snapshot ->> 'accountNumber'";
-  return {
-    params,
-    sql: compactSql(`
-      SELECT run.run_no, result.payroll_period_id, ${employeeJoinSelect()},
-        COALESCE(result.bank_account_snapshot ->> 'bankName', result.bank_account_snapshot ->> 'bank_name') AS bank,
-        ${maskAccountSql(accountExpr)} AS account_number,
-        result.net_pay AS payment_amount,
-        result.status
-      FROM employee_payroll_results result
-      JOIN payroll_runs run ON run.id = result.payroll_run_id
-      JOIN employees e ON e.id = result.employee_id
-      ${employeeJoins()}
-      WHERE ${conditions.join(' AND ')}
-      ORDER BY result.payroll_period_id DESC, e.employee_no ASC
     `),
   };
 }
@@ -4706,160 +4374,6 @@ function buildAttendanceWithoutActivity(args: OperationalReportQueryArgs) {
   };
 }
 
-function buildPayrollLineItems(kind: string) {
-  return (args: OperationalReportQueryArgs) => {
-    const params: unknown[] = [args.companyId];
-    const conditions = ['item.company_id = $1'];
-    appendScopedEmployeeFilters(conditions, params, args.scope, {
-      employeeColumn: 'item.employee_id',
-      branchColumn: 'e.primary_branch_id',
-      departmentColumn: 'e.primary_department_id',
-    });
-    if (kind === 'LOAN_DEDUCTION') {
-      conditions.push(
-        "(item.component_code ILIKE '%LOAN%' OR item.source_type ILIKE '%FINANCE%')",
-      );
-    }
-    if (kind === 'LWP_DEDUCTION') {
-      conditions.push(
-        "(item.component_code ILIKE '%LWP%' OR item.component_name ILIKE '%without pay%')",
-      );
-    }
-    if (kind === 'STATUTORY_DEDUCTION') {
-      conditions.push(
-        "item.component_type IN ('STATUTORY_DEDUCTION','DEDUCTION')",
-      );
-    }
-    return {
-      params,
-      sql: compactSql(`
-        SELECT run.run_no, item.payroll_run_id, ${employeeJoinSelect()},
-          item.component_code, item.component_name, item.component_type,
-          item.amount, item.taxable_amount, item.employer_amount,
-          item.source_type, item.source_reference
-        FROM employee_payroll_line_items item
-        JOIN payroll_runs run ON run.id = item.payroll_run_id
-        JOIN employees e ON e.id = item.employee_id
-        ${employeeJoins()}
-        WHERE ${conditions.join(' AND ')}
-        ORDER BY item.payroll_run_id DESC, e.employee_no ASC, item.calculation_order ASC
-      `),
-    };
-  };
-}
-
-function buildPayslipReport(args: OperationalReportQueryArgs) {
-  const params: unknown[] = [args.companyId];
-  const conditions = ['payslip.company_id = $1'];
-  appendScopedEmployeeFilters(conditions, params, args.scope, {
-    employeeColumn: 'payslip.employee_id',
-    branchColumn: 'e.primary_branch_id',
-    departmentColumn: 'e.primary_department_id',
-  });
-  return {
-    params,
-    sql: compactSql(`
-      SELECT payslip.payslip_no, run.run_no, ${employeeJoinSelect()},
-        result.gross_pay, result.employee_deductions AS deductions,
-        result.net_pay, payslip.status, payslip.published_at
-      FROM payslips payslip
-      JOIN employee_payroll_results result ON result.id = payslip.employee_payroll_result_id
-      JOIN payroll_runs run ON run.id = payslip.payroll_run_id
-      JOIN employees e ON e.id = payslip.employee_id
-      ${employeeJoins()}
-      WHERE ${conditions.join(' AND ')}
-      ORDER BY payslip.created_at DESC, e.employee_no ASC
-    `),
-  };
-}
-
-function buildPayrollVariance(args: OperationalReportQueryArgs) {
-  const params: unknown[] = [args.companyId];
-  const conditions = ['variance.company_id = $1'];
-  if (args.query.payroll_run_id) {
-    conditions.push(
-      `variance.payroll_run_id = ${addParam(params, args.query.payroll_run_id)}`,
-    );
-  }
-  return {
-    params,
-    sql: compactSql(`
-      SELECT variance.payroll_run_id, variance.comparison_run_id,
-        variance.variance_total, variance.unexplained_count,
-        variance.snapshot, variance.created_at
-      FROM payroll_variance_results variance
-      WHERE ${conditions.join(' AND ')}
-      ORDER BY variance.created_at DESC
-    `),
-  };
-}
-
-function buildSalaryCost(groupBy: 'department' | 'branch') {
-  return (args: OperationalReportQueryArgs) => {
-    const params: unknown[] = [args.companyId];
-    const conditions = [
-      'result.company_id = $1',
-      "run.status IN ('LOCKED','PAID','CLOSED')",
-    ];
-    appendScopedEmployeeFilters(conditions, params, args.scope, {
-      employeeColumn: 'result.employee_id',
-      branchColumn: 'e.primary_branch_id',
-      departmentColumn: 'e.primary_department_id',
-    });
-    const labelColumn =
-      groupBy === 'department' ? 'department.name' : 'branch.name';
-    return {
-      params,
-      sql: compactSql(`
-        SELECT ${labelColumn} AS ${groupBy},
-          result.payroll_period_id, COUNT(*)::int AS employee_count,
-          SUM(result.gross_pay::numeric)::numeric(18,2) AS gross_pay,
-          SUM(result.employee_deductions::numeric)::numeric(18,2) AS deductions,
-          SUM(result.net_pay::numeric)::numeric(18,2) AS net_pay,
-          SUM(result.employer_cost::numeric)::numeric(18,2) AS employer_cost
-        FROM employee_payroll_results result
-        JOIN payroll_runs run ON run.id = result.payroll_run_id
-        JOIN employees e ON e.id = result.employee_id
-        ${employeeJoins()}
-        WHERE ${conditions.join(' AND ')}
-        GROUP BY ${labelColumn}, result.payroll_period_id
-        ORDER BY result.payroll_period_id DESC, ${labelColumn} ASC
-      `),
-    };
-  };
-}
-
-function buildFinalSettlementReport(args: OperationalReportQueryArgs) {
-  const params: unknown[] = [args.companyId];
-  const conditions = ['settlement.company_id = $1'];
-  appendScopedEmployeeFilters(conditions, params, args.scope, {
-    employeeColumn: 'settlement.employee_id',
-    branchColumn: 'e.primary_branch_id',
-    departmentColumn: 'e.primary_department_id',
-  });
-  appendOptionalStringFilter(
-    conditions,
-    params,
-    'settlement.status',
-    args.query.status,
-  );
-  return {
-    params,
-    sql: compactSql(`
-      SELECT settlement.id AS settlement_id, ${employeeJoinSelect()},
-        request.offboarding_code, settlement.gross_settlement,
-        settlement.deduction_total, settlement.net_settlement,
-        settlement.status, settlement.created_at
-      FROM payroll_final_settlements settlement
-      JOIN employees e ON e.id = settlement.employee_id
-      ${employeeJoins()}
-      LEFT JOIN offboarding_requests request ON request.id = settlement.offboarding_request_id
-      WHERE ${conditions.join(' AND ')}
-      ORDER BY settlement.created_at DESC
-    `),
-  };
-}
-
 function buildLoanApplicationReport(kind: string) {
   return (args: OperationalReportQueryArgs) => {
     const params: unknown[] = [args.companyId];
@@ -5227,22 +4741,6 @@ export const OPERATIONAL_REPORTS: OperationalReportDefinition[] = [
     build: buildLeaveRequestReport('EMPLOYEE_LEAVE_HISTORY'),
   },
   {
-    code: 'PAYROLL_REGISTER',
-    name: 'Payroll Register',
-    category: 'Payroll Reports',
-    permissions: ['payroll_reports:read', 'payroll:reports'],
-    sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
-    build: buildPayrollRegister,
-  },
-  {
-    code: 'BANK_TRANSFER',
-    name: 'Bank Transfer Report',
-    category: 'Payroll Reports',
-    permissions: ['payroll_reports:read', 'payroll:banking'],
-    sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
-    build: buildBankTransfer,
-  },
-  {
     code: 'LOAN_OUTSTANDING',
     name: 'Loan Outstanding Report',
     category: 'Staff Loan Reports',
@@ -5433,78 +4931,6 @@ export const OPERATIONAL_REPORTS: OperationalReportDefinition[] = [
     permissions: ['attendance_reports:read', 'attendance_summaries:read'],
     sensitivity: AnalyticsSensitivityEnum.CONFIDENTIAL,
     build: buildAttendanceCorrections,
-  },
-  {
-    code: 'SALARY_SHEET',
-    name: 'Salary Sheet',
-    category: 'Payroll Reports',
-    permissions: ['payroll_reports:read', 'payroll:reports'],
-    sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
-    build: buildPayrollRegister,
-  },
-  {
-    code: 'PAYSLIP',
-    name: 'Payslip Report',
-    category: 'Payroll Reports',
-    permissions: ['payroll_reports:read', 'payroll:payslips-read'],
-    sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
-    build: buildPayslipReport,
-  },
-  {
-    code: 'PAYROLL_VARIANCE',
-    name: 'Payroll Variance Report',
-    category: 'Payroll Reports',
-    permissions: ['payroll_reports:read', 'payroll:reports'],
-    sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
-    build: buildPayrollVariance,
-  },
-  {
-    code: 'SALARY_COST_DEPARTMENT',
-    name: 'Salary Cost by Department',
-    category: 'Payroll Reports',
-    permissions: ['payroll_reports:read', 'payroll:reports'],
-    sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
-    build: buildSalaryCost('department'),
-  },
-  {
-    code: 'SALARY_COST_BRANCH',
-    name: 'Salary Cost by Branch',
-    category: 'Payroll Reports',
-    permissions: ['payroll_reports:read', 'payroll:reports'],
-    sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
-    build: buildSalaryCost('branch'),
-  },
-  {
-    code: 'LOAN_DEDUCTION',
-    name: 'Loan Deduction Report',
-    category: 'Payroll Reports',
-    permissions: ['payroll_reports:read', 'payroll:reports'],
-    sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
-    build: buildPayrollLineItems('LOAN_DEDUCTION'),
-  },
-  {
-    code: 'LWP_DEDUCTION',
-    name: 'Leave Without Pay Deduction Report',
-    category: 'Payroll Reports',
-    permissions: ['payroll_reports:read', 'payroll:reports'],
-    sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
-    build: buildPayrollLineItems('LWP_DEDUCTION'),
-  },
-  {
-    code: 'STATUTORY_DEDUCTION',
-    name: 'Statutory Deduction Report',
-    category: 'Payroll Reports',
-    permissions: ['payroll_reports:read', 'analytics:statutory-reports'],
-    sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
-    build: buildPayrollLineItems('STATUTORY_DEDUCTION'),
-  },
-  {
-    code: 'FINAL_SETTLEMENT',
-    name: 'Full and Final Settlement Report',
-    category: 'Payroll Reports',
-    permissions: ['payroll_reports:read', 'payroll:final-settlements'],
-    sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
-    build: buildFinalSettlementReport,
   },
 ];
 
@@ -5961,24 +5387,15 @@ export class AnalyticsReconciliationService {
 
       try {
         const [issues, counts] = await Promise.all([
-          Promise.all([
-            this.reconcilePayroll(company.id),
-            this.reconcileEmployeeFinance(company.id),
-          ]).then((groups) => groups.flat()),
-          queryRows<{
-            payroll_runs: string;
-            finance_accounts: string;
-          }>(
+          this.reconcileEmployeeFinance(company.id),
+          queryRows<{ finance_accounts: string }>(
             this.dataSource,
             `SELECT
-               (SELECT COUNT(*) FROM payroll_runs WHERE company_id = $1 AND status = 'LOCKED')::text AS payroll_runs,
                (SELECT COUNT(*) FROM employee_finance_accounts WHERE company_id = $1)::text AS finance_accounts`,
             [company.id],
           ),
         ]);
-        const checkedRecordCount =
-          Number(counts[0]?.payroll_runs ?? 0) +
-          Number(counts[0]?.finance_accounts ?? 0);
+        const checkedRecordCount = Number(counts[0]?.finance_accounts ?? 0);
 
         if (run && this.runRepository) {
           run.status = issues.length
@@ -6040,51 +5457,8 @@ export class AnalyticsReconciliationService {
 
   async reconcile(actor: AuthenticatedUser) {
     const companyId = actor.companyId!;
-    const issues = [
-      ...(await this.reconcilePayroll(companyId)),
-      ...(await this.reconcileEmployeeFinance(companyId)),
-    ];
+    const issues = await this.reconcileEmployeeFinance(companyId);
     return { company_id: companyId, issue_count: issues.length, issues };
-  }
-
-  async reconcilePayroll(companyId: number) {
-    const rows = await queryRows<PayrollReconciliationRow>(
-      this.dataSource,
-      `SELECT run.id, run.gross_total, run.net_pay_total,
-        COALESCE(SUM(fact.gross_pay), 0) AS analytics_gross,
-        COALESCE(SUM(fact.net_pay), 0) AS analytics_net
-       FROM payroll_runs run
-       LEFT JOIN analytics.fact_payroll_employee_period fact ON fact.payroll_run_id = run.id AND fact.company_id = run.company_id
-       WHERE run.company_id = $1 AND run.status = 'LOCKED'
-       GROUP BY run.id`,
-      [companyId],
-    );
-    return rows.flatMap((row) => {
-      const issues: AnalyticsIssue[] = [];
-      if (
-        PayrollMoney.toCents(row.gross_total) !==
-        PayrollMoney.toCents(row.analytics_gross)
-      ) {
-        issues.push({
-          code: 'PAYROLL_ANALYTICS_GROSS_MISMATCH',
-          payroll_run_id: row.id,
-          expected: row.gross_total,
-          actual: row.analytics_gross,
-        });
-      }
-      if (
-        PayrollMoney.toCents(row.net_pay_total) !==
-        PayrollMoney.toCents(row.analytics_net)
-      ) {
-        issues.push({
-          code: 'PAYROLL_ANALYTICS_NET_MISMATCH',
-          payroll_run_id: row.id,
-          expected: row.net_pay_total,
-          actual: row.analytics_net,
-        });
-      }
-      return issues;
-    });
   }
 
   async reconcileEmployeeFinance(companyId: number) {
@@ -6163,31 +5537,19 @@ export class AnalyticsChangeEventService {
 export class AnalyticsStatutoryReportService {
   constructor(
     private readonly auditService: AnalyticsAuditService,
-    @InjectDataSource()
-    private readonly dataSource: DataSource,
     @InjectRepository(StatutoryReportRun)
     private readonly repository: Repository<StatutoryReportRun>,
   ) {}
 
   async run(actor: AuthenticatedUser, dto: StatutoryReportRunDto) {
     const range = defaultRange(dto);
-    const payroll = await queryRows<StatutoryPayrollTotalsRow>(
-      this.dataSource,
-      `SELECT COALESCE(SUM(result.gross_pay), 0) AS gross_pay,
-        COALESCE(SUM(result.employee_deductions), 0) AS deductions,
-        COALESCE(SUM(result.net_pay), 0) AS net_pay
-       FROM employee_payroll_results result
-       JOIN payroll_runs run ON run.id = result.payroll_run_id
-       JOIN payroll_periods period ON period.id = result.payroll_period_id
-       WHERE result.company_id = $1 AND run.status = 'LOCKED'
-         AND period.start_date >= $2 AND period.end_date <= $3`,
-      [actor.companyId!, range.dateFrom, range.dateTo],
-    );
+    // Payroll totals came from the removed payroll runs; until payroll is
+    // rebuilt a statutory run records the period without totals.
     const snapshot = {
       report_code: dto.report_code,
       period: range,
-      totals: payroll[0] ?? {},
-      source_policy: 'LOCKED_PAYROLL_ONLY',
+      totals: {},
+      source_policy: 'PAYROLL_NOT_AVAILABLE',
     };
     const outputHash = hash(snapshot);
     const run = await this.repository.save(

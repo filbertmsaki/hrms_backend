@@ -22,7 +22,6 @@ import { Permissions } from '../../../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../common/guards/tenant.guard';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
-import { LeaveService } from './leave.service';
 import { LeaveAllocationBackfillService } from './services/leave-allocation-backfill.service';
 import { LeaveAuditService } from './services/leave-audit.service';
 import { LeaveConfigReadinessService } from './services/leave-config-readiness.service';
@@ -66,7 +65,6 @@ export class LeaveOperationsController {
     private readonly dataSource: DataSource,
     private readonly locks: PostgresAdvisoryLockService,
     private readonly audit: LeaveAuditService,
-    private readonly leaveService: LeaveService,
   ) {
     this.readiness = new LeaveConfigReadinessService(dataSource);
     this.backfill = new LeaveAllocationBackfillService(dataSource);
@@ -222,7 +220,7 @@ export class LeaveOperationsController {
   @Permissions('leave_operations:read')
   @ApiOperation({
     summary:
-      'Reconcile leave days, encashments and exit settlements with payroll',
+      'Reconcile leave encashments and exit settlements (handoff and payment state)',
   })
   async payrollReconciliation(
     @Req() req: Req,
@@ -235,8 +233,7 @@ export class LeaveOperationsController {
     const end = to && ISO.test(to) ? to : today;
     if (start > end)
       throw new BadRequestException('"from" must be on or before "to".');
-    const [leaveDays, encashments, exitSettlements] = await Promise.all([
-      this.reconciliation.reconcile(companyId, start, end),
+    const [encashments, exitSettlements] = await Promise.all([
       this.reconciliation.reconcileEncashments(companyId, start, end),
       this.reconciliation.reconcileExitSettlements(companyId, start, end),
     ]);
@@ -249,36 +246,12 @@ export class LeaveOperationsController {
       from: start,
       to: end,
       summary: {
-        leave_days: count(leaveDays),
         encashments: count(encashments),
         exit_settlements: count(exitSettlements),
       },
-      leave_days: leaveDays,
       encashments,
       exit_settlements: exitSettlements,
     };
-  }
-
-  @Post('encashments/retry-handoff')
-  @Permissions('leave_operations:execute')
-  @ApiOperation({
-    summary:
-      'Retry sending approved year-end encashments to payroll (as draft inputs)',
-  })
-  async retryHandoff(@Req() req: Req) {
-    const companyId = req.user.companyId!;
-    const result = await this.exclusive(req, 'encashment-handoff', () =>
-      this.leaveService.retryPendingAutoHandOffs(companyId),
-    );
-    await this.audit.log({
-      company_id: companyId,
-      action: 'leave_operations.encashment_handoff_retried',
-      entity_name: 'leave_encashment_request',
-      entity_id: null,
-      actor: req.user,
-      payload: { result },
-    });
-    return result;
   }
 
   // ------------------------------------------------------------- history

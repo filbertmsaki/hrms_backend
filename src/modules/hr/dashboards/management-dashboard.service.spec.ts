@@ -7,7 +7,6 @@ import { OnboardingRequest } from '../onboarding/entities/onboarding-request.ent
 import { OffboardingRequest } from '../offboarding/entities/offboarding-request.entity';
 import { HrAccessService } from '../shared/hr-access.service';
 import { WorkActivityInsightsService } from '../work-activities/services/work-activity-insights.service';
-import { PayrollReportsService } from '../payroll/services/payroll-core.services';
 import { EmployeeFinanceReportsService } from '../employee-finance/services/employee-finance-core.services';
 import { DashboardDateService } from './dashboard-date.service';
 import { ManagementDashboardService } from './management-dashboard.service';
@@ -135,9 +134,6 @@ describe('ManagementDashboardService', () => {
         createQueryBuilder: jest.fn().mockReturnValue(buildCountQueryBuilder()),
       } as unknown as Repository<OffboardingRequest>,
       workActivityInsightsService as unknown as WorkActivityInsightsService,
-      {
-        dashboard: jest.fn().mockResolvedValue({}),
-      } as unknown as PayrollReportsService,
       {
         dashboard: jest.fn().mockResolvedValue({}),
       } as unknown as EmployeeFinanceReportsService,

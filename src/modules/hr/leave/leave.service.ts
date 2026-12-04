@@ -5,16 +5,6 @@ import {
   type SignatureView,
 } from './services/leave-signature.service';
 import {
-  PayrollComponent,
-  PayrollPeriod,
-} from '../payroll/entities/payroll-configuration.entities';
-import { PayrollInput } from '../payroll/entities/payroll-run.entities';
-import {
-  PayrollInputStatusEnum,
-  PayrollPeriodStatusEnum,
-  PayrollTaxTreatmentEnum,
-} from '../payroll/payroll.enums';
-import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -30,10 +20,7 @@ import {
   comparePolicyVersions,
   dayBefore,
 } from './utils/leave-policy-version.util';
-import {
-  LeaveStatutoryService,
-  assertFinanceReady,
-} from './services/leave-statutory.service';
+import { LeaveStatutoryService } from './services/leave-statutory.service';
 import { LeaveEncashmentCalculatorService } from './services/leave-encashment-calculator.service';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
@@ -238,9 +225,6 @@ const LEAVE_OPEN_STATUSES = [
   ...LEAVE_AWAITING_DECISION_STATUSES,
   LeaveStatusEnum.RETURNED_FOR_CORRECTION,
 ];
-
-/** Payroll component code used for leave encashment payroll inputs. */
-export const LEAVE_ENCASHMENT_COMPONENT_CODE = 'LEAVE_ENCASHMENT';
 
 @Injectable()
 export class LeaveService {
@@ -5231,115 +5215,6 @@ export class LeaveService {
   }
 
   /**
-   * Hands an approved year-end (rollover) encashment to payroll as a DRAFT
-   * payroll input in the next open period whose input cut-off has not
-   * passed. Never throws: a failure (no open period, Finance has not
-   * confirmed the component, no payable amount) is recorded on the request,
-   * HR is notified once per reason, and the retry job tries again. Payroll
-   * still approves the input; the encashment is PAID only when payroll pays.
-   */
-  async tryAutoHandOffEncashment(
-    companyId: number,
-    id: number,
-    actor: AuthenticatedUser | null,
-  ): Promise<'handed_off' | 'skipped' | 'failed'> {
-    const item = await this.dataSource
-      .getRepository(LeaveEncashmentRequest)
-      .findOne({ where: { id, company_id: companyId } });
-    if (
-      !item ||
-      item.status !== 'approved' ||
-      item.source !== 'rollover' ||
-      item.payroll_handoff_reference
-    )
-      return 'skipped';
-    const today = new Date().toISOString().slice(0, 10);
-    const attempts = Number(item.calculation?.auto_handoff_attempts ?? 0) + 1;
-    try {
-      const period = await this.dataSource
-        .getRepository(PayrollPeriod)
-        .createQueryBuilder('p')
-        .where('p.companyId = :companyId', { companyId })
-        .andWhere('p.status IN (:...statuses)', {
-          statuses: [
-            PayrollPeriodStatusEnum.DRAFT,
-            PayrollPeriodStatusEnum.OPEN,
-          ],
-        })
-        .andWhere('p.cutoffDate >= :today', { today })
-        .orderBy('p.startDate', 'ASC')
-        .getOne();
-      if (!period)
-        throw new BadRequestException(
-          'No open payroll period with an input cut-off on or after today.',
-        );
-      const systemActor: AuthenticatedUser = actor ?? {
-        id: 0,
-        email: 'system',
-        scope: 'company',
-        userType: 'COMPANY_USER',
-        companyId,
-        roles: [],
-        permissions: ['data_scope:company'],
-      };
-      await this.recordLeaveEncashmentPayrollHandoff(
-        companyId,
-        id,
-        { payroll_period_code: period.periodCode },
-        systemActor,
-      );
-      return 'handed_off';
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      await this.dataSource.getRepository(LeaveEncashmentRequest).update(
-        { id },
-        {
-          calculation: {
-            ...(item.calculation ?? {}),
-            auto_handoff_attempts: attempts,
-            auto_handoff_last_error: message,
-            auto_handoff_last_attempt_at: new Date().toISOString(),
-          },
-        },
-      );
-      emitLeaveLifecycle(this.eventEmitter, {
-        companyId,
-        eventKey: 'leave.encashment.payment_failed',
-        title: 'Year-end encashment not yet sent to payroll',
-        message: `Approved year-end encashment #${id} could not be sent to payroll automatically: ${message} It will be retried; HR can also hand it off manually.`,
-        notifyHr: true,
-        entityType: 'LEAVE_ENCASHMENT',
-        entityId: id,
-        actionUrl: '/dashboard/leave-management',
-        dedupeKey: `leave-encashment:${id}:auto-handoff-failed:${message.slice(0, 60)}`,
-        priority: 'high',
-      });
-      return 'failed';
-    }
-  }
-
-  /** Retry: approved rollover encashments not yet handed to payroll. */
-  async retryPendingAutoHandOffs(companyId?: number) {
-    const rows = await this.dataSource
-      .getRepository(LeaveEncashmentRequest)
-      .createQueryBuilder('e')
-      .select(['e.id', 'e.company_id'])
-      .where("e.status = 'approved' AND e.source = 'rollover'")
-      .andWhere('e.payroll_handoff_reference IS NULL')
-      .andWhere(companyId ? 'e.company_id = :companyId' : '1=1', { companyId })
-      .orderBy('e.id', 'ASC')
-      .limit(200)
-      .getMany();
-    const result = { handed_off: 0, failed: 0, skipped: 0 };
-    for (const row of rows) {
-      result[
-        await this.tryAutoHandOffEncashment(row.company_id, row.id, null)
-      ] += 1;
-    }
-    return result;
-  }
-
-  /**
    * HR rejected a year-end encashment: the closed year stays frozen, so the
    * days are credited to the employee's current leave cycle (limited by the
    * maximum accumulation; any excess is flagged for HR in the audit log).
@@ -5772,10 +5647,6 @@ export class LeaveService {
         comments: request.reviewer_comments,
       },
     });
-    if (request.status === 'approved' && request.source === 'rollover') {
-      // Never fails the approval: problems are recorded and retried.
-      await this.tryAutoHandOffEncashment(companyId, request.id, actor);
-    }
     if (request.status === 'approved' || request.status === 'rejected') {
       emitLeaveLifecycle(
         this.eventEmitter,
@@ -5810,26 +5681,11 @@ export class LeaveService {
         throw new ConflictException(
           'A payroll handoff has already been recorded.',
         );
-      // Hand the amount to payroll as a draft input for the chosen period.
-      // Payroll approves it (maker-checker) and the run adds it as an earning.
+      // Payroll handoff is recorded manually until the new payroll engine
+      // consumes encashments: HR names the period (free text) and reference.
       const periodCode = dto.payroll_period_code.trim();
-      const period = await manager.getRepository(PayrollPeriod).findOne({
-        where: { companyId, periodCode },
-      });
-      if (!period) {
-        throw new BadRequestException(
-          `Payroll period ${periodCode} was not found.`,
-        );
-      }
-      if (
-        [
-          PayrollPeriodStatusEnum.LOCKED,
-          PayrollPeriodStatusEnum.CLOSED,
-        ].includes(period.status)
-      ) {
-        throw new ConflictException(
-          `Payroll period ${periodCode} is locked; choose an open period.`,
-        );
+      if (!periodCode) {
+        throw new BadRequestException('A payroll period code is required.');
       }
       // The policy-calculated amount is the default; anything else is an
       // authorised, reasoned and audited override.
@@ -5872,46 +5728,12 @@ export class LeaveService {
       if (currency.length !== 3) {
         throw new BadRequestException('A 3-letter currency is required.');
       }
-      // Payroll needs a component whose tax/GL treatment Finance confirmed.
-      const component = await manager.getRepository(PayrollComponent).findOne({
-        where: { companyId, code: LEAVE_ENCASHMENT_COMPONENT_CODE },
-      });
-      assertFinanceReady(
-        component,
-        LEAVE_ENCASHMENT_COMPONENT_CODE,
-        this.isProductionEnvironment(),
-      );
-      const inputRepository = manager.getRepository(PayrollInput);
-      const input = await inputRepository.save(
-        inputRepository.create({
-          companyId,
-          payrollPeriodId: period.id,
-          employeeId: item.employee_id,
-          componentCode: LEAVE_ENCASHMENT_COMPONENT_CODE,
-          sourceModule: 'LEAVE_ENCASHMENT',
-          sourceReference: `leave-encashment:${item.id}`,
-          amount: amount.toFixed(2),
-          quantity: item.approved_days,
-          rate: item.daily_rate,
-          currency,
-          status: PayrollInputStatusEnum.DRAFT,
-          payload: {
-            leave_encashment_request_id: item.id,
-            leave_type_id: item.leave_type_id,
-            fiscal_year: item.fiscal_year,
-            approved_days: item.approved_days,
-            ledger_transaction_id: item.ledger_transaction_id,
-          },
-          createdByCompanyUserId: actor.companyMembershipId ?? null,
-        }),
-      );
-      const reference = manualReference ?? `PAYROLL-INPUT-${input.id}`;
-      item.payroll_input_id = input.id;
+      const reference = manualReference ?? `LEAVE-ENCASHMENT-${item.id}`;
       item.payroll_handoff_reference = reference;
       item.payroll_handed_off_at = new Date();
       item.payroll_handed_off_by_company_user_id =
         actor.companyMembershipId ?? null;
-      item.payroll_period_code = dto.payroll_period_code.trim();
+      item.payroll_period_code = periodCode;
       item.currency = currency;
       item.payable_amount = amount.toFixed(2);
       item.payment_status = 'IN_PAYROLL';
@@ -5926,7 +5748,7 @@ export class LeaveService {
       payload: {
         reference: saved.payroll_handoff_reference,
         approved_days: saved.approved_days,
-        payroll_input_id: saved.payroll_input_id,
+        payroll_period_code: saved.payroll_period_code,
         payable_amount: saved.payable_amount,
         calculated_amount: saved.calculated_amount,
         amount_overridden: saved.amount_overridden,
@@ -5942,16 +5764,9 @@ export class LeaveService {
     return saved;
   }
 
-  private isProductionEnvironment(): boolean {
-    return [
-      this.configService.get<string>('APP_ENV'),
-      this.configService.get<string>('NODE_ENV'),
-    ].some((value) => value?.trim().toLowerCase() === 'production');
-  }
-
   /**
-   * Cancels an approved encashment that has not been paid: removes its draft
-   * payroll input and gives the days back on the balance (audited).
+   * Cancels an approved encashment that has not been paid and gives the days
+   * back on the balance (audited).
    */
   async reverseLeaveEncashment(
     companyId: number,
@@ -5973,27 +5788,8 @@ export class LeaveService {
       }
       if (item.payment_status === 'PAID') {
         throw new ConflictException(
-          'This encashment has been paid; reverse it in payroll first (it will then show as REVERSED).',
+          'This encashment has been paid and cannot be reversed.',
         );
-      }
-      if (item.payroll_input_id) {
-        const inputRepository = manager.getRepository(PayrollInput);
-        const input = await inputRepository.findOne({
-          where: { id: item.payroll_input_id, companyId },
-        });
-        if (
-          input &&
-          input.status !== PayrollInputStatusEnum.DRAFT &&
-          input.status !== PayrollInputStatusEnum.REJECTED
-        ) {
-          throw new ConflictException(
-            'Payroll has already approved this input; ask payroll to reject it before reversing the encashment.',
-          );
-        }
-        if (input && input.status === PayrollInputStatusEnum.DRAFT) {
-          input.status = PayrollInputStatusEnum.REJECTED;
-          await inputRepository.save(input);
-        }
       }
       const balance = await manager.getRepository(LeaveBalance).findOne({
         where: { id: item.leave_balance_id, company_id: companyId },
@@ -6036,119 +5832,6 @@ export class LeaveService {
       }),
     );
     return saved;
-  }
-
-  /**
-   * Finance confirms the payroll treatment of a leave money component, which
-   * releases it for payroll handoffs (until then handoffs are refused).
-   */
-  async confirmLeavePayrollComponent(
-    companyId: number,
-    dto: {
-      component_code?: string;
-      general_ledger_account_code: string;
-      liability_account_code: string;
-      expense_account_code: string;
-      tax_treatment: string;
-      taxable_percentage: number;
-      pensionable: boolean;
-      effective_date: string;
-      notes: string;
-    },
-    actor: AuthenticatedUser,
-  ) {
-    const code = (
-      dto.component_code ?? LEAVE_ENCASHMENT_COMPONENT_CODE
-    ).toUpperCase();
-    if (
-      ![LEAVE_ENCASHMENT_COMPONENT_CODE, 'PUBLIC_HOLIDAY_WORK'].includes(code)
-    ) {
-      throw new BadRequestException(
-        'Only leave payroll components can be confirmed here.',
-      );
-    }
-    if (
-      !Object.values(PayrollTaxTreatmentEnum).includes(
-        dto.tax_treatment as PayrollTaxTreatmentEnum,
-      )
-    ) {
-      throw new BadRequestException('Unknown tax treatment.');
-    }
-    const repository = this.dataSource.getRepository(PayrollComponent);
-    const component = await repository.findOne({ where: { companyId, code } });
-    if (!component) {
-      throw new NotFoundException(
-        `Payroll component ${code} does not exist for this company.`,
-      );
-    }
-    const before = {
-      gl: component.generalLedgerAccountCode,
-      tax: component.taxTreatment,
-      taxable: component.taxablePercentage,
-      pensionable: component.pensionable,
-      status: component.status,
-    };
-    component.generalLedgerAccountCode = dto.general_ledger_account_code.trim();
-    component.liabilityAccountCode = dto.liability_account_code.trim();
-    component.expenseAccountCode = dto.expense_account_code.trim();
-    component.taxTreatment = dto.tax_treatment as PayrollTaxTreatmentEnum;
-    component.taxablePercentage = String(dto.taxable_percentage);
-    component.pensionable = dto.pensionable;
-    component.status = 'ACTIVE';
-    component.calculationConfiguration = {
-      ...(component.calculationConfiguration ?? {}),
-      finance_verified: true,
-      placeholder_gl: false,
-      test_configuration: false,
-      verified_by_company_user_id: actor.companyMembershipId ?? null,
-      verified_at: new Date().toISOString(),
-      effective_date: dto.effective_date.slice(0, 10),
-      notes: dto.notes.trim(),
-    };
-    await repository.save(component);
-    await this.leaveAuditService.log({
-      company_id: companyId,
-      action: 'leave_payroll_component.finance_confirmed',
-      entity_name: 'payroll_component',
-      entity_id: component.id,
-      actor,
-      payload: { code, before, after: dto },
-    });
-    return component;
-  }
-
-  /** Readiness of the leave payroll components (for the HR/Finance screens). */
-  async leavePayrollComponentStatus(companyId: number) {
-    const components = await this.dataSource
-      .getRepository(PayrollComponent)
-      .find({
-        where: {
-          companyId,
-          code: In([LEAVE_ENCASHMENT_COMPONENT_CODE, 'PUBLIC_HOLIDAY_WORK']),
-        },
-      });
-    const production = this.isProductionEnvironment();
-    return components.map((component) => {
-      const config = component.calculationConfiguration ?? {};
-      const ready =
-        component.status === 'ACTIVE' &&
-        (config.finance_verified === true ||
-          (config.test_configuration === true && !production));
-      return {
-        code: component.code,
-        name: component.name,
-        status: component.status,
-        tax_treatment: component.taxTreatment,
-        taxable_percentage: component.taxablePercentage,
-        pensionable: component.pensionable,
-        general_ledger_account_code: component.generalLedgerAccountCode,
-        finance_verified: config.finance_verified === true,
-        test_configuration: config.test_configuration === true,
-        placeholder_gl: config.placeholder_gl === true,
-        verified_at: config.verified_at ?? null,
-        ready_for_handoff: ready,
-      };
-    });
   }
 
   async recordLeaveEncashmentPayment(

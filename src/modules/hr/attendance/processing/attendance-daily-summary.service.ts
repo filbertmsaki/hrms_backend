@@ -73,7 +73,6 @@ import {
 import { HrAccessService } from '../../shared/hr-access.service';
 import { AttendanceReportRow } from './reports/attendance-report.types';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
-import { findPayrollLockedThroughDate } from './attendance-payroll-lock.util';
 import {
   buildEmployeeFullName,
   normalizeAttendanceDate,
@@ -413,18 +412,6 @@ export class AttendanceDailySummaryService {
       attendanceDate,
       'attendanceDate',
     );
-    // Days inside a closed payroll period are frozen: every recalculation
-    // path (jobs, corrections, leave, exemptions) leaves them untouched.
-    if (
-      await this.isLockedByPayroll(
-        companyId,
-        employeeId,
-        normalizedAttendanceDate,
-      )
-    ) {
-      return false;
-    }
-
     const employee = await this.employeeRepository.findOne({
       where: { id: employeeId },
       select: {
@@ -1415,13 +1402,12 @@ export class AttendanceDailySummaryService {
           'overtimeRequestStatus',
         )
         .addSelect(
-          `(SELECT policy.approval_required
-            FROM payroll_overtime_policies policy
+          `(SELECT policy.treatment = 'APPROVED_HOURS_ONLY'
+            FROM payroll_policies policy
             WHERE policy.company_id = summary.company_id
-              AND policy.status = 'ACTIVE'
+              AND policy.policy_key = 'OVERTIME'
+              AND policy.is_active = true
               AND policy.effective_from <= summary.attendance_date
-              AND (policy.effective_to IS NULL OR policy.effective_to >= summary.attendance_date)
-            ORDER BY policy.effective_from DESC, policy.id DESC
             LIMIT 1)`,
           'payrollOvertimeApprovalRequired',
         )
@@ -2556,20 +2542,6 @@ export class AttendanceDailySummaryService {
     );
 
     return endDistance < startDistance;
-  }
-
-  private async isLockedByPayroll(
-    companyId: number,
-    employeeId: number,
-    attendanceDate: string,
-  ): Promise<boolean> {
-    const lockedThrough = await findPayrollLockedThroughDate(
-      this.dailySummaryRepository.manager,
-      companyId,
-      employeeId,
-      attendanceDate,
-    );
-    return !!lockedThrough && attendanceDate <= lockedThrough;
   }
 
   // Exempt employees are never absent, late or early: a day they punched is

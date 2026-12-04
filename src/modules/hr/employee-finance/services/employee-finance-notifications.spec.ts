@@ -17,7 +17,7 @@ describe('employee finance notifications and report catalog', () => {
     const events = reports.notificationCatalog();
     const codes = events.map((event) => event.code);
 
-    expect(events).toHaveLength(16);
+    expect(events).toHaveLength(15);
     expect(new Set(codes).size).toBe(codes.length);
     expect(events.every((event) => event.required)).toBe(true);
     expect(codes).toContain('employee_finance.application.escalated');

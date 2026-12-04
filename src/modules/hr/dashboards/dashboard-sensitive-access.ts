@@ -11,7 +11,7 @@ export type DashboardSensitiveAccess =
   | { allowed: false; reason: DashboardSensitiveAccessReason };
 
 /**
- * Payroll and employee-finance dashboard services return company-wide totals.
+ * Employee-finance dashboard services return company-wide totals.
  * Do not expose those totals to narrower scopes or alongside employee filters
  * that the source services cannot apply.
  */

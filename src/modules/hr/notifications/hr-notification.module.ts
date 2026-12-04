@@ -7,9 +7,7 @@ import { ActionInboxModule } from '../action-inbox/action-inbox.module';
 import { AttendanceDailySummary } from '../attendance/processing/entities/attendance-daily-summary.entity';
 import { HikvisionSyncLog } from '../../access-control/hikvision-sync-logs/entity/hikvision-sync-log.entity';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
-import { EmployeeFinancePayrollInstruction } from '../employee-finance/entities/employee-finance-account.entities';
 import { Employee } from '../employees/entities/employee.entity';
-import { PayrollRun, Payslip } from '../payroll/entities/payroll-run.entities';
 import { DailyActivityReport } from '../work-activities/entities/daily-activity.entities';
 import { FieldVisit } from '../work-activities/entities/field-visit.entities';
 import { HrAlertSchedulerService } from './hr-alert-scheduler.service';
@@ -27,9 +25,6 @@ import { PostgresAdvisoryLockService } from '../../../common/database/postgres-a
       CompanyUser,
       DailyActivityReport,
       FieldVisit,
-      PayrollRun,
-      Payslip,
-      EmployeeFinancePayrollInstruction,
       ActionItem,
       Employee,
     ]),

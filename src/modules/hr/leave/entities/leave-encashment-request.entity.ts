@@ -71,7 +71,7 @@ export class LeaveEncashmentRequest {
   @Column({ type: 'varchar', length: 120, nullable: true })
   payroll_handoff_reference: string | null;
 
-  /** Draft payroll input created at handoff; payroll approves it into a run. */
+  /** Legacy: input id from the removed payroll engine (no longer set). */
   @Column({ type: 'int', nullable: true, unique: true })
   payroll_input_id: number | null;
 
@@ -91,8 +91,8 @@ export class LeaveEncashmentRequest {
   payable_amount: string | null;
 
   /**
-   * NOT_PAID → IN_PAYROLL (handed to payroll) → PAID once the payroll run
-   * paying it is paid; REVERSED if payroll reverses it.
+   * NOT_PAID → IN_PAYROLL (HR recorded the payroll handoff) → PAID when HR
+   * records the payment. REVERSED is a legacy state of the removed payroll sync.
    */
   @Column({ type: 'varchar', length: 20, default: 'NOT_PAID' })
   payment_status: 'NOT_PAID' | 'IN_PAYROLL' | 'PAID' | 'FAILED' | 'REVERSED';

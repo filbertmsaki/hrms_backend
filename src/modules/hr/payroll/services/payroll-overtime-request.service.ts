@@ -22,12 +22,17 @@ import {
   PayrollOvertimeRequest,
   PayrollOvertimeRequestStatus,
 } from '../entities/payroll-overtime-request.entity';
-import { PayrollAuditService } from './payroll-core.services';
-import {
-  PayrollOvertimePolicy,
-  PayrollPeriod,
-} from '../entities/payroll-configuration.entities';
+import { PayrollAuditService } from './payroll-audit.service';
+import { PayrollPeriod } from '../entities/payroll-calendar.entities';
+import { PayrollPolicy } from '../entities/payroll-policy.entity';
 import { PayrollPeriodStatusEnum } from '../payroll.enums';
+
+/** Period statuses after which overtime inputs for its dates are frozen. */
+const INPUT_CLOSED_PERIOD_STATUSES = [
+  PayrollPeriodStatusEnum.PROCESSING,
+  PayrollPeriodStatusEnum.LOCKED,
+  PayrollPeriodStatusEnum.CLOSED,
+];
 
 export const OVERTIME_HR_REVIEW = 'overtime_requests:hr-review';
 
@@ -44,8 +49,8 @@ export class PayrollOvertimeRequestService {
     private readonly attendanceRepository: Repository<AttendanceDailySummary>,
     @InjectRepository(PayrollPeriod)
     private readonly payrollPeriodRepository: Repository<PayrollPeriod>,
-    @InjectRepository(PayrollOvertimePolicy)
-    private readonly overtimePolicyRepository: Repository<PayrollOvertimePolicy>,
+    @InjectRepository(PayrollPolicy)
+    private readonly payrollPolicyRepository: Repository<PayrollPolicy>,
   ) {}
 
   async create(actor: AuthenticatedUser, dto: CreatePayrollOvertimeRequestDto) {
@@ -105,15 +110,7 @@ export class PayrollOvertimeRequestService {
         workDate,
       })
       .andWhere('period.status IN (:...statuses)', {
-        statuses: [
-          PayrollPeriodStatusEnum.INPUT_CLOSED,
-          PayrollPeriodStatusEnum.PROCESSING,
-          PayrollPeriodStatusEnum.REVIEW,
-          PayrollPeriodStatusEnum.APPROVED,
-          PayrollPeriodStatusEnum.LOCKED,
-          PayrollPeriodStatusEnum.PAID,
-          PayrollPeriodStatusEnum.CLOSED,
-        ],
+        statuses: INPUT_CLOSED_PERIOD_STATUSES,
       })
       .getOne();
     if (period) {
@@ -305,20 +302,17 @@ export class PayrollOvertimeRequestService {
     workDate: string,
     summary: AttendanceDailySummary,
   ) {
-    const payrollPolicy = await this.overtimePolicyRepository
-      .createQueryBuilder('policy')
-      .where('policy.companyId = :companyId', { companyId })
-      .andWhere('policy.status = :status', { status: 'ACTIVE' })
-      .andWhere('policy.effectiveFrom <= :workDate', { workDate })
-      .andWhere(
-        '(policy.effectiveTo IS NULL OR policy.effectiveTo >= :workDate)',
-        {
-          workDate,
-        },
-      )
-      .orderBy('policy.effectiveFrom', 'DESC')
-      .addOrderBy('policy.id', 'DESC')
-      .getOne();
+    // Payroll → Setup → Payroll Policies: "Approved hours only" means
+    // overtime is paid only once approved.
+    const policy = await this.payrollPolicyRepository.findOneBy({
+      companyId,
+      policyKey: 'OVERTIME',
+      isActive: true,
+    });
+    const payrollPolicy =
+      policy && policy.effectiveFrom <= workDate
+        ? { approvalRequired: policy.treatment === 'APPROVED_HOURS_ONLY' }
+        : null;
     return requiresOvertimeApproval(
       summary.flags?.overtimeRequiresApproval,
       payrollPolicy?.approvalRequired,
@@ -396,15 +390,7 @@ export class PayrollOvertimeRequestService {
           workDate: request.workDate,
         })
         .andWhere('period.status IN (:...statuses)', {
-          statuses: [
-            PayrollPeriodStatusEnum.INPUT_CLOSED,
-            PayrollPeriodStatusEnum.PROCESSING,
-            PayrollPeriodStatusEnum.REVIEW,
-            PayrollPeriodStatusEnum.APPROVED,
-            PayrollPeriodStatusEnum.LOCKED,
-            PayrollPeriodStatusEnum.PAID,
-            PayrollPeriodStatusEnum.CLOSED,
-          ],
+          statuses: INPUT_CLOSED_PERIOD_STATUSES,
         })
         .getOne();
       if (closedPeriod) {

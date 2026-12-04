@@ -77,7 +77,7 @@ describe('Leave configuration readiness (real Postgres)', () => {
     }
   });
 
-  it('reports unapproved statutory, invalid bands, comp-off, carry and finance gaps without changing anything', async () => {
+  it('reports unapproved statutory, invalid bands, comp-off and carry gaps without changing anything', async () => {
     const before = await ds.query(
       `SELECT status, verification_status FROM leave_statutory_rule_sets WHERE company_id=$1 ORDER BY id`,
       [companyId],
@@ -97,8 +97,6 @@ describe('Leave configuration readiness (real Postgres)', () => {
         'invalid_sick_bands:TZ-MAINLAND',
         'rule_not_linked_to_leave_type:TZ-MAINLAND / maternity_leave',
         'comp_off_enabled_without_policy:CO (Comp off)',
-        'payroll_component_missing:LEAVE_ENCASHMENT',
-        'payroll_component_missing:PUBLIC_HOLIDAY_WORK',
       ]),
     );
     // Zanzibar is required but not in use by this company: a warning, naming the draft.
@@ -112,16 +110,13 @@ describe('Leave configuration readiness (real Postgres)', () => {
       expect.arrayContaining([
         'unlimited_carry_forward:AL (Annual)',
         'sick_bands_increase:TZ-MAINLAND',
-        'no_payroll_leave_rule:SL (Sick)',
         'missing_rule_type:TZ-MAINLAND / annual_leave',
       ]),
     );
-    expect(codes('ok')).toContain('unpaid_type_default:LWP (Unpaid)');
     expect(report.blocked_features).toEqual(
       expect.arrayContaining([
         'Compensatory-off earning',
         'Statutory rules for TZ-MAINLAND',
-        'Payroll handoff (LEAVE_ENCASHMENT)',
       ]),
     );
     expect(LeaveConfigReadinessService.toMarkdown(report)).toMatch(

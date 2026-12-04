@@ -23,7 +23,6 @@ import { Employee } from '../../employees/entities/employee.entity';
 import {
   EmployeeFinanceAccount,
   EmployeeFinanceInstallment,
-  EmployeeFinancePayrollInstruction,
 } from '../entities/employee-finance-account.entities';
 import {
   EmployeeFinanceApplication,
@@ -41,7 +40,6 @@ import {
   EmployeeFinanceApprovalStageEnum,
   EmployeeFinanceInstallmentStatusEnum,
   EmployeeFinanceLetterTemplateTypeEnum,
-  EmployeeFinancePayrollInstructionStatusEnum,
   EmployeeFinanceProductTypeEnum,
   EmployeeFinanceRequestStatusEnum,
 } from '../employee-finance.enums';
@@ -962,8 +960,6 @@ export class EmployeeFinanceAccountStatusService {
     private readonly accountRepository: Repository<EmployeeFinanceAccount>,
     @InjectRepository(EmployeeFinanceInstallment)
     private readonly installmentRepository: Repository<EmployeeFinanceInstallment>,
-    @InjectRepository(EmployeeFinancePayrollInstruction)
-    private readonly instructionRepository: Repository<EmployeeFinancePayrollInstruction>,
     @InjectRepository(EmployeeFinanceAdjustment)
     private readonly adjustmentRepository: Repository<EmployeeFinanceAdjustment>,
   ) {}
@@ -1059,9 +1055,7 @@ export class EmployeeFinanceAccountStatusService {
   }
 
   /**
-   * Flags instalments still unpaid `grace` days after their due date. An
-   * instalment reserved by an in-progress payroll run is left alone: payroll
-   * may still collect it.
+   * Flags instalments still unpaid `grace` days after their due date.
    */
   async markOverdue(companyId?: number, asOf = todayString()) {
     const graceDays = Math.max(
@@ -1104,14 +1098,6 @@ export class EmployeeFinanceAccountStatusService {
     let marked = 0;
     let penalties = 0;
     for (const installment of candidates) {
-      const reserved = await this.instructionRepository.count({
-        where: {
-          companyId: installment.companyId,
-          installmentId: installment.id,
-          status: EmployeeFinancePayrollInstructionStatusEnum.RESERVED,
-        },
-      });
-      if (reserved > 0) continue;
       installment.status = EmployeeFinanceInstallmentStatusEnum.OVERDUE;
       installment.overdueSince =
         installment.overdueSince ?? installment.dueDate;

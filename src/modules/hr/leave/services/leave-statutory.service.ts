@@ -14,13 +14,6 @@ import { AttendanceDailySummary } from '../../attendance/processing/entities/att
 import { Branch } from '../../branches/entities/branch.entity';
 import { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { Employee } from '../../employees/entities/employee.entity';
-import { PayrollComponent } from '../../payroll/entities/payroll-configuration.entities';
-import { PayrollPeriod } from '../../payroll/entities/payroll-configuration.entities';
-import { PayrollInput } from '../../payroll/entities/payroll-run.entities';
-import {
-  PayrollInputStatusEnum,
-  PayrollPeriodStatusEnum,
-} from '../../payroll/payroll.enums';
 import { LeaveRequest } from '../entities/leave-request.entity';
 import { LeaveStatutoryCompanySettings } from '../entities/leave-statutory-company-settings.entity';
 import {
@@ -1042,19 +1035,15 @@ export class LeaveStatutoryService {
   /**
    * Statutory pay for work on public holidays in a period, from finalized
    * attendance: hours worked × hourly rate (monthly basic ÷ monthly hours) ×
-   * premium %. With post=true, draft payroll inputs are created (once per
-   * employee and date) for payroll to approve; the PUBLIC_HOLIDAY_WORK
-   * component must be active and confirmed by Finance.
+   * premium %. Read-only: nothing is sent to payroll from here until the new
+   * payroll engine consumes these amounts.
    */
   async publicHolidayCompensation(
     companyId: number,
     dto: {
       from_date: string;
       to_date: string;
-      payroll_period_code?: string;
-      post?: boolean;
     },
-    actor: AuthenticatedUser,
   ) {
     const from = dto.from_date.slice(0, 10);
     const to = dto.to_date.slice(0, 10);
@@ -1160,20 +1149,6 @@ export class LeaveStatutoryService {
         status: 'calculated',
       });
     }
-    let posted = 0;
-    if (dto.post) {
-      if (!dto.payroll_period_code) {
-        throw new BadRequestException(
-          'payroll_period_code is required to post.',
-        );
-      }
-      posted = await this.postPublicHolidayInputs(
-        companyId,
-        dto.payroll_period_code,
-        lines,
-        actor,
-      );
-    }
     return {
       from_date: from,
       to_date: to,
@@ -1181,95 +1156,7 @@ export class LeaveStatutoryService {
         Math.round(
           lines.reduce((sum, line) => sum + Number(line.amount ?? 0), 0) * 100,
         ) / 100,
-      posted_inputs: posted,
       data: lines,
     };
-  }
-
-  private async postPublicHolidayInputs(
-    companyId: number,
-    periodCode: string,
-    lines: Array<Record<string, unknown>>,
-    actor: AuthenticatedUser,
-  ): Promise<number> {
-    return this.dataSource.transaction(async (manager) => {
-      const component = await manager.getRepository(PayrollComponent).findOne({
-        where: { companyId, code: 'PUBLIC_HOLIDAY_WORK' },
-      });
-      assertFinanceReady(component, 'PUBLIC_HOLIDAY_WORK', this.isProduction);
-      const period = await manager.getRepository(PayrollPeriod).findOne({
-        where: { companyId, periodCode: periodCode.trim() },
-      });
-      if (!period)
-        throw new BadRequestException(
-          `Payroll period ${periodCode} was not found.`,
-        );
-      if (
-        [
-          PayrollPeriodStatusEnum.LOCKED,
-          PayrollPeriodStatusEnum.CLOSED,
-        ].includes(period.status)
-      ) {
-        throw new ConflictException(
-          `Payroll period ${periodCode} is locked; choose an open period.`,
-        );
-      }
-      const repository = manager.getRepository(PayrollInput);
-      let created = 0;
-      for (const line of lines) {
-        if (line.status !== 'calculated') continue;
-        const reference = `public-holiday:${String(line.employee_id)}:${String(line.date)}`;
-        const exists = await repository.findOne({
-          where: { companyId, sourceReference: reference },
-        });
-        if (exists) continue;
-        await repository.save(
-          repository.create({
-            companyId,
-            payrollPeriodId: period.id,
-            employeeId: Number(line.employee_id),
-            componentCode: 'PUBLIC_HOLIDAY_WORK',
-            sourceModule: 'LEAVE_STATUTORY',
-            sourceReference: reference,
-            amount: Number(line.amount).toFixed(2),
-            quantity: String(line.hours),
-            rate: String(line.hourly_rate),
-            currency: String(line.currency),
-            status: PayrollInputStatusEnum.DRAFT,
-            payload: {
-              ...line,
-              created_by_company_user_id: actor.companyMembershipId ?? null,
-            },
-          }),
-        );
-        created += 1;
-      }
-      return created;
-    });
-  }
-}
-
-/**
- * A payroll component may receive leave money only once Finance has
- * confirmed its treatment (calculation_configuration.finance_verified), or
- * when it is marked as a test configuration outside production.
- */
-export function assertFinanceReady(
-  component: PayrollComponent | null,
-  code: string,
-  isProduction: boolean,
-): void {
-  if (!component || component.status !== 'ACTIVE') {
-    throw new ConflictException(
-      `Payroll component ${code} is not set up or not active. Ask payroll to configure it first.`,
-    );
-  }
-  const config = component.calculationConfiguration ?? {};
-  const verified = config.finance_verified === true;
-  const testOnly = config.test_configuration === true && !isProduction;
-  if (!verified && !testOnly) {
-    throw new ConflictException(
-      `Payroll component ${code} is waiting for Finance to confirm its GL account, tax and pension treatment.`,
-    );
   }
 }

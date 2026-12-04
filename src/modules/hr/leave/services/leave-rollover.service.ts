@@ -821,7 +821,7 @@ export class LeaveRolloverService {
           minimum_balance_after_encashment: '0.00',
           reason: `Automatic year-end encashment (rollover run ${run.id})`,
           // Business decision 2026-11-18: HR approves rollover encashments;
-          // approval hands them to payroll automatically.
+          // HR then records the payroll handoff manually.
           status: 'pending',
           reviewed_by_company_user_id: null,
           reviewed_at: null,

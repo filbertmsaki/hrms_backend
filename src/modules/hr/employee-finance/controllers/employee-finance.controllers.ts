@@ -43,7 +43,6 @@ import {
   DelegatedEmployeeFinanceDecisionDto,
   EmployeeFinanceJournalQueryDto,
   EmployeeFinancePaymentBatchDto,
-  EmployeeFinancePayrollPreviewQueryDto,
   EmployeeFinanceQueryDto,
   EvaluateEmployeeFinanceEligibilityDto,
   EvaluateMyEmployeeFinanceEligibilityDto,
@@ -54,7 +53,6 @@ import {
   PreviewEmployeeFinanceLetterTemplateDto,
   RequestEmployeeFinanceDefermentDto,
   RequestEmployeeFinanceRescheduleDto,
-  ResolveEmployeeFinanceShortfallDto,
   SettleEmployeeFinanceQuoteDto,
   SignOffEmployeeFinanceMigrationDto,
   UpdateEmployeeFinanceApplicationDto,
@@ -89,7 +87,6 @@ import {
 import {
   EmployeeFinanceAdjustmentService,
   EmployeeFinanceEscalationService,
-  EmployeeFinancePayrollOpsService,
 } from '../services/employee-finance-workflow.services';
 import { EmployeeFinanceLoanReportsService } from '../services/employee-finance-reporting.services';
 import { EmployeeFinanceIntegrationService } from '../services/employee-finance-integration.services';
@@ -946,73 +943,6 @@ export class EmployeeFinanceReconciliationController {
     @Query('dry_run') dryRun?: string,
   ) {
     return this.service.backfillInterestAccruals(req.user, dryRun !== 'false');
-  }
-}
-
-@ApiTags('Employee Finance Payroll')
-@ApiBearerAuth('access-token')
-@Controller('employee-finance/payroll')
-@UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
-export class EmployeeFinancePayrollController {
-  constructor(private readonly service: EmployeeFinancePayrollOpsService) {}
-
-  @Get('periods/options')
-  @Permissions('employee_finance:payroll')
-  periodOptions(@Req() req: AuthedRequest, @Query('search') search?: string) {
-    return this.service.periodOptions(
-      req.user,
-      typeof search === 'string' ? search : '',
-    );
-  }
-
-  @Get('runs/options')
-  @Permissions('employee_finance:payroll')
-  runOptions(@Req() req: AuthedRequest, @Query('search') search?: string) {
-    return this.service.runOptions(
-      req.user,
-      typeof search === 'string' ? search : '',
-    );
-  }
-
-  @Get('preview')
-  @Permissions('employee_finance:payroll')
-  preview(
-    @Req() req: AuthedRequest,
-    @Query() query: EmployeeFinancePayrollPreviewQueryDto,
-  ) {
-    return this.service.preview(req.user, query.payroll_period_id);
-  }
-
-  @Get('runs/:runId/deductions')
-  @Permissions('employee_finance:payroll')
-  runDeductions(
-    @Req() req: AuthedRequest,
-    @Param('runId', ParseIntPipe) runId: number,
-  ) {
-    return this.service.runDeductions(req.user, runId);
-  }
-
-  @Get('shortfalls')
-  @Permissions('employee_finance:payroll')
-  shortfalls(
-    @Req() req: AuthedRequest,
-    @Query('payroll_period_id') payrollPeriodId?: string,
-    @Query('include_resolved') includeResolved?: string,
-  ) {
-    return this.service.shortfalls(req.user, {
-      payroll_period_id: payrollPeriodId ? Number(payrollPeriodId) : undefined,
-      include_resolved: includeResolved === 'true',
-    });
-  }
-
-  @Post('shortfalls/:instructionId/resolve')
-  @Permissions('employee_finance:payroll')
-  resolveShortfall(
-    @Req() req: AuthedRequest,
-    @Param('instructionId', ParseIntPipe) instructionId: number,
-    @Body() dto: ResolveEmployeeFinanceShortfallDto,
-  ) {
-    return this.service.resolveShortfall(req.user, instructionId, dto);
   }
 }
 

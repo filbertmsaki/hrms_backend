@@ -9,44 +9,6 @@ import {
 } from './analytics-core.services';
 
 describe('AnalyticsReconciliationService', () => {
-  it('compares payroll totals using precision-safe money checks', async () => {
-    const dataSource = {
-      query: jest.fn().mockResolvedValue([
-        {
-          id: 1,
-          gross_total: '100.10',
-          analytics_gross: '100.10',
-          net_pay_total: '90.05',
-          analytics_net: '90.05',
-        },
-        {
-          id: 2,
-          gross_total: '200.00',
-          analytics_gross: '199.99',
-          net_pay_total: '150.00',
-          analytics_net: '150.01',
-        },
-      ]),
-    };
-
-    const service = new AnalyticsReconciliationService(dataSource as never);
-
-    await expect(service.reconcilePayroll(12)).resolves.toEqual([
-      {
-        code: 'PAYROLL_ANALYTICS_GROSS_MISMATCH',
-        payroll_run_id: 2,
-        expected: '200.00',
-        actual: '199.99',
-      },
-      {
-        code: 'PAYROLL_ANALYTICS_NET_MISMATCH',
-        payroll_run_id: 2,
-        expected: '150.00',
-        actual: '150.01',
-      },
-    ]);
-  });
-
   it('compares employee-finance balances using precision-safe money checks', async () => {
     const dataSource = {
       query: jest.fn().mockResolvedValue([

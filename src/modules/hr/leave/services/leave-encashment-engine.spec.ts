@@ -1,6 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
 import { LeaveEncashmentCalculatorService } from './leave-encashment-calculator.service';
-import { LeaveEncashmentPaymentSyncService } from './leave-encashment-payment-sync.service';
 
 function qbReturning(value: unknown) {
   const qb = {
@@ -104,111 +103,5 @@ describe('LeaveEncashmentCalculatorService', () => {
         asOf: '2026-12-31',
       }),
     ).rejects.toThrow('No effective compensation');
-  });
-});
-
-describe('LeaveEncashmentPaymentSyncService.syncOne', () => {
-  function setup(
-    run: { status: string } | null,
-    result: { status: string } | null,
-  ) {
-    const update = jest.fn();
-    const log = jest.fn();
-    const instance = Object.create(
-      LeaveEncashmentPaymentSyncService.prototype,
-    ) as LeaveEncashmentPaymentSyncService;
-    const repos: Record<string, unknown> = {
-      EmployeePayrollLineItem: {
-        find: () =>
-          Promise.resolve(
-            run
-              ? [
-                  {
-                    id: 1,
-                    payrollRunId: 50,
-                    employeePayrollResultId: 60,
-                    amount: '300000.00',
-                  },
-                ]
-              : [],
-          ),
-      },
-      PayrollRun: {
-        find: () => Promise.resolve(run ? [{ id: 50, ...run }] : []),
-      },
-      EmployeePayrollResult: {
-        find: () => Promise.resolve(result ? [{ id: 60, ...result }] : []),
-      },
-      LeaveEncashmentRequest: { update },
-    };
-    Object.assign(instance, {
-      dataSource: {
-        getRepository: (entity: { name: string }) => repos[entity.name],
-      },
-      leaveAuditService: { log },
-    });
-    return { instance, update, log };
-  }
-  const item = (payment: string, via: string | null = null) =>
-    ({
-      id: 7,
-      company_id: 1,
-      payment_status: payment,
-      payment_confirmed_via: via,
-      payroll_run_id: 50,
-    }) as never;
-
-  it('stays IN_PAYROLL until the payroll run is paid', async () => {
-    const { instance, update } = setup(
-      { status: 'APPROVED' },
-      { status: 'APPROVED' },
-    );
-    await expect(instance.syncOne(item('IN_PAYROLL'))).resolves.toBe(
-      'unchanged',
-    );
-    expect(update).toHaveBeenCalledWith(
-      { id: 7 },
-      expect.not.objectContaining({ payment_status: 'PAID' }),
-    );
-  });
-
-  it('marks PAID from a paid run, with the run reference', async () => {
-    const { instance, update, log } = setup(
-      { status: 'PAID' },
-      { status: 'PAID' },
-    );
-    await expect(instance.syncOne(item('IN_PAYROLL'))).resolves.toBe('paid');
-    expect(update).toHaveBeenCalledWith(
-      { id: 7 },
-      expect.objectContaining({
-        payment_status: 'PAID',
-        payment_confirmed_via: 'payroll',
-        payment_reference: 'payroll-run:50',
-      }),
-    );
-    expect(log).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'leave_encashment.paid_by_payroll' }),
-    );
-  });
-
-  it('marks REVERSED when payroll reverses a payroll-confirmed payment', async () => {
-    const { instance, update } = setup(
-      { status: 'REVERSED' },
-      { status: 'REVERSED' },
-    );
-    await expect(instance.syncOne(item('PAID', 'payroll'))).resolves.toBe(
-      'reversed',
-    );
-    expect(update).toHaveBeenCalledWith(
-      { id: 7 },
-      expect.objectContaining({ payment_status: 'REVERSED' }),
-    );
-  });
-
-  it('does not touch manually recorded payments', async () => {
-    const { instance } = setup({ status: 'REVERSED' }, { status: 'REVERSED' });
-    await expect(instance.syncOne(item('PAID', 'manual'))).resolves.toBe(
-      'unchanged',
-    );
   });
 });

@@ -37,6 +37,8 @@ const ALLIANCE_OVERRIDES: CompanyTemplateOverrides = {
     timetableDescription:
       'Standard Alliance Company schedule: Mon–Fri 08:15–17:15, Saturday 09:00–13:00, Sunday off.',
   },
+  // A private insurer: NSSF applies, PSSSF does not.
+  payroll: { employerSector: 'PRIVATE' },
 };
 
 function positiveInteger(value: string | undefined, fallback: number): number {

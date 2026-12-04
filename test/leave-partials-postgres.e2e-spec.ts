@@ -1,7 +1,7 @@
 /**
  * Leave "partials" closure (2026-11-18) against real Postgres and the real
  * Nest services: accumulation cap under concurrency, refunds into a year
- * closed by rollover, year-end encashment approval → automatic payroll
+ * closed by rollover, year-end encashment approval → manual payroll
  * handoff (and rejection refund), reconciliation, exit-settlement draft →
  * approve → void, the leave-cycle schedule, and PDF generation timing.
  *
@@ -226,7 +226,7 @@ describe('Leave partials closure (real Postgres, real services)', () => {
   });
 
   let approvedEncashmentId: number;
-  it('year-end encashment: HR approval hands it to payroll automatically, never marks it paid', async () => {
+  it('year-end encashment: HR approval waits for a manual payroll handoff, never marks it paid', async () => {
     const closed = await balance('2025');
     const make = async (label: string) => {
       const encId = await id(
@@ -269,7 +269,7 @@ describe('Leave partials closure (real Postgres, real services)', () => {
       ),
     ).rejects.toThrow(/approved in full or rejected/);
 
-    // No payroll period yet: approval succeeds, handoff is recorded as failed.
+    // Approval does not hand off to payroll: HR records the handoff.
     await leave.decideLeaveEncashmentRequest(
       companyId,
       approvedEncashmentId,
@@ -277,54 +277,40 @@ describe('Leave partials closure (real Postgres, real services)', () => {
       hr,
     );
     let [row] = await ds.query(
-      `SELECT status, payment_status, payroll_input_id, calculation FROM leave_encashment_requests WHERE id=$1`,
+      `SELECT status, payment_status, payroll_handoff_reference FROM leave_encashment_requests WHERE id=$1`,
       [approvedEncashmentId],
     );
-    expect(row.status).toBe('approved');
-    expect(row.payroll_input_id).toBeNull();
-    expect(row.calculation.auto_handoff_last_error).toMatch(
-      /No open payroll period/,
-    );
+    expect(row).toMatchObject({
+      status: 'approved',
+      payment_status: 'NOT_PAID',
+      payroll_handoff_reference: null,
+    });
 
-    const cal = await id(
-      `INSERT INTO payroll_calendars (company_id, code, name) VALUES ($1,'M','Monthly') RETURNING id`,
-      [companyId],
+    await leave.recordLeaveEncashmentPayrollHandoff(
+      companyId,
+      approvedEncashmentId,
+      { payroll_period_code: 'P-NEXT' },
+      hr,
     );
-    const end = new Date(Date.now() + 20 * 86_400_000)
-      .toISOString()
-      .slice(0, 10);
-    await ds.query(
-      `INSERT INTO payroll_periods (company_id, payroll_calendar_id, period_code, period_year, period_month, start_date, end_date, cutoff_date, payment_date, status)
-       VALUES ($1,$2,'P-NEXT',2026,12,$3,$4,$4,$4,'OPEN')`,
-      [companyId, cal, today, end],
-    );
-    await ds.query(
-      `INSERT INTO payroll_components (company_id, code, name, component_type, calculation_method, version, status, calculation_configuration)
-       VALUES ($1,'LEAVE_ENCASHMENT','Leave encashment','EARNING','EXTERNAL_INPUT',1,'ACTIVE',$2)`,
-      [companyId, JSON.stringify({ test_configuration: true })],
-    );
-    expect(await leave.retryPendingAutoHandOffs(companyId)).toMatchObject({
-      handed_off: 1,
-    });
-    expect(await leave.retryPendingAutoHandOffs(companyId)).toMatchObject({
-      handed_off: 0,
-    });
     [row] = await ds.query(
-      `SELECT e.payment_status, e.payroll_period_code, i.status::text input_status, i.amount::float amount
-         FROM leave_encashment_requests e JOIN payroll_inputs i ON i.id = e.payroll_input_id WHERE e.id=$1`,
+      `SELECT payment_status, payroll_period_code, payroll_handoff_reference, payable_amount::float amount
+         FROM leave_encashment_requests WHERE id=$1`,
       [approvedEncashmentId],
     );
     expect(row).toMatchObject({
       payment_status: 'IN_PAYROLL',
       payroll_period_code: 'P-NEXT',
-      input_status: 'DRAFT',
+      payroll_handoff_reference: `LEAVE-ENCASHMENT-${approvedEncashmentId}`,
       amount: 200000,
     });
-    const inputs = await ds.query(
-      `SELECT count(*)::int n FROM payroll_inputs WHERE company_id=$1`,
-      [companyId],
-    );
-    expect(inputs[0].n).toBe(1);
+    await expect(
+      leave.recordLeaveEncashmentPayrollHandoff(
+        companyId,
+        approvedEncashmentId,
+        { payroll_period_code: 'P-NEXT' },
+        hr,
+      ),
+    ).rejects.toThrow(/already been recorded/);
 
     // Rejection refunds the days to the current cycle, closed year unchanged.
     const before = calculateAvailableLeaveDays(
@@ -350,7 +336,8 @@ describe('Leave partials closure (real Postgres, real services)', () => {
     );
     const mine = rows.find((r) => r.encashment_id === approvedEncashmentId)!;
     expect(mine.status).toBe('SUBMITTED');
-    expect(mine.payroll_input_amount).toBe(200000);
+    expect(mine.payable_amount).toBe(200000);
+    expect(mine.payroll_period_code).toBe('P-NEXT');
   });
 
   it('exit settlement: preview changes no leave; approve and void transitions', async () => {

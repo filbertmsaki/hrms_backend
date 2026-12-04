@@ -128,18 +128,11 @@ describe('AttendanceDailySummaryService', () => {
   >;
   let shiftExpectationBuilder: ReturnType<typeof createQueryBuilderMock>;
   let timetableExpectationBuilder: ReturnType<typeof createQueryBuilderMock>;
-  let payrollLockQuery: jest.Mock;
 
   beforeEach(() => {
     processedEventRepository = createRepositoryMock();
     dailySummaryRepository = createRepositoryMock();
     dailySummaryRepository.find.mockResolvedValue([]);
-    payrollLockQuery = jest.fn(() =>
-      Promise.resolve([{ locked_through: null }]),
-    );
-    (dailySummaryRepository as unknown as { manager: unknown }).manager = {
-      query: payrollLockQuery,
-    };
     adjustmentRepository = createRepositoryMock();
     mobilePunchRepository = createRepositoryMock();
     leaveRequestRepository = createRepositoryMock();
@@ -434,23 +427,6 @@ describe('AttendanceDailySummaryService', () => {
       undefined,
       'Attendance summary recalculated',
     );
-  });
-
-  it('leaves days inside a closed payroll period untouched', async () => {
-    payrollLockQuery.mockResolvedValue([{ locked_through: '2026-06-30' }]);
-
-    const result = await service.recomputeForEmployeeDate(10, 1, '2026-06-12');
-
-    expect(result).toBe(false);
-    expect(employeeRepository.findOne).not.toHaveBeenCalled();
-    expect(dailySummaryRepository.save).not.toHaveBeenCalled();
-    expect(exceptionService.replaceForEmployeeDate).not.toHaveBeenCalled();
-    expect(payrollLockQuery).toHaveBeenCalledWith(expect.any(String), [
-      10,
-      1,
-      '2026-06-12',
-      expect.any(Array),
-    ]);
   });
 
   it.each([

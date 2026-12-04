@@ -22,10 +22,8 @@ import {
   provisionLeaveTypes,
   provisionLeaveWorkflow,
 } from './templates/leave';
-import {
-  provisionFinanceProducts,
-  provisionPayroll,
-} from './templates/payroll';
+import { provisionFinanceProducts } from './templates/finance-products';
+import { provisionPayroll } from './templates/payroll';
 import {
   CompanyTemplateOverrides,
   TemplateCompany,

@@ -83,6 +83,19 @@ describe('segregation of duties in company roles', () => {
     }
   });
 
+  it('lets an HR officer prepare enrollment and read the setup it inherits', () => {
+    const officer = role('HR_OFFICER');
+    expect([...officer]).toEqual(
+      expect.arrayContaining([
+        'payroll:profiles',
+        'payroll:profiles-read',
+        'payroll:config-read',
+      ]),
+    );
+    expect(officer.has('payroll:config')).toBe(false);
+    expect(officer.has('payroll:activate')).toBe(false);
+  });
+
   it('keeps leave policy overrides with HR managers, not officers', () => {
     expect(role('HR_OFFICER').has('leave_requests:override')).toBe(false);
     expect(role('HR_ADMIN').has('leave_requests:override')).toBe(true);

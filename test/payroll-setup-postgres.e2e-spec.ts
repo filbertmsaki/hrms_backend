@@ -1,0 +1,412 @@
+import 'reflect-metadata';
+import { INestApplication } from '@nestjs/common';
+import request from 'supertest';
+import type { App } from 'supertest/types';
+import { DataSource } from 'typeorm';
+import { hashPassword } from '../src/common/utils/hash.util';
+import { Company } from '../src/modules/companies/entities/company.entity';
+import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
+import { CompanyUserPermission } from '../src/modules/companies/entities/company-user-permission.entity';
+import { provisionPayroll } from '../src/modules/companies/templates/payroll';
+import { Permission } from '../src/modules/permissions/entities/permission.entity';
+import { User } from '../src/modules/users/entities/user.entity';
+import { createE2eApp } from './helpers/create-e2e-app';
+
+type Scheme = {
+  id: number;
+  code: string;
+  isActive: boolean;
+  version: number;
+  versions: Array<{ id: number; status: string; version: number }>;
+  current_version_id: number | null;
+};
+type Structure = { id: number; code: string; status: string; version: number };
+
+/**
+ * Payroll → Setup against real Postgres: the seeded company configuration,
+ * maker-checker approval of statutory versions and salary structures,
+ * optimistic locking, and the setup status that gates employee enrollment.
+ */
+describe('Payroll setup (e2e, real Postgres)', () => {
+  let app: INestApplication;
+  let dataSource: DataSource;
+  let companyId: number;
+  const userIds: number[] = [];
+  const membershipIds = new Map<string, number>();
+  const password = 'PayrollSetup!2026';
+  let maker: string;
+  let checker: string;
+
+  beforeAll(async () => {
+    app = await createE2eApp();
+    dataSource = app.get(DataSource);
+    const suffix = `${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+    const company = await dataSource.getRepository(Company).save({
+      name: `E2E Payroll Setup ${suffix}`,
+      slug: `e2e-payroll-setup-${suffix}`,
+      status: 'active',
+    });
+    companyId = company.id;
+    await provisionPayroll(dataSource.manager, company, {
+      mode: 'active',
+      overrides: { payroll: { employerSector: 'PRIVATE' } },
+      log: () => undefined,
+    });
+
+    const login = async (label: string, permissionNames: string[]) => {
+      const email = `payroll.setup.${label}.${suffix}@example.com`;
+      const user = await dataSource.getRepository(User).save({
+        user_no: `E2E-PS-${label}-${suffix}`.slice(0, 20),
+        first_name: 'Payroll',
+        last_name: label,
+        phone: `+2557${label.length}${suffix}`.slice(0, 20),
+        email,
+        password: await hashPassword(password),
+        status: 'active',
+        user_type: 'COMPANY_USER',
+        is_email_verified: true,
+        auth_token_version: 1,
+      });
+      userIds.push(user.id);
+      const membership = await dataSource.getRepository(CompanyUser).save({
+        company_id: companyId,
+        user_id: user.id,
+        status: 'active',
+        is_default: true,
+      });
+      membershipIds.set(label, membership.id);
+      const permissions = await dataSource
+        .getRepository(Permission)
+        .findBy(permissionNames.map((name) => ({ name })));
+      expect(permissions).toHaveLength(permissionNames.length);
+      await dataSource.getRepository(CompanyUserPermission).save(
+        permissions.map((permission) => ({
+          company_user_id: membership.id,
+          permission_id: permission.id,
+        })),
+      );
+      const response = await request(app.getHttpServer() as App)
+        .post('/api/auth/login')
+        .send({ email, password })
+        .expect(201);
+      return 'Bearer ' + (response.body.access_token as string);
+    };
+    maker = await login('maker', ['payroll:config', 'payroll:config-read']);
+    checker = await login('checker', [
+      'payroll:config-read',
+      'payroll:statutory-approve',
+      'payroll:structure-approve',
+    ]);
+  });
+
+  afterAll(async () => {
+    if (dataSource?.isInitialized && companyId) {
+      for (const table of [
+        'payroll_approval_levels',
+        'payroll_approval_workflows',
+        'payroll_accounting_mappings',
+        'payroll_gl_accounts',
+        'payroll_policies',
+        'salary_structure_lines',
+        'salary_structures',
+        'salary_grades',
+        'salary_components',
+        'statutory_tax_bands',
+        'statutory_scheme_versions',
+        'statutory_schemes',
+        'payroll_periods',
+        'payroll_calendars',
+        'payroll_settings',
+        'payroll_audit_logs',
+      ])
+        await dataSource.query(`DELETE FROM "${table}" WHERE company_id = $1`, [
+          companyId,
+        ]);
+      await dataSource.query(
+        'DELETE FROM company_user_permissions WHERE company_user_id IN (SELECT id FROM company_users WHERE company_id = $1)',
+        [companyId],
+      );
+      await dataSource.query(
+        'DELETE FROM company_users WHERE company_id = $1',
+        [companyId],
+      );
+      if (userIds.length)
+        await dataSource.query('DELETE FROM users WHERE id = ANY($1)', [
+          userIds,
+        ]);
+      await dataSource.query('DELETE FROM companies WHERE id = $1', [
+        companyId,
+      ]);
+    }
+    await app?.close();
+  });
+
+  const api = (path: string) => '/api/payroll/setup' + path;
+  const http = () => request(app.getHttpServer() as App);
+  const step = (
+    body: { steps: Array<{ key: string; complete: boolean }> },
+    key: string,
+  ) => body.steps.find((item) => item.key === key);
+
+  it('seeds the Tanzania Mainland configuration with statutory items awaiting approval', async () => {
+    const settings = await http()
+      .get(api('/settings'))
+      .set('Authorization', maker)
+      .expect(200);
+    expect(settings.body.configured).toBe(true);
+    expect(settings.body.settings).toMatchObject({
+      countryCode: 'TZ',
+      jurisdictionCode: 'TZ_MAINLAND',
+      currency: 'TZS',
+      paymentDay: 25,
+      cutoffDay: 20,
+      prorationMethod: 'CALENDAR_DAYS',
+      status: 'ACTIVE',
+    });
+
+    const calendars = await http()
+      .get(api('/calendars'))
+      .set('Authorization', maker)
+      .expect(200);
+    const calendar = (calendars.body as Array<{ id: number; code: string }>)[0];
+    expect(calendar).toMatchObject({ code: 'MONTHLY', status: 'ACTIVE' });
+    const periods = await http()
+      .get(api(`/calendars/${calendar.id}/periods`))
+      .set('Authorization', maker)
+      .expect(200);
+    expect(periods.body).toHaveLength(12);
+    expect(periods.body[1]).toMatchObject({
+      sequence: 2,
+      cutoffDate: expect.stringMatching(/-02-20$/),
+      paymentDate: expect.stringMatching(/-02-25$/),
+      status: 'SCHEDULED',
+    });
+
+    const status = await http()
+      .get(api('/status'))
+      .set('Authorization', maker)
+      .expect(200);
+    expect(status.body.complete).toBe(false);
+    expect(step(status.body, 'general')?.complete).toBe(true);
+    expect(step(status.body, 'statutory')?.complete).toBe(false);
+    expect(step(status.body, 'structures')?.complete).toBe(false);
+
+    // The checker can read but not change configuration.
+    await http()
+      .put(api('/settings'))
+      .set('Authorization', checker)
+      .send({})
+      .expect(403);
+  });
+
+  it('approves statutory versions maker-checker, only after rate verification', async () => {
+    const list = async () =>
+      (
+        await http()
+          .get(api('/statutory/schemes'))
+          .set('Authorization', maker)
+          .expect(200)
+      ).body as Scheme[];
+    const schemes = await list();
+    expect(schemes.map((scheme) => scheme.code).sort()).toEqual(
+      ['HESLB', 'NHIF', 'NSSF', 'PAYE', 'PSSSF', 'SDL', 'WCF'].sort(),
+    );
+    const paye = schemes.find((scheme) => scheme.code === 'PAYE')!;
+    const draft = paye.versions[0];
+    expect(draft.status).toBe('DRAFT');
+
+    // A scheme cannot be switched on before a version is approved.
+    await http()
+      .patch(api(`/statutory/schemes/${paye.id}`))
+      .set('Authorization', maker)
+      .send({ is_active: true })
+      .expect(400);
+
+    await http()
+      .post(api(`/statutory/versions/${draft.id}/submit`))
+      .set('Authorization', maker)
+      .expect(201);
+    // The maker cannot approve (no permission); the checker must verify rates.
+    await http()
+      .post(api(`/statutory/versions/${draft.id}/approve`))
+      .set('Authorization', maker)
+      .send({ rates_verified: true })
+      .expect(403);
+    await http()
+      .post(api(`/statutory/versions/${draft.id}/approve`))
+      .set('Authorization', checker)
+      .send({ rates_verified: false })
+      .expect(400);
+    await http()
+      .post(api(`/statutory/versions/${draft.id}/approve`))
+      .set('Authorization', checker)
+      .send({ rates_verified: true, note: 'Checked against TRA rates' })
+      .expect(201);
+
+    for (const scheme of schemes) {
+      if (scheme.code !== 'PAYE') {
+        const id = scheme.versions[0].id;
+        await http()
+          .post(api(`/statutory/versions/${id}/submit`))
+          .set('Authorization', maker)
+          .expect(201);
+        await http()
+          .post(api(`/statutory/versions/${id}/approve`))
+          .set('Authorization', checker)
+          .send({ rates_verified: true })
+          .expect(201);
+      }
+      const current = (await list()).find((item) => item.id === scheme.id)!;
+      await http()
+        .patch(api(`/statutory/schemes/${scheme.id}`))
+        .set('Authorization', maker)
+        .send({ is_active: true, expected_version: current.version })
+        .expect(200);
+    }
+
+    // A stale optimistic-lock version is refused.
+    await http()
+      .patch(api(`/statutory/schemes/${paye.id}`))
+      .set('Authorization', maker)
+      .send({ name: 'Pay As You Earn', expected_version: 0 })
+      .expect(409);
+
+    // 2.3M gross with NSSF: 230,000 pension first, PAYE on 2,070,000.
+    const preview = await http()
+      .post(api('/statutory/preview'))
+      .set('Authorization', maker)
+      .send({ gross: '2300000', basic: '2300000', memberships: ['NSSF'] })
+      .expect(201);
+    expect(preview.body.taxable_income).toBe('2070000.00');
+    const lines = preview.body.lines as Array<{
+      scheme_code: string;
+      employee_amount: string;
+    }>;
+    expect(
+      lines.find((line) => line.scheme_code === 'PAYE')?.employee_amount,
+    ).toBe('449000.00');
+    expect(
+      lines.find((line) => line.scheme_code === 'NSSF')?.employee_amount,
+    ).toBe('230000.00');
+  });
+
+  it('activates a salary structure only through independent approval', async () => {
+    const structures = (
+      await http()
+        .get(api('/salary-structures'))
+        .set('Authorization', maker)
+        .expect(200)
+    ).body as Structure[];
+    expect(structures).toHaveLength(7);
+    const str003 = structures.find((item) => item.code === 'STR003')!;
+    expect(str003.status).toBe('DRAFT');
+
+    const preview = await http()
+      .get(api(`/salary-structures/${str003.id}/preview`))
+      .query({ basic: '2000000' })
+      .set('Authorization', maker)
+      .expect(200);
+    // Basic 2M + housing 20% + transport, meal, communication, responsibility.
+    expect(preview.body.gross_pay).toBe('2800000.00');
+
+    await http()
+      .post(api(`/salary-structures/${str003.id}/submit`))
+      .set('Authorization', maker)
+      .expect(201);
+    await http()
+      .post(api(`/salary-structures/${str003.id}/approve`))
+      .set('Authorization', maker)
+      .expect(403);
+    await http()
+      .post(api(`/salary-structures/${str003.id}/approve`))
+      .set('Authorization', checker)
+      .expect(201);
+    const approved = await http()
+      .get(api(`/salary-structures/${str003.id}`))
+      .set('Authorization', maker)
+      .expect(200);
+    expect(approved.body).toMatchObject({ code: 'STR003', status: 'ACTIVE' });
+
+    // A new version copies the lines into a draft that starts later.
+    const targetDate = approved.body.effectiveFrom as string;
+    const midyear = `${targetDate.slice(0, 4)}-07-01`;
+    const next = await http()
+      .post(api(`/salary-structures/${str003.id}/versions`))
+      .set('Authorization', maker)
+      .send({ effective_from: midyear, change_reason: 'Mid-year review' })
+      .expect(201);
+    const draft = await http()
+      .get(api(`/salary-structures/${next.body.id}`))
+      .set('Authorization', maker)
+      .expect(200);
+    expect(draft.body).toMatchObject({
+      code: 'STR003',
+      versionNumber: 2,
+      status: 'DRAFT',
+      minimumBasic: '1500000.00',
+    });
+    expect(draft.body.lines).toHaveLength(approved.body.lines.length);
+
+    const status = await http()
+      .get(api('/status'))
+      .query({ target_date: targetDate })
+      .set('Authorization', maker)
+      .expect(200);
+    expect(step(status.body, 'statutory')?.complete).toBe(true);
+    expect(step(status.body, 'structures')?.complete).toBe(true);
+
+    const audit = await http()
+      .get(api('/audit'))
+      .set('Authorization', maker)
+      .expect(200);
+    expect(audit.body.length).toBeGreaterThan(0);
+  });
+
+  it('requires setup to cover the selected date and appends periods without regenerating existing months', async () => {
+    const calendars = await http()
+      .get(api('/calendars'))
+      .set('Authorization', maker)
+      .expect(200);
+    const calendar = calendars.body[0] as { id: number; endDate: string; version: number };
+    const year = Number(calendar.endDate.slice(0, 4)) + 1;
+    const target_date = `${year}-01-01`;
+    const periodsPath = api(`/calendars/${calendar.id}/periods`);
+    const previous = await http().get(periodsPath).set('Authorization', maker).expect(200);
+    const status = () => http().get(api('/status')).query({ target_date }).set('Authorization', maker).expect(200);
+    const initial = await status();
+    expect(initial.body.target_date).toBe(target_date);
+    expect(step(initial.body, 'calendars')?.complete).toBe(false);
+
+    await http().post(api(`/calendars/${calendar.id}/extend`)).set('Authorization', maker)
+      .send({ end_date: `${year}-12-31`, payment_day: 26, cutoff_day: 19, expected_version: calendar.version })
+      .expect(201);
+    const extended = await http().get(periodsPath).set('Authorization', maker).expect(200);
+    expect(extended.body.slice(0, 12)).toEqual(previous.body);
+    expect(extended.body).toHaveLength(24);
+    expect(extended.body[12]).toMatchObject({
+      sequence: 13, startDate: target_date, cutoffDate: `${year}-01-19`, paymentDate: `${year}-01-26`, status: 'SCHEDULED',
+    });
+    expect(step((await status()).body, 'calendars')?.complete).toBe(true);
+    await http().post(api(`/calendars/${calendar.id}/extend`)).set('Authorization', maker)
+      .send({ end_date: `${year + 1}-12-31`, expected_version: calendar.version })
+      .expect(409);
+  });
+
+  it('blocks the same reviewer at multiple approval levels and can report complete setup', async () => {
+    const calendars = await http().get(api('/calendars')).set('Authorization', maker).expect(200);
+    const target_date = (calendars.body[0] as { startDate: string }).startDate;
+    const level = { approver_type: 'USER', company_user_id: membershipIds.get('checker') };
+    const workflow = (levels: Array<typeof level & { name: string }>) => http()
+      .put(api('/approval-workflows/EMPLOYEE_ENROLLMENT'))
+      .set('Authorization', maker)
+      .send({ name: 'Independent enrollment review', is_active: true, levels })
+      .expect(200);
+    const status = () => http().get(api('/status')).query({ target_date }).set('Authorization', maker).expect(200);
+    await workflow([{ ...level, name: 'HR review' }, { ...level, name: 'Finance review' }]);
+    expect(step((await status()).body, 'accounting')?.complete).toBe(false);
+    await workflow([{ ...level, name: 'Final approval' }]);
+    const ready = await status();
+    expect(ready.body.complete).toBe(true);
+    expect(ready.body.completed_steps).toBe(8);
+  });
+});
