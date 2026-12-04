@@ -1155,6 +1155,7 @@ export class EmployeeDeviceAssignmentsService {
     deviceId: number,
     cardId: number,
     actor: AssignmentActor = {},
+    deviceOnly = false,
   ) {
     const employee = await this.findEmployeeOrFail(companyId, employeeId, true);
     const assignment = await this.findAssignmentByEmployeeOrFail(
@@ -1175,35 +1176,57 @@ export class EmployeeDeviceAssignmentsService {
       cardNo,
     );
 
-    credential.credentialStatus = EmployeeAccessCredentialStatusEnum.DELETED;
-    credential.lastSyncedAt = new Date();
-    credential.metadata = this.mergeCardMetadata(credential.metadata, {
-      card: {
-        card_no: cardNo,
-        card_type: this.readCardType(credential),
-        is_enabled: false,
-        sync_status: 'DELETED',
-        sync_error: null,
-        deleted_at: new Date().toISOString(),
-        last_updated_at: new Date().toISOString(),
-      },
-      device_syncs: {
-        [String(deviceId)]: {
-          device_id: deviceId,
-          employee_no: assignment.employeeNo,
+    const deletedAt = new Date().toISOString();
+    const cardType = this.readCardType(credential);
+    const deviceSync = {
+      device_id: deviceId,
+      employee_no: assignment.employeeNo,
+      card_no: cardNo,
+      card_type: cardType,
+      enabled: false,
+      sync_status: 'DELETED',
+      sync_error: null,
+      last_synced_at: deletedAt,
+      deleted_at: deletedAt,
+      last_updated_at: deletedAt,
+    };
+    const deviceMetadata = { device_syncs: { [String(deviceId)]: deviceSync } };
+    let saved: EmployeeAccessCredential;
+    if (deviceOnly) {
+      // Re-read the shared record under a row lock before changing this reader's status.
+      saved = await this.credentialRepository.manager.transaction(
+        async (manager) => {
+          const cards = manager.getRepository(EmployeeAccessCredential);
+          const latest = await cards.findOne({
+            where: { id: credential.id, companyId, employeeId },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!latest) throw new NotFoundException('Employee card not found');
+          latest.metadata = this.mergeCardMetadata(
+            latest.metadata,
+            deviceMetadata,
+          );
+          return cards.save(latest);
+        },
+      );
+    } else {
+      credential.credentialStatus = EmployeeAccessCredentialStatusEnum.DELETED;
+      credential.lastSyncedAt = new Date(deletedAt);
+      credential.metadata = this.mergeCardMetadata(credential.metadata, {
+        ...deviceMetadata,
+        card: {
           card_no: cardNo,
-          card_type: this.readCardType(credential),
-          enabled: false,
+          card_type: cardType,
+          is_enabled: false,
           sync_status: 'DELETED',
           sync_error: null,
-          last_synced_at: new Date().toISOString(),
-          deleted_at: new Date().toISOString(),
-          last_updated_at: new Date().toISOString(),
+          deleted_at: deletedAt,
+          last_updated_at: deletedAt,
         },
-      },
-    });
+      });
+      saved = await this.credentialRepository.save(credential);
+    }
 
-    const saved = await this.credentialRepository.save(credential);
     this.logCardAudit(companyId, employee, deviceId, assignment.employeeNo, {
       action: 'DELETE',
       cardNo,
@@ -1213,7 +1236,9 @@ export class EmployeeDeviceAssignmentsService {
     });
 
     return {
-      message: 'Employee card deleted successfully',
+      message: deviceOnly
+        ? 'Card removed from the device'
+        : 'Employee card deleted successfully',
       card: this.mapCardCredential(saved, deviceId),
       device_result: deviceResult.device_response,
     };
@@ -3335,6 +3360,8 @@ export class EmployeeDeviceAssignmentsService {
       employee_id: item.employeeId,
       employee_no: toNullableString(scopedDeviceSync.employee_no) ?? null,
       device_id: deviceId ?? null,
+      source_device_id: item.deviceId,
+      device_sync_status: toNullableString(scopedDeviceSync.sync_status),
       card_no: item.cardNo,
       card_type:
         toNullableString(scopedDeviceSync.card_type) ??

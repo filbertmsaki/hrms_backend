@@ -1,6 +1,22 @@
 import { AccessReconciliationOperationsController } from './access-reconciliation-operations.controller';
 
 describe('reconciliation device inspection', () => {
+  it('filters and paginates operations within the tenant and selected device', async () => {
+    const operations = { find: jest.fn().mockResolvedValue([]) };
+    const controller = new AccessReconciliationOperationsController(
+      operations as never,
+      {} as never,
+      {} as never,
+    );
+    await controller.list({ user: { companyId: 7 } } as never, 5, 2, 20);
+    expect(operations.find).toHaveBeenCalledWith({
+      where: { companyId: 7, deviceId: 5 },
+      order: { id: 'DESC' },
+      skip: 20,
+      take: 20,
+    });
+  });
+
   it('does not contact a device for an unlinked device user', async () => {
     const operations = {
       findOne: jest

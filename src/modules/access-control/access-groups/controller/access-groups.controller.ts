@@ -50,6 +50,13 @@ class AccessGroupQueryDto {
   @IsInt()
   @Min(1)
   @IsOptional()
+  device_id?: number;
+
+  @ApiPropertyOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @IsOptional()
   limit?: number;
 
   @ApiPropertyOptional()
@@ -221,12 +228,14 @@ export class AccessGroupsController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
     @Param('doorId', ParseIntPipe) doorId: number,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
     return this.groupsService.removeDoor(
       req.user.companyId!,
       id,
       doorId,
       req.user.companyMembershipId ?? null,
+      deviceId,
     );
   }
 
@@ -353,7 +362,8 @@ export class AccessGroupsController {
   listDoors(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.groupsService.listGroupDoors(req.user.companyId!, id);
+    return this.groupsService.listGroupDoors(req.user.companyId!, id, deviceId);
   }
 }

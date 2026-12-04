@@ -120,8 +120,9 @@ export class AccessDoorsController {
   findOne(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.accessDoorsService.findOne(req.user.companyId!, id);
+    return this.accessDoorsService.findOne(req.user.companyId!, id, deviceId);
   }
 
   @Patch(':id')
@@ -132,8 +133,14 @@ export class AccessDoorsController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateAccessDoorDto,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.accessDoorsService.update(req.user.companyId!, id, dto);
+    return this.accessDoorsService.update(
+      req.user.companyId!,
+      id,
+      dto,
+      deviceId,
+    );
   }
 
   @Delete(':id')
@@ -143,8 +150,9 @@ export class AccessDoorsController {
   remove(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.accessDoorsService.remove(req.user.companyId!, id);
+    return this.accessDoorsService.remove(req.user.companyId!, id, deviceId);
   }
 
   @Post('sync-from-device/:deviceId')
@@ -174,8 +182,13 @@ export class AccessDoorsController {
   syncToDevice(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.accessDoorsService.syncToDevice(req.user.companyId!, id);
+    return this.accessDoorsService.syncToDevice(
+      req.user.companyId!,
+      id,
+      deviceId,
+    );
   }
 
   @Get(':id/device-config')
@@ -188,10 +201,12 @@ export class AccessDoorsController {
   getDoorConfiguration(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
     return this.accessDoorsService.getDoorConfiguration(
       req.user.companyId!,
       id,
+      deviceId,
     );
   }
 
@@ -202,8 +217,9 @@ export class AccessDoorsController {
   openDoor(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.accessDoorsService.openDoor(req.user.companyId!, id);
+    return this.accessDoorsService.openDoor(req.user.companyId!, id, deviceId);
   }
 
   @Post(':id/close')
@@ -213,8 +229,9 @@ export class AccessDoorsController {
   closeDoor(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.accessDoorsService.closeDoor(req.user.companyId!, id);
+    return this.accessDoorsService.closeDoor(req.user.companyId!, id, deviceId);
   }
 
   @Post(':id/always-open')
@@ -227,8 +244,13 @@ export class AccessDoorsController {
   alwaysOpenDoor(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.accessDoorsService.alwaysOpenDoor(req.user.companyId!, id);
+    return this.accessDoorsService.alwaysOpenDoor(
+      req.user.companyId!,
+      id,
+      deviceId,
+    );
   }
 
   @Post(':id/always-close')
@@ -241,7 +263,12 @@ export class AccessDoorsController {
   alwaysCloseDoor(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
-    return this.accessDoorsService.alwaysCloseDoor(req.user.companyId!, id);
+    return this.accessDoorsService.alwaysCloseDoor(
+      req.user.companyId!,
+      id,
+      deviceId,
+    );
   }
 }

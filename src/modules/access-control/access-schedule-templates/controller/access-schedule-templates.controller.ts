@@ -49,6 +49,13 @@ class AccessScheduleTemplateQueryDto {
   @IsInt()
   @Min(1)
   @IsOptional()
+  device_id?: number;
+
+  @ApiPropertyOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @IsOptional()
   limit?: number;
 
   @ApiPropertyOptional()

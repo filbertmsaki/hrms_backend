@@ -81,7 +81,7 @@ export class HikvisionSyncJobsService {
     return this.mapQueuedJob(job);
   }
 
-  async getJobStatus(companyId: number, jobId: string) {
+  async getJobStatus(companyId: number, jobId: string, deviceId?: number) {
     const job = await this.syncQueue.getJob(jobId);
     if (!job) {
       throw new NotFoundException('Sync job not found');
@@ -90,6 +90,9 @@ export class HikvisionSyncJobsService {
     if (job.data.companyId !== companyId) {
       throw new ForbiddenException('You cannot access this sync job');
     }
+
+    if (deviceId !== undefined && job.data.deviceId !== deviceId)
+      throw new NotFoundException('Sync job not found for the selected device');
 
     const state = await job.getState();
 

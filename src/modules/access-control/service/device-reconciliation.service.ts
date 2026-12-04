@@ -118,6 +118,49 @@ export class DeviceReconciliationService {
     return { enabled };
   }
 
+  async retry(actor: AuthenticatedUser, device: number, operationId: number) {
+    this.requireAccess(actor.permissions);
+    if (!actor.companyId || !actor.companyMembershipId)
+      throw new ForbiddenException();
+    const company = actor.companyId;
+    const result = await this.locks.runWithLock(
+      this.key(company, device),
+      async () => {
+        const rows: Array<{ id: number }> = await this.db.query(
+          `WITH queued AS (
+          UPDATE access_reconciliation_operations o
+          SET next_attempt_at=now(), updated_at=now()
+          FROM access_device_reconciliation_policies p
+          WHERE o.id=$1 AND o.company_id=$2 AND o.device_id=$3
+            AND o.status='RETRY' AND (o.effective_date IS NULL OR o.effective_date<=CURRENT_DATE)
+            AND (o.reason<>'CREDENTIAL_STATUS' OR $4)
+            AND p.company_id=o.company_id AND p.device_id=o.device_id
+            AND p.enabled AND o.created_at>=p.enabled_at
+          RETURNING o.id
+        ) SELECT id FROM queued`,
+          [
+            operationId,
+            company,
+            device,
+            hasPermission(
+              actor.permissions,
+              'employee_access_credentials:update',
+            ),
+          ],
+        );
+        if (!rows.length)
+          throw new ConflictException(
+            'This operation is no longer eligible for retry on this device.',
+          );
+      },
+    );
+    if (!result.acquired)
+      throw new ConflictException(
+        'A reader operation is running. Retry when it finishes.',
+      );
+    return { queued: true };
+  }
+
   @Cron(CronExpression.EVERY_MINUTE)
   async run() {
     const keys: Array<{ id: number; company_id: number; device_id: number }> =

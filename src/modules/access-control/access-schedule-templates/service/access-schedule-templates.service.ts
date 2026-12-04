@@ -25,6 +25,7 @@ import { AccessScheduleTemplateTypeEnum } from '../enum/access-schedule-template
 
 type AccessScheduleTemplateQuery = {
   page?: number;
+  device_id?: number;
   limit?: number;
   sortBy?: string;
   sortOrder?: SortDirection;
@@ -83,6 +84,7 @@ export class AccessScheduleTemplatesService {
   async findAll(companyId: number, query: AccessScheduleTemplateQuery) {
     const {
       page = 1,
+      device_id,
       limit = 20,
       sortBy = 'created_at',
       sortOrder = SortDirection.DESC,
@@ -94,6 +96,15 @@ export class AccessScheduleTemplatesService {
     const qb = this.templateRepository
       .createQueryBuilder('template')
       .where('template.company_id = :companyId', { companyId });
+
+    if (device_id !== undefined) {
+      qb.andWhere(
+        '(template.device_id = :deviceId OR template.device_id IS NULL)',
+        {
+          deviceId: device_id,
+        },
+      );
+    }
 
     if (status) {
       qb.andWhere('template.status = :status', { status });

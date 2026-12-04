@@ -35,6 +35,7 @@ import { HikvisionAttendanceSyncJob } from './entities/hikvision-attendance-sync
 import { HikvisionDoorSyncService } from './hikvision-door.service';
 import { HikvisionPeopleCredentialSyncController } from './hikvision-people-credential-sync.controller';
 import { HikvisionPeopleCredentialSyncService } from './hikvision-people-credential-sync.service';
+import { HikvisionDeviceMaintenanceService } from './hikvision-device-maintenance.service';
 import { HikvisionService } from './hikvision.service';
 import { HikvisionUserManagementService } from './hikvision-user-management.service';
 import { HikvisionAttendanceLog } from './entities/hikvision-attendance-log.entity';
@@ -88,6 +89,7 @@ import { AttendanceDeviceIdentityReviewService } from './attendance-device-ident
     AttendanceDeviceIdentityReviewService,
     DeviceAccessWriteLockService,
     HikvisionService,
+    HikvisionDeviceMaintenanceService,
     HikvisionDoorSyncService,
     HikvisionAccessControlService,
     HikvisionAttendanceSyncService,

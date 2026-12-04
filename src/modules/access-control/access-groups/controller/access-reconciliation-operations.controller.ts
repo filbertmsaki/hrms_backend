@@ -1,10 +1,12 @@
 import {
   BadRequestException,
   Controller,
+  DefaultValuePipe,
   Get,
   NotFoundException,
   Param,
   ParseIntPipe,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -35,11 +37,28 @@ export class AccessReconciliationOperationsController {
 
   @Get()
   @Permissions('access_groups:read', 'data_scope:company')
-  async list(@Req() req: Request & { user: AuthenticatedUser }) {
+  async list(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
+    @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit = 100,
+  ) {
+    if (
+      (deviceId !== undefined && deviceId < 1) ||
+      page < 1 ||
+      page > 1000000 ||
+      limit < 1 ||
+      limit > 100
+    )
+      throw new BadRequestException('Invalid device or page.');
     const rows = await this.operations.find({
-      where: { companyId: req.user.companyId! },
+      where: {
+        companyId: req.user.companyId!,
+        ...(deviceId !== undefined ? { deviceId } : {}),
+      },
       order: { id: 'DESC' },
-      take: 100,
+      skip: (page - 1) * limit,
+      take: limit,
     });
     return {
       data: rows.map((row) => ({
@@ -54,6 +73,7 @@ export class AccessReconciliationOperationsController {
         status: row.status,
         created_at: row.createdAt,
         last_error: row.lastError,
+        next_attempt_at: row.nextAttemptAt,
       })),
       warning:
         'Enabled readers process new changes. Review unresolved or independently configured rights in the operation details.',
@@ -69,10 +89,11 @@ export class AccessReconciliationOperationsController {
   async inspectDevice(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
     const companyId = req.user.companyId!;
     const operation = await this.operations.findOne({
-      where: { id, companyId },
+      where: { id, companyId, ...(deviceId !== undefined ? { deviceId } : {}) },
     });
     if (!operation)
       throw new NotFoundException('Access reconciliation operation not found');
