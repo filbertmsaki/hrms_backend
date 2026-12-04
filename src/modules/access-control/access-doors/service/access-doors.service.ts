@@ -133,13 +133,22 @@ export class AccessDoorsService {
     };
   }
 
-  async findOne(companyId: number, id: number) {
-    return this.map(await this.findOrFail(companyId, id));
+  async findOne(companyId: number, id: number, deviceId?: number) {
+    return this.map(await this.findOrFail(companyId, id, deviceId));
   }
 
-  async update(companyId: number, id: number, dto: UpdateAccessDoorDto) {
-    const item = await this.findOrFail(companyId, id);
+  async update(
+    companyId: number,
+    id: number,
+    dto: UpdateAccessDoorDto,
+    deviceId?: number,
+  ) {
+    const item = await this.findOrFail(companyId, id, deviceId);
     const nextDeviceId = dto.device_id ?? item.deviceId;
+    if (deviceId !== undefined && nextDeviceId !== deviceId)
+      throw new BadRequestException(
+        'A device-scoped update cannot move a door.',
+      );
     const nextDoorNo = dto.door_no ?? item.doorNo;
 
     if (nextDeviceId === null) {
@@ -190,8 +199,12 @@ export class AccessDoorsService {
     return this.map(await this.accessDoorRepository.save(item));
   }
 
-  async remove(companyId: number, id: number): Promise<{ message: string }> {
-    const item = await this.findOrFail(companyId, id);
+  async remove(
+    companyId: number,
+    id: number,
+    deviceId?: number,
+  ): Promise<{ message: string }> {
+    const item = await this.findOrFail(companyId, id, deviceId);
     await this.accessDoorRepository.remove(item);
     return { message: 'Access door deleted successfully' };
   }
@@ -201,18 +214,18 @@ export class AccessDoorsService {
     return this.hikvisionDoorSyncService.syncFromDevice(companyId, deviceId);
   }
 
-  async syncToDevice(companyId: number, id: number) {
-    const door = await this.findOrFail(companyId, id);
+  async syncToDevice(companyId: number, id: number, deviceId?: number) {
+    const door = await this.findOrFail(companyId, id, deviceId);
     return this.hikvisionDoorSyncService.syncDoorToDevice(companyId, door);
   }
 
-  async getDoorConfiguration(companyId: number, id: number) {
-    const door = await this.findOrFail(companyId, id);
+  async getDoorConfiguration(companyId: number, id: number, deviceId?: number) {
+    const door = await this.findOrFail(companyId, id, deviceId);
     return this.hikvisionDoorSyncService.getDoorConfiguration(companyId, door);
   }
 
-  async openDoor(companyId: number, id: number) {
-    const door = await this.findOrFail(companyId, id);
+  async openDoor(companyId: number, id: number, deviceId?: number) {
+    const door = await this.findOrFail(companyId, id, deviceId);
     return this.hikvisionDoorSyncService.remoteControlDoor(
       companyId,
       door,
@@ -220,8 +233,8 @@ export class AccessDoorsService {
     );
   }
 
-  async closeDoor(companyId: number, id: number) {
-    const door = await this.findOrFail(companyId, id);
+  async closeDoor(companyId: number, id: number, deviceId?: number) {
+    const door = await this.findOrFail(companyId, id, deviceId);
     return this.hikvisionDoorSyncService.remoteControlDoor(
       companyId,
       door,
@@ -229,8 +242,8 @@ export class AccessDoorsService {
     );
   }
 
-  async alwaysOpenDoor(companyId: number, id: number) {
-    const door = await this.findOrFail(companyId, id);
+  async alwaysOpenDoor(companyId: number, id: number, deviceId?: number) {
+    const door = await this.findOrFail(companyId, id, deviceId);
     return this.hikvisionDoorSyncService.remoteControlDoor(
       companyId,
       door,
@@ -238,8 +251,8 @@ export class AccessDoorsService {
     );
   }
 
-  async alwaysCloseDoor(companyId: number, id: number) {
-    const door = await this.findOrFail(companyId, id);
+  async alwaysCloseDoor(companyId: number, id: number, deviceId?: number) {
+    const door = await this.findOrFail(companyId, id, deviceId);
     return this.hikvisionDoorSyncService.remoteControlDoor(
       companyId,
       door,
@@ -273,9 +286,13 @@ export class AccessDoorsService {
     };
   }
 
-  private async findOrFail(companyId: number, id: number): Promise<AccessDoor> {
+  private async findOrFail(
+    companyId: number,
+    id: number,
+    deviceId?: number,
+  ): Promise<AccessDoor> {
     const item = await this.accessDoorRepository.findOne({
-      where: { id, companyId },
+      where: { id, companyId, ...(deviceId !== undefined ? { deviceId } : {}) },
     });
     if (!item) {
       throw new NotFoundException('Access door not found');

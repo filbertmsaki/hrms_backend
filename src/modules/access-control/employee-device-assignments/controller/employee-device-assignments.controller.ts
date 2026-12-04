@@ -5,6 +5,7 @@ import {
   Get,
   Param,
   ParseIntPipe,
+  ParseBoolPipe,
   Patch,
   Post,
   Query,
@@ -353,6 +354,8 @@ export class EmployeeDeviceAssignmentsController {
     @Param('employeeId', ParseIntPipe) employeeId: number,
     @Param('deviceId', ParseIntPipe) deviceId: number,
     @Param('cardId', ParseIntPipe) cardId: number,
+    @Query('device_only', new ParseBoolPipe({ optional: true }))
+    deviceOnly?: boolean,
   ) {
     return this.assignmentsService.deleteCard(
       req.user.companyId!,
@@ -365,6 +368,7 @@ export class EmployeeDeviceAssignmentsController {
         ipAddress: req.ip,
         userAgent: req.headers['user-agent'],
       },
+      deviceOnly,
     );
   }
 

@@ -2,12 +2,14 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
   Param,
   ParseIntPipe,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -18,9 +20,12 @@ import type { Request as ExpressRequest } from 'express';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { TenantGuard } from '../../common/guards/tenant.guard';
+import { hasPermission } from '../../common/utils/permission.util';
+import { HikvisionDeviceMaintenanceService } from './hikvision-device-maintenance.service';
 import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import { ApiActionOperation } from '../../docs/swagger-decorators';
 import { HikvisionPeopleCredentialSyncService } from './hikvision-people-credential-sync.service';
+import { HikvisionHelperService } from './helpers/hikvision-helper.service';
 import { HikvisionSyncJobsService } from './hikvision-sync-jobs.service';
 
 // ── Unified action enum ────────────────────────────────────────────────────────
@@ -34,6 +39,8 @@ export enum HikvisionDeviceAction {
   SYNC_FINGERPRINTS = 'SYNC_FINGERPRINTS',
   /** Synchronous: cards only */
   SYNC_CARDS = 'SYNC_CARDS',
+  CHECK_RESTART = 'CHECK_RESTART',
+  RESTART = 'RESTART',
 }
 
 // ── Unified request DTO ────────────────────────────────────────────────────────
@@ -56,6 +63,8 @@ export class HikvisionPeopleCredentialSyncController {
   constructor(
     private readonly peopleCredentialSyncService: HikvisionPeopleCredentialSyncService,
     private readonly hikvisionSyncJobsService: HikvisionSyncJobsService,
+    private readonly hikvisionHelper: HikvisionHelperService,
+    private readonly maintenance: HikvisionDeviceMaintenanceService,
   ) {}
 
   @Post('devices/:deviceId/manage')
@@ -66,7 +75,7 @@ export class HikvisionPeopleCredentialSyncController {
     'Manage Device',
     `Single entry point for all Hikvision device operations.
     Pass \`action\` in the body to choose what to run:
-    SYNC_ALL | SYNC_USERS | SYNC_FINGERPRINTS | SYNC_CARDS`,
+    SYNC_ALL | SYNC_USERS | SYNC_FINGERPRINTS | SYNC_CARDS | CHECK_RESTART | RESTART`,
   )
   async manage(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
@@ -78,6 +87,19 @@ export class HikvisionPeopleCredentialSyncController {
     const membershipId = req.user.companyMembershipId ?? null;
     const requestedAction: string = body.action;
 
+    if (
+      body.action === HikvisionDeviceAction.CHECK_RESTART ||
+      body.action === HikvisionDeviceAction.RESTART
+    ) {
+      if (!hasPermission(req.user.permissions, 'attendance_devices:update'))
+        throw new ForbiddenException(
+          'Device maintenance requires permission to update attendance devices.',
+        );
+      return body.action === HikvisionDeviceAction.CHECK_RESTART
+        ? this.maintenance.checkRestart(companyId, deviceId)
+        : this.maintenance.restart(companyId, deviceId, membershipId);
+    }
+
     switch (body.action) {
       case HikvisionDeviceAction.SYNC_ALL:
         return this.peopleCredentialSyncService.syncUsersFingerprintsAndCards(
@@ -86,6 +108,11 @@ export class HikvisionPeopleCredentialSyncController {
         );
 
       case HikvisionDeviceAction.SYNC_USERS:
+        await this.hikvisionHelper.findHikvisionDeviceOrFail(
+          companyId,
+          deviceId,
+          true,
+        );
         return this.hikvisionSyncJobsService.enqueueUsersSync(
           companyId,
           deviceId,
@@ -94,6 +121,11 @@ export class HikvisionPeopleCredentialSyncController {
         );
 
       case HikvisionDeviceAction.SYNC_FINGERPRINTS:
+        await this.hikvisionHelper.findHikvisionDeviceOrFail(
+          companyId,
+          deviceId,
+          true,
+        );
         return this.hikvisionSyncJobsService.enqueueFingerprintsSync(
           companyId,
           deviceId,
@@ -122,10 +154,12 @@ export class HikvisionPeopleCredentialSyncController {
   getSyncJobStatus(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('jobId') jobId: string,
+    @Query('device_id', new ParseIntPipe({ optional: true })) deviceId?: number,
   ) {
     return this.hikvisionSyncJobsService.getJobStatus(
       req.user.companyId!,
       jobId,
+      deviceId,
     );
   }
 }

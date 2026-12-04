@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   ParseIntPipe,
+  Post,
   Put,
   Req,
   UseGuards,
@@ -44,5 +45,14 @@ export class DeviceReconciliationController {
     @Body() dto: ReaderPolicyDto,
   ) {
     return this.service.configure(req.user, id, dto.enabled);
+  }
+
+  @Post(':id/operations/:operationId/retry')
+  retry(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Param('operationId', ParseIntPipe) operationId: number,
+  ) {
+    return this.service.retry(req.user, id, operationId);
   }
 }

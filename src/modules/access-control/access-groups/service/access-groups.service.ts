@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, In, Repository } from 'typeorm';
+import { EntityManager, In, IsNull, Repository } from 'typeorm';
 import { SortDirection } from '../../../../common/dto/pagination.dto';
 import { buildPaginationMeta } from '../../../hr/shared/hr.utils';
 import { AttendanceDevice } from '../../../access-control/attendance-devices/entities/attendance-device.entity';
@@ -31,6 +31,7 @@ import { AccessGroupStatusEnum } from '../enum/access-group-status.enum';
 
 type AccessGroupQuery = {
   page?: number;
+  device_id?: number;
   limit?: number;
   sortBy?: string;
   sortOrder?: SortDirection;
@@ -110,6 +111,7 @@ export class AccessGroupsService {
   async findAll(companyId: number, query: AccessGroupQuery) {
     const {
       page = 1,
+      device_id,
       limit = 20,
       sortBy = 'created_at',
       sortOrder = SortDirection.DESC,
@@ -122,6 +124,16 @@ export class AccessGroupsService {
     const qb = this.groupRepository
       .createQueryBuilder('group')
       .where('group.company_id = :companyId', { companyId });
+
+    if (device_id !== undefined) {
+      qb.andWhere(
+        `(EXISTS (SELECT 1 FROM access_group_devices link
+          WHERE link.access_group_id = group.id AND link.device_id = :deviceId)
+          OR EXISTS (SELECT 1 FROM access_group_doors rule
+          WHERE rule.access_group_id = group.id AND rule.device_id = :deviceId))`,
+        { deviceId: device_id },
+      );
+    }
 
     if (branch_id) {
       qb.andWhere('group.branch_id = :branchId', { branchId: branch_id });
@@ -666,6 +678,7 @@ export class AccessGroupsService {
     groupId: number,
     doorId: number,
     requestedByCompanyUserId: number | null = null,
+    deviceId?: number,
   ) {
     await this.findOrFail(companyId, groupId);
     return this.groupRepository.manager.transaction(async (manager) => {
@@ -676,7 +689,11 @@ export class AccessGroupsService {
       if (!group) throw new NotFoundException('Access group not found');
       const doors = manager.getRepository(AccessGroupDoor);
       const existing = await doors.find({
-        where: { accessGroupId: groupId, doorId },
+        where: {
+          accessGroupId: groupId,
+          doorId,
+          ...(deviceId !== undefined ? { deviceId } : {}),
+        },
       });
 
       if (!existing.length) {
@@ -966,10 +983,16 @@ export class AccessGroupsService {
     return this.accessControlSyncService.previewGroup(companyId, groupId);
   }
 
-  async listGroupDoors(companyId: number, groupId: number) {
+  async listGroupDoors(companyId: number, groupId: number, deviceId?: number) {
     await this.findOrFail(companyId, groupId);
     const rows = await this.accessGroupDoorRepository.find({
-      where: { accessGroupId: groupId },
+      where:
+        deviceId === undefined
+          ? { accessGroupId: groupId }
+          : [
+              { accessGroupId: groupId, deviceId },
+              { accessGroupId: groupId, deviceId: IsNull() },
+            ],
       relations: ['door', 'scheduleTemplate'],
     });
 
