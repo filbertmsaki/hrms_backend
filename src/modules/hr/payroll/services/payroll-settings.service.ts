@@ -43,7 +43,11 @@ import {
   generateMonthlyPeriods,
   monthlyCalendarProblems,
 } from './payroll-period-generator';
-import { assertExpectedVersion, cleanText, isoDay } from './payroll-setup.helpers';
+import {
+  assertExpectedVersion,
+  cleanText,
+  isoDay,
+} from './payroll-setup.helpers';
 
 /** Values a company starts from before saving General Settings. */
 export const DEFAULT_PAYROLL_SETTINGS = {
@@ -429,44 +433,61 @@ export class PayrollSettingsService {
       const calendar = await this.findCalendar(companyId, id, manager, true);
       assertExpectedVersion(calendar, dto.expected_version, 'The calendar');
       if (calendar.status !== PayrollCalendarStatusEnum.ACTIVE) {
-        throw new BadRequestException('Only an active calendar can be extended.');
+        throw new BadRequestException(
+          'Only an active calendar can be extended.',
+        );
       }
       const latest = await manager.getRepository(PayrollPeriod).findOne({
         where: { companyId, calendarId: id },
         order: { sequence: 'DESC' },
       });
       if (!latest || latest.endDate !== calendar.endDate) {
-        throw new BadRequestException('The existing calendar periods do not match the calendar end date.');
+        throw new BadRequestException(
+          'The existing calendar periods do not match the calendar end date.',
+        );
       }
       const start = new Date(`${latest.endDate}T00:00:00.000Z`);
       start.setUTCDate(start.getUTCDate() + 1);
       const payment_day = dto.payment_day ?? calendar.paymentDay;
       const cutoff_day = dto.cutoff_day ?? calendar.cutoffDay;
       const periods = this.planPeriods({
-        start_date: isoDay(start), end_date: dto.end_date, payment_day, cutoff_day,
+        start_date: isoDay(start),
+        end_date: dto.end_date,
+        payment_day,
+        cutoff_day,
       });
       if (latest.sequence + periods.length > 32767) {
-        throw new BadRequestException('This calendar cannot hold more periods.');
+        throw new BadRequestException(
+          'This calendar cannot hold more periods.',
+        );
       }
       const before = { ...calendar };
-      await this.savePeriods(manager, calendar, periods.map((period) => ({
-        ...period, sequence: period.sequence + latest.sequence,
-      })));
+      await this.savePeriods(
+        manager,
+        calendar,
+        periods.map((period) => ({
+          ...period,
+          sequence: period.sequence + latest.sequence,
+        })),
+      );
       calendar.endDate = dto.end_date;
       calendar.paymentDay = payment_day;
       calendar.cutoffDay = cutoff_day;
       calendar.updatedByCompanyUserId = actor.companyMembershipId ?? null;
       const saved = await manager.getRepository(PayrollCalendar).save(calendar);
-      await this.auditService.log({
-        actor,
-        companyId,
-        action: 'payroll.calendar.extended',
-        entityType: 'PAYROLL_CALENDAR',
-        entityId: saved.id,
-        beforeValues: before,
-        afterValues: { ...saved },
-        summary: { periods_added: periods.length },
-      }, manager);
+      await this.auditService.log(
+        {
+          actor,
+          companyId,
+          action: 'payroll.calendar.extended',
+          entityType: 'PAYROLL_CALENDAR',
+          entityId: saved.id,
+          beforeValues: before,
+          afterValues: { ...saved },
+          summary: { periods_added: periods.length },
+        },
+        manager,
+      );
       return saved;
     });
   }

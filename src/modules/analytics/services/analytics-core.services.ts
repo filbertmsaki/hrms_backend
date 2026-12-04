@@ -89,8 +89,6 @@ type MetricValue = {
 type MetricDefinitionSeed = Partial<AnalyticsMetricDefinition> &
   Pick<AnalyticsMetricDefinition, 'code' | 'datasetCode'>;
 
-type AnalyticsIssue = Record<string, unknown> & { code: string };
-
 type RiskIndicator = {
   code: string;
   severity?: string;

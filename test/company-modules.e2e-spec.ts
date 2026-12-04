@@ -56,6 +56,11 @@ describe('Company role and permission modules (e2e)', () => {
 
   afterEach(async () => {
     for (const companyId of [...createdCompanyIds].reverse()) {
+      // Company initialization seeds approval levels that reference its roles.
+      await dataSource.query(
+        'DELETE FROM payroll_approval_workflows WHERE company_id = $1',
+        [companyId],
+      );
       await dataSource.query('DELETE FROM companies WHERE id = $1', [
         companyId,
       ]);

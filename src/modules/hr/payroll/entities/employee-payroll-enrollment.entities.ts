@@ -124,7 +124,12 @@ export class EmployeePayrollEnrollment {
   @Column({ name: 'validation_summary', type: 'jsonb', nullable: true })
   validationSummary: EnrollmentValidationSummary | null;
 
-  @Column({ name: 'approval_fingerprint', type: 'varchar', length: 64, nullable: true })
+  @Column({
+    name: 'approval_fingerprint',
+    type: 'varchar',
+    length: 64,
+    nullable: true,
+  })
   approvalFingerprint: string | null;
 
   @Column({ name: 'approval_levels', type: 'jsonb', nullable: true })
@@ -136,7 +141,11 @@ export class EmployeePayrollEnrollment {
   @Column({ name: 'activated_at', type: 'timestamptz', nullable: true })
   activatedAt: Date | null;
 
-  @Column({ name: 'activation_last_attempt_at', type: 'timestamptz', nullable: true })
+  @Column({
+    name: 'activation_last_attempt_at',
+    type: 'timestamptz',
+    nullable: true,
+  })
   activationLastAttemptAt: Date | null;
 
   @Column({ name: 'activation_blocked_reason', type: 'text', nullable: true })

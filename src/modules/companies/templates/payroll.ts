@@ -316,9 +316,12 @@ export async function provisionPayroll(
         const component = components.get(line.code);
         if (!component) return [];
         if (
-          (employerSector === 'PUBLIC' && component.statutorySchemeCode === 'NSSF') ||
-          (employerSector === 'PRIVATE' && component.statutorySchemeCode === 'PSSSF')
-        ) return [];
+          (employerSector === 'PUBLIC' &&
+            component.statutorySchemeCode === 'NSSF') ||
+          (employerSector === 'PRIVATE' &&
+            component.statutorySchemeCode === 'PSSSF')
+        )
+          return [];
         const method = line.method ?? component.calculationMethod;
         return [
           lineRepository.create({

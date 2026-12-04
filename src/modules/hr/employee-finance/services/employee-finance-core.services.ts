@@ -13,7 +13,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import Decimal from 'decimal.js';
 import ExcelJS from 'exceljs';
 import { basename } from 'path';
-import { EntityManager, In, IsNull, MoreThan, Repository } from 'typeorm';
+import { EntityManager, In, MoreThan, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { FilesService } from '../../../files/files.service';

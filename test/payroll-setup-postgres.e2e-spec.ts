@@ -367,42 +367,92 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       .get(api('/calendars'))
       .set('Authorization', maker)
       .expect(200);
-    const calendar = calendars.body[0] as { id: number; endDate: string; version: number };
+    const calendar = calendars.body[0] as {
+      id: number;
+      endDate: string;
+      version: number;
+    };
     const year = Number(calendar.endDate.slice(0, 4)) + 1;
     const target_date = `${year}-01-01`;
     const periodsPath = api(`/calendars/${calendar.id}/periods`);
-    const previous = await http().get(periodsPath).set('Authorization', maker).expect(200);
-    const status = () => http().get(api('/status')).query({ target_date }).set('Authorization', maker).expect(200);
+    const previous = await http()
+      .get(periodsPath)
+      .set('Authorization', maker)
+      .expect(200);
+    const status = () =>
+      http()
+        .get(api('/status'))
+        .query({ target_date })
+        .set('Authorization', maker)
+        .expect(200);
     const initial = await status();
     expect(initial.body.target_date).toBe(target_date);
     expect(step(initial.body, 'calendars')?.complete).toBe(false);
 
-    await http().post(api(`/calendars/${calendar.id}/extend`)).set('Authorization', maker)
-      .send({ end_date: `${year}-12-31`, payment_day: 26, cutoff_day: 19, expected_version: calendar.version })
+    await http()
+      .post(api(`/calendars/${calendar.id}/extend`))
+      .set('Authorization', maker)
+      .send({
+        end_date: `${year}-12-31`,
+        payment_day: 26,
+        cutoff_day: 19,
+        expected_version: calendar.version,
+      })
       .expect(201);
-    const extended = await http().get(periodsPath).set('Authorization', maker).expect(200);
+    const extended = await http()
+      .get(periodsPath)
+      .set('Authorization', maker)
+      .expect(200);
     expect(extended.body.slice(0, 12)).toEqual(previous.body);
     expect(extended.body).toHaveLength(24);
     expect(extended.body[12]).toMatchObject({
-      sequence: 13, startDate: target_date, cutoffDate: `${year}-01-19`, paymentDate: `${year}-01-26`, status: 'SCHEDULED',
+      sequence: 13,
+      startDate: target_date,
+      cutoffDate: `${year}-01-19`,
+      paymentDate: `${year}-01-26`,
+      status: 'SCHEDULED',
     });
     expect(step((await status()).body, 'calendars')?.complete).toBe(true);
-    await http().post(api(`/calendars/${calendar.id}/extend`)).set('Authorization', maker)
-      .send({ end_date: `${year + 1}-12-31`, expected_version: calendar.version })
+    await http()
+      .post(api(`/calendars/${calendar.id}/extend`))
+      .set('Authorization', maker)
+      .send({
+        end_date: `${year + 1}-12-31`,
+        expected_version: calendar.version,
+      })
       .expect(409);
   });
 
   it('blocks the same reviewer at multiple approval levels and can report complete setup', async () => {
-    const calendars = await http().get(api('/calendars')).set('Authorization', maker).expect(200);
-    const target_date = (calendars.body[0] as { startDate: string }).startDate;
-    const level = { approver_type: 'USER', company_user_id: membershipIds.get('checker') };
-    const workflow = (levels: Array<typeof level & { name: string }>) => http()
-      .put(api('/approval-workflows/EMPLOYEE_ENROLLMENT'))
+    const calendars = await http()
+      .get(api('/calendars'))
       .set('Authorization', maker)
-      .send({ name: 'Independent enrollment review', is_active: true, levels })
       .expect(200);
-    const status = () => http().get(api('/status')).query({ target_date }).set('Authorization', maker).expect(200);
-    await workflow([{ ...level, name: 'HR review' }, { ...level, name: 'Finance review' }]);
+    const target_date = (calendars.body[0] as { startDate: string }).startDate;
+    const level = {
+      approver_type: 'USER',
+      company_user_id: membershipIds.get('checker'),
+    };
+    const workflow = (levels: Array<typeof level & { name: string }>) =>
+      http()
+        .put(api('/approval-workflows/EMPLOYEE_ENROLLMENT'))
+        .set('Authorization', maker)
+        .send({
+          name: 'Independent enrollment review',
+          is_active: true,
+          levels,
+        })
+        .expect(200);
+    const status = () =>
+      http()
+        .get(api('/status'))
+        .query({ target_date })
+        .set('Authorization', maker)
+        .expect(200);
+    await workflow([
+      { ...level, name: 'HR review' },
+      { ...level, name: 'Finance review' },
+    ]);
     expect(step((await status()).body, 'accounting')?.complete).toBe(false);
     await workflow([{ ...level, name: 'Final approval' }]);
     const ready = await status();

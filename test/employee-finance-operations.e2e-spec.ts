@@ -519,7 +519,8 @@ describe('Employee finance phases 5-7: reports, integrations, migration (e2e, re
 
   it('produces every FRS loan report, exports, and statements', async () => {
     const notificationEvents = coreReports.notificationCatalog();
-    expect(notificationEvents).toHaveLength(16);
+    // The retired payroll engine no longer sends an installment deduction event.
+    expect(notificationEvents).toHaveLength(15);
     expect(notificationEvents.every((event) => event.required)).toBe(true);
     const dashboard = await coreReports.dashboard(actorFor('finance'));
     expect(dashboard.activeAccounts).toBeGreaterThan(0);

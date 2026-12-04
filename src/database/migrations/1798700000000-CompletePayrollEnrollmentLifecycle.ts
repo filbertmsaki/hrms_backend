@@ -9,7 +9,9 @@ export class CompletePayrollEnrollmentLifecycle1798700000000 implements Migratio
       ADD COLUMN "activation_last_attempt_at" timestamptz,
       ADD COLUMN "activation_blocked_reason" text
     `);
-    await queryRunner.query(`DROP INDEX "UQ_employee_payroll_enrollment_in_progress"`);
+    await queryRunner.query(
+      `DROP INDEX "UQ_employee_payroll_enrollment_in_progress"`,
+    );
     await queryRunner.query(`
       CREATE UNIQUE INDEX "UQ_employee_payroll_enrollment_in_progress"
       ON "employee_payroll_enrollments" ("company_id", "employee_id")
@@ -29,16 +31,20 @@ export class CompletePayrollEnrollmentLifecycle1798700000000 implements Migratio
   }
 
   async down(queryRunner: QueryRunner): Promise<void> {
-    const rows = await queryRunner.query(`
+    const rows = (await queryRunner.query(`
       SELECT 1 FROM "employee_payroll_enrollments"
       WHERE "status" IN ('SCHEDULED', 'RETURNED', 'CANCELLED')
       LIMIT 1
-    `) as unknown[];
+    `)) as unknown[];
     if (rows.length) {
-      throw new Error('Cannot downgrade while enrollments use the new lifecycle statuses.');
+      throw new Error(
+        'Cannot downgrade while enrollments use the new lifecycle statuses.',
+      );
     }
     await queryRunner.query(`DROP INDEX "IDX_employee_payroll_enrollment_due"`);
-    await queryRunner.query(`DROP INDEX "UQ_employee_payroll_enrollment_in_progress"`);
+    await queryRunner.query(
+      `DROP INDEX "UQ_employee_payroll_enrollment_in_progress"`,
+    );
     await queryRunner.query(`
       CREATE UNIQUE INDEX "UQ_employee_payroll_enrollment_in_progress"
       ON "employee_payroll_enrollments" ("company_id", "employee_id")
