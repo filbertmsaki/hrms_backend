@@ -106,11 +106,12 @@ export async function initializeCompany(
   await provisionOnboardingWorkflow(manager, company, template);
   await provisionOffboardingWorkflow(manager, company, template);
   await provisionProbationPolicy(manager, company, template);
+  // Holidays before payroll: the payroll calendar moves pay dates off them.
+  await provisionTzHolidays(manager, company, template);
   await provisionPayroll(manager, company, template);
   await provisionFinanceProducts(manager, company, template);
 
   // Tanzania jurisdiction pack.
-  await provisionTzHolidays(manager, company, template);
   await provisionTzStatutoryLeaveDrafts(manager, company, template);
 
   // Assets and reports.

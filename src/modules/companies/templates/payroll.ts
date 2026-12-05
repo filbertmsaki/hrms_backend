@@ -47,6 +47,7 @@ import {
   StructureLineApplicabilityEnum,
 } from '../../hr/payroll/payroll.enums';
 import { DEFAULT_PAYROLL_SETTINGS } from '../../hr/payroll/services/payroll-settings.service';
+import { loadPayrollHolidayLookup } from '../../hr/payroll/services/payroll-non-working-days';
 import { generateMonthlyPeriods } from '../../hr/payroll/services/payroll-period-generator';
 import {
   ACCOUNTING_MAPPING_SEEDS,
@@ -124,6 +125,8 @@ export async function provisionPayroll(
         endDate: `${year}-12-31`,
         paymentDay: DEFAULT_PAYROLL_SETTINGS.paymentDay,
         cutoffDay: DEFAULT_PAYROLL_SETTINGS.cutoffDay,
+        nonWorkingDayRule: 'PREVIOUS_WORKING_DAY',
+        monthRules: [],
         status: active
           ? PayrollCalendarStatusEnum.ACTIVE
           : PayrollCalendarStatusEnum.DRAFT,
@@ -137,11 +140,17 @@ export async function provisionPayroll(
         endDate: calendar.endDate,
         paymentDay: calendar.paymentDay,
         cutoffDay: calendar.cutoffDay,
+        nonWorkingDayRule: calendar.nonWorkingDayRule,
+        monthRules: calendar.monthRules,
+        // Holidays are provisioned before payroll (company-initialization).
+        isNonWorkingDay: await loadPayrollHolidayLookup(manager, companyId),
       }).map((period) =>
         periodRepository.create({
           ...period,
           companyId,
           calendarId: calendar.id,
+          nominalPaymentDay: calendar.paymentDay,
+          nominalCutoffDay: calendar.cutoffDay,
           status: PayrollPeriodStatusEnum.SCHEDULED,
         }),
       ),

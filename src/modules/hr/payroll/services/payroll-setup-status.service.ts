@@ -174,6 +174,7 @@ export class PayrollSetupStatusService {
           employer_sector: settings?.employerSector ?? null,
           payment_day: settings?.paymentDay ?? null,
           cutoff_day: settings?.cutoffDay ?? null,
+          allow_self_approval: settings?.allowSelfApproval ?? false,
         },
       }),
     );
@@ -470,7 +471,9 @@ export class PayrollSetupStatusService {
         ? ['The enrollment approval workflow is not active.']
         : []),
       ...(workflow?.isActive && levels.length
-        ? await approvalProblems(manager, companyId, levels)
+        ? await approvalProblems(manager, companyId, levels, {
+            allowSelfApproval: settings?.allowSelfApproval === true,
+          })
         : []),
     ];
     const requiresApproval = settings?.payrollApprovalRequired !== false;
@@ -602,8 +605,12 @@ export async function approvalProblems(
   manager: EntityManager,
   companyId: number,
   levels: ApprovalLevelInput[],
-  excluded: Array<number | null> = [],
+  options: {
+    excluded?: ReadonlySet<number | null>;
+    allowSelfApproval?: boolean;
+  } = {},
 ) {
+  const { excluded = new Set(), allowSelfApproval = false } = options;
   const namedIds = levels.flatMap((level) =>
     level.companyUserId === null ? [] : [level.companyUserId],
   );
@@ -639,14 +646,14 @@ export async function approvalProblems(
         : [],
     ]);
   const activeMemberIds = new Set(
-    members.map(({ id }) => id).filter((id) => !excluded.includes(id)),
+    members.map(({ id }) => id).filter((id) => !excluded.has(id)),
   );
   const candidates = levels.map((level) => {
     if (level.approverType === PayrollApproverTypeEnum.ROLE) {
       return roleAssignments
         .filter(
           ({ role_id, company_user_id }) =>
-            role_id === level.roleId && !excluded.includes(company_user_id),
+            role_id === level.roleId && !excluded.has(company_user_id),
         )
         .map(({ company_user_id }) => company_user_id);
     }
@@ -660,6 +667,8 @@ export async function approvalProblems(
     return emptyLevels.map(
       (level) => `Assign an active approver for ${level.name}.`,
     );
+
+  if (allowSelfApproval) return [];
 
   // Match each stage to a distinct person, including chains whose roles overlap.
   const assignmentByMember = new Map<number, number>();

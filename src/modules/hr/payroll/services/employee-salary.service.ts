@@ -48,6 +48,7 @@ import {
   SalaryStructureResolver,
 } from './salary-structures.service';
 import { StatutoryConfigurationService } from './statutory-configuration.service';
+import { payrollSelfApprovalAllowed } from './payroll-self-approval';
 
 function clean(value: string | undefined | null) {
   const trimmed = value?.trim();
@@ -641,9 +642,14 @@ export class EmployeeSalaryService {
       dto.assigned_approver_company_user_id,
     );
     if (approver.id === actor.companyMembershipId) {
-      throw new BadRequestException(
-        'Starting salary must be assigned to a different approver.',
+      const selfApproval = await payrollSelfApprovalAllowed(
+        this.compensationRepository.manager,
+        companyId,
       );
+      if (!selfApproval || actor.employeeId === employee.id)
+        throw new BadRequestException(
+          'Starting salary must be assigned to a different approver.',
+        );
     }
 
     const saved = await this.compensationRepository.manager.transaction(
@@ -794,7 +800,9 @@ export class EmployeeSalaryService {
           throw new NotFoundException('Pending starting salary not found.');
         if (
           !actor.companyMembershipId ||
-          pending.createdByCompanyUserId === actor.companyMembershipId
+          actor.employeeId === employeeId ||
+          (pending.createdByCompanyUserId === actor.companyMembershipId &&
+            !(await payrollSelfApprovalAllowed(manager, companyId)))
         ) {
           throw new ForbiddenException(
             'Starting salary requires a different approver.',

@@ -17,6 +17,11 @@ import {
   PayrollFrequencyEnum,
   PayrollPeriodStatusEnum,
 } from '../payroll.enums';
+import type {
+  PayrollDateAdjustment,
+  PayrollMonthRule,
+  PayrollNonWorkingDayRule,
+} from '../services/payroll-period-generator';
 
 /** Payroll → Setup → Payroll Calendars. Employees are assigned to one. */
 @Entity('payroll_calendars')
@@ -25,6 +30,10 @@ import {
 @Check(
   'CHK_payroll_calendar_days',
   '"payment_day" BETWEEN 1 AND 31 AND "cutoff_day" BETWEEN 1 AND 31',
+)
+@Check(
+  'CHK_payroll_calendar_non_working_day_rule',
+  `"non_working_day_rule" IN ('PREVIOUS_WORKING_DAY', 'NEXT_WORKING_DAY', 'NO_ADJUSTMENT')`,
 )
 export class PayrollCalendar {
   @PrimaryGeneratedColumn()
@@ -57,6 +66,23 @@ export class PayrollCalendar {
 
   @Column({ name: 'cutoff_day', type: 'smallint' })
   cutoffDay: number;
+
+  /** Moves payment and cut-off dates that fall on a weekend or holiday. */
+  @Column({
+    name: 'non_working_day_rule',
+    type: 'varchar',
+    length: 30,
+    default: 'PREVIOUS_WORKING_DAY',
+  })
+  nonWorkingDayRule: PayrollNonWorkingDayRule;
+
+  /** Recurring per-month payment/cut-off days, e.g. December pays early. */
+  @Column({
+    name: 'month_rules',
+    type: 'jsonb',
+    default: () => "'[]'",
+  })
+  monthRules: PayrollMonthRule[];
 
   @Column({
     type: 'varchar',
@@ -130,6 +156,38 @@ export class PayrollPeriod {
 
   @Column({ name: 'payment_date', type: 'date' })
   paymentDate: string;
+
+  /** Starting days for the batch that generated this period. */
+  @Column({ name: 'nominal_payment_day', type: 'smallint', nullable: true })
+  nominalPaymentDay: number | null;
+
+  @Column({ name: 'nominal_cutoff_day', type: 'smallint', nullable: true })
+  nominalCutoffDay: number | null;
+
+  /** How the dates differ from the starting days, and why. */
+  @Column({
+    name: 'date_adjustments',
+    type: 'jsonb',
+    default: () => "'[]'",
+  })
+  dateAdjustments: PayrollDateAdjustment[];
+
+  /** HR set the dates by hand; recalculation leaves them alone. */
+  @Column({ name: 'dates_overridden', default: false })
+  datesOverridden: boolean;
+
+  @Column({ name: 'override_reason', type: 'text', nullable: true })
+  overrideReason: string | null;
+
+  @Column({
+    name: 'overridden_by_company_user_id',
+    type: 'int',
+    nullable: true,
+  })
+  overriddenByCompanyUserId: number | null;
+
+  @Column({ name: 'overridden_at', type: 'timestamptz', nullable: true })
+  overriddenAt: Date | null;
 
   @Column({
     type: 'varchar',

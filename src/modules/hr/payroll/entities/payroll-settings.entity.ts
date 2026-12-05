@@ -129,6 +129,13 @@ export class PayrollSettings {
   @Column({ name: 'automatic_employee_enrollment', default: false })
   automaticEmployeeEnrollment: boolean;
 
+  /**
+   * The preparer or submitter of a payroll record may approve it themselves
+   * (see payrollSelfApprovalAllowed). Every such approval is audited.
+   */
+  @Column({ name: 'allow_self_approval', default: false })
+  allowSelfApproval: boolean;
+
   @Column({
     type: 'varchar',
     length: 20,

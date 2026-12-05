@@ -148,6 +148,14 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     key: string,
   ) => body.steps.find((item) => item.key === key);
 
+  const previousWeekday = (year: number, month: number, day: number) => {
+    const date = new Date(Date.UTC(year, month - 1, day));
+    while ([0, 6].includes(date.getUTCDay())) {
+      date.setUTCDate(date.getUTCDate() - 1);
+    }
+    return date.toISOString().slice(0, 10);
+  };
+
   it('seeds the Tanzania Mainland configuration with statutory items awaiting approval', async () => {
     const settings = await http()
       .get(api('/settings'))
@@ -168,8 +176,15 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       .get(api('/calendars'))
       .set('Authorization', maker)
       .expect(200);
-    const calendar = (calendars.body as Array<{ id: number; code: string }>)[0];
-    expect(calendar).toMatchObject({ code: 'MONTHLY', status: 'ACTIVE' });
+    const calendar = (
+      calendars.body as Array<{ id: number; startDate: string }>
+    )[0];
+    expect(calendar).toMatchObject({
+      code: 'MONTHLY',
+      status: 'ACTIVE',
+      nonWorkingDayRule: 'PREVIOUS_WORKING_DAY',
+    });
+    const year = Number(calendar.startDate.slice(0, 4));
     const periods = await http()
       .get(api(`/calendars/${calendar.id}/periods`))
       .set('Authorization', maker)
@@ -177,8 +192,8 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     expect(periods.body).toHaveLength(12);
     expect(periods.body[1]).toMatchObject({
       sequence: 2,
-      cutoffDate: expect.stringMatching(/-02-20$/),
-      paymentDate: expect.stringMatching(/-02-25$/),
+      cutoffDate: previousWeekday(year, 2, 20),
+      paymentDate: previousWeekday(year, 2, 25),
       status: 'SCHEDULED',
     });
 
@@ -389,7 +404,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     expect(initial.body.target_date).toBe(target_date);
     expect(step(initial.body, 'calendars')?.complete).toBe(false);
 
-    await http()
+    const extension = await http()
       .post(api(`/calendars/${calendar.id}/extend`))
       .set('Authorization', maker)
       .send({
@@ -408,10 +423,19 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     expect(extended.body[12]).toMatchObject({
       sequence: 13,
       startDate: target_date,
-      cutoffDate: `${year}-01-19`,
-      paymentDate: `${year}-01-26`,
+      cutoffDate: previousWeekday(year, 1, 19),
+      paymentDate: previousWeekday(year, 1, 26),
       status: 'SCHEDULED',
     });
+    await http()
+      .post(api(`/calendars/${calendar.id}/recalculate-dates`))
+      .set('Authorization', maker)
+      .send({ expected_version: extension.body.version })
+      .expect(201, { updated: 0 });
+    await http()
+      .get(periodsPath)
+      .set('Authorization', maker)
+      .expect(200, extended.body);
     expect(step((await status()).body, 'calendars')?.complete).toBe(true);
     await http()
       .post(api(`/calendars/${calendar.id}/extend`))
@@ -421,6 +445,92 @@ describe('Payroll setup (e2e, real Postgres)', () => {
         expected_version: calendar.version,
       })
       .expect(409);
+  });
+
+  it('keeps manual dates and period IDs during date-only edits, then resets to the new defaults', async () => {
+    const create = await http()
+      .post(api('/calendars'))
+      .set('Authorization', maker)
+      .send({
+        code: 'MANUAL-DATES',
+        name: 'Date override calendar',
+        frequency: 'MONTHLY',
+        start_date: '2027-01-01',
+        end_date: '2027-03-31',
+        payment_day: 25,
+        cutoff_day: 20,
+        non_working_day_rule: 'NO_ADJUSTMENT',
+      })
+      .expect(201);
+    const calendar = create.body as { id: number; version: number };
+    const calendarPath = api(`/calendars/${calendar.id}`);
+    const periods = () =>
+      http()
+        .get(`${calendarPath}/periods`)
+        .set('Authorization', maker)
+        .expect(200);
+    const original = (await periods()).body as Array<{
+      id: number;
+      version: number;
+    }>;
+    const firstPath = `${calendarPath}/periods/${original[0].id}/dates`;
+    const manual = {
+      payment_date: '2027-01-26',
+      cutoff_date: '2027-01-19',
+      expected_version: original[0].version,
+    };
+    await http()
+      .patch(firstPath)
+      .set('Authorization', maker)
+      .send({ ...manual, reason: '   ' })
+      .expect(400);
+    await http()
+      .patch(firstPath)
+      .set('Authorization', maker)
+      .send({ ...manual, reason: 'Confirmed with Finance' })
+      .expect(200);
+    const edited = await http()
+      .patch(calendarPath)
+      .set('Authorization', maker)
+      .send({
+        expected_version: calendar.version,
+        payment_day: 27,
+        cutoff_day: 21,
+      })
+      .expect(200);
+    const changed = (await periods()).body as Array<{
+      id: number;
+      version: number;
+    }>;
+    expect(changed.map(({ id }) => id)).toEqual(original.map(({ id }) => id));
+    expect(changed[0]).toMatchObject({
+      paymentDate: '2027-01-26',
+      cutoffDate: '2027-01-19',
+      datesOverridden: true,
+      overrideReason: 'Confirmed with Finance',
+    });
+    expect(changed[1]).toMatchObject({
+      paymentDate: '2027-02-27',
+      cutoffDate: '2027-02-21',
+      datesOverridden: false,
+    });
+    await http()
+      .patch(calendarPath)
+      .set('Authorization', maker)
+      .send({ expected_version: edited.body.version, end_date: '2027-04-30' })
+      .expect(400);
+    const reset = await http()
+      .patch(firstPath)
+      .set('Authorization', maker)
+      .send({ reset: true, expected_version: changed[0].version })
+      .expect(200);
+    expect(reset.body).toMatchObject({
+      id: original[0].id,
+      paymentDate: '2027-01-27',
+      cutoffDate: '2027-01-21',
+      datesOverridden: false,
+      overrideReason: null,
+    });
   });
 
   it('blocks the same reviewer at multiple approval levels and can report complete setup', async () => {

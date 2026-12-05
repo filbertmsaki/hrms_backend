@@ -14,6 +14,7 @@ import {
   SavePayrollPolicyDto,
   SavePayrollSettingsDto,
   UpdatePayrollCalendarDto,
+  UpdatePayrollPeriodDatesDto,
 } from '../dto/payroll-setup.dto';
 import {
   PayrollCalendar,
@@ -39,9 +40,18 @@ import {
   PayrollSettingsStatusEnum,
 } from '../payroll.enums';
 import { PayrollAuditService } from './payroll-audit.service';
+import { loadPayrollHolidayLookup } from './payroll-non-working-days';
 import {
+  describeDate,
   generateMonthlyPeriods,
   monthlyCalendarProblems,
+  monthRuleProblems,
+  nonWorkingReason,
+  PayrollDateAdjustment,
+  PayrollDateRules,
+  PayrollMonthRule,
+  PayrollNonWorkingDayRule,
+  scheduleMonthDates,
 } from './payroll-period-generator';
 import {
   assertExpectedVersion,
@@ -66,6 +76,7 @@ export const DEFAULT_PAYROLL_SETTINGS = {
   payrollApprovalRequired: true,
   salaryStructureApprovalRequired: true,
   automaticEmployeeEnrollment: false,
+  allowSelfApproval: false,
 };
 
 const JURISDICTIONS = ['TZ_MAINLAND', 'TZ_ZANZIBAR'];
@@ -161,6 +172,8 @@ export class PayrollSettingsService {
         payrollApprovalRequired: dto.payroll_approval_required,
         salaryStructureApprovalRequired: dto.salary_structure_approval_required,
         automaticEmployeeEnrollment: dto.automatic_employee_enrollment,
+        allowSelfApproval:
+          dto.allow_self_approval ?? settings.allowSelfApproval ?? false,
         updatedByCompanyUserId: actor.companyMembershipId ?? null,
       });
       const saved = await repository.save(settings);
@@ -259,7 +272,16 @@ export class PayrollSettingsService {
     dto: CreatePayrollCalendarDto,
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
-    const periods = this.planPeriods(dto);
+    const nonWorkingDayRule =
+      dto.non_working_day_rule ?? 'PREVIOUS_WORKING_DAY';
+    const monthRules = this.cleanMonthRules(dto.month_rules);
+    const periods = this.planPeriods(
+      dto,
+      await this.dateRules(this.dataSource.manager, companyId, {
+        nonWorkingDayRule,
+        monthRules,
+      }),
+    );
     if (
       dto.number_of_periods !== undefined &&
       dto.number_of_periods !== periods.length
@@ -284,6 +306,8 @@ export class PayrollSettingsService {
           endDate: dto.end_date,
           paymentDay: dto.payment_day,
           cutoffDay: dto.cutoff_day,
+          nonWorkingDayRule,
+          monthRules,
           status: PayrollCalendarStatusEnum.DRAFT,
           isDefault: dto.is_default ?? false,
           createdByCompanyUserId: actor.companyMembershipId ?? null,
@@ -324,35 +348,67 @@ export class PayrollSettingsService {
         paymentDay: dto.payment_day ?? calendar.paymentDay,
         cutoffDay: dto.cutoff_day ?? calendar.cutoffDay,
       };
-      const scheduleChanged =
+      const nextRules = {
+        nonWorkingDayRule:
+          dto.non_working_day_rule ?? calendar.nonWorkingDayRule,
+        monthRules:
+          dto.month_rules === undefined
+            ? calendar.monthRules
+            : this.cleanMonthRules(dto.month_rules),
+      };
+      const rangeChanged =
         next.startDate !== calendar.startDate ||
-        next.endDate !== calendar.endDate ||
+        next.endDate !== calendar.endDate;
+      const daysChanged =
         next.paymentDay !== calendar.paymentDay ||
         next.cutoffDay !== calendar.cutoffDay;
-      if (scheduleChanged) {
-        const nonScheduled = await manager
-          .getRepository(PayrollPeriod)
-          .createQueryBuilder('period')
-          .where('period.calendarId = :id', { id: calendar.id })
-          .andWhere('period.status <> :status', {
-            status: PayrollPeriodStatusEnum.SCHEDULED,
-          })
-          .getCount();
-        if (nonScheduled)
-          throw new BadRequestException(
-            'Dates cannot change once a period of this calendar has been opened.',
-          );
-        const periods = this.planPeriods({
-          start_date: next.startDate,
-          end_date: next.endDate,
-          payment_day: next.paymentDay,
-          cutoff_day: next.cutoffDay,
+      const rulesChanged =
+        nextRules.nonWorkingDayRule !== calendar.nonWorkingDayRule ||
+        !sameMonthRules(nextRules.monthRules, calendar.monthRules);
+      Object.assign(calendar, nextRules);
+      let recalculated = 0;
+      if (rangeChanged) {
+        const periodRepository = manager.getRepository(PayrollPeriod);
+        const existing = await periodRepository.find({
+          where: { companyId, calendarId: id },
+          order: { sequence: 'ASC' },
+          lock: { mode: 'pessimistic_write' },
         });
-        await manager
-          .getRepository(PayrollPeriod)
-          .delete({ calendarId: calendar.id });
+        if (
+          existing.some(
+            (period) => period.status !== PayrollPeriodStatusEnum.SCHEDULED,
+          )
+        )
+          throw new BadRequestException(
+            'The calendar range cannot change once a period has been opened.',
+          );
+        if (existing.some((period) => period.datesOverridden))
+          throw new BadRequestException(
+            'Reset manual period date overrides before changing the calendar range.',
+          );
+        const periods = this.planPeriods(
+          {
+            start_date: next.startDate,
+            end_date: next.endDate,
+            payment_day: next.paymentDay,
+            cutoff_day: next.cutoffDay,
+          },
+          await this.dateRules(manager, companyId, nextRules),
+        );
+        await periodRepository.delete({ companyId, calendarId: id });
         Object.assign(calendar, next);
         await this.savePeriods(manager, calendar, periods);
+      } else if (daysChanged || rulesChanged) {
+        if (next.cutoffDay > next.paymentDay)
+          throw new BadRequestException(
+            'The cut-off day must be on or before the payment day.',
+          );
+        Object.assign(calendar, next);
+        recalculated = await this.recalculateScheduledPeriods(
+          manager,
+          calendar,
+          daysChanged,
+        );
       }
       if (dto.name !== undefined) calendar.name = dto.name.trim();
       if (dto.is_default === true && !calendar.isDefault) {
@@ -369,13 +425,17 @@ export class PayrollSettingsService {
         {
           actor,
           companyId,
-          action: scheduleChanged
-            ? 'payroll.calendar.rescheduled'
-            : 'payroll.calendar.updated',
+          action:
+            rangeChanged || daysChanged
+              ? 'payroll.calendar.rescheduled'
+              : 'payroll.calendar.updated',
           entityType: 'PAYROLL_CALENDAR',
           entityId: saved.id,
           beforeValues: before,
           afterValues: { ...saved },
+          ...(!rangeChanged && (rulesChanged || daysChanged)
+            ? { summary: { periods_recalculated: recalculated } }
+            : {}),
         },
         manager,
       );
@@ -450,12 +510,15 @@ export class PayrollSettingsService {
       start.setUTCDate(start.getUTCDate() + 1);
       const payment_day = dto.payment_day ?? calendar.paymentDay;
       const cutoff_day = dto.cutoff_day ?? calendar.cutoffDay;
-      const periods = this.planPeriods({
-        start_date: isoDay(start),
-        end_date: dto.end_date,
-        payment_day,
-        cutoff_day,
-      });
+      const periods = this.planPeriods(
+        {
+          start_date: isoDay(start),
+          end_date: dto.end_date,
+          payment_day,
+          cutoff_day,
+        },
+        await this.dateRules(manager, companyId, calendar),
+      );
       if (latest.sequence + periods.length > 32767) {
         throw new BadRequestException(
           'This calendar cannot hold more periods.',
@@ -469,6 +532,7 @@ export class PayrollSettingsService {
           ...period,
           sequence: period.sequence + latest.sequence,
         })),
+        { paymentDay: payment_day, cutoffDay: cutoff_day },
       );
       calendar.endDate = dto.end_date;
       calendar.paymentDay = payment_day;
@@ -549,12 +613,15 @@ export class PayrollSettingsService {
     return { deleted: true };
   }
 
-  private planPeriods(input: {
-    start_date: string;
-    end_date: string;
-    payment_day: number;
-    cutoff_day: number;
-  }) {
+  private planPeriods(
+    input: {
+      start_date: string;
+      end_date: string;
+      payment_day: number;
+      cutoff_day: number;
+    },
+    rules: PayrollDateRules,
+  ) {
     if (input.cutoff_day > input.payment_day)
       throw new BadRequestException(
         'The cut-off day must be on or before the payment day.',
@@ -566,13 +633,269 @@ export class PayrollSettingsService {
       endDate: input.end_date,
       paymentDay: input.payment_day,
       cutoffDay: input.cutoff_day,
+      ...rules,
     });
+  }
+
+  /** Re-applies the calendar's rules and current holidays to its periods. */
+  async recalculateDates(
+    actor: AuthenticatedUser,
+    id: number,
+    expectedVersion?: number,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    return this.dataSource.transaction(async (manager) => {
+      const calendar = await this.findCalendar(companyId, id, manager, true);
+      assertExpectedVersion(calendar, expectedVersion, 'The calendar');
+      if (calendar.status === PayrollCalendarStatusEnum.CLOSED)
+        throw new BadRequestException('A closed calendar cannot be changed.');
+      const updated = await this.recalculateScheduledPeriods(manager, calendar);
+      await this.auditService.log(
+        {
+          actor,
+          companyId,
+          action: 'payroll.calendar.dates_recalculated',
+          entityType: 'PAYROLL_CALENDAR',
+          entityId: calendar.id,
+          summary: { periods_updated: updated },
+        },
+        manager,
+      );
+      return { updated };
+    });
+  }
+
+  /**
+   * Sets one period's payment and cut-off dates by hand (or resets them to the
+   * calendar's rules). Allowed while the period is scheduled or open.
+   */
+  async updatePeriodDates(
+    actor: AuthenticatedUser,
+    calendarId: number,
+    periodId: number,
+    dto: UpdatePayrollPeriodDatesDto,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    return this.dataSource.transaction(async (manager) => {
+      const calendar = await this.findCalendar(
+        companyId,
+        calendarId,
+        manager,
+        true,
+      );
+      if (calendar.status === PayrollCalendarStatusEnum.CLOSED)
+        throw new BadRequestException('A closed calendar cannot be changed.');
+      const repository = manager.getRepository(PayrollPeriod);
+      const period = await repository.findOne({
+        where: { id: periodId, calendarId, companyId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!period) throw new NotFoundException('Payroll period not found.');
+      assertExpectedVersion(period, dto.expected_version, 'The period');
+      if (
+        period.status !== PayrollPeriodStatusEnum.SCHEDULED &&
+        period.status !== PayrollPeriodStatusEnum.OPEN
+      )
+        throw new BadRequestException(
+          'Dates can change only while the period is scheduled or open.',
+        );
+      const before = { ...period };
+      const lookup = await loadPayrollHolidayLookup(manager, companyId);
+      const planned = this.scheduleFor(period, calendar, lookup);
+
+      const reset =
+        dto.reset ||
+        (dto.payment_date === planned.paymentDate &&
+          dto.cutoff_date === planned.cutoffDate);
+      if (reset) {
+        Object.assign(period, planned, {
+          datesOverridden: false,
+          overrideReason: null,
+          overriddenByCompanyUserId: null,
+          overriddenAt: null,
+        });
+      } else {
+        const payment = dto.payment_date!;
+        const cutoff = dto.cutoff_date!;
+        const latestPayment = isoDay(
+          new Date(Date.parse(`${period.endDate}T00:00:00.000Z`) + 15 * 864e5),
+        );
+        if (cutoff < period.startDate || cutoff > period.endDate)
+          throw new BadRequestException(
+            `The cut-off date must fall within ${period.name}.`,
+          );
+        if (payment < cutoff)
+          throw new BadRequestException(
+            'The payment date must be on or after the cut-off date.',
+          );
+        if (payment > latestPayment)
+          throw new BadRequestException(
+            `The payment date can be at most 15 days after ${period.name} ends.`,
+          );
+        const reason = cleanText(dto.reason);
+        if (!reason || reason.length < 3)
+          throw new BadRequestException(
+            'Enter a reason for overriding the dates.',
+          );
+        const manual = (
+          field: 'PAYMENT' | 'CUTOFF',
+          from: string,
+          to: string,
+        ): PayrollDateAdjustment[] => {
+          if (from === to) return [];
+          const offDay = nonWorkingReason(to, lookup);
+          return [
+            {
+              field,
+              reason: 'MANUAL',
+              from,
+              to,
+              detail: offDay
+                ? `${reason} (${describeDate(to)} is ${offDay})`
+                : reason,
+            },
+          ];
+        };
+        Object.assign(period, {
+          paymentDate: payment,
+          cutoffDate: cutoff,
+          dateAdjustments: [
+            ...manual('PAYMENT', planned.paymentDate, payment),
+            ...manual('CUTOFF', planned.cutoffDate, cutoff),
+          ],
+          datesOverridden: true,
+          overrideReason: reason,
+          overriddenByCompanyUserId: actor.companyMembershipId ?? null,
+          overriddenAt: new Date(),
+        });
+      }
+      const saved = await repository.save(period);
+      await this.auditService.log(
+        {
+          actor,
+          companyId,
+          action: reset
+            ? 'payroll.period.dates_reset'
+            : 'payroll.period.dates_overridden',
+          entityType: 'PAYROLL_PERIOD',
+          entityId: saved.id,
+          beforeValues: {
+            paymentDate: before.paymentDate,
+            cutoffDate: before.cutoffDate,
+            datesOverridden: before.datesOverridden,
+          },
+          afterValues: {
+            paymentDate: saved.paymentDate,
+            cutoffDate: saved.cutoffDate,
+            datesOverridden: saved.datesOverridden,
+            overrideReason: saved.overrideReason,
+          },
+        },
+        manager,
+      );
+      return saved;
+    });
+  }
+
+  /** Scheduled periods without a manual override get fresh dates. */
+  private async recalculateScheduledPeriods(
+    manager: EntityManager,
+    calendar: PayrollCalendar,
+    updateNominalDays = false,
+  ) {
+    const repository = manager.getRepository(PayrollPeriod);
+    const periods = await repository.find({
+      where: {
+        companyId: calendar.companyId,
+        calendarId: calendar.id,
+        status: PayrollPeriodStatusEnum.SCHEDULED,
+        ...(!updateNominalDays ? { datesOverridden: false } : {}),
+      },
+      order: { sequence: 'ASC' },
+      lock: { mode: 'pessimistic_write' },
+    });
+    const lookup = await loadPayrollHolidayLookup(manager, calendar.companyId);
+    const changed = periods.filter((period) => {
+      const baselineChanged =
+        updateNominalDays &&
+        (period.nominalPaymentDay !== calendar.paymentDay ||
+          period.nominalCutoffDay !== calendar.cutoffDay);
+      if (baselineChanged) {
+        period.nominalPaymentDay = calendar.paymentDay;
+        period.nominalCutoffDay = calendar.cutoffDay;
+      }
+      if (period.datesOverridden) return baselineChanged;
+
+      const next = this.scheduleFor(period, calendar, lookup);
+      const differs =
+        next.paymentDate !== period.paymentDate ||
+        next.cutoffDate !== period.cutoffDate ||
+        !sameDateAdjustments(next.dateAdjustments, period.dateAdjustments);
+      if (differs) Object.assign(period, next);
+      return differs || baselineChanged;
+    });
+    if (changed.length) await repository.save(changed);
+    return changed.length;
+  }
+
+  private scheduleFor(
+    period: PayrollPeriod,
+    calendar: PayrollCalendar,
+    lookup: PayrollDateRules['isNonWorkingDay'],
+  ) {
+    const [year, month] = period.startDate.split('-').map(Number);
+    return scheduleMonthDates({
+      year,
+      month,
+      paymentDay: period.nominalPaymentDay ?? calendar.paymentDay,
+      cutoffDay: period.nominalCutoffDay ?? calendar.cutoffDay,
+      rules: {
+        nonWorkingDayRule: calendar.nonWorkingDayRule,
+        monthRules: calendar.monthRules,
+        isNonWorkingDay: lookup,
+      },
+    });
+  }
+
+  private async dateRules(
+    manager: EntityManager,
+    companyId: number,
+    calendar: {
+      nonWorkingDayRule: PayrollNonWorkingDayRule;
+      monthRules: PayrollMonthRule[] | null;
+    },
+  ): Promise<PayrollDateRules> {
+    return {
+      nonWorkingDayRule: calendar.nonWorkingDayRule,
+      monthRules: calendar.monthRules,
+      isNonWorkingDay:
+        calendar.nonWorkingDayRule === 'NO_ADJUSTMENT'
+          ? undefined
+          : await loadPayrollHolidayLookup(manager, companyId),
+    };
+  }
+
+  private cleanMonthRules(
+    rules: PayrollMonthRule[] | null | undefined,
+  ): PayrollMonthRule[] {
+    const cleaned = (rules ?? [])
+      .map((rule) => ({
+        month: rule.month,
+        payment_day: rule.payment_day,
+        cutoff_day: rule.cutoff_day,
+        note: cleanText(rule.note),
+      }))
+      .sort((a, b) => a.month - b.month);
+    const problems = monthRuleProblems(cleaned);
+    if (problems.length) throw new BadRequestException(problems.join(' '));
+    return cleaned;
   }
 
   private async savePeriods(
     manager: EntityManager,
     calendar: PayrollCalendar,
     periods: ReturnType<typeof generateMonthlyPeriods>,
+    baseline: Pick<PayrollCalendar, 'paymentDay' | 'cutoffDay'> = calendar,
   ) {
     const repository = manager.getRepository(PayrollPeriod);
     await repository.save(
@@ -581,6 +904,8 @@ export class PayrollSettingsService {
           ...period,
           companyId: calendar.companyId,
           calendarId: calendar.id,
+          nominalPaymentDay: baseline.paymentDay,
+          nominalCutoffDay: baseline.cutoffDay,
           status: PayrollPeriodStatusEnum.SCHEDULED,
         }),
       ),
@@ -668,6 +993,40 @@ export class PayrollSettingsService {
       return saved;
     });
   }
+}
+
+function sameMonthRules(left: PayrollMonthRule[], right: PayrollMonthRule[]) {
+  return (
+    left.length === right.length &&
+    left.every((rule, index) => {
+      const other = right[index];
+      return (
+        rule.month === other.month &&
+        rule.payment_day === other.payment_day &&
+        rule.cutoff_day === other.cutoff_day &&
+        (rule.note ?? null) === (other.note ?? null)
+      );
+    })
+  );
+}
+
+function sameDateAdjustments(
+  left: PayrollDateAdjustment[],
+  right: PayrollDateAdjustment[],
+) {
+  return (
+    left.length === right.length &&
+    left.every((adjustment, index) => {
+      const other = right[index];
+      return (
+        adjustment.field === other.field &&
+        adjustment.reason === other.reason &&
+        adjustment.from === other.from &&
+        adjustment.to === other.to &&
+        adjustment.detail === other.detail
+      );
+    })
+  );
 }
 
 /** Checks policy parameters against the catalog and fills defaults. */

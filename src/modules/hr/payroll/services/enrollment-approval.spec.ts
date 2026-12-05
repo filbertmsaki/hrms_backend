@@ -11,6 +11,7 @@ import {
   approvalBlockReason,
   buildApprovalSteps,
   currentRoundDecisions,
+  excludedApprovalMembers,
   nextLevel,
 } from './enrollment-approval';
 
@@ -126,6 +127,7 @@ describe('enrollment approval rules', () => {
         level: level(1),
         decisions: [],
         actor: { companyUserId: 5, roleIds: [HR_OFFICER_ROLE] },
+        beneficiaryCompanyUserId: null,
       }),
     ).toBeNull();
   });
@@ -136,12 +138,14 @@ describe('enrollment approval rules', () => {
       level: level(1),
       decisions: [],
       actor: { companyUserId: 100, roleIds: [HR_OFFICER_ROLE] },
+      beneficiaryCompanyUserId: null,
     });
     const asSubmitter = approvalBlockReason({
       enrollment: pending(1, { createdByCompanyUserId: 102 }),
       level: level(1),
       decisions: [],
       actor: { companyUserId: 100, roleIds: [HR_OFFICER_ROLE] },
+      beneficiaryCompanyUserId: null,
     });
     expect(asCreator).toMatch(/prepared or submitted/);
     expect(asSubmitter).toMatch(/prepared or submitted/);
@@ -154,6 +158,7 @@ describe('enrollment approval rules', () => {
         level: level(2),
         decisions: [],
         actor: { companyUserId: 5, roleIds: [HR_OFFICER_ROLE] },
+        beneficiaryCompanyUserId: null,
       }),
     ).toMatch(/not an approver of level 2/);
   });
@@ -169,6 +174,7 @@ describe('enrollment approval rules', () => {
         level: level(2),
         decisions: [decision(1, 5, '2026-12-01T09:00:00.000Z')],
         actor,
+        beneficiaryCompanyUserId: null,
       }),
     ).toMatch(/already decided another level/);
     // A decision from an earlier submission round does not count.
@@ -178,9 +184,64 @@ describe('enrollment approval rules', () => {
         level: level(2),
         decisions: [decision(1, 5, '2026-11-30T09:00:00.000Z')],
         actor,
+        beneficiaryCompanyUserId: null,
       }),
     ).toBeNull();
   });
+
+  it('with self-approval, lets the preparer decide every level', () => {
+    const actor = {
+      companyUserId: 100,
+      roleIds: [HR_OFFICER_ROLE, HR_MANAGER_ROLE],
+      allowSelfApproval: true,
+    };
+    expect(
+      approvalBlockReason({
+        enrollment: pending(1),
+        level: level(1),
+        decisions: [],
+        actor,
+        beneficiaryCompanyUserId: 200,
+      }),
+    ).toBeNull();
+    expect(
+      approvalBlockReason({
+        enrollment: pending(2),
+        level: level(2),
+        decisions: [decision(1, 100, '2026-12-01T09:00:00.000Z')],
+        actor,
+        beneficiaryCompanyUserId: 200,
+      }),
+    ).toBeNull();
+    // Self-approval does not make someone an approver of a level.
+    expect(
+      approvalBlockReason({
+        enrollment: pending(3),
+        level: level(3),
+        decisions: [],
+        actor,
+        beneficiaryCompanyUserId: 200,
+      }),
+    ).toMatch(/not an approver of level 3/);
+  });
+
+  it.each([false, true])(
+    'always excludes the beneficiary when self-approval is %s',
+    (allowSelfApproval) => {
+      expect(
+        approvalBlockReason({
+          enrollment: pending(3),
+          level: level(3),
+          decisions: [],
+          actor: { companyUserId: 900, roleIds: [], allowSelfApproval },
+          beneficiaryCompanyUserId: 900,
+        }),
+      ).toMatch(/your own payroll enrollment/);
+      expect(
+        excludedApprovalMembers(900, allowSelfApproval, [100, 200]),
+      ).toEqual(new Set(allowSelfApproval ? [900] : [900, 100, 200]));
+    },
+  );
 
   it('only decides pending enrollments with a known current level', () => {
     const actor = { companyUserId: 5, roleIds: [HR_OFFICER_ROLE] };
@@ -190,6 +251,7 @@ describe('enrollment approval rules', () => {
         level: level(1),
         decisions: [],
         actor,
+        beneficiaryCompanyUserId: null,
       }),
     ).toMatch(/pending approval/);
     expect(
@@ -198,6 +260,7 @@ describe('enrollment approval rules', () => {
         level: null,
         decisions: [],
         actor,
+        beneficiaryCompanyUserId: null,
       }),
     ).toMatch(/workflow changed/);
   });

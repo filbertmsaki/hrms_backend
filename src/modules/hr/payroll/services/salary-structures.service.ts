@@ -44,6 +44,7 @@ import {
   percent,
 } from './payroll-setup.helpers';
 import { StatutoryConfigurationService } from './statutory-configuration.service';
+import { payrollSelfApprovalAllowed } from './payroll-self-approval';
 
 const EDITABLE = [
   SalaryStructureStatusEnum.DRAFT,
@@ -464,7 +465,11 @@ export class SalaryStructuresService {
         throw new BadRequestException(
           'Only a structure pending approval can be approved.',
         );
-      assertIndependentApprover(actor, structure);
+      assertIndependentApprover(
+        actor,
+        structure,
+        await payrollSelfApprovalAllowed(manager, companyId),
+      );
       await this.assertAfterActive(manager, structure);
       return this.activate(manager, actor, structure, 'approved');
     });
@@ -478,7 +483,11 @@ export class SalaryStructuresService {
         throw new BadRequestException(
           'Only a structure pending approval can be rejected.',
         );
-      assertIndependentApprover(actor, structure);
+      assertIndependentApprover(
+        actor,
+        structure,
+        await payrollSelfApprovalAllowed(manager, companyId),
+      );
       structure.status = SalaryStructureStatusEnum.REJECTED;
       structure.rejectionReason = reason.trim();
       const saved = await manager
@@ -814,10 +823,15 @@ export class SalaryStructuresService {
 function assertIndependentApprover(
   actor: AuthenticatedUser,
   structure: SalaryStructure,
+  allowSelfApproval: boolean,
 ) {
   const me = actor.companyMembershipId;
+  if (!me)
+    throw new ForbiddenException(
+      'Only a member of this company can approve salary structures.',
+    );
+  if (allowSelfApproval) return;
   if (
-    !me ||
     me === structure.createdByCompanyUserId ||
     me === structure.submittedByCompanyUserId
   )

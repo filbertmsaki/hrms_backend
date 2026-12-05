@@ -47,6 +47,7 @@ import {
   SalaryStructureQueryDto,
   StatutoryPreviewDto,
   UpdatePayrollCalendarDto,
+  UpdatePayrollPeriodDatesDto,
   UpdateStatutorySchemeDto,
 } from '../dto/payroll-setup.dto';
 import {
@@ -192,6 +193,28 @@ export class PayrollSetupController {
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.settings.listPeriods(req.user, id);
+  }
+
+  /** Re-applies the calendar's date rules and current holidays. */
+  @Post('calendars/:id/recalculate-dates')
+  @Permissions(WRITE)
+  recalculateCalendarDates(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ExpectedVersionDto,
+  ) {
+    return this.settings.recalculateDates(req.user, id, dto.expected_version);
+  }
+
+  @Patch('calendars/:id/periods/:periodId/dates')
+  @Permissions(WRITE)
+  updatePeriodDates(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: UpdatePayrollPeriodDatesDto,
+  ) {
+    return this.settings.updatePeriodDates(req.user, id, periodId, dto);
   }
 
   /* Step 3: Statutory configuration */

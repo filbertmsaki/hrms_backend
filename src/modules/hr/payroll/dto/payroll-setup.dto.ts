@@ -40,6 +40,10 @@ import {
   StatutorySchemeTypeEnum,
   StructureLineApplicabilityEnum,
 } from '../payroll.enums';
+import {
+  PAYROLL_NON_WORKING_DAY_RULES,
+  type PayrollNonWorkingDayRule,
+} from '../services/payroll-period-generator';
 
 const CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]*$/;
 const CODE_MESSAGE =
@@ -148,9 +152,36 @@ export class SavePayrollSettingsDto extends ExpectedVersionDto {
 
   @IsBoolean()
   automatic_employee_enrollment: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  allow_self_approval?: boolean;
 }
 
 /* ---------- Step 2: Calendars ---------- */
+
+/** A recurring payment/cut-off rule for one month of the year. */
+export class PayrollMonthRuleDto {
+  @IsInt()
+  @Min(1)
+  @Max(12)
+  month: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(31)
+  payment_day: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(31)
+  cutoff_day: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  note?: string | null;
+}
 
 export class CreatePayrollCalendarDto {
   @Transform(toCode)
@@ -191,6 +222,17 @@ export class CreatePayrollCalendarDto {
   cutoff_day: number;
 
   @IsOptional()
+  @IsIn(PAYROLL_NON_WORKING_DAY_RULES)
+  non_working_day_rule?: PayrollNonWorkingDayRule;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(12)
+  @ValidateNested({ each: true })
+  @Type(() => PayrollMonthRuleDto)
+  month_rules?: PayrollMonthRuleDto[];
+
+  @IsOptional()
   @IsBoolean()
   is_default?: boolean;
 }
@@ -223,6 +265,17 @@ export class UpdatePayrollCalendarDto extends ExpectedVersionDto {
   cutoff_day?: number;
 
   @IsOptional()
+  @IsIn(PAYROLL_NON_WORKING_DAY_RULES)
+  non_working_day_rule?: PayrollNonWorkingDayRule;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(12)
+  @ValidateNested({ each: true })
+  @Type(() => PayrollMonthRuleDto)
+  month_rules?: PayrollMonthRuleDto[];
+
+  @IsOptional()
   @IsBoolean()
   is_default?: boolean;
 }
@@ -243,6 +296,32 @@ export class ExtendPayrollCalendarDto extends ExpectedVersionDto {
   @Min(1)
   @Max(31)
   cutoff_day?: number;
+}
+
+/** Set one period's dates by hand, or reset them to the calendar's rules. */
+export class UpdatePayrollPeriodDatesDto extends ExpectedVersionDto {
+  @IsOptional()
+  @IsBoolean()
+  reset?: boolean;
+
+  @ValidateIf((dto: UpdatePayrollPeriodDatesDto) => !dto.reset)
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  payment_date?: string;
+
+  @ValidateIf((dto: UpdatePayrollPeriodDatesDto) => !dto.reset)
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  cutoff_date?: string;
+
+  @ValidateIf((dto: UpdatePayrollPeriodDatesDto) => !dto.reset)
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MinLength(3)
+  @MaxLength(500)
+  reason?: string;
 }
 
 /* ---------- Step 3: Statutory configuration ---------- */

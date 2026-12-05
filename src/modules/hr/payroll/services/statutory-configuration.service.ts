@@ -46,6 +46,7 @@ import {
   StatutorySchemeInput,
   taxBandProblems,
 } from './statutory-calculator';
+import { payrollSelfApprovalAllowed } from './payroll-self-approval';
 
 const EDITABLE_VERSION_STATUSES = [
   StatutoryVersionStatusEnum.DRAFT,
@@ -405,7 +406,11 @@ export class StatutoryConfigurationService {
         throw new BadRequestException(
           'Only a version pending approval can be approved.',
         );
-      assertIndependentApprover(actor, version);
+      assertIndependentApprover(
+        actor,
+        version,
+        await payrollSelfApprovalAllowed(manager, companyId),
+      );
       if (!dto.rates_verified)
         throw new BadRequestException(
           'Confirm the rates, bases and applicability were verified with the relevant authority.',
@@ -467,7 +472,11 @@ export class StatutoryConfigurationService {
         throw new BadRequestException(
           'Only a version pending approval can be rejected.',
         );
-      assertIndependentApprover(actor, version);
+      assertIndependentApprover(
+        actor,
+        version,
+        await payrollSelfApprovalAllowed(manager, companyId),
+      );
       version.status = StatutoryVersionStatusEnum.REJECTED;
       version.rejectionReason = reason.trim();
       const saved = await manager
@@ -721,10 +730,15 @@ function isEffective(version: StatutorySchemeVersion, onDate: string) {
 function assertIndependentApprover(
   actor: AuthenticatedUser,
   version: StatutorySchemeVersion,
+  allowSelfApproval: boolean,
 ) {
   const me = actor.companyMembershipId;
+  if (!me)
+    throw new ForbiddenException(
+      'Only a member of this company can approve statutory versions.',
+    );
+  if (allowSelfApproval) return;
   if (
-    !me ||
     me === version.createdByCompanyUserId ||
     me === version.submittedByCompanyUserId
   )

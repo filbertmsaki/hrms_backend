@@ -82,6 +82,7 @@ import {
   approvalBlockReason,
   buildApprovalSteps,
   currentRoundDecisions,
+  excludedApprovalMembers,
   nextLevel,
   orderedLevels,
 } from './enrollment-approval';
@@ -106,6 +107,7 @@ import {
 } from './salary-breakdown';
 import { SalaryStructureResolver } from './salary-structures.service';
 import { StatutoryConfigurationService } from './statutory-configuration.service';
+import { payrollSelfApprovalAllowed } from './payroll-self-approval';
 
 const READ = 'payroll:profiles-read';
 const WRITE = 'payroll:profiles';
@@ -472,6 +474,7 @@ export class EmployeePayrollEnrollmentService {
             ) ?? null,
           decisions: decisions.filter((item) => item.enrollmentId === row.id),
           actor: approver,
+          beneficiaryCompanyUserId: row.employee.company_user_id,
         }) === null,
     );
     return this.toSummaries(companyId, mine, levels);
@@ -687,25 +690,46 @@ export class EmployeePayrollEnrollmentService {
       enrollment.updatedByCompanyUserId = actor.companyMembershipId ?? null;
       enrollment.rejectionReason = null;
       const levels = await this.loadLevels(manager, companyId);
-      const availability = await approvalProblems(manager, companyId, levels, [
-        enrollment.createdByCompanyUserId,
-        enrollment.submittedByCompanyUserId,
+      const [settings, beneficiaryCompanyUserId] = await Promise.all([
+        manager.getRepository(PayrollSettings).findOneBy({ companyId }),
+        this.beneficiaryCompanyUserId(
+          manager,
+          companyId,
+          enrollment.employeeId,
+        ),
       ]);
+      const allowSelfApproval = settings?.allowSelfApproval === true;
+      const excluded = excludedApprovalMembers(
+        beneficiaryCompanyUserId,
+        allowSelfApproval,
+        [
+          enrollment.createdByCompanyUserId,
+          enrollment.submittedByCompanyUserId,
+        ],
+      );
+      const availability = await approvalProblems(manager, companyId, levels, {
+        allowSelfApproval,
+        excluded,
+      });
       if (availability.length)
         throw new BadRequestException(
-          `The preparer cannot review their enrollment. ${availability.join(' ')}`,
+          `The enrollment needs eligible approvers. ${availability.join(' ')}`,
         );
       enrollment.approvalFingerprint = fingerprint;
       enrollment.approvalLevels = levels;
       enrollment.validationSummary = toValidationSummary(validation);
       const repository = manager.getRepository(EmployeePayrollEnrollment);
       if (!levels.length) {
-        const settings = await manager
-          .getRepository(PayrollSettings)
-          .findOneBy({ companyId });
         if (settings?.payrollApprovalRequired !== false)
           throw new BadRequestException(
             'Configure the required enrollment approval workflow.',
+          );
+        if (
+          beneficiaryCompanyUserId !== null &&
+          beneficiaryCompanyUserId === actor.companyMembershipId
+        )
+          throw new ForbiddenException(
+            'A different person must submit your payroll enrollment when submission automatically approves it.',
           );
         enrollment.status = this.approvedStatus(enrollment.effectiveFrom);
         enrollment.approvedAt = enrollment.submittedAt;
@@ -738,7 +762,7 @@ export class EmployeePayrollEnrollmentService {
         simulated_net: validation.preview?.netPay ?? null,
         simulated_employer_cost: validation.preview?.employerCost ?? null,
       });
-      return { saved, notifyLevel: first };
+      return { saved, notifyLevel: first, excluded };
     });
     if (result.notifyLevel)
       void this.notifyApprovers(
@@ -746,6 +770,7 @@ export class EmployeePayrollEnrollmentService {
         actor,
         result.saved,
         result.notifyLevel,
+        result.excluded,
       );
     return this.buildDetail(actor, id);
   }
@@ -790,8 +815,14 @@ export class EmployeePayrollEnrollmentService {
   async approve(actor: AuthenticatedUser, id: number, note?: string | null) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const result = await this.dataSource.transaction(async (manager) => {
-      const { enrollment, level, levels, decisions } =
-        await this.lockForDecision(manager, companyId, actor, id);
+      const {
+        enrollment,
+        level,
+        levels,
+        decisions,
+        approver,
+        beneficiaryCompanyUserId,
+      } = await this.lockForDecision(manager, companyId, actor, id);
       const { validation, fingerprint } = await this.readiness.evaluate(
         actor,
         manager,
@@ -803,22 +834,28 @@ export class EmployeePayrollEnrollmentService {
             'Payroll inputs changed after submission. Return or withdraw the enrollment and submit it for fresh approvals.',
           validation,
         });
-      const availability = await approvalProblems(
-        manager,
-        companyId,
-        levels.filter((item) => item.levelOrder > level.levelOrder),
+      const allowSelfApproval = approver.allowSelfApproval === true;
+      const excluded = excludedApprovalMembers(
+        beneficiaryCompanyUserId,
+        allowSelfApproval,
         [
           enrollment.createdByCompanyUserId,
           enrollment.submittedByCompanyUserId,
-          actor.companyMembershipId ?? null,
+          approver.companyUserId,
           ...currentRoundDecisions(decisions, enrollment.submittedAt).map(
             (item) => item.decidedByCompanyUserId,
           ),
         ],
       );
+      const availability = await approvalProblems(
+        manager,
+        companyId,
+        levels.filter((item) => item.levelOrder > level.levelOrder),
+        { allowSelfApproval, excluded },
+      );
       if (availability.length)
         throw new ConflictException(
-          `This decision would leave a later stage without an independent approver. ${availability.join(' ')}`,
+          `This decision would leave a later stage without an eligible approver. ${availability.join(' ')}`,
         );
       const before = { ...enrollment };
       await this.recordDecision(
@@ -847,10 +884,16 @@ export class EmployeePayrollEnrollmentService {
         note: note ?? null,
         final: !next,
       });
-      return { saved, next };
+      return { saved, next, excluded };
     });
     if (result.next)
-      void this.notifyApprovers(companyId, actor, result.saved, result.next);
+      void this.notifyApprovers(
+        companyId,
+        actor,
+        result.saved,
+        result.next,
+        result.excluded,
+      );
     else
       void this.notifyPreparer(
         companyId,
@@ -1090,8 +1133,13 @@ export class EmployeePayrollEnrollmentService {
       levels.find((item) => item.levelOrder === enrollment.currentLevelOrder) ??
       null;
     const canApprove =
-      approvalBlockReason({ enrollment, level, decisions, actor: approver }) ===
-      null;
+      approvalBlockReason({
+        enrollment,
+        level,
+        decisions,
+        actor: approver,
+        beneficiaryCompanyUserId: enrollment.employee.company_user_id,
+      }) === null;
     const steps = buildApprovalSteps({ enrollment, levels, decisions }).map(
       (step) => ({
         levelOrder: step.levelOrder,
@@ -1978,14 +2026,26 @@ export class EmployeePayrollEnrollmentService {
     const decisions = await manager
       .getRepository(EmployeePayrollEnrollmentApproval)
       .find({ where: { companyId, enrollmentId: enrollment.id } });
+    const [approver, beneficiaryCompanyUserId] = await Promise.all([
+      this.approvalActor(manager, companyId, actor),
+      this.beneficiaryCompanyUserId(manager, companyId, enrollment.employeeId),
+    ]);
     const reason = approvalBlockReason({
       enrollment,
       level,
       decisions,
-      actor: await this.approvalActor(manager, companyId, actor),
+      actor: approver,
+      beneficiaryCompanyUserId,
     });
     if (reason) throw new ForbiddenException(reason);
-    return { enrollment, level, levels, decisions };
+    return {
+      enrollment,
+      level,
+      levels,
+      decisions,
+      approver,
+      beneficiaryCompanyUserId,
+    };
   }
 
   private recordDecision(
@@ -2050,6 +2110,10 @@ export class EmployeePayrollEnrollmentService {
   ): Promise<ApprovalActor> {
     const companyUserId = actor.companyMembershipId ?? null;
     if (!companyUserId) return { companyUserId: null, roleIds: [] };
+    const allowSelfApproval = await payrollSelfApprovalAllowed(
+      manager,
+      companyId,
+    );
     const assignments = await manager
       .getRepository(CompanyUserRole)
       .createQueryBuilder('assignment')
@@ -2063,6 +2127,7 @@ export class EmployeePayrollEnrollmentService {
     return {
       companyUserId,
       roleIds: assignments.map((item) => item.role_id),
+      allowSelfApproval,
     };
   }
 
@@ -2075,9 +2140,19 @@ export class EmployeePayrollEnrollmentService {
     const manager = this.dataSource.manager;
     const approver = await this.approvalActor(manager, companyId, actor);
     if (!approver.companyUserId) return false;
-    const row = await manager
-      .getRepository(EmployeePayrollEnrollment)
-      .findOneBy({ companyId, id: enrollmentId });
+    const row = await manager.getRepository(EmployeePayrollEnrollment).findOne({
+      where: { companyId, id: enrollmentId },
+      relations: { employee: true },
+      select: {
+        id: true,
+        status: true,
+        currentLevelOrder: true,
+        approvalLevels: true,
+        employee: { id: true, company_user_id: true },
+      },
+    });
+    if (!row || row.employee.company_user_id === approver.companyUserId)
+      return false;
     if (row?.status === Status.PENDING_APPROVAL) {
       const levels =
         row.approvalLevels ?? (await this.loadLevels(manager, companyId));
@@ -2098,6 +2173,18 @@ export class EmployeePayrollEnrollmentService {
   }
 
   /* ---------- Internals: lookups ---------- */
+
+  private async beneficiaryCompanyUserId(
+    manager: EntityManager,
+    companyId: number,
+    employeeId: number,
+  ) {
+    const employee = await manager.getRepository(Employee).findOne({
+      where: { id: employeeId, company_id: companyId },
+      select: { id: true, company_user_id: true },
+    });
+    return employee?.company_user_id ?? null;
+  }
 
   private async lock(manager: EntityManager, companyId: number, id: number) {
     const enrollment = await manager
@@ -2342,12 +2429,13 @@ export class EmployeePayrollEnrollmentService {
     );
   }
 
-  /** In-app notice to the approvers of a level (never the preparer). */
+  /** In-app notice to the people eligible for this approval level. */
   private async notifyApprovers(
     companyId: number,
     actor: AuthenticatedUser,
     enrollment: EmployeePayrollEnrollment,
     level: LevelWithLabel,
+    excluded: ReadonlySet<number | null>,
   ) {
     try {
       let recipients: number[] = [];
@@ -2366,10 +2454,6 @@ export class EmployeePayrollEnrollmentService {
           .getMany();
         recipients = assignments.map((item) => item.company_user_id);
       }
-      const excluded = new Set([
-        enrollment.createdByCompanyUserId,
-        enrollment.submittedByCompanyUserId,
-      ]);
       const name = await this.employeeName(enrollment.employeeId);
       for (const receiver of new Set(recipients)) {
         if (excluded.has(receiver)) continue;

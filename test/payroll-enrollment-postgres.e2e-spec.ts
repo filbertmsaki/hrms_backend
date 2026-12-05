@@ -41,6 +41,7 @@ import {
 import { EmployeePayrollProfile } from '../src/modules/hr/payroll/entities/employee-payroll-profile.entity';
 import { EmployeePayrollEnrollment } from '../src/modules/hr/payroll/entities/employee-payroll-enrollment.entities';
 import { PayrollPolicy } from '../src/modules/hr/payroll/entities/payroll-policy.entity';
+import { PayrollSettings } from '../src/modules/hr/payroll/entities/payroll-settings.entity';
 import { SalaryGrade } from '../src/modules/hr/payroll/entities/salary-grade.entity';
 import { Position } from '../src/modules/hr/positions/entities/position.entity';
 import { SalaryStructure } from '../src/modules/hr/payroll/entities/salary-structure.entities';
@@ -163,6 +164,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .expect(201);
     return {
       companyUserId: person.id,
+      roleId: role.id,
       authorization: `Bearer ${auth.body.access_token as string}`,
     };
   }
@@ -244,7 +246,6 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     await db.getRepository(PayrollPeriod).delete({ companyId });
     const periods = await db.getRepository(PayrollPeriod).save(
       generateMonthlyPeriods({
-        calendarCode: calendar.code,
         startDate: start,
         endDate: end,
         paymentDay: 25,
@@ -550,5 +551,112 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     expect(
       await enrollments.findOneByOrFail({ id: replacementId }),
     ).toMatchObject({ status: 'ACTIVE' });
+
+    // An approver can review their preparatory work for other employees, but
+    // cannot be assigned the decision for their own enrollment.
+    await db
+      .getRepository(PayrollSettings)
+      .update({ companyId }, { allowSelfApproval: true });
+    await db
+      .getRepository(Employee)
+      .update(employeeId, { company_user_id: maker.companyUserId });
+    const approvalLevels = db.getRepository(PayrollApprovalLevel);
+    await approvalLevels.delete({ companyId });
+    const onlyBeneficiary = await approvalLevels.save({
+      companyId,
+      workflowId: workflow.id,
+      levelOrder: 1,
+      name: 'Payroll review',
+      approverType: PayrollApproverTypeEnum.USER,
+      companyUserId: maker.companyUserId,
+    });
+    const updated = await call()
+      .post(base)
+      .set('Authorization', maker.authorization)
+      .send({ employee_id: employeeId, effective_from: `${year}-03-01` })
+      .expect(201);
+    const updatedId = updated.body.id as number;
+    const submitUpdated = () =>
+      call()
+        .post(`${base}/${updatedId}/submit`)
+        .set('Authorization', maker.authorization)
+        .send({});
+    expect((await submitUpdated().expect(400)).body.message).toContain(
+      'Assign an active approver for Payroll review.',
+    );
+
+    const workflows = db.getRepository(PayrollApprovalWorkflow);
+    const settings = db.getRepository(PayrollSettings);
+    await workflows.update(workflow.id, { isActive: false });
+    await settings.update({ companyId }, { payrollApprovalRequired: false });
+    expect((await submitUpdated().expect(403)).body.message).toContain(
+      'A different person must submit your payroll enrollment',
+    );
+    await settings.update({ companyId }, { payrollApprovalRequired: true });
+    await workflows.update(workflow.id, { isActive: true });
+
+    await db.getRepository(CompanyUserRole).save({
+      company_user_id: maker.companyUserId,
+      role_id: hr.roleId,
+      scope_type: 'company',
+    });
+    await approvalLevels.update(onlyBeneficiary.id, {
+      approverType: PayrollApproverTypeEnum.ROLE,
+      companyUserId: null,
+      roleId: hr.roleId,
+    });
+    const beneficiarySubmission = await submitUpdated().expect(201);
+    expect(beneficiarySubmission.body).toMatchObject({
+      status: 'PENDING_APPROVAL',
+      canApprove: false,
+    });
+    await call()
+      .get(`${base}/approvals/mine`)
+      .set('Authorization', maker.authorization)
+      .expect(200, []);
+    const independentInbox = await call()
+      .get(`${base}/approvals/mine`)
+      .set('Authorization', hr.authorization)
+      .expect(200);
+    expect(independentInbox.body).toEqual([
+      expect.objectContaining({ id: updatedId }),
+    ]);
+    const approveUpdated = (authorization: string) =>
+      call()
+        .post(`${base}/${updatedId}/approve`)
+        .set('Authorization', authorization)
+        .send({});
+    expect(
+      (await approveUpdated(maker.authorization).expect(403)).body.message,
+    ).toContain('your own payroll enrollment');
+    await call()
+      .post(`${base}/${updatedId}/withdraw`)
+      .set('Authorization', maker.authorization)
+      .send({})
+      .expect(201);
+
+    await db
+      .getRepository(Employee)
+      .update(employeeId, { company_user_id: hr.companyUserId });
+    await approvalLevels.update(onlyBeneficiary.id, {
+      approverType: PayrollApproverTypeEnum.USER,
+      companyUserId: maker.companyUserId,
+      roleId: null,
+    });
+    await approvalLevels.save({
+      companyId,
+      workflowId: workflow.id,
+      levelOrder: 2,
+      name: 'Final payroll review',
+      approverType: PayrollApproverTypeEnum.USER,
+      companyUserId: maker.companyUserId,
+    });
+    expect((await submitUpdated().expect(201)).body.canApprove).toBe(true);
+    expect(
+      (await approveUpdated(maker.authorization).expect(201)).body.canApprove,
+    ).toBe(true);
+    expect(
+      (await approveUpdated(maker.authorization).expect(201)).body.status,
+    ).toBe('SCHEDULED');
   });
 });

@@ -32,6 +32,8 @@ export type ApprovalActor = {
   companyUserId: number | null;
   /** Roles of active, in-window role assignments of that membership. */
   roleIds: number[];
+  /** The company allows self-approval (payroll General Settings). */
+  allowSelfApproval?: boolean;
 };
 
 export type ApprovalEnrollmentInput = {
@@ -41,6 +43,20 @@ export type ApprovalEnrollmentInput = {
   submittedByCompanyUserId: number | null;
   submittedAt: Date | null;
 };
+
+export const OWN_ENROLLMENT_APPROVAL_REASON =
+  'You cannot approve or reject your own payroll enrollment.';
+
+export function excludedApprovalMembers(
+  beneficiaryCompanyUserId: number | null,
+  allowSelfApproval: boolean,
+  independentApprovalExclusions: Array<number | null>,
+): ReadonlySet<number | null> {
+  return new Set([
+    beneficiaryCompanyUserId,
+    ...(allowSelfApproval ? [] : independentApprovalExclusions),
+  ]);
+}
 
 /** Levels in approval order. */
 export function orderedLevels<T extends { levelOrder: number }>(levels: T[]) {
@@ -83,17 +99,18 @@ export function currentRoundDecisions<T extends ApprovalDecisionInput>(
 
 /**
  * Why the actor may not decide the current level, or null when they may.
- * Rules: the enrollment is pending; the actor matches the current level; the
- * preparer (creator or submitter) never decides; and nobody decides two levels
- * of the same submission.
+ * The beneficiary never decides. Unless the company allows self-approval,
+ * preparers cannot decide, and a person can decide only one level per round.
  */
 export function approvalBlockReason(args: {
   enrollment: ApprovalEnrollmentInput;
   level: ApprovalLevelInput | null;
   decisions: ApprovalDecisionInput[];
   actor: ApprovalActor;
+  beneficiaryCompanyUserId: number | null;
 }): string | null {
-  const { enrollment, level, decisions, actor } = args;
+  const { enrollment, level, decisions, actor, beneficiaryCompanyUserId } =
+    args;
   if (
     enrollment.status !== EmployeePayrollEnrollmentStatusEnum.PENDING_APPROVAL
   )
@@ -104,6 +121,9 @@ export function approvalBlockReason(args: {
     return 'Only a member of this company can approve enrollments.';
   if (!actorMatchesLevel(level, actor))
     return `You are not an approver of level ${level.levelOrder} (${level.name}).`;
+  if (actor.companyUserId === beneficiaryCompanyUserId)
+    return OWN_ENROLLMENT_APPROVAL_REASON;
+  if (actor.allowSelfApproval) return null;
   if (
     actor.companyUserId === enrollment.createdByCompanyUserId ||
     actor.companyUserId === enrollment.submittedByCompanyUserId
