@@ -14,9 +14,11 @@ import { Employee } from '../employees/entities/employee.entity';
 import { HrSharedModule } from '../shared/hr-shared.module';
 import { EmployeePayrollController } from './controllers/employee-payroll.controller';
 import { EmployeePayrollEnrollmentsController } from './controllers/employee-payroll-enrollments.controller';
+import { MyFinancePayrollController } from './controllers/my-finance-payroll.controller';
 import { PayrollActivationController } from './controllers/payroll-activation.controller';
 import { PayrollOvertimeRequestsController } from './controllers/payroll-overtime-requests.controller';
 import { PayrollSetupController } from './controllers/payroll-setup.controller';
+import { PublishedPayslipsController } from './controllers/published-payslip.controller';
 import {
   EmployeePayrollEnrollment,
   EmployeePayrollEnrollmentApproval,
@@ -40,6 +42,7 @@ import {
 import { PayrollOvertimeRequest } from './entities/payroll-overtime-request.entity';
 import { PayrollPolicy } from './entities/payroll-policy.entity';
 import { PayrollSettings } from './entities/payroll-settings.entity';
+import { PublishedPayslip } from './entities/published-payslip.entity';
 import { SalaryComponent } from './entities/salary-component.entity';
 import { SalaryGrade } from './entities/salary-grade.entity';
 import {
@@ -57,12 +60,15 @@ import {
 } from './services/employee-salary.service';
 import { EmployeePayrollEnrollmentService } from './services/employee-payroll-enrollment.service';
 import { EnrollmentReadinessService } from './services/enrollment-readiness.service';
+import { MyFinanceOverviewService } from './services/my-finance-overview.service';
+import { MyPayslipPdfService } from './services/my-payslip-pdf.service';
 import { PayrollAccountingService } from './services/payroll-accounting.service';
 import { PayrollActivationService } from './services/payroll-activation.service';
 import { PayrollAuditService } from './services/payroll-audit.service';
 import { PayrollOvertimeRequestService } from './services/payroll-overtime-request.service';
 import { PayrollSettingsService } from './services/payroll-settings.service';
 import { PayrollSetupStatusService } from './services/payroll-setup-status.service';
+import { PublishedPayslipService } from './services/published-payslip.service';
 import { SalaryCatalogService } from './services/salary-catalog.service';
 import {
   SalaryStructureResolver,
@@ -94,6 +100,7 @@ export const PAYROLL_ENTITIES = [
   PayrollEnrollmentInputs,
   EmployeeStatutoryMembership,
   PayrollOvertimeRequest,
+  PublishedPayslip,
 ];
 
 @Module({
@@ -119,6 +126,8 @@ export const PAYROLL_ENTITIES = [
     PayrollOvertimeRequestsController,
     EmployeePayrollEnrollmentsController,
     PayrollActivationController,
+    MyFinancePayrollController,
+    PublishedPayslipsController,
   ],
   providers: [
     FieldEncryptionStartupCheck,
@@ -136,6 +145,9 @@ export const PAYROLL_ENTITIES = [
     EmployeePayrollEnrollmentService,
     EnrollmentReadinessService,
     PayrollActivationService,
+    MyFinanceOverviewService,
+    MyPayslipPdfService,
+    PublishedPayslipService,
   ],
   exports: [
     EmployeePayrollProfileService,

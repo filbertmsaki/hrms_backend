@@ -197,7 +197,9 @@ export class MyEmployeeFinanceController {
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
   ) {
-    return this.applicationService.getSanctionLetter(req.user, id);
+    return this.applicationService.getSanctionLetter(req.user, id, {
+      selfService: true,
+    });
   }
 
   @Get('applications/:id/sanction-letter/pdf')
@@ -210,6 +212,7 @@ export class MyEmployeeFinanceController {
     const file = await this.applicationService.getSanctionLetterPdf(
       req.user,
       id,
+      { selfService: true },
     );
     sendPdf(res, file);
   }
@@ -282,7 +285,9 @@ export class MyEmployeeFinanceController {
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
   ) {
-    return this.applicationService.listDocuments(req.user, id);
+    return this.applicationService.listDocuments(req.user, id, {
+      selfService: true,
+    });
   }
 
   @Get('applications/:id/documents/:documentId/download')
@@ -297,6 +302,7 @@ export class MyEmployeeFinanceController {
       req.user,
       id,
       documentId,
+      { selfService: true },
     );
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader(
@@ -328,7 +334,9 @@ export class MyEmployeeFinanceController {
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
   ) {
-    return this.applicationService.listGuarantors(req.user, id);
+    return this.applicationService.listGuarantors(req.user, id, {
+      selfService: true,
+    });
   }
 
   @Get('guarantor-requests')
@@ -362,7 +370,9 @@ export class MyEmployeeFinanceController {
   @Get('accounts/:id/statement')
   @Permissions('employee_finance:applications-self')
   statement(@Req() req: AuthedRequest, @Param('id', ParseIntPipe) id: number) {
-    return this.accountService.getStatement(req.user, id);
+    return this.accountService.getStatement(req.user, id, {
+      selfService: true,
+    });
   }
 
   @Get('accounts/:id/statement/download')

@@ -133,6 +133,8 @@ const EMPLOYEE_FINANCE_DOCUMENT_MIME_TYPES = [
 
 const EMPLOYEE_FINANCE_DOCUMENT_MAX_BYTES = 10 * 1024 * 1024;
 
+type EmployeeFinanceReadOptions = { selfService?: boolean };
+
 function numberFromPolicy(value: unknown) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string' && value.trim()) {
@@ -1649,9 +1651,19 @@ export class EmployeeFinanceAccountService {
     });
   }
 
-  async getStatement(actor: AuthenticatedUser, accountId: number) {
+  async getStatement(
+    actor: AuthenticatedUser,
+    accountId: number,
+    options: EmployeeFinanceReadOptions = {},
+  ) {
+    if (options.selfService && !actor.employeeId)
+      throw new ForbiddenException('Employee profile is required.');
     const account = await this.accountRepository.findOne({
-      where: { id: accountId, companyId: actor.companyId! },
+      where: {
+        id: accountId,
+        companyId: actor.companyId!,
+        ...(options.selfService ? { employeeId: actor.employeeId! } : {}),
+      },
     });
     if (!account) throw new NotFoundException('Finance account not found.');
     if (actor.employeeId && actor.employeeId !== account.employeeId) {
@@ -1964,8 +1976,8 @@ export class EmployeeFinanceApplicationService {
     });
     return {
       ...document,
-      fileUrl: this.documentDownloadUrl(application.id, document.id),
-      file_url: this.documentDownloadUrl(application.id, document.id),
+      fileUrl: this.documentDownloadUrl(application.id, document.id, true),
+      file_url: this.documentDownloadUrl(application.id, document.id, true),
     };
   }
 
@@ -1973,10 +1985,12 @@ export class EmployeeFinanceApplicationService {
     actor: AuthenticatedUser,
     applicationId: number,
     documentId: number,
+    options: EmployeeFinanceReadOptions = {},
   ) {
     const application = await this.getAccessibleApplication(
       actor,
       applicationId,
+      options,
     );
     const document = await this.documentRepository.findOne({
       where: {
@@ -2013,8 +2027,12 @@ export class EmployeeFinanceApplicationService {
     };
   }
 
-  async listDocuments(actor: AuthenticatedUser, id: number) {
-    const application = await this.getAccessibleApplication(actor, id);
+  async listDocuments(
+    actor: AuthenticatedUser,
+    id: number,
+    options: EmployeeFinanceReadOptions = {},
+  ) {
+    const application = await this.getAccessibleApplication(actor, id, options);
     const documents = await this.documentRepository.find({
       where: {
         companyId: application.companyId,
@@ -2022,15 +2040,16 @@ export class EmployeeFinanceApplicationService {
       },
       order: { id: 'ASC' },
     });
-    return documents.map((document) => ({
-      ...document,
-      fileUrl: document.fileUrl
-        ? this.documentDownloadUrl(application.id, document.id)
-        : null,
-      file_url: document.fileUrl
-        ? this.documentDownloadUrl(application.id, document.id)
-        : null,
-    }));
+    return documents.map((document) => {
+      const downloadUrl = document.fileUrl
+        ? this.documentDownloadUrl(
+            application.id,
+            document.id,
+            options.selfService,
+          )
+        : null;
+      return { ...document, fileUrl: downloadUrl, file_url: downloadUrl };
+    });
   }
 
   async verifyDocument(
@@ -2193,8 +2212,12 @@ export class EmployeeFinanceApplicationService {
       .getMany();
   }
 
-  async listGuarantors(actor: AuthenticatedUser, id: number) {
-    const application = await this.getAccessibleApplication(actor, id);
+  async listGuarantors(
+    actor: AuthenticatedUser,
+    id: number,
+    options: EmployeeFinanceReadOptions = {},
+  ) {
+    const application = await this.getAccessibleApplication(actor, id, options);
     return this.guarantorRepository.find({
       where: {
         companyId: application.companyId,
@@ -2273,8 +2296,12 @@ export class EmployeeFinanceApplicationService {
     return this.guarantorRepository.save(guarantor);
   }
 
-  async getSanctionLetter(actor: AuthenticatedUser, id: number) {
-    const application = await this.getAccessibleApplication(actor, id);
+  async getSanctionLetter(
+    actor: AuthenticatedUser,
+    id: number,
+    options: EmployeeFinanceReadOptions = {},
+  ) {
+    const application = await this.getAccessibleApplication(actor, id, options);
     return this.sanctionLetterRepository.findOne({
       where: {
         companyId: application.companyId,
@@ -2283,8 +2310,12 @@ export class EmployeeFinanceApplicationService {
     });
   }
 
-  async getSanctionLetterPdf(actor: AuthenticatedUser, id: number) {
-    const letter = await this.getSanctionLetter(actor, id);
+  async getSanctionLetterPdf(
+    actor: AuthenticatedUser,
+    id: number,
+    options: EmployeeFinanceReadOptions = {},
+  ) {
+    const letter = await this.getSanctionLetter(actor, id, options);
     if (!letter) {
       throw new NotFoundException(
         'The sanction letter is issued after final approval.',
@@ -2536,7 +2567,12 @@ export class EmployeeFinanceApplicationService {
     return this.getAccessibleApplication(actor, id);
   }
 
-  private async getAccessibleApplication(actor: AuthenticatedUser, id: number) {
+  private async getAccessibleApplication(
+    actor: AuthenticatedUser,
+    id: number,
+    options: EmployeeFinanceReadOptions = {},
+  ) {
+    if (options.selfService) return this.getOwnedApplication(actor, id);
     const application = await this.applicationRepository.findOne({
       where: { id, companyId: actor.companyId! },
     });
@@ -2625,8 +2661,13 @@ export class EmployeeFinanceApplicationService {
     }
   }
 
-  private documentDownloadUrl(applicationId: number, documentId: number) {
-    return `/api/employee-finance/applications/${applicationId}/documents/${documentId}/download`;
+  private documentDownloadUrl(
+    applicationId: number,
+    documentId: number,
+    selfService = false,
+  ) {
+    const workspace = selfService ? '/api/me/finance' : '/api/employee-finance';
+    return `${workspace}/applications/${applicationId}/documents/${documentId}/download`;
   }
 }
 

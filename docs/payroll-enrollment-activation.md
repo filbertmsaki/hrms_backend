@@ -35,3 +35,18 @@ The default Alliance workflow uses the HR Officer for preparation, with separate
 Request fields use snake case. Responses use camel case. Money uses decimal strings and effective dates use YYYY-MM-DD. Changes to an existing enrollment can supply expected_version for conflict detection. Finance previews never change the underlying employee loan schedule. Pay runs, payments, remittances and accounting journals are separate work.
 
 The [PostgreSQL setup test](../test/payroll-setup-postgres.e2e-spec.ts) covers setup approvals and calendar rollover. The [PostgreSQL enrollment test](../test/payroll-enrollment-postgres.e2e-spec.ts) exercises the illustrative salary, pre-submission blockers, returning an enrollment, effective-date activation, opening a period and replacing an active enrollment. Run these on a dedicated scratch database after migrations and the system seed.
+
+## Employee self-service finance
+
+My Finance shows the current business month in the Africa/Dar_es_Salaam time zone. A published payslip takes precedence over the estimate. The estimate uses effective approved compensation and, where the active enrollment can be simulated, the existing payroll preview. Published statements supply historical earnings and payment information. Approved compensation changes appear separately from paid amounts.
+
+| Action | Endpoint | Required permission |
+| --- | --- | --- |
+| Publish an already-approved monthly statement | `POST /api/payroll/payslips/published` | `payroll:payslips` |
+| Record a payment outcome from an external payroll or bank process | `PATCH /api/payroll/payslips/published/:id/payment-status` | `payroll:payments-confirm` |
+| Read personal current-month salary and annual history | `GET /api/me/finance/payroll/overview` and `GET /api/me/finance/payroll/history?year=2026` | `payroll:payslips-self` |
+| List, preview, and download personal published payslips | `GET /api/me/finance/payslips`, `GET /api/me/finance/payslips/:id`, and `GET /api/me/finance/payslips/:id/download` | `payroll:payslips-self` |
+
+Publish from a trusted payroll export after its totals have been approved. Send one final statement per employee and month with `employee_id`, `period` (`YYYY-MM`), `reference`, `approval_reference`, `confirmed_approved: true`, `currency`, the five salary totals, categorized `lines`, and `payment_status`. A `PAID` statement needs a `payment_date`. Pass money amounts as decimal strings. The API checks totals against the lines and stores the publisher and approval reference. It does not replace an already-published salary with a conflicting submission. Payment updates require a `payment_reference` and leave the published salary and lines intact.
+
+The employee endpoints derive the company and employee from the authenticated session and serve private PDFs generated from the published statement. The rebuilt payroll module does not have a pay-run engine. Historical statements from before the rebuild require a verified source export with the employee and company mapping before they can be published into My Finance.
