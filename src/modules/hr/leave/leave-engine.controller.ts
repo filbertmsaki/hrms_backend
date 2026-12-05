@@ -39,14 +39,10 @@ import {
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
-import {
-  ConfirmLeaveEncashmentFinanceDto,
-  ReverseLeaveEncashmentDto,
-} from './dtos/record-leave-encashment-payroll-handoff.dto';
+import { ReverseLeaveEncashmentDto } from './dtos/record-leave-encashment-payroll-handoff.dto';
 import { UpdateLeavePolicyDto } from './dtos/update-leave-policy.dto';
 import type { LeaveStatutoryRuleType } from './entities/leave-statutory-rule.entity';
 import { LeaveService } from './leave.service';
-import { LeaveEncashmentPaymentSyncService } from './services/leave-encashment-payment-sync.service';
 import { LeaveRolloverService } from './services/leave-rollover.service';
 import {
   LeaveStatutoryService,
@@ -257,20 +253,11 @@ class PublicHolidayCompensationDto {
 
   @IsDateString()
   to_date: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(30)
-  payroll_period_code?: string;
-
-  @IsOptional()
-  @IsBoolean()
-  post?: boolean;
 }
 
 /**
  * Leave policy engine: policy versions, year-end rollover runs, statutory
- * rules and the leave ↔ payroll money integration.
+ * rules and encashment reversal.
  */
 @ApiTags('Leave engine')
 @ApiBearerAuth('access-token')
@@ -281,7 +268,6 @@ export class LeaveEngineController {
     private readonly leaveService: LeaveService,
     private readonly rollover: LeaveRolloverService,
     private readonly statutory: LeaveStatutoryService,
-    private readonly paymentSync: LeaveEncashmentPaymentSyncService,
   ) {}
 
   // ---------------------------------------------------------- versions
@@ -569,20 +555,16 @@ export class LeaveEngineController {
   @Permissions('leave_statutory:manage')
   @ApiOperation({
     summary:
-      'Calculate statutory public-holiday work pay from attendance; post=true creates draft payroll inputs',
+      'Calculate statutory public-holiday work pay from attendance (read-only)',
   })
   publicHolidayCompensation(
     @Req() req: Req,
     @Body() dto: PublicHolidayCompensationDto,
   ) {
-    return this.statutory.publicHolidayCompensation(
-      req.user.companyId!,
-      dto,
-      req.user,
-    );
+    return this.statutory.publicHolidayCompensation(req.user.companyId!, dto);
   }
 
-  // ------------------------------------------------ encashment ↔ payroll
+  // -------------------------------------------------------- encashment
   @Post('encashments/:id/reverse')
   @PermissionsAny('leave_balances:manage', 'leave_balances:adjust-manually')
   @ApiOperation({
@@ -597,42 +579,6 @@ export class LeaveEngineController {
       req.user.companyId!,
       id,
       dto.reason,
-      req.user,
-    );
-  }
-
-  @Post('encashments/sync-payments')
-  @PermissionsAny('leave_balances:manage', 'leave_balances:adjust-manually')
-  @ApiOperation({
-    summary: 'Check payroll now for paid or reversed encashments',
-  })
-  syncPayments(@Req() req: Req) {
-    return this.paymentSync.syncAll(req.user.companyId);
-  }
-
-  @Get('payroll-components/status')
-  @PermissionsAny(
-    'leave_balances:manage',
-    'leave_balances:adjust-manually',
-    'leave_encashment:finance_confirm',
-  )
-  componentStatus(@Req() req: Req) {
-    return this.leaveService.leavePayrollComponentStatus(req.user.companyId!);
-  }
-
-  @Post('payroll-components/confirm')
-  @Permissions('leave_encashment:finance_confirm')
-  @ApiOperation({
-    summary:
-      'Finance confirms GL, tax and pension treatment of a leave payroll component',
-  })
-  confirmComponent(
-    @Req() req: Req,
-    @Body() dto: ConfirmLeaveEncashmentFinanceDto,
-  ) {
-    return this.leaveService.confirmLeavePayrollComponent(
-      req.user.companyId!,
-      dto,
       req.user,
     );
   }

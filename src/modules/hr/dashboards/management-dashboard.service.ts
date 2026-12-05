@@ -15,7 +15,6 @@ import { OffboardingRequest } from '../offboarding/entities/offboarding-request.
 import { OffboardingRequestStatusEnum } from '../offboarding/enums/offboarding-request-status.enum';
 import { OffboardingTypeEnum } from '../offboarding/enums/offboarding-type.enum';
 import { WorkActivityInsightsService } from '../work-activities/services/work-activity-insights.service';
-import { PayrollReportsService } from '../payroll/services/payroll-core.services';
 import { EmployeeFinanceReportsService } from '../employee-finance/services/employee-finance-core.services';
 import { DashboardDateService } from './dashboard-date.service';
 import { DashboardQueryDto } from './dtos/dashboard-query.dto';
@@ -56,7 +55,6 @@ export class ManagementDashboardService {
     @InjectRepository(OffboardingRequest)
     private readonly offboardingRequestRepository: Repository<OffboardingRequest>,
     private readonly workActivityInsightsService: WorkActivityInsightsService,
-    private readonly payrollReportsService: PayrollReportsService,
     private readonly employeeFinanceReportsService: EmployeeFinanceReportsService,
     private readonly dashboardLeaveService: DashboardLeaveService,
     private readonly actionItemsService: ActionItemsService,
@@ -81,10 +79,6 @@ export class ManagementDashboardService {
 
     // These nested services only return company-wide totals, so require both
     // their source grant and a matching company-wide dashboard scope.
-    const payrollAccess = resolveCompanyAggregateAccess(actor, query, [
-      'payroll:reports',
-      'payroll:runs-read',
-    ]);
     const employeeFinanceAccess = resolveCompanyAggregateAccess(actor, query, [
       'employee_finance:reports',
       'employee_finance:accounts-read',
@@ -125,7 +119,6 @@ export class ManagementDashboardService {
       offboardingActive,
       offboardingPendingAccessTermination,
       workActivitySummaryResult,
-      payrollSummaryResult,
       employeeFinanceSummaryResult,
       openingHeadcount,
       closingHeadcount,
@@ -188,13 +181,6 @@ export class ManagementDashboardService {
         null,
       ),
       isolateDashboardSource(
-        'PAYROLL',
-        payrollAccess.allowed
-          ? this.payrollReportsService.dashboard(actor)
-          : Promise.resolve(null),
-        null,
-      ),
-      isolateDashboardSource(
         'EMPLOYEE_FINANCE',
         employeeFinanceAccess.allowed
           ? this.employeeFinanceReportsService.dashboard(actor)
@@ -207,12 +193,10 @@ export class ManagementDashboardService {
 
     const approvedLeaveDaysByType = approvedLeaveDaysByTypeResult.value;
     const workActivitySummary = workActivitySummaryResult.value;
-    const payrollSummary = payrollSummaryResult.value;
     const employeeFinanceSummary = employeeFinanceSummaryResult.value;
     const partialErrors = [
       approvedLeaveDaysByTypeResult.unavailableWidget,
       workActivitySummaryResult.unavailableWidget,
-      payrollSummaryResult.unavailableWidget,
       employeeFinanceSummaryResult.unavailableWidget,
     ].flatMap((widget) => (widget ? [widget] : []));
     const partialErrorCodes = new Set(
@@ -277,7 +261,6 @@ export class ManagementDashboardService {
         pending_access_terminations: offboardingPendingAccessTermination,
       },
       work_activities: workActivitySummary,
-      payroll: payrollSummary,
       employee_finance: employeeFinanceSummary,
       unavailable_widgets: [
         ...partialErrors,
@@ -288,15 +271,6 @@ export class ManagementDashboardService {
                 code: 'APPROVED_LEAVE_DAY_TREND',
                 available: false,
                 reason: approvedLeaveDaysByType.reason,
-              },
-            ]
-          : []),
-        ...(!payrollAccess.allowed
-          ? [
-              {
-                code: 'PAYROLL',
-                available: false,
-                reason: payrollAccess.reason,
               },
             ]
           : []),

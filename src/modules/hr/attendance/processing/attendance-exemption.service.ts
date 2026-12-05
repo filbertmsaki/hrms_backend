@@ -3,7 +3,6 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { Employee } from '../../employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
-import { findPayrollLockedThroughDate } from './attendance-payroll-lock.util';
 import { formatDateOnly } from '../../shared/hr.utils';
 import { AttendanceRecalculationService } from './attendance-recalculation.service';
 import {
@@ -99,32 +98,7 @@ export class AttendanceExemptionService {
       );
     }
 
-    // Attendance inside a closed payroll period has already been paid on, so
-    // an exemption may neither start nor be recalculated there. Each
-    // employee is checked against their own payroll calendar.
     const today = formatDateOnly(new Date());
-    const lockedThroughByEmployee = new Map<number, string | null>();
-    for (const employee of employees) {
-      const lockedThrough = await findPayrollLockedThroughDate(
-        this.employeeRepository.manager,
-        companyId,
-        employee.id,
-        today,
-      );
-      lockedThroughByEmployee.set(employee.id, lockedThrough);
-      if (!lockedThrough) continue;
-
-      for (const [label, value] of [
-        ['Exempt from', dto.exempt_from],
-        ['Recalculate from', dto.recalculate_from],
-      ] as const) {
-        if (value && value <= lockedThrough) {
-          throw new BadRequestException(
-            `${label} date ${value} falls in a closed payroll period for employee #${employee.id}. Choose a date after ${lockedThrough}.`,
-          );
-        }
-      }
-    }
 
     const reason = dto.exempt_from ? dto.reason?.trim() || null : null;
 
@@ -138,14 +112,10 @@ export class AttendanceExemptionService {
 
     const jobs: Array<{ employee_id: number; job_id: number | null }> = [];
     for (const employee of employees) {
-      // Clearing an old exemption only recalculates the open part of it.
-      const lockedThrough = lockedThroughByEmployee.get(employee.id) ?? null;
-      const startDate = this.laterDate(
+      const startDate =
         dto.recalculate_from ??
-          dto.exempt_from ??
-          employee.attendance_exempt_from,
-        lockedThrough ? this.nextDate(lockedThrough) : null,
-      );
+        dto.exempt_from ??
+        employee.attendance_exempt_from;
       if (!startDate || startDate > today) {
         jobs.push({ employee_id: employee.id, job_id: null });
         continue;
@@ -178,17 +148,6 @@ export class AttendanceExemptionService {
       exempt_from: dto.exempt_from,
       recalculation_jobs: jobs,
     };
-  }
-
-  private laterDate(value: string | null, floor: string | null) {
-    if (!value || !floor) return value;
-    return value > floor ? value : floor;
-  }
-
-  private nextDate(value: string): string {
-    const date = new Date(`${value}T00:00:00.000Z`);
-    date.setUTCDate(date.getUTCDate() + 1);
-    return date.toISOString().slice(0, 10);
   }
 
   private baseQuery(companyId: number, inactiveDays: number) {

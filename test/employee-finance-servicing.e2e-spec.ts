@@ -19,15 +19,6 @@ import {
   EmployeeCompensationVersion,
   EmployeeCompensationVersionStatusEnum,
 } from '../src/modules/hr/employee-movements/entities/employee-compensation-version.entity';
-import {
-  EmployeePayrollLineItem,
-  EmployeePayrollResult,
-  PayrollRun,
-} from '../src/modules/hr/payroll/entities/payroll-run.entities';
-import {
-  PayrollCalendar,
-  PayrollPeriod,
-} from '../src/modules/hr/payroll/entities/payroll-configuration.entities';
 import { HrAccessService } from '../src/modules/hr/shared/hr-access.service';
 import {
   EmployeeFinanceApplication,
@@ -43,7 +34,6 @@ import {
   EmployeeFinanceDisbursement,
   EmployeeFinanceInstallment,
   EmployeeFinanceLedgerEntry,
-  EmployeeFinancePayrollInstruction,
   EmployeeFinanceRepayment,
   EmployeeFinanceRepaymentAllocation,
   EmployeeFinanceReschedule,
@@ -83,7 +73,6 @@ import {
 import {
   EmployeeFinanceAdjustmentService,
   EmployeeFinanceEscalationService,
-  EmployeeFinancePayrollOpsService,
 } from '../src/modules/hr/employee-finance/services/employee-finance-workflow.services';
 import {
   EmployeeFinanceAccountStatusEnum,
@@ -120,7 +109,7 @@ class TestConfigService {
 
 const today = () => new Date().toISOString().slice(0, 10);
 
-describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e, real Postgres)', () => {
+describe('Employee finance phases 1-4: routing and servicing (e2e, real Postgres)', () => {
   let dataSource: DataSource;
   let company: Company;
   const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
@@ -191,12 +180,9 @@ describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e,
   let adjustmentService: EmployeeFinanceAdjustmentService;
   let escalationService: EmployeeFinanceEscalationService;
   let delegationService: EmployeeFinanceDelegationService;
-  let payrollOpsService: EmployeeFinancePayrollOpsService;
   let templateService: EmployeeFinanceLetterTemplateService;
   let ledgerService: EmployeeFinanceLedgerService;
   let productId: number;
-  let periodId: number;
-  let calendarId: number;
 
   async function createPerson(
     key: string,
@@ -303,33 +289,6 @@ describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e,
         payrollSyncStatus: 'READY',
       }),
     );
-    const calendar = await dataSource.getRepository(PayrollCalendar).save(
-      dataSource.getRepository(PayrollCalendar).create({
-        companyId: company.id,
-        code: `EFS-${suffix}`.slice(0, 80),
-        name: 'Loan servicing calendar',
-        frequency: 'MONTHLY',
-        cutoffDay: 20,
-        paymentDay: 28,
-        timezone: 'Africa/Dar_es_Salaam',
-      }),
-    );
-    calendarId = calendar.id;
-    const period = await dataSource.getRepository(PayrollPeriod).save(
-      dataSource.getRepository(PayrollPeriod).create({
-        companyId: company.id,
-        payrollCalendarId: calendar.id,
-        periodCode: `EFS-${suffix}`.slice(0, 30),
-        periodYear: 2100,
-        periodMonth: 12,
-        startDate: '2020-01-01',
-        endDate: '2100-12-31',
-        cutoffDate: '2100-12-20',
-        paymentDate: '2100-12-28',
-        status: 'OPEN',
-      } as Partial<PayrollPeriod>),
-    );
-    periodId = period.id;
 
     const repo = <T extends object>(entity: new () => T) =>
       dataSource.getRepository(entity);
@@ -350,7 +309,6 @@ describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e,
       notifier as never,
       repo(EmployeeFinanceAccount),
       repo(EmployeeFinanceInstallment),
-      repo(EmployeeFinancePayrollInstruction),
       repo(EmployeeFinanceAdjustment),
     );
     productService = new EmployeeFinanceProductService(
@@ -366,7 +324,6 @@ describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e,
       productService,
       repo(Employee),
       repo(EmployeeCompensationVersion),
-      repo(EmployeePayrollResult),
       repo(EmployeeFinanceAccount),
       repo(EmployeeFinanceProductApplicability),
     );
@@ -469,7 +426,6 @@ describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e,
       repo(EmployeeFinanceAccount),
       repo(EmployeeFinanceInstallment),
       repo(EmployeeFinanceDefermentRequest),
-      repo(EmployeeFinancePayrollInstruction),
       auditService,
       accountStatusService,
       notifier as never,
@@ -482,7 +438,6 @@ describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e,
       interestService,
       ledgerService,
       repo(EmployeeFinanceInstallment),
-      repo(EmployeeFinancePayrollInstruction),
       auditService,
       accountStatusService,
       notifier as never,
@@ -490,7 +445,6 @@ describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e,
     reconciliationService = new EmployeeFinanceReconciliationService(
       repo(EmployeeFinanceAccount),
       repo(EmployeeFinanceInstallment),
-      repo(EmployeeFinancePayrollInstruction),
       ledgerService,
       repo(EmployeeFinanceLedgerEntry),
       auditService,
@@ -503,7 +457,6 @@ describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e,
       repo(EmployeeFinanceAdjustment),
       repo(EmployeeFinanceAccount),
       repo(EmployeeFinanceInstallment),
-      repo(EmployeeFinancePayrollInstruction),
     );
     escalationService = new EmployeeFinanceEscalationService(
       configService,
@@ -512,20 +465,6 @@ describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e,
       delegationService,
       auditService,
       repo(EmployeeFinanceApplication),
-    );
-    payrollOpsService = new EmployeeFinancePayrollOpsService(
-      auditService,
-      repaymentService,
-      rescheduleService,
-      repo(PayrollPeriod),
-      repo(PayrollRun),
-      repo(EmployeePayrollLineItem),
-      repo(EmployeePayrollResult),
-      repo(Employee),
-      repo(EmployeeFinanceAccount),
-      repo(EmployeeFinanceInstallment),
-      repo(EmployeeFinancePayrollInstruction),
-      repo(EmployeeFinanceLedgerEntry),
     );
 
     const product = await productService.create(actorFor('finance'), {
@@ -575,7 +514,6 @@ describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e,
       'employee_finance_settlement_quotes',
       'employee_finance_reschedules',
       'employee_finance_deferment_requests',
-      'employee_finance_payroll_instructions',
       'employee_finance_ledger_entries',
       'employee_finance_installments',
       'employee_finance_disbursements',
@@ -586,8 +524,6 @@ describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e,
       'employee_finance_products',
       'employee_finance_audit_logs',
       'employee_compensation_versions',
-      'payroll_periods',
-      'payroll_calendars',
     ]) {
       await dataSource.query(`DELETE FROM "${table}" WHERE "company_id" = $1`, [
         companyId,
@@ -941,13 +877,6 @@ describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e,
     ).toBe(3);
     await expectReconciled(account.id);
 
-    // Payroll preview sees the new schedule.
-    const preview = await payrollOpsService.preview(
-      actorFor('finance'),
-      periodId,
-    );
-    expect(preview.totals.installment_count).toBeGreaterThan(0);
-
     // Early settlement: quote, record payment, approve, account closes.
     const quote = await settlementService.quote(
       actorFor('finance'),
@@ -1079,6 +1008,5 @@ describe('Employee finance phases 1-4: routing, servicing, and payroll ops (e2e,
       (await ledgerService.calculateBalance(company.id, account.id)).total,
     ).toBe('0.00');
     await expectReconciled(account.id);
-    expect(calendarId).toBeGreaterThan(0);
   });
 });

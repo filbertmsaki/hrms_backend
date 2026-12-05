@@ -1,5 +1,5 @@
 /**
- * FRS-11.4.08 historical leave allocation backfill + monthly reconciliation.
+ * FRS-11.4.08 historical leave allocation backfill.
  *
  *   npx ts-node -r tsconfig-paths/register src/scripts/leave-allocation-backfill.ts --company-id=1 [--from=2025-01-01 --to=2026-12-31]
  *       Dry run (default): prints the plan, writes plan JSON + before/after CSV.
@@ -7,8 +7,6 @@
  *   ... --mode=apply --confirm=<DB_NAME>
  *       Applies in one transaction; prints the batch id needed to revert.
  *   ... --mode=revert --batch-id=<uuid> --confirm=<DB_NAME>
- *   ... --mode=reconcile --from=.. --to=..
- *       Writes the monthly leave-to-payroll reconciliation CSV.
  *
  * --confirm must repeat the target database name so a write cannot hit the
  * wrong database by accident. Take a backup before applying anywhere real.
@@ -18,7 +16,6 @@ import { mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { AppDataSource } from '../database/data-source';
 import { LeaveAllocationBackfillService } from '../modules/hr/leave/services/leave-allocation-backfill.service';
-import { LeavePayrollReconciliationService } from '../modules/hr/leave/services/leave-payroll-reconciliation.service';
 
 function args(argv: string[]) {
   const map = new Map<string, string>();
@@ -107,22 +104,6 @@ async function main() {
       const batchId = a.get('batch-id');
       if (!batchId) throw new Error('Provide --batch-id.');
       console.log(JSON.stringify(await backfill.revert(batchId, actor)));
-    } else if (mode === 'reconcile') {
-      if (!from || !to) throw new Error('Provide --from and --to.');
-      const rows = await new LeavePayrollReconciliationService(
-        AppDataSource,
-      ).reconcile(companyId, from, to);
-      const file = join(
-        outDir,
-        `reconciliation-company-${companyId}-${from}-${to}-${stamp}.csv`,
-      );
-      writeFileSync(file, LeavePayrollReconciliationService.toCsv(rows));
-      const counts = rows.reduce<Record<string, number>>((acc, r) => {
-        acc[r.status] = (acc[r.status] ?? 0) + 1;
-        return acc;
-      }, {});
-      console.log(JSON.stringify(counts));
-      console.log(`wrote ${file}`);
     } else {
       throw new Error(`Unknown --mode=${mode}`);
     }

@@ -1,13 +1,6 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-} from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
-import {
-  LeaveStatutoryService,
-  assertFinanceReady,
-} from './leave-statutory.service';
+import { LeaveStatutoryService } from './leave-statutory.service';
 
 function service(env: Record<string, string> = {}) {
   const instance = Object.create(
@@ -213,35 +206,5 @@ describe('activation guard', () => {
         },
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
-  });
-});
-
-describe('assertFinanceReady', () => {
-  const component = (config: Record<string, unknown>, status = 'ACTIVE') =>
-    ({ status, calculationConfiguration: config }) as never;
-
-  it('needs Finance confirmation (or a test flag outside production)', () => {
-    expect(() =>
-      assertFinanceReady(component({ finance_verified: true }), 'X', true),
-    ).not.toThrow();
-    expect(() =>
-      assertFinanceReady(component({ finance_verified: false }), 'X', false),
-    ).toThrow(ConflictException);
-    expect(() =>
-      assertFinanceReady(component({ test_configuration: true }), 'X', false),
-    ).not.toThrow();
-    expect(() =>
-      assertFinanceReady(component({ test_configuration: true }), 'X', true),
-    ).toThrow('waiting for Finance');
-    expect(() =>
-      assertFinanceReady(
-        component({ finance_verified: true }, 'INACTIVE'),
-        'X',
-        false,
-      ),
-    ).toThrow('not set up or not active');
-    expect(() => assertFinanceReady(null, 'X', false)).toThrow(
-      ConflictException,
-    );
   });
 });

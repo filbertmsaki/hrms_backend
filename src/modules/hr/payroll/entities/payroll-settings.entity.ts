@@ -1,0 +1,160 @@
+import {
+  Check,
+  Column,
+  CreateDateColumn,
+  Entity,
+  PrimaryGeneratedColumn,
+  Unique,
+  UpdateDateColumn,
+  VersionColumn,
+} from 'typeorm';
+import {
+  NegativeNetSalaryPolicyEnum,
+  PayrollFrequencyEnum,
+  PayrollPaymentMethodEnum,
+  PayrollProrationMethodEnum,
+  PayrollSettingsStatusEnum,
+} from '../payroll.enums';
+
+/** Employer sector; statutory eligibility rules (NSSF vs PSSSF) depend on it. */
+export const PAYROLL_EMPLOYER_SECTORS = ['PUBLIC', 'PRIVATE'] as const;
+export type PayrollEmployerSector = (typeof PAYROLL_EMPLOYER_SECTORS)[number];
+
+/**
+ * Payroll → Setup → General Settings. One row per company; every employee's
+ * payroll in the company is processed under these settings.
+ */
+@Entity('payroll_settings')
+@Unique('UQ_payroll_settings_company', ['companyId'])
+@Check(
+  'CHK_payroll_settings_days',
+  '"payment_day" BETWEEN 1 AND 31 AND "cutoff_day" BETWEEN 1 AND 31',
+)
+@Check('CHK_payroll_settings_precision', '"decimal_precision" BETWEEN 0 AND 4')
+@Check(
+  'CHK_payroll_settings_fy_month',
+  '"financial_year_start_month" BETWEEN 1 AND 12',
+)
+@Check(
+  'CHK_payroll_settings_employer_sector',
+  `"employer_sector" IN ('PUBLIC', 'PRIVATE')`,
+)
+export class PayrollSettings {
+  @PrimaryGeneratedColumn()
+  id: number;
+
+  @Column({ name: 'company_id' })
+  companyId: number;
+
+  @Column({ name: 'country_code', type: 'varchar', length: 2, default: 'TZ' })
+  countryCode: string;
+
+  /** Tax jurisdiction, e.g. TZ_MAINLAND (Zanzibar has separate rules). */
+  @Column({
+    name: 'jurisdiction_code',
+    type: 'varchar',
+    length: 40,
+    default: 'TZ_MAINLAND',
+  })
+  jurisdictionCode: string;
+
+  @Column({ type: 'varchar', length: 3, default: 'TZS' })
+  currency: string;
+
+  @Column({
+    name: 'payroll_frequency',
+    type: 'varchar',
+    length: 20,
+    default: PayrollFrequencyEnum.MONTHLY,
+  })
+  payrollFrequency: PayrollFrequencyEnum;
+
+  /** 1 = January. The financial year runs twelve months from this month. */
+  @Column({ name: 'financial_year_start_month', type: 'smallint', default: 1 })
+  financialYearStartMonth: number;
+
+  /** Day of month salaries are paid; clamped to the month's last day. */
+  @Column({ name: 'payment_day', type: 'smallint', default: 25 })
+  paymentDay: number;
+
+  /** Day of month after which inputs move to the next period. */
+  @Column({ name: 'cutoff_day', type: 'smallint', default: 20 })
+  cutoffDay: number;
+
+  @Column({
+    name: 'proration_method',
+    type: 'varchar',
+    length: 30,
+    default: PayrollProrationMethodEnum.CALENDAR_DAYS,
+  })
+  prorationMethod: PayrollProrationMethodEnum;
+
+  /**
+   * PUBLIC or PRIVATE; null until HR sets it. Statutory schemes whose
+   * eligibility rules name a sector apply only to employers in that sector.
+   */
+  @Column({
+    name: 'employer_sector',
+    type: 'varchar',
+    length: 16,
+    nullable: true,
+  })
+  employerSector: PayrollEmployerSector | null;
+
+  @Column({ name: 'decimal_precision', type: 'smallint', default: 2 })
+  decimalPrecision: number;
+
+  @Column({
+    name: 'payment_method',
+    type: 'varchar',
+    length: 30,
+    default: PayrollPaymentMethodEnum.BANK_TRANSFER,
+  })
+  paymentMethod: PayrollPaymentMethodEnum;
+
+  @Column({
+    name: 'negative_net_salary_policy',
+    type: 'varchar',
+    length: 30,
+    default: NegativeNetSalaryPolicyEnum.BLOCK_PAYROLL,
+  })
+  negativeNetSalaryPolicy: NegativeNetSalaryPolicyEnum;
+
+  @Column({ name: 'payroll_approval_required', default: true })
+  payrollApprovalRequired: boolean;
+
+  @Column({ name: 'salary_structure_approval_required', default: true })
+  salaryStructureApprovalRequired: boolean;
+
+  @Column({ name: 'automatic_employee_enrollment', default: false })
+  automaticEmployeeEnrollment: boolean;
+
+  @Column({
+    type: 'varchar',
+    length: 20,
+    default: PayrollSettingsStatusEnum.DRAFT,
+  })
+  status: PayrollSettingsStatusEnum;
+
+  @Column({ name: 'activated_at', type: 'timestamptz', nullable: true })
+  activatedAt: Date | null;
+
+  @Column({
+    name: 'activated_by_company_user_id',
+    type: 'int',
+    nullable: true,
+  })
+  activatedByCompanyUserId: number | null;
+
+  @Column({ name: 'updated_by_company_user_id', type: 'int', nullable: true })
+  updatedByCompanyUserId: number | null;
+
+  @VersionColumn()
+  version: number;
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
+  updatedAt: Date;
+}

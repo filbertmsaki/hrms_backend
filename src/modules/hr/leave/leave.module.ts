@@ -1,6 +1,5 @@
 import { CompaniesModule } from '../../companies/companies.module';
 import { LeaveOperationsController } from './leave-operations.controller';
-import { LeaveEncashmentAutoHandoffCron } from './services/leave-encashment-auto-handoff.cron';
 import {
   LeaveSignaturesController,
   MyLeaveSignaturesController,
@@ -103,7 +102,6 @@ import { LeaveStatutoryCompanySettings } from './entities/leave-statutory-compan
 import { LeaveStatutoryRule } from './entities/leave-statutory-rule.entity';
 import { LeaveStatutoryRuleSet } from './entities/leave-statutory-rule-set.entity';
 import { LeaveEncashmentCalculatorService } from './services/leave-encashment-calculator.service';
-import { LeaveEncashmentPaymentSyncService } from './services/leave-encashment-payment-sync.service';
 import { LeaveRolloverService } from './services/leave-rollover.service';
 import { LeaveStatutoryService } from './services/leave-statutory.service';
 
@@ -179,7 +177,6 @@ import { LeaveStatutoryService } from './services/leave-statutory.service';
   ],
   providers: [
     LeaveService,
-    LeaveEncashmentAutoHandoffCron,
     LeaveVerificationService,
     LeaveEvidenceCronService,
     PostgresAdvisoryLockService,
@@ -205,7 +202,6 @@ import { LeaveStatutoryService } from './services/leave-statutory.service';
     LeaveBalanceImportProcessor,
     LeaveStatutoryService,
     LeaveEncashmentCalculatorService,
-    LeaveEncashmentPaymentSyncService,
     LeaveRolloverService,
     LeaveCompOffServiceProvider,
     LeaveCompOffExpiryCron,

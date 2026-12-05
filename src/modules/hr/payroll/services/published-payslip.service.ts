@@ -1,0 +1,443 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { createHash } from 'node:crypto';
+import { DataSource, EntityManager, Repository } from 'typeorm';
+import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { Employee } from '../../employees/entities/employee.entity';
+import { HrAccessService } from '../../shared/hr-access.service';
+import {
+  PayslipQueryDto,
+  PublishPayslipDto,
+  UpdatePayslipPaymentDto,
+} from '../dto/published-payslip.dto';
+import {
+  FinanceSalaryLine,
+  PublishedPayslip,
+  PublishedPayslipLineCategory as LineCategory,
+  PublishedPayslipPaymentStatus,
+} from '../entities/published-payslip.entity';
+import { PayrollAuditService } from './payroll-audit.service';
+import { PayrollMoney } from './payroll-money.util';
+import { payrollBusinessDate } from './payroll-setup.helpers';
+
+export type { FinanceSalaryLine } from '../entities/published-payslip.entity';
+
+export type FinancePayslip = {
+  id: number;
+  reference: string;
+  period: string;
+  currency: string;
+  basicSalary: string;
+  grossSalary: string;
+  netSalary: string;
+  totalDeductions: string;
+  employerContributions: string;
+  lines: FinanceSalaryLine[];
+  paymentStatus: PublishedPayslipPaymentStatus;
+  paymentDate: string | null;
+  publishedAt: string;
+};
+
+const DEDUCTION_CATEGORIES = new Set<LineCategory>([
+  LineCategory.PAYE,
+  LineCategory.PENSION,
+  LineCategory.HEALTH_INSURANCE,
+  LineCategory.OTHER_STATUTORY,
+  LineCategory.LOAN,
+  LineCategory.SALARY_ADVANCE,
+  LineCategory.OTHER_DEDUCTION,
+]);
+
+type PublishedValues = Pick<
+  PublishedPayslip,
+  | 'reference'
+  | 'period'
+  | 'currency'
+  | 'basicSalary'
+  | 'grossSalary'
+  | 'netSalary'
+  | 'totalDeductions'
+  | 'employerContributions'
+  | 'lines'
+  | 'approvalReference'
+  | 'paymentStatus'
+  | 'paymentDate'
+>;
+
+@Injectable()
+export class PublishedPayslipService {
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly hrAccess: HrAccessService,
+    private readonly audit: PayrollAuditService,
+    @InjectRepository(PublishedPayslip)
+    private readonly payslips: Repository<PublishedPayslip>,
+  ) {}
+
+  async publish(
+    actor: AuthenticatedUser,
+    dto: PublishPayslipDto,
+  ): Promise<FinancePayslip> {
+    const companyId = this.hrAccess.ensureActorCompanyId(actor);
+    const publishedByCompanyUserId =
+      this.hrAccess.ensureActorMembershipId(actor);
+    const employeeId = dto.employee_id;
+    const values = finalizedValues(dto);
+    return this.dataSource.transaction(async (manager) => {
+      await this.assertEmployeeInScope(manager, actor, companyId, employeeId);
+      const repository = manager.getRepository(PublishedPayslip);
+      const inserted = await repository
+        .createQueryBuilder()
+        .insert()
+        .values({
+          ...values,
+          companyId,
+          employeeId,
+          publishedByCompanyUserId,
+        })
+        .orIgnore()
+        .returning(['id'])
+        .execute();
+      const row = await repository.findOneByOrFail({
+        companyId,
+        employeeId,
+        period: values.period,
+      });
+
+      if ((inserted.raw as Array<{ id: number }>).length) {
+        await this.audit.log(
+          {
+            actor,
+            companyId,
+            action: 'payroll.payslip.published',
+            entityType: 'PUBLISHED_PAYSLIP',
+            entityId: row.id,
+            summary: { period: row.period },
+          },
+          manager,
+        );
+      } else if (finalizedSignature(row) !== finalizedSignature(values)) {
+        throw new ConflictException(
+          'This employee already has a different published payslip for this month.',
+        );
+      }
+      return financePayslip(row);
+    });
+  }
+
+  async updatePayment(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: UpdatePayslipPaymentDto,
+  ): Promise<FinancePayslip> {
+    const companyId = this.hrAccess.ensureActorCompanyId(actor);
+    const date = paymentDate(dto.payment_status, dto.payment_date);
+    return this.dataSource.transaction(async (manager) => {
+      const repository = manager.getRepository(PublishedPayslip);
+      const row = await repository.findOne({
+        where: { id, companyId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!row) throw new NotFoundException('Payslip not found.');
+      await this.assertEmployeeInScope(
+        manager,
+        actor,
+        companyId,
+        row.employeeId,
+      );
+      if (
+        row.paymentStatus === dto.payment_status &&
+        row.paymentDate === date &&
+        row.paymentReference === dto.payment_reference
+      ) {
+        return financePayslip(row);
+      }
+      if (row.paymentStatus === PublishedPayslipPaymentStatus.PAID) {
+        throw new ConflictException(
+          'Payment details are final once a payslip has been marked paid.',
+        );
+      }
+
+      const before = paymentAuditValues(row);
+      row.paymentStatus = dto.payment_status;
+      row.paymentDate = date;
+      row.paymentReference = dto.payment_reference;
+      const saved = await repository.save(row);
+      await this.audit.log(
+        {
+          actor,
+          companyId,
+          action: 'payroll.payslip.payment_status_updated',
+          entityType: 'PUBLISHED_PAYSLIP',
+          entityId: row.id,
+          summary: { period: row.period },
+          beforeValues: before,
+          afterValues: paymentAuditValues(saved),
+        },
+        manager,
+      );
+      return financePayslip(saved);
+    });
+  }
+
+  async currentForEmployee(
+    companyId: number,
+    employeeId: number,
+    period: string,
+  ): Promise<FinancePayslip | null> {
+    const row = await this.payslips.findOneBy({
+      companyId,
+      employeeId,
+      period,
+    });
+    return row ? financePayslip(row) : null;
+  }
+
+  async listForEmployee(
+    companyId: number,
+    employeeId: number,
+    query: PayslipQueryDto,
+  ): Promise<{
+    items: FinancePayslip[];
+    page: number;
+    limit: number;
+    total: number;
+  }> {
+    if (query.from && query.to && query.from > query.to) {
+      throw new BadRequestException(
+        'The end date must be on or after the start date.',
+      );
+    }
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 12;
+    const qb = this.payslips
+      .createQueryBuilder('payslip')
+      .where('payslip.companyId = :companyId', { companyId })
+      .andWhere('payslip.employeeId = :employeeId', { employeeId });
+
+    if (query.year !== undefined) {
+      qb.andWhere('payslip.period BETWEEN :yearStart AND :yearEnd', {
+        yearStart: `${query.year}-01`,
+        yearEnd: `${query.year}-12`,
+      });
+    }
+    if (query.month !== undefined) {
+      qb.andWhere('SUBSTRING(payslip.period, 6, 2) = :month', {
+        month: String(query.month).padStart(2, '0'),
+      });
+    }
+    if (query.from) {
+      qb.andWhere('payslip.period >= :fromPeriod', {
+        fromPeriod: query.from.slice(0, 7),
+      });
+    }
+    if (query.to) {
+      qb.andWhere('payslip.period <= :toPeriod', {
+        toPeriod: query.to.slice(0, 7),
+      });
+    }
+    if (query.payment_status) {
+      qb.andWhere('payslip.paymentStatus = :paymentStatus', {
+        paymentStatus: query.payment_status,
+      });
+    }
+    if (query.search) {
+      qb.andWhere(
+        "(payslip.reference ILIKE :search ESCAPE '!' OR payslip.period LIKE :search ESCAPE '!')",
+        { search: `%${query.search.replace(/[!%_]/g, '!$&')}%` },
+      );
+    }
+
+    const [rows, total] = await qb
+      .orderBy('payslip.period', 'DESC')
+      .skip((page - 1) * limit)
+      .take(limit)
+      .getManyAndCount();
+    return { items: rows.map(financePayslip), page, limit, total };
+  }
+
+  async findForEmployee(
+    companyId: number,
+    employeeId: number,
+    id: number,
+  ): Promise<FinancePayslip> {
+    const row = await this.payslips.findOneBy({ companyId, employeeId, id });
+    if (!row) throw new NotFoundException('Payslip not found.');
+    return financePayslip(row);
+  }
+
+  async historyForEmployee(
+    companyId: number,
+    employeeId: number,
+    year: number,
+  ): Promise<FinancePayslip[]> {
+    const result = await this.listForEmployee(companyId, employeeId, { year });
+    return result.items;
+  }
+
+  private async assertEmployeeInScope(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    companyId: number,
+    employeeId: number,
+  ) {
+    const employee = await manager.getRepository(Employee).findOneBy({
+      id: employeeId,
+      company_id: companyId,
+    });
+    if (!employee) throw new NotFoundException('Employee not found.');
+    await this.hrAccess.assertCanAccessEmployee(actor, employee);
+  }
+}
+
+function finalizedValues(dto: PublishPayslipDto): PublishedValues {
+  if (dto.confirmed_approved !== true) {
+    throw new BadRequestException(
+      'Confirm that the external payroll was approved.',
+    );
+  }
+
+  const values = {
+    reference: dto.reference,
+    period: dto.period,
+    currency: dto.currency,
+    basicSalary: PayrollMoney.add(dto.basic_salary),
+    grossSalary: PayrollMoney.add(dto.gross_salary),
+    netSalary: PayrollMoney.add(dto.net_salary),
+    totalDeductions: PayrollMoney.add(dto.total_deductions),
+    employerContributions: PayrollMoney.add(dto.employer_contributions),
+    lines: dto.lines.map(({ category, code, label, amount }) => ({
+      category,
+      code,
+      label,
+      amount: PayrollMoney.add(amount),
+    })),
+    approvalReference: dto.approval_reference,
+    paymentStatus: dto.payment_status,
+    paymentDate: paymentDate(dto.payment_status, dto.payment_date),
+  };
+
+  let basic = 0n;
+  let gross = 0n;
+  let deductions = 0n;
+  let employer = 0n;
+  let hasBasicLine = false;
+  for (const line of values.lines) {
+    const amount = PayrollMoney.toCents(line.amount);
+    if (amount < 0n && line.category !== LineCategory.ADJUSTMENT) {
+      throw new BadRequestException(
+        'Only adjustment lines may have a negative amount.',
+      );
+    }
+    if (line.category === LineCategory.EMPLOYER_CONTRIBUTION) {
+      employer += amount;
+    } else if (DEDUCTION_CATEGORIES.has(line.category)) {
+      deductions += amount;
+    } else {
+      gross += amount;
+      if (line.category === LineCategory.BASIC) {
+        hasBasicLine = true;
+        basic += amount;
+      }
+    }
+  }
+
+  if (!hasBasicLine) {
+    throw new BadRequestException('A basic salary line is required.');
+  }
+  if (
+    basic !== PayrollMoney.toCents(values.basicSalary) ||
+    gross !== PayrollMoney.toCents(values.grossSalary) ||
+    deductions !== PayrollMoney.toCents(values.totalDeductions) ||
+    employer !== PayrollMoney.toCents(values.employerContributions) ||
+    gross - deductions !== PayrollMoney.toCents(values.netSalary)
+  ) {
+    throw new BadRequestException(
+      'The payslip totals do not match the earnings, deductions and employer contribution lines.',
+    );
+  }
+  return values;
+}
+
+function finalizedSignature(values: PublishedValues) {
+  // A publication retry must never roll back a later payment status update.
+  return JSON.stringify([
+    values.reference,
+    values.currency,
+    values.basicSalary,
+    values.grossSalary,
+    values.netSalary,
+    values.totalDeductions,
+    values.employerContributions,
+    values.lines.map(({ category, code, label, amount }) => [
+      category,
+      code,
+      label,
+      amount,
+    ]),
+    values.approvalReference,
+  ]);
+}
+
+function paymentDate(
+  status: PublishedPayslipPaymentStatus,
+  date: string | null | undefined,
+) {
+  if (status === PublishedPayslipPaymentStatus.PAID) {
+    if (!date) {
+      throw new BadRequestException(
+        'A payment date is required for a paid payslip.',
+      );
+    }
+    if (date > payrollBusinessDate()) {
+      throw new BadRequestException(
+        'The payment date cannot be in the future.',
+      );
+    }
+    return date;
+  }
+  if (date) {
+    throw new BadRequestException(
+      'A payment date can only be recorded for a paid payslip.',
+    );
+  }
+  return null;
+}
+
+function paymentAuditValues(row: PublishedPayslip) {
+  return {
+    payment_status: row.paymentStatus,
+    payment_date: row.paymentDate,
+    payment_reference_sha256: row.paymentReference
+      ? createHash('sha256').update(row.paymentReference).digest('hex')
+      : null,
+  };
+}
+
+function financePayslip(row: PublishedPayslip): FinancePayslip {
+  return {
+    id: row.id,
+    reference: row.reference,
+    period: row.period,
+    currency: row.currency,
+    basicSalary: row.basicSalary,
+    grossSalary: row.grossSalary,
+    netSalary: row.netSalary,
+    totalDeductions: row.totalDeductions,
+    employerContributions: row.employerContributions,
+    lines: row.lines.map(({ category, code, label, amount }) => ({
+      category,
+      code,
+      label,
+      amount,
+    })),
+    paymentStatus: row.paymentStatus,
+    paymentDate: row.paymentDate,
+    publishedAt: row.publishedAt.toISOString(),
+  };
+}

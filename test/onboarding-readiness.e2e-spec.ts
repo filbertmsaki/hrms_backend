@@ -11,7 +11,6 @@ import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { EmployeeBankAccount } from '../src/modules/hr/employees/entities/employee-bank-account.entity';
 import { Position } from '../src/modules/hr/positions/entities/position.entity';
 import { EmployeePayrollProfile } from '../src/modules/hr/payroll/entities/employee-payroll-profile.entity';
-import { EmployeePayrollProfileService } from '../src/modules/hr/payroll/services/payroll-core.services';
 import {
   EmployeeCompensationVersion,
   EmployeeCompensationVersionStatusEnum,
@@ -482,42 +481,6 @@ describe('Onboarding readiness and activation (real PostgreSQL)', () => {
           .findOneByOrFail({ id: employee.id })
       ).employment_status,
     ).toBe('active');
-  });
-
-  it('preserves private payroll identifiers and rejects stale profile saves', async () => {
-    const profiles = source.getRepository(EmployeePayrollProfile);
-    const original = await profiles.findOneByOrFail({
-      companyId,
-      employeeId: employee.id,
-    });
-    const payroll = app.get(EmployeePayrollProfileService);
-    const update = {
-      employee_id: employee.id,
-      payroll_number: original.payrollNumber,
-      effective_from: original.effectiveFrom,
-      expected_version: original.version,
-      preserve_existing_identifiers: true,
-      payroll_hold: true,
-      payroll_hold_reason: 'Awaiting verification',
-      social_security_scheme_code: 'NSSF',
-      health_insurance_scheme_code: 'NHIF',
-      primary_bank_account_id: bank.id,
-    };
-    await payroll.upsert(actor, update);
-    const saved = await profiles.findOneByOrFail({ id: original.id });
-    expect(saved.taxpayerIdentificationNumber).toBe(
-      original.taxpayerIdentificationNumber,
-    );
-    expect(saved.socialSecurityNumber).toBe(original.socialSecurityNumber);
-    expect(saved.healthInsuranceNumber).toBe(original.healthInsuranceNumber);
-    expect(saved.payrollHold).toBe(true);
-    expect(saved.version).toBeGreaterThan(original.version);
-    await expect(
-      payroll.upsert(actor, { ...update, payroll_hold: false }),
-    ).rejects.toThrow('changed');
-    expect(
-      (await profiles.findOneByOrFail({ id: original.id })).payrollHold,
-    ).toBe(true);
   });
 
   it('does not expose another company request or readiness', async () => {

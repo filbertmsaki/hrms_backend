@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -197,6 +198,8 @@ export class EmployeeAccessCredentialsService {
     const page = Number(query.page ?? 1);
     const limit = Number(query.limit ?? 20);
     const sortOrder = query.sort_order ?? CredentialSortDirection.DESC;
+    const deviceSync =
+      "credential.metadata -> 'device_syncs' -> CAST(:deviceKey AS text)";
 
     const qb = this.credentialRepository
       .createQueryBuilder('credential')
@@ -211,9 +214,18 @@ export class EmployeeAccessCredentialsService {
     }
 
     if (query.device_id) {
-      qb.andWhere('credential.device_id = :deviceId', {
-        deviceId: query.device_id,
-      });
+      qb.andWhere(
+        new Brackets((where) => {
+          where
+            .where('credential.device_id = :deviceId', {
+              deviceId: query.device_id,
+            })
+            .orWhere(
+              `COALESCE(${deviceSync} ->> 'sync_status', 'DELETED') <> 'DELETED'`,
+              { deviceKey: String(query.device_id) },
+            );
+        }),
+      );
     }
 
     if (query.credential_type) {
@@ -256,6 +268,10 @@ export class EmployeeAccessCredentialsService {
               search,
             })
             .orWhere(
+              "LOWER(CONCAT_WS(' ', employee.first_name, employee.middle_name, employee.last_name)) LIKE :search",
+              { search },
+            )
+            .orWhere(
               "LOWER(COALESCE(credential.credential_no, '')) LIKE :search",
               { search },
             )
@@ -269,18 +285,25 @@ export class EmployeeAccessCredentialsService {
             .orWhere("LOWER(COALESCE(credential.face_id, '')) LIKE :search", {
               search,
             });
+          if (query.device_id) {
+            where.orWhere(
+              `LOWER(COALESCE(${deviceSync} ->> 'employee_no', '')) LIKE :search`,
+              { search },
+            );
+          }
         }),
       );
     }
 
     const [items, total] = await qb
       .orderBy('credential.createdAt', sortOrder)
+      .addOrderBy('credential.id', sortOrder)
       .skip((page - 1) * limit)
       .take(limit)
       .getManyAndCount();
 
     return {
-      data: items.map((item) => this.mapSafeCredential(item)),
+      data: items.map((item) => this.mapSafeCredential(item, query.device_id)),
       meta: this.buildPaginationMeta(total, items.length, limit, page),
     };
   }
@@ -293,77 +316,115 @@ export class EmployeeAccessCredentialsService {
     return this.findAll(companyId, { ...query, employee_id: employeeId });
   }
 
-  async findById(companyId: number, credentialId: number) {
+  async findById(companyId: number, credentialId: number, deviceId?: number) {
     const credential = await this.findCredentialOrFail(companyId, credentialId);
+    if (deviceId !== undefined && credential.deviceId !== deviceId) {
+      const syncStatus = this.readDeviceSync(credential, deviceId).sync_status;
+      if (!syncStatus || syncStatus === 'DELETED') {
+        throw new NotFoundException(
+          'Employee access credential not found on this device.',
+        );
+      }
+    }
 
-    return this.mapSafeCredential(credential);
+    return this.mapSafeCredential(credential, deviceId);
   }
 
   async enable(
     companyId: number,
     credentialId: number,
     dto: CredentialStatusActionDto = {},
+    deviceId?: number,
   ) {
-    return this.updateBackendCredentialLifecycle(companyId, credentialId, {
-      backendLifecycleStatus: 'ACTIVE',
-      credentialStatus: EmployeeAccessCredentialStatusEnum.ACTIVE,
-      reason: dto.reason,
-      metadata: dto.metadata,
-    });
+    return this.updateBackendCredentialLifecycle(
+      companyId,
+      credentialId,
+      {
+        backendLifecycleStatus: 'ACTIVE',
+        credentialStatus: EmployeeAccessCredentialStatusEnum.ACTIVE,
+        reason: dto.reason,
+        metadata: dto.metadata,
+      },
+      deviceId,
+    );
   }
 
   async disable(
     companyId: number,
     credentialId: number,
     dto: CredentialStatusActionDto = {},
+    deviceId?: number,
   ) {
-    return this.updateBackendCredentialLifecycle(companyId, credentialId, {
-      backendLifecycleStatus: 'DISABLED',
-      credentialStatus: EmployeeAccessCredentialStatusEnum.INACTIVE,
-      reason: dto.reason,
-      metadata: dto.metadata,
-    });
+    return this.updateBackendCredentialLifecycle(
+      companyId,
+      credentialId,
+      {
+        backendLifecycleStatus: 'DISABLED',
+        credentialStatus: EmployeeAccessCredentialStatusEnum.INACTIVE,
+        reason: dto.reason,
+        metadata: dto.metadata,
+      },
+      deviceId,
+    );
   }
 
   async markLost(
     companyId: number,
     credentialId: number,
     dto: CredentialStatusActionDto = {},
+    deviceId?: number,
   ) {
-    return this.updateBackendCredentialLifecycle(companyId, credentialId, {
-      backendLifecycleStatus: 'LOST',
-      credentialStatus: EmployeeAccessCredentialStatusEnum.INACTIVE,
-      reason: dto.reason ?? 'Credential marked as lost.',
-      metadata: dto.metadata,
-    });
+    return this.updateBackendCredentialLifecycle(
+      companyId,
+      credentialId,
+      {
+        backendLifecycleStatus: 'LOST',
+        credentialStatus: EmployeeAccessCredentialStatusEnum.INACTIVE,
+        reason: dto.reason ?? 'Credential marked as lost.',
+        metadata: dto.metadata,
+      },
+      deviceId,
+    );
   }
 
   async block(
     companyId: number,
     credentialId: number,
     dto: CredentialStatusActionDto = {},
+    deviceId?: number,
   ) {
-    return this.updateBackendCredentialLifecycle(companyId, credentialId, {
-      backendLifecycleStatus: 'BLOCKED',
-      credentialStatus: EmployeeAccessCredentialStatusEnum.INACTIVE,
-      reason: dto.reason ?? 'Credential blocked.',
-      metadata: dto.metadata,
-    });
+    return this.updateBackendCredentialLifecycle(
+      companyId,
+      credentialId,
+      {
+        backendLifecycleStatus: 'BLOCKED',
+        credentialStatus: EmployeeAccessCredentialStatusEnum.INACTIVE,
+        reason: dto.reason ?? 'Credential blocked.',
+        metadata: dto.metadata,
+      },
+      deviceId,
+    );
   }
 
   async revoke(
     companyId: number,
     credentialId: number,
     dto: CredentialStatusActionDto = {},
+    deviceId?: number,
   ) {
-    return this.updateBackendCredentialLifecycle(companyId, credentialId, {
-      backendLifecycleStatus: 'REVOKED',
-      credentialStatus: EmployeeAccessCredentialStatusEnum.INACTIVE,
-      reason:
-        dto.reason ??
-        'Credential revoked in backend. Remove it from the device using the device-specific API.',
-      metadata: dto.metadata,
-    });
+    return this.updateBackendCredentialLifecycle(
+      companyId,
+      credentialId,
+      {
+        backendLifecycleStatus: 'REVOKED',
+        credentialStatus: EmployeeAccessCredentialStatusEnum.INACTIVE,
+        reason:
+          dto.reason ??
+          'Credential revoked in backend. Remove it from the device using the device-specific API.',
+        metadata: dto.metadata,
+      },
+      deviceId,
+    );
   }
 
   async getDeviceActionRoutes(companyId: number, credentialId: number) {
@@ -678,6 +739,31 @@ export class EmployeeAccessCredentialsService {
     return credential;
   }
 
+  private readDeviceSync(
+    credential: EmployeeAccessCredential,
+    deviceId: number,
+  ) {
+    const metadata = this.toObject(credential.metadata);
+    return this.toObject(
+      this.toObject(metadata.device_syncs)[String(deviceId)],
+    );
+  }
+
+  private isSharedAcrossDevices(
+    credential: EmployeeAccessCredential,
+    deviceId?: number,
+  ) {
+    if (deviceId !== undefined && credential.deviceId !== deviceId) return true;
+    const deviceSyncs = this.toObject(
+      this.toObject(credential.metadata).device_syncs,
+    );
+    return Object.entries(deviceSyncs).some(
+      ([id, state]) =>
+        id !== String(credential.deviceId) &&
+        this.toObject(state).sync_status !== 'DELETED',
+    );
+  }
+
   private async updateBackendCredentialLifecycle(
     companyId: number,
     credentialId: number,
@@ -687,51 +773,91 @@ export class EmployeeAccessCredentialsService {
       reason?: string;
       metadata?: Record<string, unknown>;
     },
+    deviceId?: number,
   ) {
-    const credential = await this.findCredentialOrFail(companyId, credentialId);
+    const update = async (repository: Repository<EmployeeAccessCredential>) => {
+      const credential =
+        deviceId === undefined
+          ? await this.findCredentialOrFail(companyId, credentialId)
+          : await repository.findOne({
+              where: { id: credentialId, companyId, deviceId },
+              lock: { mode: 'pessimistic_write' },
+            });
 
-    credential.credentialStatus = params.credentialStatus;
-    credential.metadata = {
-      ...this.toObject(credential.metadata),
-      lifecycle: {
-        ...this.toObject(this.toObject(credential.metadata).lifecycle),
-        backend_lifecycle_status: params.backendLifecycleStatus,
-        reason: params.reason ?? null,
-        changed_at: new Date().toISOString(),
-        note: 'Credential status recorded. Check reader reconciliation for the verified device result.',
-      },
-      lifecycle_metadata: {
-        ...this.toObject(this.toObject(credential.metadata).lifecycle_metadata),
-        ...(params.metadata ?? {}),
-      },
+      if (!credential)
+        throw new NotFoundException(
+          'Employee access credential not found on this device.',
+        );
+      if (deviceId !== undefined && this.isSharedAcrossDevices(credential))
+        throw new ConflictException(
+          'Manage this shared credential in the company credential inventory.',
+        );
+
+      credential.credentialStatus = params.credentialStatus;
+      const metadata = this.toObject(credential.metadata);
+      credential.metadata = {
+        ...metadata,
+        lifecycle: {
+          ...this.toObject(metadata.lifecycle),
+          backend_lifecycle_status: params.backendLifecycleStatus,
+          reason: params.reason ?? null,
+          changed_at: new Date().toISOString(),
+          note: 'Credential status recorded. Check reader reconciliation for the verified device result.',
+        },
+        lifecycle_metadata: {
+          ...this.toObject(metadata.lifecycle_metadata),
+          ...(params.metadata ?? {}),
+        },
+      };
+
+      const saved = await repository.save(credential);
+      return {
+        message: `Credential marked as ${params.backendLifecycleStatus}.`,
+        warning:
+          'Credential status saved. Enabled readers reconcile supported device-bound cards. Review the device operation for verification or follow the credential-specific procedure.',
+        data: this.mapSafeCredential(saved, deviceId),
+        device_action_routes:
+          saved.employeeId && saved.deviceId
+            ? {
+                routes_endpoint: `/api/access-control/access-credentials/${saved.id}/device-action-routes`,
+              }
+            : null,
+      };
     };
 
-    const saved = await this.credentialRepository.save(credential);
-
-    return {
-      message: `Credential marked as ${params.backendLifecycleStatus}.`,
-      warning:
-        'Credential status saved. Enabled readers reconcile supported device-bound cards. Review the device operation for verification or follow the credential-specific procedure.',
-      data: this.mapSafeCredential(saved),
-      device_action_routes:
-        saved.employeeId && saved.deviceId
-          ? {
-              routes_endpoint: `/api/access-control/access-credentials/${saved.id}/device-action-routes`,
-            }
-          : null,
-    };
+    if (deviceId === undefined) return update(this.credentialRepository);
+    return this.credentialRepository.manager.transaction((manager) =>
+      update(manager.getRepository(EmployeeAccessCredential)),
+    );
   }
 
-  private mapSafeCredential(item: EmployeeAccessCredential) {
+  private mapSafeCredential(item: EmployeeAccessCredential, deviceId?: number) {
     const metadata = this.toObject(item.metadata);
     const lifecycle = this.toObject(metadata.lifecycle);
+    const deviceSync =
+      deviceId === undefined ? {} : this.readDeviceSync(item, deviceId);
+    const employeeName = [
+      item.employee?.first_name,
+      item.employee?.middle_name,
+      item.employee?.last_name,
+    ]
+      .filter(Boolean)
+      .join(' ');
 
     return {
       id: item.id,
       company_id: item.companyId,
       employee_id: item.employeeId,
-      employee_no: item.employeeNo,
+      employee_no: deviceSync.employee_no ?? item.employeeNo,
+      employee_name: employeeName || null,
       device_id: item.deviceId,
+      ...(deviceId !== undefined
+        ? {
+            scoped_device_id: deviceId,
+            device_sync_status: deviceSync.sync_status ?? null,
+            shared_across_devices: this.isSharedAcrossDevices(item, deviceId),
+          }
+        : {}),
 
       credential_type: item.credentialType,
       credential_no: item.credentialNo,
@@ -756,7 +882,11 @@ export class EmployeeAccessCredentialsService {
       is_primary: item.isPrimary,
       source: item.source,
 
-      last_synced_at: item.lastSyncedAt,
+      last_synced_at:
+        deviceSync.last_synced_at ??
+        (deviceId === undefined || item.deviceId === deviceId
+          ? item.lastSyncedAt
+          : null),
 
       backend_lifecycle_status:
         lifecycle.backend_lifecycle_status ?? item.credentialStatus,
@@ -768,7 +898,14 @@ export class EmployeeAccessCredentialsService {
           ? `/api/access-control/access-credentials/${item.id}/device-action-routes`
           : null,
 
-      metadata: this.maskSensitivePayload(item.metadata),
+      metadata: this.maskSensitivePayload(
+        deviceId === undefined
+          ? item.metadata
+          : {
+              ...metadata,
+              device_syncs: { [String(deviceId)]: deviceSync },
+            },
+      ),
 
       created_at: item.createdAt,
       updated_at: item.updatedAt,

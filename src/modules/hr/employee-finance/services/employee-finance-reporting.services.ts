@@ -1,8 +1,4 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-} from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
@@ -901,13 +897,12 @@ export class EmployeeFinanceLoanReportsService {
     format: string,
     options: { selfService?: boolean } = {},
   ) {
-    const statement = await this.accountService.getStatement(actor, accountId);
+    const statement = await this.accountService.getStatement(
+      actor,
+      accountId,
+      options,
+    );
     const account = statement.account;
-    if (options.selfService && account.employeeId !== actor.employeeId) {
-      throw new ForbiddenException(
-        'You can only download your own loan statement.',
-      );
-    }
     const employee = await this.employeeRepository.findOne({
       where: { id: account.employeeId, company_id: account.companyId },
     });

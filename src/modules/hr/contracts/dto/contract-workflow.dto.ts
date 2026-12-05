@@ -237,13 +237,3 @@ export class ReasonDto {
   @MaxLength(500)
   reason: string;
 }
-
-export class AcknowledgePayrollContractWarningsDto {
-  @Matches(SHA256)
-  warnings_hash: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(500)
-  note?: string;
-}

@@ -1,0 +1,164 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseIntPipe,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import { AuthGuard } from '@nestjs/passport';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Request as ExpressRequest } from 'express';
+import {
+  Permissions,
+  PermissionsAny,
+} from '../../../../common/decorators/permissions.decorator';
+import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
+import { TenantGuard } from '../../../../common/guards/tenant.guard';
+import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import {
+  AssignEmployeeSalaryDto,
+  AssignSalaryApproversDto,
+  EmployeeSalaryPreviewQueryDto,
+  PayrollProfileQueryDto,
+  UpsertEmployeePayrollProfileDto,
+} from '../dto/employee-salary.dto';
+import {
+  EmployeePayrollProfileService,
+  EmployeeSalaryService,
+} from '../services/employee-salary.service';
+
+type AuthedRequest = ExpressRequest & { user: AuthenticatedUser };
+
+/** Employee salary records and payroll profiles. */
+@ApiTags('Payroll Employees')
+@ApiBearerAuth('access-token')
+@Controller('payroll/employees')
+@UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
+export class EmployeePayrollController {
+  constructor(
+    private readonly service: EmployeePayrollProfileService,
+    private readonly salaryService: EmployeeSalaryService,
+  ) {}
+
+  @Get('options')
+  @PermissionsAny('payroll:profiles', 'payroll:config')
+  employeeOptions(@Req() req: AuthedRequest, @Query('search') search?: string) {
+    return this.service.employeeOptions(
+      req.user,
+      typeof search === 'string' ? search : '',
+    );
+  }
+
+  @Get(':employeeId/bank-account-options')
+  @Permissions('payroll:profiles')
+  bankAccountOptions(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+  ) {
+    return this.service.bankAccountOptions(req.user, employeeId);
+  }
+
+  @Get('salary-approvers')
+  @PermissionsAny(
+    'payroll:salary-approve',
+    'payroll:profiles',
+    'employee_salary:assign',
+    'company_users:update',
+  )
+  listSalaryApprovers(@Req() req: AuthedRequest) {
+    return this.salaryService.listEligibleApprovers(req.user);
+  }
+
+  @Get('salary-approver-candidates')
+  @PermissionsAny('payroll:salary-approve', 'company_users:update')
+  listSalaryApproverCandidates(@Req() req: AuthedRequest) {
+    return this.salaryService.listApproverCandidates(req.user);
+  }
+
+  @Post('salary-approvers/assign')
+  @PermissionsAny('payroll:salary-approve', 'company_users:update')
+  assignSalaryApprovers(
+    @Req() req: AuthedRequest,
+    @Body() dto: AssignSalaryApproversDto,
+  ) {
+    return this.salaryService.assignEligibleApprovers(
+      req.user,
+      dto.company_user_ids,
+    );
+  }
+
+  @Delete('salary-approvers/:companyUserId')
+  @PermissionsAny('payroll:salary-approve', 'company_users:update')
+  removeSalaryApprover(
+    @Req() req: AuthedRequest,
+    @Param('companyUserId', ParseIntPipe) companyUserId: number,
+  ) {
+    return this.salaryService.removeEligibleApprover(req.user, companyUserId);
+  }
+
+  @Get('salary-approvals')
+  @PermissionsAny(
+    'payroll:salary-approve',
+    'payroll:profiles-read',
+    'employee_salary:read',
+  )
+  listSalaryApprovals(@Req() req: AuthedRequest) {
+    return this.salaryService.listSalaryApprovals(req.user);
+  }
+
+  @Get(':employeeId/salary')
+  @PermissionsAny('payroll:profiles-read', 'employee_salary:read')
+  getSalary(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Query() query: EmployeeSalaryPreviewQueryDto,
+  ) {
+    return this.salaryService.getEmployeeSalary(
+      req.user,
+      employeeId,
+      query.as_of,
+    );
+  }
+
+  @Post(':employeeId/salary')
+  @PermissionsAny('payroll:profiles', 'employee_salary:assign')
+  assignSalary(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Body() dto: AssignEmployeeSalaryDto,
+  ) {
+    return this.salaryService.assignInitialSalary(req.user, employeeId, dto);
+  }
+
+  @Post(':employeeId/salary/approve')
+  @Permissions('payroll:salary-approve')
+  approveSalary(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+  ) {
+    return this.salaryService.approveInitialSalary(req.user, employeeId);
+  }
+
+  @Post('profiles')
+  @Permissions('payroll:profiles')
+  upsertProfile(
+    @Req() req: AuthedRequest,
+    @Body() dto: UpsertEmployeePayrollProfileDto,
+  ) {
+    return this.service.upsert(req.user, dto);
+  }
+
+  @Get('profiles')
+  @Permissions('payroll:profiles-read')
+  listProfiles(
+    @Req() req: AuthedRequest,
+    @Query() query: PayrollProfileQueryDto,
+  ) {
+    return this.service.list(req.user, query);
+  }
+}

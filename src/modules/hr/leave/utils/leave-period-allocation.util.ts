@@ -1,7 +1,7 @@
 /**
  * Single source of truth for "how many leave days of a request fall in a
- * date window" (a payroll period, a month). Used by payroll, the monthly
- * leave-to-payroll reconciliation and the historical allocation backfill.
+ * date window" (a payroll period, a month). Used by monthly
+ * reports and the historical allocation backfill.
  */
 export interface AllocatableLeave {
   start_date: string;

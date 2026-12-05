@@ -5,19 +5,12 @@ import { EmployeeCompensationVersion } from '../employee-movements/entities/empl
 import { Employee } from '../employees/entities/employee.entity';
 import { OffboardingRequest } from '../offboarding/entities/offboarding-request.entity';
 import { OffboardingSettlementItem } from '../offboarding/entities/offboarding-settlement-item.entity';
-import { PayrollPeriod } from '../payroll/entities/payroll-configuration.entities';
-import {
-  EmployeePayrollLineItem,
-  EmployeePayrollResult,
-  PayrollRun,
-} from '../payroll/entities/payroll-run.entities';
 import { Department } from '../departments/entities/department.entity';
 import { HrSharedModule } from '../shared/hr-shared.module';
 import { FilesModule } from '../../files/files.module';
 import {
   EmployeeFinanceApplicationsController,
   EmployeeFinanceDelegationsController,
-  EmployeeFinancePayrollController,
   EmployeeFinanceProductsController,
   EmployeeFinanceReconciliationController,
   EmployeeFinanceReportsController,
@@ -46,7 +39,6 @@ import {
 import {
   EmployeeFinanceAdjustmentService,
   EmployeeFinanceEscalationService,
-  EmployeeFinancePayrollOpsService,
 } from './services/employee-finance-workflow.services';
 import { EmployeeFinanceLoanReportsService } from './services/employee-finance-reporting.services';
 import { EmployeeFinanceIntegrationService } from './services/employee-finance-integration.services';
@@ -94,7 +86,6 @@ import {
   EmployeeFinanceInterestService,
   EmployeeFinanceLedgerService,
   EmployeeFinancePaymentImportService,
-  EmployeeFinancePayrollInstructionService,
   EmployeeFinanceProductService,
   EmployeeFinanceReconciliationService,
   EmployeeFinanceRepaymentService,
@@ -132,10 +123,6 @@ const employeeFinanceEntities = [
   Employee,
   Department,
   EmployeeCompensationVersion,
-  EmployeePayrollResult,
-  EmployeePayrollLineItem,
-  PayrollRun,
-  PayrollPeriod,
   OffboardingRequest,
   OffboardingSettlementItem,
 ];
@@ -150,7 +137,6 @@ const employeeFinanceProviders = [
   EmployeeFinanceApplicationService,
   EmployeeFinanceApprovalService,
   EmployeeFinanceDisbursementService,
-  EmployeeFinancePayrollInstructionService,
   EmployeeFinanceRepaymentService,
   EmployeeFinanceSettlementService,
   EmployeeFinanceDefermentService,
@@ -167,7 +153,6 @@ const employeeFinanceProviders = [
   EmployeeFinanceAccountStatusService,
   EmployeeFinanceEscalationService,
   EmployeeFinanceAdjustmentService,
-  EmployeeFinancePayrollOpsService,
   EmployeeFinanceLoanReportsService,
   EmployeeFinanceIntegrationService,
   EmployeeFinanceMigrationService,
@@ -190,7 +175,6 @@ const employeeFinanceProviders = [
     FinanceEmployeeFinanceController,
     EmployeeFinanceReportsController,
     EmployeeFinanceReconciliationController,
-    EmployeeFinancePayrollController,
     EmployeeFinanceDelegationsController,
     EmployeeFinanceTemplatesController,
     EmployeeFinanceLoanReportsController,
@@ -200,7 +184,6 @@ const employeeFinanceProviders = [
   providers: employeeFinanceProviders,
   exports: [
     TypeOrmModule,
-    EmployeeFinancePayrollInstructionService,
     EmployeeFinanceLedgerService,
     EmployeeFinanceReportsService,
     EmployeeFinanceReconciliationService,

@@ -14,8 +14,6 @@ export interface ReadinessFinding {
     | 'policies'
     | 'carry_forward'
     | 'comp_off'
-    | 'payroll_mapping'
-    | 'finance'
     | 'accumulation'
     | 'leave_year'
     | 'workflows'
@@ -221,13 +219,6 @@ export class LeaveConfigReadinessService {
               max_carry_forward_days, max_days_per_year
          FROM leave_types WHERE company_id=$1 ORDER BY code`,
     );
-    const payrollRules = await q<{ code: string }>(
-      `SELECT DISTINCT upper(leave_type_code) code FROM payroll_leave_rules
-        WHERE company_id=$1 AND status='ACTIVE' AND effective_from <= $2
-          AND (effective_to IS NULL OR effective_to >= $2)`,
-      [companyId, asOf],
-    );
-    const ruleCodes = new Set(payrollRules.map((r) => r.code));
     for (const t of types) {
       const subject = `${t.code} (${t.name})`;
       if (t.comp_off_enabled) {
@@ -239,27 +230,6 @@ export class LeaveConfigReadinessService {
           subject,
           message:
             'Compensatory off is switched on for this type, but no approved overtime-to-credit policy exists; no credits will be earned until one is configured and approved.',
-        });
-      }
-      if (t.is_paid === false && !ruleCodes.has(t.code.toUpperCase())) {
-        f.push({
-          area: 'payroll_mapping',
-          severity: 'ok',
-          code: 'unpaid_type_default',
-          owner: 'Finance',
-          subject,
-          message:
-            'Unpaid type: payroll deducts these days as leave without pay.',
-        });
-      } else if (!ruleCodes.has(t.code.toUpperCase())) {
-        f.push({
-          area: 'payroll_mapping',
-          severity: 'warning',
-          code: 'no_payroll_leave_rule',
-          owner: 'Finance',
-          subject,
-          message:
-            'No active payroll leave rule: payroll falls back to the leave type (fully paid). Confirm this is intended.',
         });
       }
       if (t.is_carry_forward_allowed) {
@@ -320,50 +290,6 @@ export class LeaveConfigReadinessService {
           code: 'policy_conflict',
           owner: 'HR',
           message,
-        });
-      }
-    }
-
-    // ------------------------------------------------------------ finance
-    const components = await q<{
-      code: string;
-      status: string;
-      calculation_configuration: Record<string, unknown> | null;
-      general_ledger_account_code: string | null;
-    }>(
-      `SELECT code, status::text, calculation_configuration, general_ledger_account_code
-         FROM payroll_components WHERE company_id=$1 AND code = ANY($2)`,
-      [companyId, ['LEAVE_ENCASHMENT', 'PUBLIC_HOLIDAY_WORK']],
-    );
-    for (const code of ['LEAVE_ENCASHMENT', 'PUBLIC_HOLIDAY_WORK']) {
-      const c = components.find((x) => x.code === code);
-      const config = c?.calculation_configuration ?? {};
-      if (!c) {
-        f.push({
-          area: 'finance',
-          severity: 'blocker',
-          code: 'payroll_component_missing',
-          owner: 'Finance',
-          subject: code,
-          message: `Payroll component ${code} does not exist; handoff to payroll is blocked.`,
-        });
-      } else if (c.status !== 'ACTIVE' || config.finance_verified !== true) {
-        f.push({
-          area: 'finance',
-          severity: 'blocker',
-          code: 'payroll_component_unconfirmed',
-          owner: 'Finance',
-          subject: code,
-          message: `${code} is ${c.status}${config.finance_verified === true ? '' : ' and not Finance-confirmed (GL, tax, NSSF)'}; payroll handoff stays blocked${config.placeholder_gl === true ? '; GL account is a placeholder' : ''}.`,
-        });
-      } else {
-        f.push({
-          area: 'finance',
-          severity: 'ok',
-          code: 'payroll_component_confirmed',
-          owner: 'Finance',
-          subject: code,
-          message: `${code} is active and Finance-confirmed.`,
         });
       }
     }
@@ -480,7 +406,7 @@ export class LeaveConfigReadinessService {
             code: 'scheduler_disabled',
             owner: 'IT',
             message:
-              'Scheduled jobs are off (NODE_ENV=test): accrual, carry-forward, rollover, reminders and payment sync will not run.',
+              'Scheduled jobs are off (NODE_ENV=test): accrual, carry-forward, rollover and reminders will not run.',
           }
         : {
             area: 'scheduler',
@@ -494,7 +420,6 @@ export class LeaveConfigReadinessService {
     const blocked = new Set<string>();
     for (const x of f.filter((y) => y.severity === 'blocker')) {
       if (x.area === 'comp_off') blocked.add('Compensatory-off earning');
-      if (x.area === 'finance') blocked.add(`Payroll handoff (${x.subject})`);
       if (x.area === 'statutory' || x.area === 'sick_pay_bands')
         blocked.add(
           `Statutory rules for ${x.subject?.split(' / ')[0] ?? 'jurisdiction'}`,

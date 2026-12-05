@@ -1,6 +1,5 @@
 import { Transform, TransformFnParams } from 'class-transformer';
 import {
-  IsBoolean,
   IsDateString,
   IsNotEmpty,
   IsNumber,
@@ -16,13 +15,15 @@ function trimReference(value: unknown): unknown {
 }
 
 export class RecordLeaveEncashmentPayrollHandoffDto {
-  /** Optional; defaults to PAYROLL-INPUT-<id> of the created payroll input. */
+  /** Optional; defaults to LEAVE-ENCASHMENT-<encashment id>. */
   @Transform(({ value }: TransformFnParams) => trimReference(value))
   @IsOptional()
   @IsString()
   @MaxLength(120)
   reference?: string;
 
+  /** Free text naming the payroll period HR hands the amount to. */
+  @Transform(({ value }: TransformFnParams) => trimReference(value))
   @IsString()
   @IsNotEmpty()
   @MaxLength(30)
@@ -60,52 +61,6 @@ export class ReverseLeaveEncashmentDto {
   @IsNotEmpty()
   @MaxLength(1000)
   reason: string;
-}
-
-export class ConfirmLeaveEncashmentFinanceDto {
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(100)
-  general_ledger_account_code: string;
-
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(100)
-  liability_account_code: string;
-
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(100)
-  expense_account_code: string;
-
-  /** TAXABLE, NON_TAXABLE or PARTIALLY_TAXABLE. */
-  @IsString()
-  @IsNotEmpty()
-  tax_treatment: string;
-
-  @Transform(({ value }: TransformFnParams) => Number(value))
-  @IsNumber({ maxDecimalPlaces: 4 })
-  @Min(0)
-  taxable_percentage: number;
-
-  @Transform(
-    ({ value }: TransformFnParams) => value === true || value === 'true',
-  )
-  @IsBoolean()
-  pensionable: boolean;
-
-  @IsDateString()
-  effective_date: string;
-
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(2000)
-  notes: string;
-
-  /** PUBLIC_HOLIDAY_WORK or LEAVE_ENCASHMENT (default). */
-  @IsOptional()
-  @IsString()
-  component_code?: string;
 }
 
 export class RecordLeaveEncashmentPaymentDto {

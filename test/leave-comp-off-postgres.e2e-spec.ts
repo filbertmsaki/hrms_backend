@@ -2,7 +2,7 @@
  * FRS-11.1.09 compensatory-off lifecycle against real Postgres: disabled by
  * default, source-linked earning, approval, duplicate protection (including
  * concurrent retries), FIFO expiry of the unused part, reversal, utilisation,
- * ledger reconciliation and exclusion of converted overtime from pay.
+ * ledger reconciliation.
  *
  *   DB_NAME=hrms_frs11_e2e npm run test:e2e -- leave-comp-off-postgres
  */
@@ -16,11 +16,6 @@ import { LeaveBalanceAdjustment } from '../src/modules/hr/leave/entities/leave-b
 import { LeaveBalanceLedgerService } from '../src/modules/hr/leave/services/leave-balance-ledger.service';
 import { LeaveCompOffService } from '../src/modules/hr/leave/services/leave-comp-off.service';
 import { calculateAvailableLeaveDays } from '../src/modules/hr/leave/utils/leave-balance-rules.util';
-import { EmployeePayrollCalculationService } from '../src/modules/hr/payroll/services/payroll-core.services';
-import { PayrollOvertimeRequest } from '../src/modules/hr/payroll/entities/payroll-overtime-request.entity';
-import { PayrollOvertimePolicy } from '../src/modules/hr/payroll/entities/payroll-configuration.entities';
-import { AttendanceDailySummary } from '../src/modules/hr/attendance/processing/entities/attendance-daily-summary.entity';
-import { AttendanceHoliday } from '../src/modules/hr/attendance/holidays/entities/holiday.entity';
 
 describe('Compensatory off (real Postgres)', () => {
   let ds: DataSource;
@@ -219,78 +214,6 @@ describe('Compensatory off (real Postgres)', () => {
     }
     // 1 + 0.5 + 1 + 1
     expect(calculateAvailableLeaveDays(await balance())).toBe(3.5);
-  });
-
-  it('excludes converted overtime from overtime pay', async () => {
-    // A fifth approved overtime request in March that was NOT converted.
-    const paid = await id(
-      `INSERT INTO payroll_overtime_requests (company_id, employee_id, work_date, requested_minutes, reason, status)
-       VALUES ($1,$2,'2026-03-16',120,'Stock count','APPROVED') RETURNING id`,
-      [companyId, employeeId],
-    );
-    for (const [date, minutes] of [
-      ['2026-03-02', 480],
-      ['2026-03-09', 240],
-      ['2026-03-16', 120],
-    ] as const) {
-      await ds.getRepository(AttendanceDailySummary).save(
-        ds.getRepository(AttendanceDailySummary).create({
-          companyId,
-          branchId: null,
-          employeeId,
-          attendanceDate: date,
-          scheduleSource: 'COMP_OFF_FIXTURE',
-          shiftId: null,
-          timetableId: null,
-          timezone: 'Africa/Dar_es_Salaam',
-          scheduleStartAt: null,
-          scheduleEndAt: null,
-          checkInAt: null,
-          checkOutAt: null,
-          lateMinutes: 0,
-          earlyDepartureMinutes: 0,
-          workMinutes: 480,
-          breakMinutes: 0,
-          overtimeMinutes: minutes,
-          attendanceStatus: 'PRESENT',
-          remarks: null,
-          flags: { overtimeRequiresApproval: true },
-          sourceFirstRawLogId: null,
-          sourceLastRawLogId: null,
-          calculationVersion: 1,
-          isAdjusted: false,
-          adjustedByCompanyUserId: null,
-          adjustedAt: null,
-          finalizedAt: new Date('2026-04-01T00:00:00Z'),
-        }),
-      );
-    }
-    const pay = Object.create(EmployeePayrollCalculationService.prototype);
-    Object.assign(pay, {
-      attendanceRepository: ds.getRepository(AttendanceDailySummary),
-      overtimeRequestRepository: ds.getRepository(PayrollOvertimeRequest),
-      overtimePolicyRepository: ds.getRepository(PayrollOvertimePolicy),
-      holidayRepository: ds.getRepository(AttendanceHoliday),
-    });
-    const march = { startDate: '2026-03-01', endDate: '2026-03-31' };
-    const totals = await pay.summarizeAttendance(companyId, employeeId, march);
-    // Only the unconverted 120 minutes are payable; 720 converted minutes are not.
-    expect(totals.payableOvertimeMinutes).toBe(120);
-
-    // Reversing a converted credit makes that overtime payable again.
-    await ds.query(
-      `UPDATE leave_comp_off_credits SET status='reversed' WHERE source_reference=$1`,
-      [String(ot[1])],
-    );
-    expect(
-      (await pay.summarizeAttendance(companyId, employeeId, march))
-        .payableOvertimeMinutes,
-    ).toBe(360);
-    await ds.query(
-      `UPDATE leave_comp_off_credits SET status='credited' WHERE source_reference=$1`,
-      [String(ot[1])],
-    );
-    await ds.query(`DELETE FROM payroll_overtime_requests WHERE id=$1`, [paid]);
   });
 
   it('uses credits oldest first and expires only the unused part', async () => {

@@ -34,7 +34,6 @@ import {
   UpdateEmploymentContractDto,
 } from './dto/create-employment-contract.dto';
 import {
-  AcknowledgePayrollContractWarningsDto,
   CreateSignatoryDto,
   ReasonDto,
   ReassignSignatoryDto,
@@ -49,7 +48,6 @@ import {
   UpsertContractTemplateDto,
   VerifyUploadDto,
 } from './dto/contract-workflow.dto';
-import { ContractPayrollWarningsService } from './contract-payroll-warnings.service';
 import { ContractSettingsService } from './contract-settings.service';
 import { ContractSignatoriesService } from './contract-signatories.service';
 import { ContractSigningService } from './contract-signing.service';
@@ -93,7 +91,6 @@ export class EmploymentContractsController {
     private readonly signing: ContractSigningService,
     private readonly templates: ContractTemplatesService,
     private readonly settings: ContractSettingsService,
-    private readonly payrollWarnings: ContractPayrollWarningsService,
     private readonly access: HrAccessService,
   ) {}
 
@@ -156,36 +153,6 @@ export class EmploymentContractsController {
     @Body() dto: UpsertContractTemplateDto,
   ) {
     return this.templates.upsert(req.user, dto);
-  }
-
-  // ── Payroll contract warnings ──
-
-  @Get('payroll-runs/:runId/warnings')
-  @PermissionsAny('payroll:runs-read', 'payroll:runs-lock', MANAGE)
-  payrollWarningsList(
-    @Req() req: AuthedRequest,
-    @Param('runId', ParseIntPipe) runId: number,
-  ) {
-    return this.payrollWarnings.warnings(
-      this.access.ensureActorCompanyId(req.user),
-      runId,
-    );
-  }
-
-  @Post('payroll-runs/:runId/warnings/acknowledge')
-  @PermissionsAny(MANAGE, 'payroll:runs-approve', 'payroll:runs-lock')
-  acknowledgePayrollWarnings(
-    @Req() req: AuthedRequest,
-    @Param('runId', ParseIntPipe) runId: number,
-    @Body() dto: AcknowledgePayrollContractWarningsDto,
-  ) {
-    return this.payrollWarnings.acknowledge(
-      req.user,
-      this.access.ensureActorCompanyId(req.user),
-      runId,
-      dto.warnings_hash,
-      dto.note,
-    );
   }
 
   // ── HR management ──

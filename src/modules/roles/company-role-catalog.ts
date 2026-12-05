@@ -204,6 +204,7 @@ export const PAYROLL_APPROVE_PERMISSIONS = [
   'payroll:payments-confirm',
   'payroll:recoveries-approve',
   'payroll:statutory-approve',
+  'payroll:structure-approve',
   'payroll:salary-approve',
   'employee_finance:applications-finance-approve',
   'employee_finance:adjustments-approve',
@@ -848,6 +849,8 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'employee_finance:products-read',
       'employee_finance:delegations',
       'employee_finance:templates',
+      // Payroll → Activation: validate/activate enrollments, open periods.
+      'payroll:activate',
       // Org structure read
       ...ORG_STRUCTURE_READ_PERMISSIONS,
       // Users (read only — cannot delete/create system users)
@@ -1194,6 +1197,9 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       // Salary visibility and starting-salary proposals
       'employee_salary:read',
       'employee_salary:assign',
+      'payroll:config-read',
+      'payroll:profiles-read',
+      'payroll:profiles',
       'onboarding_tasks:read',
       'onboarding_tasks:complete',
       'onboarding_documents:read',
@@ -1326,6 +1332,8 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       ...PAYROLL_READ_PERMISSIONS,
       ...PAYROLL_APPROVE_PERMISSIONS,
       'employee_salary:read',
+      // Validate and activate enrollments, open periods (also HR_ADMIN).
+      'payroll:activate',
     ],
   },
 

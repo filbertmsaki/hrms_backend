@@ -203,11 +203,6 @@ describe('OffboardingService', () => {
         calculateAvailableDays: jest.fn().mockReturnValue(0),
       } as unknown as LeaveBalanceLedgerService,
       { resolvePolicyAssignment: jest.fn() } as any,
-      {
-        calculateRatio: jest
-          .fn()
-          .mockReturnValue({ numerator: 1, denominator: 1 }),
-      } as any,
     );
   });
 

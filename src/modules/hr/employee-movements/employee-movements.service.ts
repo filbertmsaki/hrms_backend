@@ -52,16 +52,16 @@ import { EmployeeGrade } from '../grades/entities/employee-grade.entity';
 import { CostCenter } from '../cost-centers/entities/cost-center.entity';
 import { Document } from '../documents/entities/document.entity';
 import { HrAccessService } from '../shared/hr-access.service';
+import { SalaryComponent } from '../payroll/entities/salary-component.entity';
 import {
-  PayrollComponent,
   SalaryStructure,
-  SalaryStructureComponent,
-} from '../payroll/entities/payroll-configuration.entities';
+  SalaryStructureLine,
+} from '../payroll/entities/salary-structure.entities';
 import { SalaryStructureStatusEnum } from '../payroll/payroll.enums';
 import {
   fitSalaryOverridesToStructure,
   normalizeSalaryOverrideInputs,
-} from '../payroll/services/salary-structure-lines.util';
+} from '../payroll/services/salary-breakdown';
 import { PositionAvailabilityService } from '../shared/position-availability.service';
 import { addDaysToDateOnly, formatDateOnly } from '../shared/hr.utils';
 import {
@@ -568,7 +568,7 @@ export class EmployeeMovementsService {
     includeRetired = false,
   ): Promise<{
     structure: SalaryStructure;
-    components: Map<string, PayrollComponent>;
+    components: Map<string, SalaryComponent>;
   } | null> {
     const base = {
       companyId,
@@ -589,17 +589,15 @@ export class EmployeeMovementsService {
       order: { effectiveFrom: 'DESC', versionNumber: 'DESC' },
     });
     if (!structure) return null;
-    const lines = await manager.getRepository(SalaryStructureComponent).find({
-      where: { companyId, salaryStructureId: structure.id },
+    const lines = await manager.getRepository(SalaryStructureLine).find({
+      where: { companyId, structureId: structure.id },
+      relations: { component: true },
     });
-    const components = lines.length
-      ? await manager.getRepository(PayrollComponent).find({
-          where: { companyId, id: In(lines.map((line) => line.componentId)) },
-        })
-      : [];
     return {
       structure,
-      components: new Map(components.map((item) => [item.code, item])),
+      components: new Map(
+        lines.map((line) => [line.component.code, line.component]),
+      ),
     };
   }
 

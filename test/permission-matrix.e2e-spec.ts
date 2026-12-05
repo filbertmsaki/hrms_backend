@@ -21,20 +21,6 @@ import { Role } from '../src/modules/roles/entities/role.entity';
 import { COMPANY_ROLE_SEEDS } from '../src/modules/roles/company-role-catalog';
 import { effectivePermissions } from '../src/common/utils/permission.util';
 import { ProbationReminderService } from '../src/modules/hr/probation/services/probation-reminder.service';
-import { EmployeePayrollCalculationService } from '../src/modules/hr/payroll/services/payroll-core.services';
-import { EmployeePayrollProfile } from '../src/modules/hr/payroll/entities/employee-payroll-profile.entity';
-import {
-  PayrollCalendar,
-  PayrollPeriod,
-  StatutoryScheme,
-  StatutoryRuleVersion,
-} from '../src/modules/hr/payroll/entities/payroll-configuration.entities';
-import { PayrollRun } from '../src/modules/hr/payroll/entities/payroll-run.entities';
-import {
-  PayrollRunTypeEnum,
-  PayrollCalculationMethodEnum,
-  StatutorySchemeTypeEnum,
-} from '../src/modules/hr/payroll/payroll.enums';
 import { EmploymentStatusEnum } from '../src/modules/hr/employees/enums/employment-status.enum';
 import {
   EmployeeCompensationVersion,
@@ -619,7 +605,7 @@ describe('Permission matrix (e2e, real Postgres)', () => {
     }
   });
 
-  it('verifies movement policy, application, payroll, employee acknowledgement and reporting scope', async () => {
+  it('verifies movement policy, application, compensation versions, employee acknowledgement and reporting scope', async () => {
     const http = request(app.getHttpServer() as App);
     const auth = 'Bearer ' + token;
     const root = '/api/employee-movements';
@@ -837,78 +823,8 @@ describe('Permission matrix (e2e, real Postgres)', () => {
       expect(await versions.findOneByOrFail({ id: original.id })).toMatchObject(
         { effectiveTo: day(-2) },
       );
-      await dataSource.getRepository(EmployeePayrollProfile).save({
-        companyId,
-        employeeId,
-        payrollNumber: 'MOV-' + employeeId,
-        effectiveFrom: day(-90),
-      });
-      // The isolated company needs an approved test rule to run the real payroll calculator.
-      const scheme = await dataSource.getRepository(StatutoryScheme).save({
-        companyId,
-        code: 'TEST_PAYE',
-        name: 'Test payroll rule',
-        schemeType: StatutorySchemeTypeEnum.PAYE,
-        status: 'ACTIVE',
-      });
-      await dataSource.getRepository(StatutoryRuleVersion).save({
-        companyId,
-        schemeId: scheme.id,
-        versionNumber: 1,
-        effectiveFrom: day(-100),
-        status: 'APPROVED',
-        calculationMethod: PayrollCalculationMethodEnum.PERCENTAGE_OF_BASE,
-        employeeRate: '1.00',
-      });
-      const calendar = await dataSource.getRepository(PayrollCalendar).save({
-        companyId,
-        code: 'MOV',
-        name: 'Movement integration calendar',
-      });
-      const payroll = app.get(EmployeePayrollCalculationService);
-      for (const [date, expected] of [
-        [day(-35), original],
-        [day(1), version],
-      ] as const) {
-        const period = await dataSource.getRepository(PayrollPeriod).save({
-          payrollCalendarId: calendar.id,
-          periodCode: date.slice(0, 7),
-          periodYear: Number(date.slice(0, 4)),
-          periodMonth: Number(date.slice(5, 7)),
-          cutoffDate: date,
-          companyId,
-          startDate: date,
-          endDate: date,
-          paymentDate: date,
-        });
-        const run = await dataSource.getRepository(PayrollRun).save({
-          runNo: 'MOV-' + period.id,
-          createdByCompanyUserId: companyUserId,
-          payrollPeriodId: period.id,
-          companyId,
-          runType: PayrollRunTypeEnum.REGULAR,
-          payrollGroupId: null,
-        });
-        const eligibility = await payroll.buildEligibility(
-          companyId,
-          period,
-          run,
-        );
-        expect(eligibility.rows).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              employee_id: employeeId,
-              status: 'ELIGIBLE',
-            }),
-          ]),
-        );
-        const result = await payroll.calculateRun(companyId, period, run);
-        expect(result[0].result.compensationSnapshot).toMatchObject({
-          id: expected.id,
-          movementId: expected.movementId ?? null,
-          baseSalary: expected.baseSalary,
-        });
-      }
+      // Payroll runs are rebuilt in the monthly payroll phase; the dated
+      // compensation versions above are what that engine will read.
 
       const report = async (name: string, manager: number | null) =>
         employees.save(
@@ -976,13 +892,6 @@ describe('Permission matrix (e2e, real Postgres)', () => {
         .expect(200)
         .expect(defaults);
     } finally {
-      await dataSource.getRepository(PayrollRun).delete({ companyId });
-      await dataSource.getRepository(PayrollPeriod).delete({ companyId });
-      await dataSource.getRepository(PayrollCalendar).delete({ companyId });
-
-      await dataSource
-        .getRepository(EmployeePayrollProfile)
-        .delete({ companyId });
       await versions.delete({ companyId });
       await dataSource.query(
         'DELETE FROM employee_employment_events WHERE company_id=$1',
