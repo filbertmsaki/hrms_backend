@@ -585,4 +585,59 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     expect(ready.body.complete).toBe(true);
     expect(ready.body.completed_steps).toBe(8);
   });
+
+  it('deletes unused approved statutory versions and schemes while protecting linked schemes', async () => {
+    const create = await http()
+      .post(api('/statutory/schemes'))
+      .set('Authorization', maker)
+      .send({ code: 'E2E_DELETE', name: 'Delete test', scheme_type: 'PENSION' })
+      .expect(201);
+    const schemeId = create.body.id as number;
+    const version = await http()
+      .post(api(`/statutory/schemes/${schemeId}/versions`))
+      .set('Authorization', maker)
+      .send({
+        effective_from: '2026-07-01',
+        calculation_method: 'PERCENTAGE',
+        calculation_base: 'BASIC',
+        employee_rate: '1',
+        contribution_frequency: 'MONTHLY',
+        applicability: 'ALL_EMPLOYEES',
+        deduct_before_paye: false,
+        membership_number_required: false,
+        generates_liability: true,
+      })
+      .expect(201);
+    await http()
+      .post(api(`/statutory/versions/${version.body.id}/submit`))
+      .set('Authorization', maker)
+      .expect(201);
+    await http()
+      .post(api(`/statutory/versions/${version.body.id}/approve`))
+      .set('Authorization', checker)
+      .send({ rates_verified: true })
+      .expect(201);
+    await http()
+      .delete(api(`/statutory/versions/${version.body.id}`))
+      .set('Authorization', maker)
+      .expect(200);
+    const schemes = (
+      await http()
+        .get(api('/statutory/schemes'))
+        .set('Authorization', maker)
+        .expect(200)
+    ).body as Scheme[];
+    expect(schemes.find((scheme) => scheme.id === schemeId)?.isActive).toBe(
+      false,
+    );
+    const paye = schemes.find((scheme) => scheme.code === 'PAYE')!;
+    await http()
+      .delete(api(`/statutory/schemes/${paye.id}`))
+      .set('Authorization', maker)
+      .expect(400);
+    await http()
+      .delete(api(`/statutory/schemes/${schemeId}`))
+      .set('Authorization', maker)
+      .expect(200);
+  });
 });

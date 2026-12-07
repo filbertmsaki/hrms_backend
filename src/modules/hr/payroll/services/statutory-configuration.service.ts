@@ -196,6 +196,64 @@ export class StatutoryConfigurationService {
     });
   }
 
+  async deleteScheme(actor: AuthenticatedUser, id: number) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    return this.dataSource.transaction(async (manager) => {
+      const repository = manager.getRepository(StatutoryScheme);
+      const scheme = await repository.findOne({
+        where: { id, companyId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!scheme) throw new NotFoundException('Statutory scheme not found.');
+      await this.assertStatutoryUnused(manager, companyId, scheme.code, true);
+      const versions = await manager
+        .getRepository(StatutorySchemeVersion)
+        .findBy({ schemeId: id, companyId });
+      await repository.delete({ id, companyId });
+      await this.auditService.log(
+        {
+          actor,
+          companyId,
+          action: 'payroll.statutory_scheme.deleted',
+          entityType: 'STATUTORY_SCHEME',
+          entityId: id,
+          beforeValues: { ...scheme, versions },
+        },
+        manager,
+      );
+      return { deleted: true };
+    });
+  }
+
+  private async assertStatutoryUnused(
+    manager: EntityManager,
+    companyId: number,
+    code: string,
+    checkComponents: boolean,
+  ) {
+    // Enrollment inputs are encrypted and may reference any scheme. Preserve
+    // approved configuration whenever enrollment or payslip history exists.
+    const [usage] = await manager.query<
+      { used: boolean; component_used: boolean }[]
+    >(
+      `SELECT
+        EXISTS (SELECT 1 FROM employee_payroll_enrollments WHERE company_id = $1)
+        OR EXISTS (SELECT 1 FROM published_payslips WHERE company_id = $1)
+        OR EXISTS (SELECT 1 FROM employee_statutory_memberships WHERE company_id = $1 AND scheme_code = $2)
+        OR EXISTS (SELECT 1 FROM employee_payroll_profiles WHERE company_id = $1 AND (social_security_scheme_code = $2 OR health_insurance_scheme_code = $2)) AS used,
+        EXISTS (SELECT 1 FROM salary_components WHERE company_id = $1 AND statutory_scheme_code = $2) AS component_used`,
+      [companyId, code],
+    );
+    if (usage?.used)
+      throw new BadRequestException(
+        'This statutory setup cannot be deleted while payroll enrollments or payslip history exist, or an employee profile or membership references it.',
+      );
+    if (checkComponents && usage?.component_used)
+      throw new BadRequestException(
+        'This statutory scheme is linked to salary components; unlink them before deleting it.',
+      );
+  }
+
   async createVersion(
     actor: AuthenticatedUser,
     schemeId: number,
@@ -302,17 +360,36 @@ export class StatutoryConfigurationService {
     return this.dataSource.transaction(async (manager) => {
       const version = await this.lockVersion(manager, companyId, versionId);
       if (
-        ![
-          ...EDITABLE_VERSION_STATUSES,
-          StatutoryVersionStatusEnum.PENDING_APPROVAL,
+        [
+          StatutoryVersionStatusEnum.APPROVED,
+          StatutoryVersionStatusEnum.SUPERSEDED,
         ].includes(version.status)
-      )
-        throw new BadRequestException(
-          'Only draft, rejected or pending versions can be deleted.',
+      ) {
+        const scheme = await manager
+          .getRepository(StatutoryScheme)
+          .findOneBy({ id: version.schemeId, companyId });
+        if (!scheme) throw new NotFoundException('Statutory scheme not found.');
+        await this.assertStatutoryUnused(
+          manager,
+          companyId,
+          scheme.code,
+          false,
         );
+      }
       await manager
         .getRepository(StatutorySchemeVersion)
         .delete({ id: version.id });
+      if (
+        version.status === StatutoryVersionStatusEnum.APPROVED &&
+        !(await manager.getRepository(StatutorySchemeVersion).existsBy({
+          schemeId: version.schemeId,
+          status: StatutoryVersionStatusEnum.APPROVED,
+        }))
+      ) {
+        await manager
+          .getRepository(StatutoryScheme)
+          .update({ id: version.schemeId, companyId }, { isActive: false });
+      }
       await this.auditService.log(
         {
           actor,

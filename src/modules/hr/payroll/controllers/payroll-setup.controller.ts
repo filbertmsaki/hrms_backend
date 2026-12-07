@@ -249,6 +249,15 @@ export class PayrollSetupController {
     return this.statutory.updateScheme(req.user, id, dto);
   }
 
+  @Delete('statutory/schemes/:id')
+  @Permissions(WRITE)
+  deleteScheme(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.statutory.deleteScheme(req.user, id);
+  }
+
   @Post('statutory/schemes/:id/versions')
   @Permissions(WRITE)
   createVersion(
