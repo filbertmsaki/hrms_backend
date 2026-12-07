@@ -44,7 +44,6 @@ import {
   percent,
 } from './payroll-setup.helpers';
 import { StatutoryConfigurationService } from './statutory-configuration.service';
-import { payrollSelfApprovalAllowed } from './payroll-self-approval';
 
 const EDITABLE = [
   SalaryStructureStatusEnum.DRAFT,
@@ -321,9 +320,22 @@ export class SalaryStructuresService {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     return this.dataSource.transaction(async (manager) => {
       const structure = await this.lock(manager, companyId, id);
-      if (!EDITABLE.includes(structure.status))
+      if (
+        ![...EDITABLE, SalaryStructureStatusEnum.PENDING_APPROVAL].includes(
+          structure.status,
+        )
+      )
         throw new BadRequestException(
-          'Only draft or rejected structure versions can be deleted.',
+          'Only draft, rejected or pending structure versions can be deleted.',
+        );
+      const references = await manager.query<{ used: boolean }[]>(
+        `SELECT EXISTS (SELECT 1 FROM employee_payroll_enrollments WHERE company_id = $1 AND salary_structure_code = $2)
+             OR EXISTS (SELECT 1 FROM employee_compensation_versions WHERE company_id = $1 AND UPPER(TRIM(salary_structure_code)) = $2) AS used`,
+        [companyId, structure.code],
+      );
+      if (references[0]?.used)
+        throw new BadRequestException(
+          'This salary structure is referenced by an employee enrollment or compensation record and cannot be deleted.',
         );
       await manager.getRepository(SalaryStructure).delete({ id: structure.id });
       await this.audit(manager, actor, structure, 'deleted', { ...structure });
@@ -465,11 +477,7 @@ export class SalaryStructuresService {
         throw new BadRequestException(
           'Only a structure pending approval can be approved.',
         );
-      assertIndependentApprover(
-        actor,
-        structure,
-        await payrollSelfApprovalAllowed(manager, companyId),
-      );
+      assertCompanyApprover(actor);
       await this.assertAfterActive(manager, structure);
       return this.activate(manager, actor, structure, 'approved');
     });
@@ -483,11 +491,7 @@ export class SalaryStructuresService {
         throw new BadRequestException(
           'Only a structure pending approval can be rejected.',
         );
-      assertIndependentApprover(
-        actor,
-        structure,
-        await payrollSelfApprovalAllowed(manager, companyId),
-      );
+      assertCompanyApprover(actor);
       structure.status = SalaryStructureStatusEnum.REJECTED;
       structure.rejectionReason = reason.trim();
       const saved = await manager
@@ -820,23 +824,11 @@ export class SalaryStructuresService {
   }
 }
 
-function assertIndependentApprover(
-  actor: AuthenticatedUser,
-  structure: SalaryStructure,
-  allowSelfApproval: boolean,
-) {
+function assertCompanyApprover(actor: AuthenticatedUser) {
   const me = actor.companyMembershipId;
   if (!me)
     throw new ForbiddenException(
       'Only a member of this company can approve salary structures.',
-    );
-  if (allowSelfApproval) return;
-  if (
-    me === structure.createdByCompanyUserId ||
-    me === structure.submittedByCompanyUserId
-  )
-    throw new ForbiddenException(
-      'A salary structure must be approved by someone other than the person who prepared or submitted it.',
     );
 }
 

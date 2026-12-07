@@ -24,7 +24,7 @@ type Structure = { id: number; code: string; status: string; version: number };
 
 /**
  * Payroll → Setup against real Postgres: the seeded company configuration,
- * maker-checker approval of statutory versions and salary structures,
+ * approval of statutory versions and salary structures,
  * optimistic locking, and the setup status that gates employee enrollment.
  */
 describe('Payroll setup (e2e, real Postgres)', () => {
@@ -36,6 +36,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
   const password = 'PayrollSetup!2026';
   let maker: string;
   let checker: string;
+  let soloHr: string;
 
   beforeAll(async () => {
     app = await createE2eApp();
@@ -93,6 +94,12 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     };
     maker = await login('maker', ['payroll:config', 'payroll:config-read']);
     checker = await login('checker', [
+      'payroll:config-read',
+      'payroll:statutory-approve',
+      'payroll:structure-approve',
+    ]);
+    soloHr = await login('solohr', [
+      'payroll:config',
       'payroll:config-read',
       'payroll:statutory-approve',
       'payroll:structure-approve',
@@ -214,7 +221,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       .expect(403);
   });
 
-  it('approves statutory versions maker-checker, only after rate verification', async () => {
+  it('allows an authorized submitter to approve statutory versions after rate verification', async () => {
     const list = async () =>
       (
         await http()
@@ -261,13 +268,21 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     for (const scheme of schemes) {
       if (scheme.code !== 'PAYE') {
         const id = scheme.versions[0].id;
+        const approver = scheme.code === 'NSSF' ? soloHr : checker;
         await http()
           .post(api(`/statutory/versions/${id}/submit`))
-          .set('Authorization', maker)
+          .set('Authorization', scheme.code === 'NSSF' ? soloHr : maker)
           .expect(201);
+        if (scheme.code === 'NSSF') {
+          await http()
+            .post(api(`/statutory/versions/${id}/approve`))
+            .set('Authorization', soloHr)
+            .send({ rates_verified: false })
+            .expect(400);
+        }
         await http()
           .post(api(`/statutory/versions/${id}/approve`))
-          .set('Authorization', checker)
+          .set('Authorization', approver)
           .send({ rates_verified: true })
           .expect(201);
       }
@@ -305,7 +320,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     ).toBe('230000.00');
   });
 
-  it('activates a salary structure only through independent approval', async () => {
+  it('allows an authorized submitter to approve a salary structure', async () => {
     const structures = (
       await http()
         .get(api('/salary-structures'))
@@ -326,7 +341,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
 
     await http()
       .post(api(`/salary-structures/${str003.id}/submit`))
-      .set('Authorization', maker)
+      .set('Authorization', soloHr)
       .expect(201);
     await http()
       .post(api(`/salary-structures/${str003.id}/approve`))
@@ -334,7 +349,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       .expect(403);
     await http()
       .post(api(`/salary-structures/${str003.id}/approve`))
-      .set('Authorization', checker)
+      .set('Authorization', soloHr)
       .expect(201);
     const approved = await http()
       .get(api(`/salary-structures/${str003.id}`))

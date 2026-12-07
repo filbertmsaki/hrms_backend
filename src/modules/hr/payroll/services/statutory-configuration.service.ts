@@ -46,7 +46,6 @@ import {
   StatutorySchemeInput,
   taxBandProblems,
 } from './statutory-calculator';
-import { payrollSelfApprovalAllowed } from './payroll-self-approval';
 
 const EDITABLE_VERSION_STATUSES = [
   StatutoryVersionStatusEnum.DRAFT,
@@ -302,9 +301,14 @@ export class StatutoryConfigurationService {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     return this.dataSource.transaction(async (manager) => {
       const version = await this.lockVersion(manager, companyId, versionId);
-      if (!EDITABLE_VERSION_STATUSES.includes(version.status))
+      if (
+        ![
+          ...EDITABLE_VERSION_STATUSES,
+          StatutoryVersionStatusEnum.PENDING_APPROVAL,
+        ].includes(version.status)
+      )
         throw new BadRequestException(
-          'Only draft or rejected versions can be deleted.',
+          'Only draft, rejected or pending versions can be deleted.',
         );
       await manager
         .getRepository(StatutorySchemeVersion)
@@ -406,11 +410,7 @@ export class StatutoryConfigurationService {
         throw new BadRequestException(
           'Only a version pending approval can be approved.',
         );
-      assertIndependentApprover(
-        actor,
-        version,
-        await payrollSelfApprovalAllowed(manager, companyId),
-      );
+      assertCompanyApprover(actor);
       if (!dto.rates_verified)
         throw new BadRequestException(
           'Confirm the rates, bases and applicability were verified with the relevant authority.',
@@ -472,11 +472,7 @@ export class StatutoryConfigurationService {
         throw new BadRequestException(
           'Only a version pending approval can be rejected.',
         );
-      assertIndependentApprover(
-        actor,
-        version,
-        await payrollSelfApprovalAllowed(manager, companyId),
-      );
+      assertCompanyApprover(actor);
       version.status = StatutoryVersionStatusEnum.REJECTED;
       version.rejectionReason = reason.trim();
       const saved = await manager
@@ -727,23 +723,11 @@ function isEffective(version: StatutorySchemeVersion, onDate: string) {
   );
 }
 
-function assertIndependentApprover(
-  actor: AuthenticatedUser,
-  version: StatutorySchemeVersion,
-  allowSelfApproval: boolean,
-) {
+function assertCompanyApprover(actor: AuthenticatedUser) {
   const me = actor.companyMembershipId;
   if (!me)
     throw new ForbiddenException(
       'Only a member of this company can approve statutory versions.',
-    );
-  if (allowSelfApproval) return;
-  if (
-    me === version.createdByCompanyUserId ||
-    me === version.submittedByCompanyUserId
-  )
-    throw new ForbiddenException(
-      'A statutory version must be approved by someone other than the person who prepared or submitted it.',
     );
 }
 
