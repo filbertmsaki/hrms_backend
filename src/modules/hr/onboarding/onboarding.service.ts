@@ -61,6 +61,11 @@ import { DocumentModuleEnum } from '../documents/enums/document-module.enum';
 import { Department } from '../departments/entities/department.entity';
 import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import { Employee } from '../employees/entities/employee.entity';
+import { FamilyContactsService } from '../employees/family-contacts.service';
+import {
+  contactDesignations,
+  isActiveFamilyContact,
+} from '../employees/family-contact-rules';
 import { EmployeeBankAccount } from '../employees/entities/employee-bank-account.entity';
 import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
 import {
@@ -290,6 +295,7 @@ export class OnboardingService {
     private readonly configService: ConfigService,
     private readonly filesService: FilesService,
     private readonly probationService: ProbationService,
+    private readonly familyContacts: FamilyContactsService,
   ) {}
 
   private getOnboardingWorkflowRepository(
@@ -2340,19 +2346,23 @@ export class OnboardingService {
       ],
       family: [
         field(
-          'Relatives and emergency contacts',
+          'Family & Contacts',
           this.reviewList(
-            employee?.relatives?.map((relative) =>
-              [
-                relative.full_name,
-                relative.relationship,
-                relative.phone,
-                relative.email,
-                relative.is_emergency_contact ? 'emergency contact' : '',
-              ]
-                .filter(Boolean)
-                .join(' · '),
-            ) ?? [],
+            (employee?.relatives ?? [])
+              .filter(isActiveFamilyContact)
+              .map((contact) =>
+                contactDesignations(contact)
+                  .map(
+                    (role) =>
+                      ({
+                        relative: 'Relative',
+                        next_of_kin: 'Next of kin',
+                        emergency_contact: 'Emergency contact',
+                      })[role],
+                  )
+                  .join(' · '),
+              )
+              .filter(Boolean),
           ),
         ),
       ],
@@ -5260,6 +5270,18 @@ export class OnboardingService {
       (contract.endDate && contract.endDate < effectiveDate)
     )
       missing.push('signed employment contract');
+    const family = await this.familyContacts.summary(
+      companyId,
+      employeeId,
+      manager,
+    );
+    if (!family.complete && !family.exception) {
+      missing.push(
+        ...Object.values(family.missing).map(
+          (item) => `Family & Contacts — ${item.label}`,
+        ),
+      );
+    }
     return missing;
   }
 

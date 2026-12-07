@@ -26,6 +26,8 @@ import { Department } from '../departments/entities/department.entity';
 import { EmployeeAddress } from '../employees/entities/employee-address.entity';
 import { EmployeeContact } from '../employees/entities/employee-contact.entity';
 import { EmployeeRelative } from '../employees/entities/employee-relative.entity';
+import { FamilyContactsService } from '../employees/family-contacts.service';
+import { isActiveFamilyContact } from '../employees/family-contact-rules';
 import { Employee } from '../employees/entities/employee.entity';
 import { ProfileImageSourceEnum } from '../employees/enums/profile-image-source.enum';
 import { HrAccessService } from '../shared/hr-access.service';
@@ -152,6 +154,7 @@ export class ProfileChangeRequestsService {
     private readonly defaultAvatarsService: DefaultAvatarsService,
     private readonly notificationsService: NotificationsService,
     private readonly identitySyncService: IdentitySyncService,
+    private readonly familyContacts: FamilyContactsService,
   ) {}
 
   async getPendingSummary(companyId: number, employeeId: number) {
@@ -268,6 +271,15 @@ export class ProfileChangeRequestsService {
   ) {
     const snapshot = await this.requireOwnSnapshot(actor);
     const requestType = dto.request_type;
+    if (
+      requestType === ProfileChangeRequestTypeEnum.EMERGENCY_CONTACT &&
+      !(await this.familyContacts.policy(snapshot.membership.company_id))
+        .allow_self_service
+    ) {
+      throw new ForbiddenException(
+        'Self-service family contact updates are unavailable.',
+      );
+    }
     const validation = await this.validateChangeSet(
       snapshot,
       requestType,
@@ -339,6 +351,15 @@ export class ProfileChangeRequestsService {
 
     if (request.employee_id !== snapshot.employee.id || request.deleted_at) {
       throw new NotFoundException('Profile change request not found.');
+    }
+    if (
+      request.request_type === ProfileChangeRequestTypeEnum.EMERGENCY_CONTACT &&
+      !(await this.familyContacts.policy(snapshot.membership.company_id))
+        .allow_self_service
+    ) {
+      throw new ForbiddenException(
+        'Self-service family contact updates are unavailable.',
+      );
     }
 
     if (
@@ -440,6 +461,15 @@ export class ProfileChangeRequestsService {
 
     if (request.employee_id !== snapshot.employee.id || request.deleted_at) {
       throw new NotFoundException('Profile change request not found.');
+    }
+    if (
+      request.request_type === ProfileChangeRequestTypeEnum.EMERGENCY_CONTACT &&
+      !(await this.familyContacts.policy(snapshot.membership.company_id))
+        .allow_self_service
+    ) {
+      throw new ForbiddenException(
+        'Self-service family contact updates are unavailable.',
+      );
     }
 
     if (
@@ -936,6 +966,18 @@ export class ProfileChangeRequestsService {
           where: { id, company_id: companyId },
           lock: { mode: 'pessimistic_write' },
         });
+
+      if (
+        lockedRequest?.request_type ===
+        ProfileChangeRequestTypeEnum.EMERGENCY_CONTACT
+      ) {
+        await this.familyContacts.findEmployee(
+          actor,
+          lockedRequest.employee_id,
+          manager,
+          true,
+        );
+      }
 
       const request = lockedRequest
         ? await manager.getRepository(ProfileChangeRequest).findOne({
@@ -1793,6 +1835,7 @@ export class ProfileChangeRequestsService {
     let personalContact = snapshot.primaryPersonalContact;
     let primaryAddress = snapshot.primaryAddress;
     let primaryEmergencyContact = snapshot.primaryEmergencyContact;
+    let emergencyContactChanged = false;
     // Shared identity fields are applied via IdentitySyncService after the
     // other saves so they reach every linked record and are audited.
     const identity: IdentityValues = {};
@@ -1882,6 +1925,7 @@ export class ProfileChangeRequestsService {
         case 'emergency_contact_email':
         case 'emergency_contact_address':
         case 'emergency_contact_occupation':
+          emergencyContactChanged = true;
           if (!primaryEmergencyContact) {
             primaryEmergencyContact = manager
               .getRepository(EmployeeRelative)
@@ -1971,11 +2015,13 @@ export class ProfileChangeRequestsService {
       await manager.getRepository(EmployeeAddress).save(primaryAddress);
     }
 
-    if (primaryEmergencyContact) {
-      primaryEmergencyContact.employee_id = employee.id;
-      await manager
-        .getRepository(EmployeeRelative)
-        .save(primaryEmergencyContact);
+    if (emergencyContactChanged && primaryEmergencyContact) {
+      await this.familyContacts.applyLegacyEmergency(
+        manager,
+        actor,
+        employee.id,
+        primaryEmergencyContact,
+      );
     }
 
     if (Object.values(identity).some((value) => value !== undefined)) {
@@ -2426,9 +2472,14 @@ export class ProfileChangeRequestsService {
       )[0] ?? null;
     const primaryEmergencyContact =
       [...(employee.relatives ?? [])]
-        .filter((relative) => relative.is_emergency_contact)
+        .filter(
+          (relative) =>
+            isActiveFamilyContact(relative) && relative.is_emergency_contact,
+        )
         .sort(
-          (left, right) => Number(right.is_primary) - Number(left.is_primary),
+          (left, right) =>
+            (left.emergency_priority ?? Infinity) -
+              (right.emergency_priority ?? Infinity) || left.id - right.id,
         )[0] ?? null;
 
     return {

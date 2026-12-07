@@ -14,6 +14,7 @@ import { EmployeeMovement } from './employee-movement.entity';
 
 export enum EmployeeCompensationVersionStatusEnum {
   PENDING_APPROVAL = 'PENDING_APPROVAL',
+  REJECTED = 'REJECTED',
   SCHEDULED = 'SCHEDULED',
   ACTIVE = 'ACTIVE',
   SUPERSEDED = 'SUPERSEDED',
@@ -72,6 +73,12 @@ export class EmployeeCompensationVersion {
    */
   @Column({ name: 'component_overrides', type: 'jsonb', nullable: true })
   componentOverrides: Record<string, SalaryComponentOverride> | null;
+
+  @Column({ name: 'salary_snapshot', type: 'jsonb', nullable: true })
+  salarySnapshot: {
+    structure: { id: number; code: string; version: number; name: string };
+    breakdown: Record<string, unknown>;
+  } | null;
 
   @Column({
     name: 'pay_frequency',

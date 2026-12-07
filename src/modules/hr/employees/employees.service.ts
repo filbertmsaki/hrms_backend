@@ -61,6 +61,13 @@ import { HrAccessService } from '../shared/hr-access.service';
 import { PositionAvailabilityService } from '../shared/position-availability.service';
 import { buildPaginationMeta, formatDateOnly } from '../shared/hr.utils';
 import { AddEmployeeDocumentDto } from './dtos/add-employee-document.dto';
+import { FamilyContactsService } from './family-contacts.service';
+import { FAMILY_CONTACT_PERMISSIONS } from './family-contact-permissions';
+import {
+  FAMILY_DOCUMENT_TYPE,
+  familyContactRequirements,
+  isActiveFamilyContact,
+} from './family-contact-rules';
 import {
   ReplaceMyEmployeeDocumentDto,
   UpdateMyEmployeeDocumentDto,
@@ -140,7 +147,6 @@ const EMPTY_AUDIT_CONTEXT: AuditRequestContext = {
 };
 const ARCHIVED_CONTACT_NOTE_PREFIX = '[ARCHIVED_CONTACT]';
 const ARCHIVED_ADDRESS_PREFIX = '[ARCHIVED_ADDRESS]';
-const ARCHIVED_RELATIVE_PREFIX = '[ARCHIVED_RELATIVE]';
 const ARCHIVED_IDENTIFICATION_PREFIX = '[ARCHIVED_IDENTIFICATION]';
 const ARCHIVED_DOCUMENT_NOTE_PREFIX = '[ARCHIVED_DOCUMENT]';
 const ARCHIVED_BANK_ACCOUNT_STATUS = 'ARCHIVED';
@@ -180,8 +186,6 @@ export class EmployeesService {
     private readonly employeeContactRepository: Repository<EmployeeContact>,
     @InjectRepository(EmployeeAddress)
     private readonly employeeAddressRepository: Repository<EmployeeAddress>,
-    @InjectRepository(EmployeeRelative)
-    private readonly employeeRelativeRepository: Repository<EmployeeRelative>,
     @InjectRepository(EmployeeIdentification)
     private readonly employeeIdentificationRepository: Repository<EmployeeIdentification>,
     @InjectRepository(EmployeeBankAccount)
@@ -218,6 +222,7 @@ export class EmployeesService {
     private readonly employeeAssignmentService: EmployeeAssignmentService,
     private readonly employeeLifecycleService: EmployeeLifecycleService,
     private readonly identitySyncService: IdentitySyncService,
+    private readonly familyContacts: FamilyContactsService,
     @Optional()
     private readonly contractExitService?: ContractExitService,
   ) {}
@@ -458,15 +463,6 @@ export class EmployeesService {
   ): Repository<EmployeeAddress> {
     return (
       manager?.getRepository(EmployeeAddress) ?? this.employeeAddressRepository
-    );
-  }
-
-  private getEmployeeRelativeRepository(
-    manager?: EntityManager,
-  ): Repository<EmployeeRelative> {
-    return (
-      manager?.getRepository(EmployeeRelative) ??
-      this.employeeRelativeRepository
     );
   }
 
@@ -859,7 +855,7 @@ export class EmployeesService {
     };
   }
 
-  private mapRelative(relative: EmployeeRelative) {
+  private mapRelative(relative: EmployeeRelative, includeAddress: boolean) {
     return {
       id: relative.id,
       employee_id: relative.employee_id,
@@ -867,7 +863,7 @@ export class EmployeesService {
       relationship: relative.relationship,
       phone: relative.phone,
       email: relative.email,
-      address: relative.address,
+      address: includeAddress ? relative.address : null,
       occupation: relative.occupation,
       is_emergency_contact: relative.is_emergency_contact,
       is_primary: relative.is_primary,
@@ -931,10 +927,6 @@ export class EmployeesService {
 
   private isArchivedAddress(address: EmployeeAddress): boolean {
     return address.address_line_1?.startsWith(ARCHIVED_ADDRESS_PREFIX) ?? false;
-  }
-
-  private isArchivedRelative(relative: EmployeeRelative): boolean {
-    return relative.relationship?.startsWith(ARCHIVED_RELATIVE_PREFIX) ?? false;
   }
 
   private isArchivedIdentification(
@@ -1104,7 +1096,14 @@ export class EmployeesService {
     };
   }
 
-  private async mapEmployee(employee: Employee, includeDocuments = false) {
+  private async mapEmployee(
+    employee: Employee,
+    includeDocuments = false,
+    includeFamilyContacts = false,
+  ) {
+    const contactPolicy = includeFamilyContacts
+      ? await this.familyContacts.policy(employee.company_id)
+      : null;
     const companyId = employee.company_id;
     const resolvedAvatar =
       await this.defaultAvatarsService.resolveEmployeeProfileAvatar(
@@ -1216,11 +1215,23 @@ export class EmployeesService {
           (address) => !this.isArchivedAddress(address),
         ),
       ).map((address) => this.mapAddress(address)),
-      relatives: this.sortPrimaryFirst(
-        employee.relatives?.filter(
-          (relative) => !this.isArchivedRelative(relative),
-        ),
-      ).map((relative) => this.mapRelative(relative)),
+      relatives: contactPolicy
+        ? this.sortPrimaryFirst(
+            employee.relatives?.filter(isActiveFamilyContact),
+          ).map((relative) =>
+            this.mapRelative(relative, contactPolicy.allow_address),
+          )
+        : [],
+      family_contact_requirements: contactPolicy
+        ? {
+            ...familyContactRequirements(
+              employee.relatives ?? [],
+              contactPolicy,
+            ),
+            include_in_profile_completion:
+              contactPolicy.include_in_profile_completion,
+          }
+        : undefined,
       identifications: this.sortPrimaryFirst(
         employee.identifications?.filter(
           (identification) => !this.isArchivedIdentification(identification),
@@ -1263,7 +1274,12 @@ export class EmployeesService {
       company_user: this.mapMembership(employee.company_user),
       documents: includeDocuments
         ? (employee.documents
-            ?.filter((document) => !this.isArchivedDocument(document))
+            ?.filter(
+              (document) =>
+                !this.isArchivedDocument(document) &&
+                (includeFamilyContacts ||
+                  document.type !== FAMILY_DOCUMENT_TYPE),
+            )
             .map((document) => this.mapDocument(document)) ?? [])
         : undefined,
     };
@@ -2690,35 +2706,6 @@ export class EmployeesService {
     );
   }
 
-  private async saveEmployeeRelatives(
-    employeeId: number,
-    relatives: EmployeeRelativeInputDto[],
-    manager?: EntityManager,
-  ): Promise<void> {
-    const repository = this.getEmployeeRelativeRepository(manager);
-    await repository.delete({ employee_id: employeeId });
-
-    if (!relatives.length) {
-      return;
-    }
-
-    await repository.save(
-      relatives.map((relative) =>
-        repository.create({
-          employee_id: employeeId,
-          full_name: relative.full_name,
-          relationship: relative.relationship,
-          phone: relative.phone ?? null,
-          email: relative.email ?? null,
-          address: relative.address ?? null,
-          occupation: relative.occupation ?? null,
-          is_emergency_contact: relative.is_emergency_contact ?? false,
-          is_primary: relative.is_primary ?? false,
-        }),
-      ),
-    );
-  }
-
   private async saveEmployeeIdentifications(
     companyId: number,
     employeeId: number,
@@ -3239,7 +3226,13 @@ export class EmployeesService {
     }
 
     if (normalizedRelatives !== undefined) {
-      await this.saveEmployeeRelatives(saved.id, normalizedRelatives, manager);
+      await this.familyContacts.upsertLegacyCollection(
+        actor,
+        companyId,
+        saved.id,
+        normalizedRelatives,
+        manager,
+      );
     }
 
     if (normalizedIdentifications !== undefined) {
@@ -3789,7 +3782,7 @@ export class EmployeesService {
       employeeMembership.id,
     );
 
-    const mapped = await this.mapEmployee(employee, true);
+    const mapped = await this.mapEmployee(employee, true, true);
     // Self view: point document links at the self-service download route,
     // not the HR route (which needs employees:read).
     return {
@@ -3926,6 +3919,18 @@ export class EmployeesService {
     }
   }
 
+  private async assertFamilyDocumentUnused(document: EmployeeDocument) {
+    if (
+      await this.dataSource.getRepository(EmployeeRelative).existsBy({
+        employee_id: document.employee_id,
+        supporting_document_id: document.id,
+      })
+    )
+      throw new ConflictException(
+        'This document is linked to a family contact. Update the contact before removing or replacing the document.',
+      );
+  }
+
   async listMyDocuments(
     companyId: number,
     userId: number,
@@ -3984,6 +3989,14 @@ export class EmployeesService {
       documentId,
     );
     this.assertUploadedByMe(document, actor);
+    if (dto.type !== undefined && dto.type !== document.type) {
+      if (dto.type === FAMILY_DOCUMENT_TYPE)
+        throw new BadRequestException(
+          'Upload supporting documents from Family & Contacts.',
+        );
+      if (document.type === FAMILY_DOCUMENT_TYPE)
+        await this.assertFamilyDocumentUnused(document);
+    }
     if (dto.type !== undefined)
       document.type = this.normalizeOptionalString(dto.type);
     if (dto.title !== undefined)
@@ -4023,6 +4036,8 @@ export class EmployeesService {
       documentId,
     );
     this.assertUploadedByMe(previous, actor);
+    if (previous.type === FAMILY_DOCUMENT_TYPE)
+      await this.assertFamilyDocumentUnused(previous);
     const saved = await this.addMyDocument(
       companyId,
       userId,
@@ -4064,6 +4079,8 @@ export class EmployeesService {
       documentId,
     );
     this.assertUploadedByMe(document, actor);
+    if (document.type === FAMILY_DOCUMENT_TYPE)
+      await this.assertFamilyDocumentUnused(document);
     document.notes = this.buildArchiveAuditNote(
       ARCHIVED_DOCUMENT_NOTE_PREFIX,
       actor,
@@ -4135,7 +4152,11 @@ export class EmployeesService {
       // (me/profile-records); this direct path is onboarding-only.
       true,
     );
-    return this.addRelative(companyId, employeeId, dto, actor);
+    const result = await this.familyContacts.mutate(actor, undefined, {
+      action: 'CREATE',
+      data: dto,
+    });
+    return result.contact ?? { employee_id: employeeId, status: result.status };
   }
 
   async addMyIdentification(
@@ -4511,7 +4532,15 @@ export class EmployeesService {
   ) {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-    return this.mapEmployee(employee, true);
+    return this.mapEmployee(
+      employee,
+      true,
+      await this.familyContacts.canAccess(
+        actor,
+        employee,
+        FAMILY_CONTACT_PERMISSIONS.read,
+      ),
+    );
   }
 
   async update(
@@ -4870,6 +4899,33 @@ export class EmployeesService {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
+    if (addEmployeeDocumentDto.type?.trim() === FAMILY_DOCUMENT_TYPE) {
+      const policy = await this.familyContacts.policy(companyId);
+      if (!policy.documents_required_for.length)
+        throw new BadRequestException(
+          'Family contact document collection is disabled by company policy.',
+        );
+      const own = actor.companyMembershipId === employee.company_user_id;
+      if (
+        own
+          ? !policy.allow_self_service
+          : !(await this.familyContacts.canAccess(
+              actor,
+              employee,
+              FAMILY_CONTACT_PERMISSIONS.update,
+            )) &&
+            !(await this.familyContacts.canAccess(
+              actor,
+              employee,
+              FAMILY_CONTACT_PERMISSIONS.create,
+            ))
+      ) {
+        throw new ForbiddenException(
+          'You do not have permission to upload family contact documents.',
+        );
+      }
+    }
+
     const retentionUntil = addEmployeeDocumentDto.retention_until
       ? new Date(addEmployeeDocumentDto.retention_until)
       : null;
@@ -4963,6 +5019,16 @@ export class EmployeesService {
     if (!document) {
       throw new NotFoundException('Employee document not found');
     }
+    if (
+      document.type === FAMILY_DOCUMENT_TYPE &&
+      !(await this.familyContacts.canAccess(
+        actor,
+        employee,
+        FAMILY_CONTACT_PERMISSIONS.read,
+      ))
+    ) {
+      throw new NotFoundException('Employee document not found');
+    }
 
     if (this.isArchivedDocument(document)) {
       throw new NotFoundException('Employee document has been archived');
@@ -5033,6 +5099,18 @@ export class EmployeesService {
     if (!document) {
       throw new NotFoundException('Employee document not found');
     }
+    if (
+      document.type === FAMILY_DOCUMENT_TYPE &&
+      !(await this.familyContacts.canAccess(
+        actor,
+        employee,
+        FAMILY_CONTACT_PERMISSIONS.remove,
+      ))
+    ) {
+      throw new NotFoundException('Employee document not found');
+    }
+    if (document.type === FAMILY_DOCUMENT_TYPE)
+      await this.assertFamilyDocumentUnused(document);
 
     if (this.isArchivedDocument(document)) {
       return {
@@ -5359,25 +5437,14 @@ export class EmployeesService {
     dto: CreateEmployeeRelativeDto,
     actor: AuthenticatedUser,
   ) {
-    const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
-    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-
-    const repository = this.getEmployeeRelativeRepository();
-    const relative = await repository.save(
-      repository.create({
-        employee_id: employee.id,
-        full_name: dto.full_name.trim(),
-        relationship: dto.relationship.trim(),
-        phone: this.normalizeOptionalString(dto.phone),
-        email: this.normalizeOptionalString(dto.email)?.toLowerCase() ?? null,
-        address: this.normalizeOptionalString(dto.address),
-        occupation: this.normalizeOptionalString(dto.occupation),
-        is_emergency_contact: dto.is_emergency_contact ?? false,
-        is_primary: dto.is_primary ?? false,
-      }),
-    );
-
-    return this.mapRelative(relative);
+    if (companyId !== actor.companyId)
+      throw new ForbiddenException('Company context does not match.');
+    return (
+      await this.familyContacts.mutate(actor, employeeId, {
+        action: 'CREATE',
+        data: dto,
+      })
+    ).contact;
   }
 
   async updateRelative(
@@ -5387,40 +5454,15 @@ export class EmployeesService {
     dto: UpdateEmployeeRelativeDto,
     actor: AuthenticatedUser,
   ) {
-    const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
-    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-
-    const repository = this.getEmployeeRelativeRepository();
-    const relative = await repository.findOne({
-      where: { id: relativeId, employee_id: employee.id },
-    });
-
-    if (!relative) {
-      throw new NotFoundException('Employee relative not found');
-    }
-
-    if (this.isArchivedRelative(relative)) {
-      throw new NotFoundException('Employee relative has been archived');
-    }
-
-    if (dto.full_name !== undefined) relative.full_name = dto.full_name.trim();
-    if (dto.relationship !== undefined)
-      relative.relationship = dto.relationship.trim();
-    if (dto.phone !== undefined)
-      relative.phone = this.normalizeOptionalString(dto.phone);
-    if (dto.email !== undefined)
-      relative.email =
-        this.normalizeOptionalString(dto.email)?.toLowerCase() ?? null;
-    if (dto.address !== undefined)
-      relative.address = this.normalizeOptionalString(dto.address);
-    if (dto.occupation !== undefined)
-      relative.occupation = this.normalizeOptionalString(dto.occupation);
-    if (dto.is_emergency_contact !== undefined)
-      relative.is_emergency_contact = dto.is_emergency_contact;
-    if (dto.is_primary !== undefined) relative.is_primary = dto.is_primary;
-
-    const saved = await repository.save(relative);
-    return this.mapRelative(saved);
+    if (companyId !== actor.companyId)
+      throw new ForbiddenException('Company context does not match.');
+    return (
+      await this.familyContacts.mutate(actor, employeeId, {
+        action: 'UPDATE',
+        id: relativeId,
+        data: dto,
+      })
+    ).contact;
   }
 
   async removeRelative(
@@ -5429,34 +5471,12 @@ export class EmployeesService {
     relativeId: number,
     actor: AuthenticatedUser,
   ): Promise<{ message: string }> {
-    const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
-    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-
-    const repository = this.getEmployeeRelativeRepository();
-    const relative = await repository.findOne({
-      where: { id: relativeId, employee_id: employee.id },
+    if (companyId !== actor.companyId)
+      throw new ForbiddenException('Company context does not match.');
+    await this.familyContacts.mutate(actor, employeeId, {
+      action: 'DELETE',
+      id: relativeId,
     });
-
-    if (!relative) {
-      throw new NotFoundException('Employee relative not found');
-    }
-
-    if (this.isArchivedRelative(relative)) {
-      return {
-        message:
-          'Employee relative retained in historical records. Hard delete is disabled.',
-      };
-    }
-
-    relative.relationship = this.buildArchivedFieldValue(
-      ARCHIVED_RELATIVE_PREFIX,
-      relative.relationship,
-      100,
-    );
-    relative.is_primary = false;
-    relative.is_emergency_contact = false;
-
-    await repository.save(relative);
     return { message: 'Employee relative archived successfully' };
   }
 

@@ -25,6 +25,8 @@ import {
   AssignSalaryApproversDto,
   EmployeeSalaryPreviewQueryDto,
   PayrollProfileQueryDto,
+  RejectStartingSalaryDto,
+  SalaryProposalDto,
   UpsertEmployeePayrollProfileDto,
 } from '../dto/employee-salary.dto';
 import {
@@ -122,17 +124,32 @@ export class EmployeePayrollController {
       req.user,
       employeeId,
       query.as_of,
+      query.history_page,
     );
   }
 
   @Post(':employeeId/salary')
-  @PermissionsAny('payroll:profiles', 'employee_salary:assign')
+  @Permissions('employee_salary:assign')
   assignSalary(
     @Req() req: AuthedRequest,
     @Param('employeeId', ParseIntPipe) employeeId: number,
     @Body() dto: AssignEmployeeSalaryDto,
   ) {
     return this.salaryService.assignInitialSalary(req.user, employeeId, dto);
+  }
+
+  @Post(':employeeId/salary/preview')
+  @PermissionsAny(
+    'employee_salary:assign',
+    'employee_salary:read',
+    'payroll:profiles-read',
+  )
+  previewSalary(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Body() dto: SalaryProposalDto,
+  ) {
+    return this.salaryService.previewProposal(req.user, employeeId, dto);
   }
 
   @Post(':employeeId/salary/approve')
@@ -151,6 +168,20 @@ export class EmployeePayrollController {
     @Body() dto: UpsertEmployeePayrollProfileDto,
   ) {
     return this.service.upsert(req.user, dto);
+  }
+
+  @Post(':employeeId/salary/reject')
+  @Permissions('payroll:salary-approve')
+  rejectSalary(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Body() dto: RejectStartingSalaryDto,
+  ) {
+    return this.salaryService.rejectInitialSalary(
+      req.user,
+      employeeId,
+      dto.reason,
+    );
   }
 
   @Get('profiles')

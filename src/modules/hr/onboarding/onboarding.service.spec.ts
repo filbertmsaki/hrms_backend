@@ -211,6 +211,11 @@ describe('OnboardingService', () => {
       { get: jest.fn().mockReturnValue(undefined) } as unknown as ConfigService,
       filesService as unknown as FilesService,
       probationService as unknown as ProbationService,
+      {
+        summary: jest
+          .fn()
+          .mockResolvedValue({ complete: true, exception: false, missing: {} }),
+      } as never,
     );
   });
 

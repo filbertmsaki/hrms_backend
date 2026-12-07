@@ -851,52 +851,21 @@ describe('EmployeesService.removeAddress', () => {
 });
 
 describe('EmployeesService.removeRelative', () => {
-  it('archives employee relatives instead of deleting them', async () => {
-    const employee = { id: 15 };
-    const relative = {
-      id: 6,
-      employee_id: employee.id,
-      relationship: 'Spouse',
-      is_primary: true,
-      is_emergency_contact: true,
-    };
-
-    const repository = {
-      findOne: jest.fn().mockResolvedValue(relative),
-      save: jest.fn().mockImplementation(async (value) => value),
-      remove: jest.fn(),
-    };
-
+  it('routes legacy relative removal through contact validation and archiving', async () => {
+    const mutate = jest.fn().mockResolvedValue({ status: 'APPLIED' });
     const service = {
-      findEmployeeByIdOrFail: jest.fn().mockResolvedValue(employee),
-      hrAccessService: {
-        assertCanAccessEmployee: jest.fn().mockResolvedValue(undefined),
-      },
-      getEmployeeRelativeRepository: jest.fn().mockReturnValue(repository),
-      isArchivedRelative: EmployeesService.prototype['isArchivedRelative'],
-      buildArchivedFieldValue:
-        EmployeesService.prototype['buildArchivedFieldValue'],
-      normalizeOptionalString:
-        EmployeesService.prototype['normalizeOptionalString'],
+      familyContacts: { mutate },
     };
 
     const result = await EmployeesService.prototype.removeRelative.call(
       service,
       actor.companyId,
-      employee.id,
-      relative.id,
+      15,
+      6,
       actor,
     );
 
-    expect(repository.save).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: relative.id,
-        relationship: expect.stringContaining('[ARCHIVED_RELATIVE]'),
-        is_primary: false,
-        is_emergency_contact: false,
-      }),
-    );
-    expect(repository.remove).not.toHaveBeenCalled();
+    expect(mutate).toHaveBeenCalledWith(actor, 15, { action: 'DELETE', id: 6 });
     expect(result).toEqual({
       message: 'Employee relative archived successfully',
     });

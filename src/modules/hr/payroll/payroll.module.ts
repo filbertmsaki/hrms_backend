@@ -8,6 +8,7 @@ import { Permission } from '../../permissions/entities/permission.entity';
 import { Role } from '../../roles/entities/role.entity';
 import { AttendanceDailySummary } from '../attendance/processing/entities/attendance-daily-summary.entity';
 import { DefaultAvatarsModule } from '../default-avatars/default-avatars.module';
+import { EmployeeFinanceModule } from '../employee-finance/employee-finance.module';
 import { EmployeeCompensationVersion } from '../employee-movements/entities/employee-compensation-version.entity';
 import { EmployeeBankAccount } from '../employees/entities/employee-bank-account.entity';
 import { Employee } from '../employees/entities/employee.entity';
@@ -18,6 +19,7 @@ import { MyFinancePayrollController } from './controllers/my-finance-payroll.con
 import { PayrollActivationController } from './controllers/payroll-activation.controller';
 import { PayrollOvertimeRequestsController } from './controllers/payroll-overtime-requests.controller';
 import { PayrollSetupController } from './controllers/payroll-setup.controller';
+import { PayrollRunsController } from './controllers/payroll-runs.controller';
 import { PublishedPayslipsController } from './controllers/published-payslip.controller';
 import {
   EmployeePayrollEnrollment,
@@ -41,6 +43,7 @@ import {
 } from './entities/payroll-calendar.entities';
 import { PayrollOvertimeRequest } from './entities/payroll-overtime-request.entity';
 import { PayrollPolicy } from './entities/payroll-policy.entity';
+import { PayrollPeriodInput, PayrollRun } from './entities/payroll-run.entity';
 import { PayrollSettings } from './entities/payroll-settings.entity';
 import { PublishedPayslip } from './entities/published-payslip.entity';
 import { SalaryComponent } from './entities/salary-component.entity';
@@ -66,6 +69,7 @@ import { PayrollAccountingService } from './services/payroll-accounting.service'
 import { PayrollActivationService } from './services/payroll-activation.service';
 import { PayrollAuditService } from './services/payroll-audit.service';
 import { PayrollOvertimeRequestService } from './services/payroll-overtime-request.service';
+import { PayrollRunService } from './services/payroll-run.service';
 import { PayrollSettingsService } from './services/payroll-settings.service';
 import { PayrollSetupStatusService } from './services/payroll-setup-status.service';
 import { PublishedPayslipService } from './services/published-payslip.service';
@@ -101,6 +105,8 @@ export const PAYROLL_ENTITIES = [
   EmployeeStatutoryMembership,
   PayrollOvertimeRequest,
   PublishedPayslip,
+  PayrollRun,
+  PayrollPeriodInput,
 ];
 
 @Module({
@@ -119,6 +125,7 @@ export const PAYROLL_ENTITIES = [
     HrSharedModule,
     NotificationsModule,
     DefaultAvatarsModule,
+    EmployeeFinanceModule,
   ],
   controllers: [
     PayrollSetupController,
@@ -128,6 +135,7 @@ export const PAYROLL_ENTITIES = [
     PayrollActivationController,
     MyFinancePayrollController,
     PublishedPayslipsController,
+    PayrollRunsController,
   ],
   providers: [
     FieldEncryptionStartupCheck,
@@ -148,9 +156,11 @@ export const PAYROLL_ENTITIES = [
     MyFinanceOverviewService,
     MyPayslipPdfService,
     PublishedPayslipService,
+    PayrollRunService,
   ],
   exports: [
     EmployeePayrollProfileService,
+    EmployeeSalaryService,
     SalaryStructureResolver,
     StatutoryConfigurationService,
   ],

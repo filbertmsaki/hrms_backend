@@ -36,6 +36,7 @@ import {
   EmployeeStatutoryMembership,
 } from '../entities/employee-payroll-enrollment.entities';
 import { EmployeePayrollProfile } from '../entities/employee-payroll-profile.entity';
+import { PayrollPeriodInput } from '../entities/payroll-run.entity';
 import { PayrollAccountingMapping } from '../entities/payroll-accounting.entities';
 import {
   PayrollCalendar,
@@ -85,6 +86,7 @@ type PreviewAdjustment = {
   amount: string;
   outstandingBalance: string | null;
   source: 'EMPLOYEE_FINANCE' | 'AUTHORIZED';
+  accountId?: number;
   category: 'DEDUCTION' | 'EMPLOYER_CONTRIBUTION';
 };
 
@@ -134,7 +136,11 @@ export class EnrollmentReadinessService {
     manager: EntityManager,
     row: EmployeePayrollEnrollment,
     targetDate = row.effectiveFrom,
-    options?: { allowHold?: boolean; setupCache?: SetupReadinessCache },
+    options?: {
+      allowHold?: boolean;
+      setupCache?: SetupReadinessCache;
+      periodBasicSalary?: string;
+    },
   ) {
     const { companyId, employeeId } = row;
     const date = targetDate;
@@ -340,7 +346,35 @@ export class EnrollmentReadinessService {
       date,
       firstPeriod,
       inputs?.deductions ?? [],
+      !compensation || !settings || compensation.currency === settings.currency,
     );
+    const periodInputs = firstPeriod
+      ? await manager.getRepository(PayrollPeriodInput).find({
+          where: {
+            companyId,
+            employeeId,
+            periodId: firstPeriod.id,
+            status: 'APPROVED',
+          },
+          order: { id: 'ASC' },
+        })
+      : [];
+    const periodComponents = periodInputs.length
+      ? await manager.getRepository(SalaryComponent).findBy({
+          companyId,
+          code: In([
+            ...new Set(periodInputs.map((item) => item.componentCode)),
+          ]),
+          status: PayrollRecordStatusEnum.ACTIVE,
+          category: SalaryComponentCategoryEnum.EARNING,
+        })
+      : [];
+    const periodEarnings = periodInputs.flatMap((item) => {
+      const component = periodComponents.find(
+        (entry) => entry.code === item.componentCode,
+      );
+      return component ? [{ component, amount: item.amount }] : [];
+    });
     const input: EnrollmentValidationInput = {
       enrollmentId: row.id,
       effectiveFrom: date,
@@ -406,6 +440,8 @@ export class EnrollmentReadinessService {
       memberships: onDate,
       employerSector: settings?.employerSector ?? null,
       employerHeadcount: headcount,
+      periodEarnings,
+      periodBasicSalary: options?.periodBasicSalary,
       negativeNetSalaryPolicy: settings?.negativeNetSalaryPolicy ?? null,
       additionalLines: adjustments.lines.map(
         ({ code, name, amount, category }) => ({
@@ -479,12 +515,13 @@ export class EnrollmentReadinessService {
     if (
       historical &&
       compensation &&
-      compensation.id !== row.compensationVersionId
+      compensation.salaryStructureCode?.trim().toUpperCase() !==
+        row.salaryStructureCode
     )
       add(
         'SALARY_REVISION_APPROVAL',
         false,
-        'A revised salary is effective in this period. Approve and activate an enrollment for that salary.',
+        'A different salary structure is effective in this period. Approve and activate a replacement enrollment.',
       );
     const overlap = await manager
       .getRepository(EmployeePayrollEnrollment)
@@ -659,6 +696,11 @@ export class EnrollmentReadinessService {
       'Use active cost centres and ensure that every payable component has a GL mapping.',
     );
     add(
+      'APPROVED_PERIOD_INPUTS',
+      periodEarnings.length === periodInputs.length,
+      'Approved one-time earnings require their configured earning components to stay active.',
+    );
+    add(
       'SALARY_SIMULATION',
       !!validation.preview &&
         PayrollMoney.toCents(compensation?.baseSalary) > 0n,
@@ -686,6 +728,7 @@ export class EnrollmentReadinessService {
             }
           : null,
         deductions: adjustments.lines,
+        compensationVersionId: compensation?.id ?? null,
       },
       fingerprint: enrollmentFingerprint({
         date,
@@ -749,6 +792,7 @@ export class EnrollmentReadinessService {
     date: string,
     period: PayrollPeriod | null,
     authorized: NonNullable<PayrollEnrollmentInputs['payload']['deductions']>,
+    currencyMatchesCompany: boolean,
   ) {
     const { companyId, employeeId } = row;
     const active = authorized.filter((item) =>
@@ -829,6 +873,12 @@ export class EnrollmentReadinessService {
         })
       : [];
     for (const account of accounts) {
+      if (!currencyMatchesCompany) {
+        problems.push(
+          'Staff Finance recoveries require salary in the company payroll currency.',
+        );
+        continue;
+      }
       const installments = due.filter(
         (item) =>
           item.accountId === account.id &&
@@ -862,6 +912,7 @@ export class EnrollmentReadinessService {
         amount,
         outstandingBalance: account.outstandingTotal,
         source: 'EMPLOYEE_FINANCE',
+        accountId: account.id,
         category: 'DEDUCTION',
       });
     }

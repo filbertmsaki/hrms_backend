@@ -92,6 +92,7 @@ export class SalaryStructureResolver {
       manager?.getRepository(SalaryStructure) ?? this.structureRepository
     )
       .createQueryBuilder('structure')
+      .leftJoinAndSelect('structure.salaryGrade', 'salaryGrade')
       .where('structure.companyId = :companyId', { companyId })
       .andWhere('structure.code = :code', { code: code.trim().toUpperCase() })
       .andWhere('structure.status IN (:...statuses)', {

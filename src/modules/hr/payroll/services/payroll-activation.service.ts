@@ -19,7 +19,10 @@ import {
   Not,
 } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
-import { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
+import {
+  EmployeeCompensationVersion,
+  EmployeeCompensationVersionStatusEnum,
+} from '../../employee-movements/entities/employee-compensation-version.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
 import { HrAccessService } from '../../shared/hr-access.service';
@@ -55,6 +58,10 @@ import {
 } from './employee-payroll-enrollment.service';
 import { PayrollAuditService } from './payroll-audit.service';
 import {
+  lockPayrollLifecycle,
+  STARTED_PAYROLL_PERIODS,
+} from './payroll-change-window';
+import {
   assertExpectedVersion,
   cleanText,
   dayBefore,
@@ -76,12 +83,6 @@ type Validated = {
 
 const ENROLLMENT = 'EMPLOYEE_PAYROLL_ENROLLMENT';
 const AWAITING_ACTIVATION = [Status.APPROVED, Status.SCHEDULED];
-const STARTED_PERIODS = [
-  PayrollPeriodStatusEnum.OPEN,
-  PayrollPeriodStatusEnum.PROCESSING,
-  PayrollPeriodStatusEnum.LOCKED,
-  PayrollPeriodStatusEnum.CLOSED,
-];
 
 /**
  * Payroll → Activation (phase 3): validates approved enrollments against the
@@ -249,6 +250,24 @@ export class PayrollActivationService {
 
   async applyScheduledTransitions(now = new Date()) {
     const today = payrollBusinessDate(now);
+    const salaries = this.dataSource.getRepository(EmployeeCompensationVersion);
+    await salaries.update(
+      {
+        status: In([
+          EmployeeCompensationVersionStatusEnum.ACTIVE,
+          EmployeeCompensationVersionStatusEnum.SCHEDULED,
+        ]),
+        effectiveTo: LessThan(today),
+      },
+      { status: EmployeeCompensationVersionStatusEnum.SUPERSEDED },
+    );
+    await salaries.update(
+      {
+        status: EmployeeCompensationVersionStatusEnum.SCHEDULED,
+        effectiveFrom: LessThanOrEqual(today),
+      },
+      { status: EmployeeCompensationVersionStatusEnum.ACTIVE },
+    );
     const repository = this.dataSource.getRepository(EmployeePayrollEnrollment);
     let lastId = 0;
     for (;;) {
@@ -705,6 +724,7 @@ export class PayrollActivationService {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const holding = reason !== null;
     await this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
       const enrollment = await this.lockEnrollment(manager, companyId, id);
       await this.assertAccessible(actor, enrollment.employeeId);
       if (!ACTIVATION_STATUSES.some((status) => status === enrollment.status))
@@ -996,10 +1016,7 @@ export class PayrollActivationService {
     manager: EntityManager,
     companyId: number,
   ) {
-    await manager.query('SELECT pg_advisory_xact_lock(hashtext($1), $2::int)', [
-      'payroll-enrollment-lifecycle',
-      companyId,
-    ]);
+    await lockPayrollLifecycle(manager, companyId);
   }
 
   private async hasStartedPeriod(
@@ -1011,7 +1028,7 @@ export class PayrollActivationService {
     return manager.getRepository(PayrollPeriod).existsBy({
       companyId,
       calendarId: In(calendarIds),
-      status: In(STARTED_PERIODS),
+      status: In(STARTED_PAYROLL_PERIODS),
       endDate: MoreThanOrEqual(firstAffectedDate),
     });
   }

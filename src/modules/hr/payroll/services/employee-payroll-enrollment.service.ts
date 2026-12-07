@@ -21,7 +21,10 @@ import {
   maskAccountNumber,
 } from '../../../../common/crypto/field-encryption';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
-import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
+import {
+  activeRoleAssignmentSql,
+  narrowActorToPermissions,
+} from '../../../../common/utils/access-grants.util';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { CompanyUserRole } from '../../../companies/entities/company-user-role.entity';
@@ -235,17 +238,39 @@ export class EmployeePayrollEnrollmentService {
   /* ---------- Reads ---------- */
 
   async forEmployee(actor: AuthenticatedUser, employeeId: number) {
+    const { active, pending } = await this.employeeEnrollmentWorkspace(
+      actor,
+      employeeId,
+    );
+    return pending ?? active;
+  }
+
+  async employeeEnrollmentWorkspace(
+    actor: AuthenticatedUser,
+    employeeId: number,
+  ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     await this.assertEmployeeInScope(actor, employeeId);
     const rows = await this.summaryQuery(companyId)
       .andWhere('enrollment.employeeId = :employeeId', { employeeId })
       .andWhere('enrollment.status IN (:...statuses)', {
-        statuses: [...IN_PROGRESS, Status.ACTIVE],
+        statuses: [...IN_PROGRESS, Status.ACTIVE, Status.ENDED],
       })
       .orderBy('enrollment.id', 'DESC')
       .getMany();
-    const current = rows.find((row) => row.status !== Status.ACTIVE) ?? rows[0];
-    return current ? (await this.toSummaries(companyId, [current]))[0] : null;
+    const ended = rows.find((row) => row.status === Status.ENDED);
+    const summaries = await this.toSummaries(
+      companyId,
+      rows.filter((row) => row.status !== Status.ENDED || row.id === ended?.id),
+    );
+    return {
+      active: summaries.find((row) => row.status === Status.ACTIVE) ?? null,
+      pending:
+        summaries.find(
+          (row) => row.status !== Status.ACTIVE && row.status !== Status.ENDED,
+        ) ?? null,
+      ended: summaries.find((row) => row.status === Status.ENDED) ?? null,
+    };
   }
 
   async employeeOptions(
@@ -315,14 +340,17 @@ export class EmployeePayrollEnrollmentService {
     };
   }
 
-  async preview(actor: AuthenticatedUser, id: number) {
+  async preview(actor: AuthenticatedUser, id: number, asOf?: string) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const row = await this.repository.findOneBy({ id, companyId });
     if (!row) throw new NotFoundException('Enrollment not found.');
     const scoped =
       hasPermission(actor.permissions, READ) ||
-      hasPermission(actor.permissions, WRITE)
-        ? await this.hrAccessService.getAccessibleEmployeeIds(actor)
+      hasPermission(actor.permissions, WRITE) ||
+      hasPermission(actor.permissions, 'payroll:activate')
+        ? await this.hrAccessService.getAccessibleEmployeeIds(
+            narrowActorToPermissions(actor, [READ, WRITE, 'payroll:activate']),
+          )
         : [];
     if (
       scoped !== null &&
@@ -332,10 +360,22 @@ export class EmployeePayrollEnrollmentService {
       throw new ForbiddenException(
         'You do not have permission to preview this enrollment.',
       );
+    if (
+      asOf !== undefined &&
+      (typeof asOf !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(asOf) ||
+        !coversDate(row.effectiveFrom, row.effectiveTo, asOf) ||
+        (row.status !== Status.ACTIVE && asOf !== row.effectiveFrom))
+    ) {
+      throw new BadRequestException(
+        'Choose a date covered by this enrollment.',
+      );
+    }
     const { validation } = await this.readiness.evaluate(
       actor,
       this.dataSource.manager,
       row,
+      asOf,
     );
     return validation;
   }
@@ -495,8 +535,9 @@ export class EmployeePayrollEnrollmentService {
       hasPermission(actor.permissions, READ) ||
       hasPermission(actor.permissions, WRITE);
     if (canRead) {
-      const employeeIds =
-        await this.hrAccessService.getAccessibleEmployeeIds(actor);
+      const employeeIds = await this.hrAccessService.getAccessibleEmployeeIds(
+        narrowActorToPermissions(actor, [READ, WRITE]),
+      );
       if (employeeIds === null || employeeIds.includes(enrollment.employeeId))
         return this.buildDetail(actor, id);
     }
@@ -1367,12 +1408,24 @@ export class EmployeePayrollEnrollmentService {
       );
     }
 
+    const approvedStructureCode = compensation?.salaryStructureCode
+      ?.trim()
+      .toUpperCase();
+    if (
+      dto.salary_structure_code &&
+      approvedStructureCode &&
+      dto.salary_structure_code !== approvedStructureCode
+    ) {
+      throw new BadRequestException(
+        'Change the salary structure through a salary revision before updating enrollment.',
+      );
+    }
     const salaryStructureCode =
+      approvedStructureCode ??
       dto.salary_structure_code ??
       (dto.compensation_version_id
         ? null
         : existing?.salaryStructureCode || null) ??
-      compensation?.salaryStructureCode?.trim().toUpperCase() ??
       '';
     if (
       salaryStructureCode &&
@@ -2567,6 +2620,7 @@ export function toEnrollmentSummary(
     employee: toEnrollmentEmployee(row.employee),
     calendarId: row.calendarId,
     calendarName: row.calendar?.name ?? '',
+    calendarFrequency: row.calendar?.frequency ?? null,
     salaryStructureCode: row.salaryStructureCode,
     baseSalary: row.compensationVersion?.baseSalary ?? null,
     currency: row.compensationVersion?.currency ?? fallbackCurrency,

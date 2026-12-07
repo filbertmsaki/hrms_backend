@@ -147,6 +147,7 @@ export function buildSalaryBreakdown(args: {
   overrides: Record<string, SalaryComponentOverride> | null;
   statutorySchemes: StatutorySchemeInput[];
   statutoryContext: StatutoryEmployeeContext;
+  periodEarnings?: Array<{ component: SalaryComponent; amount: string }>;
 }) {
   const ordered = [...args.lines].sort(
     (a, b) =>
@@ -174,11 +175,10 @@ export function buildSalaryBreakdown(args: {
   const percentageOfGross: StructureLineWithComponent[] = [];
 
   const push = (
-    line: StructureLineWithComponent,
+    component: SalaryComponent,
     amount: string,
     calculation: string,
   ) => {
-    const component = line.component;
     const row: BreakdownLine = {
       component_code: component.code,
       component_name: component.name,
@@ -230,7 +230,7 @@ export function buildSalaryBreakdown(args: {
       line.calculationMethod ===
       SalaryComponentCalculationEnum.EMPLOYEE_SPECIFIC
     ) {
-      push(line, PayrollMoney.add(args.baseSalary), 'Employee specific');
+      push(component, PayrollMoney.add(args.baseSalary), 'Employee specific');
       continue;
     }
     if (line.calculationMethod === SalaryComponentCalculationEnum.PERCENTAGE) {
@@ -242,7 +242,7 @@ export function buildSalaryBreakdown(args: {
       const rate =
         override?.rate ?? line.percentage ?? component.defaultPercentage ?? '0';
       push(
-        line,
+        component,
         PayrollMoney.multiplyPercent(args.baseSalary, rate),
         `${Number(rate)}% of basic`,
       );
@@ -251,10 +251,14 @@ export function buildSalaryBreakdown(args: {
     const amount =
       override?.amount ?? line.amount ?? component.defaultAmount ?? '0';
     push(
-      line,
+      component,
       PayrollMoney.add(amount),
       override?.amount ? 'Employee override' : 'Fixed',
     );
+  }
+
+  for (const earning of args.periodEarnings ?? []) {
+    push(earning.component, earning.amount, 'Approved payroll period input');
   }
 
   for (const line of percentageOfGross) {
@@ -271,7 +275,7 @@ export function buildSalaryBreakdown(args: {
       continue;
     }
     push(
-      line,
+      line.component,
       PayrollMoney.multiplyPercent(bases.gross, rate),
       `${Number(rate)}% of gross`,
     );

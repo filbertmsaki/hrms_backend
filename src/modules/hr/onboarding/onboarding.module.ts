@@ -18,6 +18,7 @@ import { Employee } from '../employees/entities/employee.entity';
 import { FilesModule } from '../../files/files.module';
 import { LeaveModule } from '../leave/leave.module';
 import { HrSharedModule } from '../shared/hr-shared.module';
+import { FamilyContactsModule } from '../employees/family-contacts.module';
 import { EmployeeDeviceAssignmentsModule } from '../../access-control/employee-device-assignments/employee-device-assignments.module';
 import { EmployeeDeviceAssignment } from '../../access-control/employee-device-assignments/entity/employee-device-assignment.entity';
 import { OnboardingController } from './onboarding.controller';
@@ -79,6 +80,7 @@ import { RecruitmentCandidate } from '../recruitment/entities/recruitment-candid
     ]),
     FilesModule,
     HrSharedModule,
+    FamilyContactsModule,
     LeaveModule,
     CompaniesModule,
     ShiftEngineModule,

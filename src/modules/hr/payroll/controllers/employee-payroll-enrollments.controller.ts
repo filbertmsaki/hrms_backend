@@ -80,6 +80,15 @@ export class EmployeePayrollEnrollmentsController {
     return this.enrollments.forEmployee(req.user, employeeId);
   }
 
+  @Get('employee/:employeeId/workspace')
+  @PermissionsAny(READ, WRITE, 'payroll:activate')
+  employeeWorkspace(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+  ) {
+    return this.enrollments.employeeEnrollmentWorkspace(req.user, employeeId);
+  }
+
   @Get('employee/:employeeId/options')
   @Permissions(WRITE)
   options(
@@ -95,8 +104,12 @@ export class EmployeePayrollEnrollmentsController {
   }
 
   @Post(':id/preview')
-  preview(@Req() req: AuthedRequest, @Param('id', ParseIntPipe) id: number) {
-    return this.enrollments.preview(req.user, id);
+  preview(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Query('as_of') asOf?: string,
+  ) {
+    return this.enrollments.preview(req.user, id, asOf);
   }
 
   @Get(':id')

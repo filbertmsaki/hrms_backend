@@ -14,6 +14,8 @@ import { Position } from '../positions/entities/position.entity';
 import { EmployeeGrade } from '../grades/entities/employee-grade.entity';
 import { CostCenter } from '../cost-centers/entities/cost-center.entity';
 import { HrSharedModule } from '../shared/hr-shared.module';
+import { HrDocumentsModule } from '../documents/hr-documents.module';
+import { PayrollModule } from '../payroll/payroll.module';
 import { FilesModule } from '../../files/files.module';
 import { EmploymentHistoryModule } from '../employment-history/employment-history.module';
 import { MovementPolicy } from './entities/movement-policy.entity';
@@ -57,6 +59,8 @@ import { EmployeeMovementSchedulerService } from './services/employee-movement-s
       CostCenter,
     ]),
     HrSharedModule,
+    HrDocumentsModule,
+    PayrollModule,
     EmploymentHistoryModule,
     FilesModule,
     ActionInboxModule,

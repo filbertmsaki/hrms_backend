@@ -22,6 +22,7 @@ import { AttendanceRecalculationJob } from '../attendance/processing/entities/at
 import { AttendanceProcessingJobStatusEnum } from '../attendance/processing/enums/attendance-processing-job-status.enum';
 import { Department } from '../departments/entities/department.entity';
 import { Employee } from '../employees/entities/employee.entity';
+import { FamilyContactsService } from '../employees/family-contacts.service';
 import { SelfServiceRequestTransitionedEvent } from '../notifications/events/self-service.events';
 import { AttendanceCorrectionRequest } from './entities/attendance-correction-request.entity';
 import { EmployeeProfileUpdateRequest } from './entities/employee-profile-update-request.entity';
@@ -94,6 +95,7 @@ export class EmployeeSelfServiceApprovalService {
     @InjectRepository(Employee)
     private readonly employeeRepository: Repository<Employee>,
     private readonly attendanceDailySummaryService: AttendanceDailySummaryService,
+    private readonly familyContacts: FamilyContactsService,
     @Optional()
     @InjectRepository(AttendanceCorrectionDocument)
     private readonly correctionDocumentRepository: Repository<AttendanceCorrectionDocument> = {
@@ -457,6 +459,12 @@ export class EmployeeSelfServiceApprovalService {
 
               this.applyProfileChangesToEmployee(
                 employee,
+                request.requestedChanges,
+              );
+              await this.familyContacts.applyLegacyEmergencyFields(
+                manager,
+                actor,
+                employee.id,
                 request.requestedChanges,
               );
               await manager.getRepository(Employee).save(employee);
@@ -855,8 +863,6 @@ export class EmployeeSelfServiceApprovalService {
       'last_name',
       'phone_number',
       'personal_email',
-      'emergency_contact_name',
-      'emergency_contact_phone',
       'address',
       'city',
       'region',

@@ -37,6 +37,7 @@ const createQueryBuilderMock = (overrides: Record<string, unknown> = {}) => {
     orderBy: jest.fn().mockReturnThis(),
     addOrderBy: jest.fn().mockReturnThis(),
     leftJoinAndSelect: jest.fn().mockReturnThis(),
+    innerJoin: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
     update: jest.fn().mockReturnThis(),
@@ -149,6 +150,8 @@ describe('EmployeeMovementsService', () => {
       movementRepository as never,
       { findOneBy: jest.fn().mockResolvedValue(null) } as never,
       { record: jest.fn() } as never,
+      { snapshot: jest.fn().mockResolvedValue(null) } as never,
+      {} as never,
     );
   });
 
@@ -585,8 +588,14 @@ describe('EmployeeMovementsService', () => {
       }) as EmployeeMovement;
 
     const mockTransactionOnMovementRepo = (movementRepo: MockRepo) => {
+      const otherRepo = createRepositoryMock();
       dataSource.transaction.mockImplementation(async (cb) =>
-        cb({ getRepository: jest.fn(() => movementRepo) }),
+        cb({
+          getRepository: jest.fn((entity) =>
+            entity === EmployeeMovement ? movementRepo : otherRepo,
+          ),
+          query: jest.fn().mockResolvedValue([]),
+        }),
       );
     };
 
@@ -635,6 +644,7 @@ describe('EmployeeMovementsService', () => {
         permissions: [
           'employee_movements:approve',
           'employee_movements:finance-approve',
+          'employee_salary:read',
         ],
       };
       const movement = buildMovement({
@@ -849,9 +859,12 @@ describe('EmployeeMovementsService', () => {
 
   describe('salary revision — structure overrides', () => {
     // STD-MONTHLY: HOUSING + TRANSPORT. MGMT-MONTHLY: HOUSING + CAR.
-    const structures: Record<string, { id: number; code: string }> = {
-      'STD-MONTHLY': { id: 1, code: 'STD-MONTHLY' },
-      'MGMT-MONTHLY': { id: 2, code: 'MGMT-MONTHLY' },
+    const structures: Record<
+      string,
+      { id: number; code: string; currency: string }
+    > = {
+      'STD-MONTHLY': { id: 1, code: 'STD-MONTHLY', currency: 'TZS' },
+      'MGMT-MONTHLY': { id: 2, code: 'MGMT-MONTHLY', currency: 'TZS' },
     };
     const componentIdsByStructure: Record<number, number[]> = {
       1: [11, 12, 13],

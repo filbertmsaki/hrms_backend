@@ -15,12 +15,15 @@ import {
 } from '../src/modules/hr/contracts/entities/employment-contract.entity';
 import {
   EmployeeFinanceAccountStatusEnum,
+  EmployeeFinanceLedgerEntryTypeEnum,
   EmployeeFinanceProductTypeEnum,
 } from '../src/modules/hr/employee-finance/employee-finance.enums';
 import {
   EmployeeFinanceAccount,
   EmployeeFinanceInstallment,
+  EmployeeFinanceRepayment,
 } from '../src/modules/hr/employee-finance/entities/employee-finance-account.entities';
+import { EmployeeFinanceLedgerService } from '../src/modules/hr/employee-finance/services/employee-finance-core.services';
 import {
   EmployeeCompensationVersion,
   EmployeeCompensationVersionStatusEnum,
@@ -57,6 +60,7 @@ import {
 import { PayrollActivationService } from '../src/modules/hr/payroll/services/payroll-activation.service';
 import { generateMonthlyPeriods } from '../src/modules/hr/payroll/services/payroll-period-generator';
 import { payrollBusinessDate } from '../src/modules/hr/payroll/services/payroll-setup.helpers';
+import * as payrollDates from '../src/modules/hr/payroll/services/payroll-setup.helpers';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
 import { Role } from '../src/modules/roles/entities/role.entity';
 import { User } from '../src/modules/users/entities/user.entity';
@@ -87,6 +91,12 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       // The test creates one isolated company. Tables without a company FK
       // need explicit cleanup before removing it.
       for (const table of [
+        'published_payslips',
+        'employee_payroll_period_inputs',
+        'payroll_runs',
+        'employee_finance_repayment_allocations',
+        'employee_finance_repayments',
+        'employee_finance_ledger_entries',
         'employee_finance_installments',
         'employee_finance_accounts',
         'employee_payroll_enrollment_approvals',
@@ -189,13 +199,23 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         'payroll:config',
         'payroll:config-read',
         'payroll:activate',
+        'employee_salary:read',
+        'payroll:inputs',
+        'payroll:runs-process',
       ],
       encoded,
     );
     const hr = await member('hr', ['company_dashboard:read'], encoded);
     const finance = await member(
       'finance',
-      ['company_dashboard:read'],
+      [
+        'company_dashboard:read',
+        'payroll:inputs-approve',
+        'payroll:runs-approve',
+        'payroll:runs-lock',
+        'payroll:runs-close',
+        'payroll:payments-confirm',
+      ],
       encoded,
     );
     const final = await member('final', ['company_dashboard:read'], encoded);
@@ -337,6 +357,16 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       maturityDate: end,
       productSnapshot: {},
       agreementSnapshot: {},
+    });
+    await app.get(EmployeeFinanceLedgerService).post({
+      companyId,
+      accountId: account.id,
+      entryType: EmployeeFinanceLedgerEntryTypeEnum.PRINCIPAL_DISBURSEMENT,
+      direction: 'DEBIT',
+      principalAmount: '1200000.00',
+      effectiveDate: start,
+      sourceType: 'PAYROLL_FIXTURE',
+      idempotencyKey: `opening:${account.id}`,
     });
     const installment = await db
       .getRepository(EmployeeFinanceInstallment)
@@ -510,8 +540,140 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         .getRepository(EmployeePayrollProfile)
         .findOneByOrFail({ companyId, employeeId }),
     ).toMatchObject({ payrollEnabled: true, primaryBankAccountId: bank.id });
+    await call()
+      .post('/api/payroll/employees/profiles')
+      .set('Authorization', maker.authorization)
+      .send({
+        employee_id: employeeId,
+        payroll_number: 'PAY-TEST',
+        effective_from: start,
+        preserve_existing_identifiers: true,
+        primary_bank_account_id: bank.id,
+        payroll_hold: true,
+        payroll_hold_reason: 'Payroll hold must use Activation',
+      })
+      .expect(409);
+    await db.getRepository(EmployeeCompensationVersion).update(salary.id, {
+      status: EmployeeCompensationVersionStatusEnum.SUPERSEDED,
+      effectiveTo: `${year}-01-15`,
+    });
+    await db.getRepository(EmployeeCompensationVersion).save({
+      companyId,
+      employeeId,
+      baseSalary: '2100000.00',
+      currency: 'TZS',
+      salaryStructureCode: 'STR003',
+      effectiveFrom: `${year}-01-16`,
+      status: EmployeeCompensationVersionStatusEnum.ACTIVE,
+      approvedByCompanyUserId: finance.companyUserId,
+    });
     const opened = await openJanuary().expect(201);
     expect(opened.body).toMatchObject({ status: 'OPEN', ready: true });
+
+    const employeeSalary = `/api/payroll/employees/${employeeId}/salary?as_of=${start}&history_page=1`;
+    await call()
+      .get(employeeSalary)
+      .set('Authorization', hr.authorization)
+      .expect(403);
+    const salaryResponse = await call()
+      .get(employeeSalary)
+      .set('Authorization', maker.authorization)
+      .expect(200);
+    expect(salaryResponse.body).toMatchObject({
+      compensation: { effectiveFrom: start },
+      history_total: 2,
+    });
+
+    const inputs = `/api/payroll/runs/employees/${employeeId}/inputs`;
+    const bonus = await call()
+      .post(inputs)
+      .set('Authorization', maker.authorization)
+      .send({
+        period_id: periods[0].id,
+        component_code: 'BONUS',
+        amount: '10000.00',
+        reason: 'Approved performance award',
+      })
+      .expect(201);
+    await call()
+      .post(`${inputs}/${bonus.body.id}/approve`)
+      .set('Authorization', finance.authorization)
+      .send({ expected_version: bonus.body.version })
+      .expect(201);
+
+    const runPath = `/api/payroll/runs/periods/${periods[0].id}`;
+    const calculated = await call()
+      .post(`${runPath}/calculate`)
+      .set('Authorization', maker.authorization)
+      .send({ expected_version: 0 })
+      .expect(201);
+    expect(calculated.body.results[0].lines).toContainEqual(
+      expect.objectContaining({ code: 'BONUS', amount: '10000.00' }),
+    );
+    expect(calculated.body.results[0].basicSalary).toBe('2051612.90');
+    const approved = await call()
+      .post(`${runPath}/approve`)
+      .set('Authorization', finance.authorization)
+      .send({ expected_version: calculated.body.version })
+      .expect(201);
+    const simulatedPayday = jest
+      .spyOn(payrollDates, 'payrollBusinessDate')
+      .mockReturnValue(`${year}-01-31`);
+    let locked;
+    try {
+      locked = await call()
+        .post(`${runPath}/lock`)
+        .set('Authorization', finance.authorization)
+        .send({ expected_version: approved.body.version })
+        .expect(201);
+    } finally {
+      simulatedPayday.mockRestore();
+    }
+    expect(locked.body.results[0].publishedPayslipId).toEqual(
+      expect.any(Number),
+    );
+    await call()
+      .post(`${runPath}/close`)
+      .set('Authorization', finance.authorization)
+      .send({ expected_version: locked.body.version })
+      .expect(409);
+    const confirmPaid = () =>
+      call()
+        .patch(
+          `/api/payroll/payslips/published/${locked.body.results[0].publishedPayslipId}/payment-status`,
+        )
+        .set('Authorization', finance.authorization)
+        .send({
+          payment_status: 'PAID',
+          payment_date: `${year}-01-25`,
+          payment_reference: 'January payment',
+        });
+    const paymentClock = jest
+      .spyOn(payrollDates, 'payrollBusinessDate')
+      .mockReturnValue(`${year}-01-31`);
+    try {
+      await confirmPaid().expect(200);
+      await confirmPaid().expect(200);
+    } finally {
+      paymentClock.mockRestore();
+    }
+    expect(
+      await db.getRepository(EmployeeFinanceRepayment).findBy({
+        companyId,
+        paymentReference: `PAYROLL-${locked.body.id}-${account.id}`,
+      }),
+    ).toMatchObject([
+      {
+        repaymentType: 'PAYROLL_REPAYMENT',
+        status: 'POSTED',
+        amount: '100000.00',
+      },
+    ]);
+    await call()
+      .post(`${runPath}/close`)
+      .set('Authorization', finance.authorization)
+      .send({ expected_version: locked.body.version })
+      .expect(201);
 
     const replacement = await call()
       .post(base)
@@ -523,6 +685,14 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .expect(201);
     const replacementId = replacement.body.id as number;
     expect(replacement.body.memberships).toHaveLength(2);
+    const workspace = await call()
+      .get(`${base}/employee/${employeeId}/workspace`)
+      .set('Authorization', maker.authorization)
+      .expect(200);
+    expect(workspace.body).toMatchObject({
+      active: { id },
+      pending: { id: replacementId },
+    });
     await call()
       .post(`${base}/${replacementId}/submit`)
       .set('Authorization', maker.authorization)

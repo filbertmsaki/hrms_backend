@@ -12,6 +12,7 @@ import { ShiftAssignment } from '../attendance/shift/shift-assignments/entities/
 import { ShiftSchedule } from '../attendance/shift/shift-schedules/entities/shift-schedule.entity';
 import { EmployeeTimetable } from '../attendance/timetable/employee-timetables/entities/employee-timetable.entity';
 import { EmployeesModule } from '../employees/employees.module';
+import { FamilyContactsModule } from '../employees/family-contacts.module';
 import { LeaveModule } from '../leave/leave.module';
 import { LeaveRequest } from '../leave/entities/leave-request.entity';
 import { Shift } from '../attendance/shift/shifts/entities/shift.entity';
@@ -87,6 +88,7 @@ import { WorkActivitiesModule } from '../work-activities/work-activities.module'
     NotificationsModule,
     UsersModule,
     EmployeesModule,
+    FamilyContactsModule,
     DefaultAvatarsModule,
     HrSharedModule,
     LeaveModule,

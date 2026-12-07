@@ -2,11 +2,13 @@ import { Type } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
+  IsDateString,
   IsNumberString,
   IsOptional,
   IsString,
   Length,
   MaxLength,
+  Matches,
   ValidateNested,
 } from 'class-validator';
 
@@ -61,4 +63,9 @@ export class MovementCompensationInputDto {
   @IsString()
   @MaxLength(2000)
   justification: string;
+
+  @IsOptional()
+  @IsDateString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  effective_to?: string;
 }

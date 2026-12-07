@@ -1,0 +1,135 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseIntPipe,
+  Post,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import { AuthGuard } from '@nestjs/passport';
+import type { Request } from 'express';
+import {
+  Permissions,
+  PermissionsAny,
+} from '../../../../common/decorators/permissions.decorator';
+import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
+import { TenantGuard } from '../../../../common/guards/tenant.guard';
+import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import {
+  PayrollPeriodInputDto,
+  PayrollRunVersionDto,
+} from '../dto/payroll-run.dto';
+import { PayrollRunService } from '../services/payroll-run.service';
+
+type Authed = Request & { user: AuthenticatedUser };
+
+@Controller('payroll/runs')
+@UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
+export class PayrollRunsController {
+  constructor(private readonly runs: PayrollRunService) {}
+
+  @Get('periods/:periodId')
+  @Permissions('payroll:runs-read')
+  get(@Req() req: Authed, @Param('periodId', ParseIntPipe) periodId: number) {
+    return this.runs.get(req.user, periodId);
+  }
+
+  @Post('periods/:periodId/calculate')
+  @Permissions('payroll:runs-process')
+  calculate(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: PayrollRunVersionDto,
+  ) {
+    return this.runs.calculate(req.user, periodId, dto.expected_version);
+  }
+
+  @Post('periods/:periodId/approve')
+  @Permissions('payroll:runs-approve')
+  approve(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: PayrollRunVersionDto,
+  ) {
+    return this.runs.approve(req.user, periodId, dto.expected_version);
+  }
+
+  @Post('periods/:periodId/lock')
+  @Permissions('payroll:runs-lock')
+  lock(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: PayrollRunVersionDto,
+  ) {
+    return this.runs.lock(req.user, periodId, dto.expected_version);
+  }
+
+  @Post('periods/:periodId/close')
+  @Permissions('payroll:runs-close')
+  close(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: PayrollRunVersionDto,
+  ) {
+    return this.runs.close(req.user, periodId, dto.expected_version);
+  }
+
+  @Get('employees/:employeeId/inputs')
+  @PermissionsAny(
+    'payroll:inputs-read',
+    'payroll:inputs',
+    'payroll:inputs-approve',
+  )
+  inputs(
+    @Req() req: Authed,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+  ) {
+    return this.runs.inputWorkspace(req.user, employeeId);
+  }
+
+  @Post('employees/:employeeId/inputs')
+  @Permissions('payroll:inputs')
+  addInput(
+    @Req() req: Authed,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Body() dto: PayrollPeriodInputDto,
+  ) {
+    return this.runs.createInput(req.user, employeeId, dto);
+  }
+
+  @Post('employees/:employeeId/inputs/:inputId/approve')
+  @Permissions('payroll:inputs-approve')
+  approveInput(
+    @Req() req: Authed,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Param('inputId', ParseIntPipe) inputId: number,
+    @Body() dto: PayrollRunVersionDto,
+  ) {
+    return this.runs.decideInput(
+      req.user,
+      employeeId,
+      inputId,
+      dto.expected_version,
+      true,
+    );
+  }
+
+  @Post('employees/:employeeId/inputs/:inputId/cancel')
+  @Permissions('payroll:inputs')
+  cancelInput(
+    @Req() req: Authed,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Param('inputId', ParseIntPipe) inputId: number,
+    @Body() dto: PayrollRunVersionDto,
+  ) {
+    return this.runs.decideInput(
+      req.user,
+      employeeId,
+      inputId,
+      dto.expected_version,
+      false,
+    );
+  }
+}

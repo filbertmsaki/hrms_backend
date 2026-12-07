@@ -97,6 +97,7 @@ function harness(
     root as unknown as Repository<EmployeeProfileUpdateRequest>,
     root as unknown as Repository<Employee>,
     adjustment as unknown as AttendanceDailySummaryService,
+    { applyLegacyEmergencyFields: jest.fn() } as never,
   );
   return {
     service,

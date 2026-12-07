@@ -185,6 +185,7 @@ const employeeFinanceProviders = [
   exports: [
     TypeOrmModule,
     EmployeeFinanceLedgerService,
+    EmployeeFinanceRepaymentService,
     EmployeeFinanceReportsService,
     EmployeeFinanceReconciliationService,
     EmployeeFinanceExitRecoveryService,

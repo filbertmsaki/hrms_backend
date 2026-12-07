@@ -13,11 +13,18 @@ import { InjectRepository } from '@nestjs/typeorm';
 import Decimal from 'decimal.js';
 import ExcelJS from 'exceljs';
 import { basename } from 'path';
-import { EntityManager, In, MoreThan, Repository } from 'typeorm';
+import {
+  EntityManager,
+  In,
+  LessThanOrEqual,
+  MoreThan,
+  Repository,
+} from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { FilesService } from '../../../files/files.service';
 import { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
+import { payrollBusinessDate } from '../../payroll/services/payroll-setup.helpers';
 import { Employee } from '../../employees/entities/employee.entity';
 import { EmployeeConfirmationStatusEnum } from '../../employees/enums/employee-confirmation-status.enum';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
@@ -895,9 +902,18 @@ export class EmployeeFinanceEligibilityService {
       .where('compensation.companyId = :companyId', { companyId })
       .andWhere('compensation.employeeId = :employeeId', { employeeId })
       .andWhere('compensation.status IN (:...statuses)', {
-        statuses: ['ACTIVE', 'SCHEDULED'],
+        statuses: ['ACTIVE', 'SCHEDULED', 'SUPERSEDED'],
       })
-      .orderBy('compensation.effectiveFrom', 'DESC')
+      .andWhere(
+        'compensation.effectiveFrom <= :date AND (compensation.effectiveTo IS NULL OR compensation.effectiveTo >= :date)',
+        {
+          date: payrollBusinessDate(),
+        },
+      )
+      .orderBy({
+        'compensation.effectiveFrom': 'DESC',
+        'compensation.id': 'DESC',
+      })
       .getOne();
     const activeAccounts = await accounts.find({
       where: {
@@ -1292,28 +1308,39 @@ export class EmployeeFinanceLedgerService {
     });
   }
 
-  async post(args: {
-    companyId: number;
-    accountId: number;
-    installmentId?: number | null;
-    entryType: EmployeeFinanceLedgerEntryTypeEnum;
-    direction: 'DEBIT' | 'CREDIT';
-    principalAmount?: string;
-    interestAmount?: string;
-    feeAmount?: string;
-    effectiveDate: string;
-    sourceType: string;
-    sourceId?: string | null;
-    idempotencyKey: string;
-    reversesEntryId?: number | null;
-    postedByCompanyUserId?: number | null;
-    description?: string | null;
-  }) {
-    const existing = await this.ledgerRepository.findOne({
+  async post(
+    args: {
+      companyId: number;
+      accountId: number;
+      installmentId?: number | null;
+      entryType: EmployeeFinanceLedgerEntryTypeEnum;
+      direction: 'DEBIT' | 'CREDIT';
+      principalAmount?: string;
+      interestAmount?: string;
+      feeAmount?: string;
+      effectiveDate: string;
+      sourceType: string;
+      sourceId?: string | null;
+      idempotencyKey: string;
+      reversesEntryId?: number | null;
+      postedByCompanyUserId?: number | null;
+      description?: string | null;
+    },
+    manager?: EntityManager,
+  ) {
+    const ledger =
+      manager?.withRepository(this.ledgerRepository) ?? this.ledgerRepository;
+    const accounts =
+      manager?.withRepository(this.accountRepository) ?? this.accountRepository;
+    const existing = await ledger.findOne({
       where: { companyId: args.companyId, idempotencyKey: args.idempotencyKey },
     });
     if (existing) return existing;
-    const balance = await this.calculateBalance(args.companyId, args.accountId);
+    const balance = await this.calculateBalance(
+      args.companyId,
+      args.accountId,
+      manager,
+    );
     const sign = args.direction === 'DEBIT' ? 1n : -1n;
     const nextPrincipal = EmployeeFinanceMoney.fromCents(
       EmployeeFinanceMoney.toCents(balance.principal) +
@@ -1332,8 +1359,8 @@ export class EmployeeFinanceLedgerService {
       nextInterest,
       nextFees,
     );
-    const entry = await this.ledgerRepository.save(
-      this.ledgerRepository.create({
+    const entry = await ledger.save(
+      ledger.create({
         companyId: args.companyId,
         accountId: args.accountId,
         installmentId: args.installmentId ?? null,
@@ -1363,7 +1390,7 @@ export class EmployeeFinanceLedgerService {
         postedByCompanyUserId: args.postedByCompanyUserId ?? null,
       }),
     );
-    await this.accountRepository.update(
+    await accounts.update(
       { id: args.accountId, companyId: args.companyId },
       {
         outstandingPrincipal: nextPrincipal,
@@ -1424,8 +1451,14 @@ export class EmployeeFinanceLedgerService {
     });
   }
 
-  async calculateBalance(companyId: number, accountId: number) {
-    const entries = await this.ledgerRepository.find({
+  async calculateBalance(
+    companyId: number,
+    accountId: number,
+    manager?: EntityManager,
+  ) {
+    const entries = await (
+      manager?.withRepository(this.ledgerRepository) ?? this.ledgerRepository
+    ).find({
       where: { companyId, accountId },
       order: { id: 'ASC' },
     });
@@ -3826,7 +3859,80 @@ export class EmployeeFinanceRepaymentService {
     return saved;
   }
 
-  private async postRepayment(repayment: EmployeeFinanceRepayment) {
+  async recordPayrollRecovery(
+    manager: EntityManager,
+    args: {
+      companyId: number;
+      employeeId: number;
+      accountId: number;
+      runId: number;
+      amount: string;
+      paymentDate: string;
+      scheduledPaymentDate: string;
+      confirmedBy: number;
+    },
+  ) {
+    const accounts = manager.withRepository(this.accountRepository);
+    const repayments = manager.withRepository(this.repaymentRepository);
+    const { companyId, employeeId, accountId } = args;
+    const account = await accounts.findOne({
+      where: { id: accountId, companyId, employeeId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!account)
+      throw new ConflictException(
+        'The payroll recovery account no longer matches the employee.',
+      );
+    const paymentReference = `PAYROLL-${args.runId}-${accountId}`;
+    const existing = await repayments.findOneBy({
+      companyId,
+      paymentReference,
+    });
+    if (existing) {
+      if (
+        existing.accountId === accountId &&
+        existing.amount === args.amount &&
+        existing.status === EmployeeFinanceRepaymentStatusEnum.POSTED
+      )
+        return existing;
+      throw new ConflictException(
+        'The payroll recovery reference is already used by another repayment.',
+      );
+    }
+    if (
+      !SERVICEABLE_ACCOUNT_STATUSES.includes(account.status) ||
+      EmployeeFinanceMoney.toCents(args.amount) >
+        EmployeeFinanceMoney.toCents(account.outstandingTotal)
+    ) {
+      throw new ConflictException(
+        'The loan balance changed. Reconcile this recovery in Staff Finance before confirming payment.',
+      );
+    }
+    const repayment = await repayments.save(
+      repayments.create({
+        companyId,
+        accountId,
+        amount: args.amount,
+        paymentReference,
+        repaymentType: 'PAYROLL_REPAYMENT',
+        paymentDate: args.paymentDate,
+        status: EmployeeFinanceRepaymentStatusEnum.APPROVED,
+        createdByCompanyUserId: args.confirmedBy,
+        approvedByCompanyUserId: args.confirmedBy,
+      }),
+    );
+    await this.postRepayment(repayment, manager, {
+      scheduleVersion: account.scheduleVersion,
+      dueBefore: args.scheduledPaymentDate,
+    });
+    return repayments.save(repayment);
+  }
+
+  private async postRepayment(
+    repayment: EmployeeFinanceRepayment,
+    manager?: EntityManager,
+    payroll?: { scheduleVersion: number; dueBefore: string },
+  ) {
     if (repayment.status === EmployeeFinanceRepaymentStatusEnum.POSTED)
       return repayment;
     const quote =
@@ -3853,11 +3959,23 @@ export class EmployeeFinanceRepaymentService {
         sourceId: String(quote.id),
       });
     }
-    const installments = await this.installmentRepository.find({
+    const installmentsRepository =
+      manager?.withRepository(this.installmentRepository) ??
+      this.installmentRepository;
+    const allocationsRepository =
+      manager?.withRepository(this.allocationRepository) ??
+      this.allocationRepository;
+    const installments = await installmentsRepository.find({
       where: {
         companyId: repayment.companyId,
         accountId: repayment.accountId,
         status: In(OPEN_INSTALLMENT_STATUSES),
+        ...(payroll
+          ? {
+              scheduleVersion: payroll.scheduleVersion,
+              dueDate: LessThanOrEqual(payroll.dueBefore),
+            }
+          : {}),
       },
       order: { dueDate: 'ASC', id: 'ASC' },
     });
@@ -3870,12 +3988,30 @@ export class EmployeeFinanceRepaymentService {
         `Repayment exceeds what is owed by ${EmployeeFinanceMoney.fromCents(allocation.unapplied)}.`,
       );
     }
-    await this.installmentRepository.save(
+    if (payroll) {
+      const balance = await this.ledgerService.calculateBalance(
+        repayment.companyId,
+        repayment.accountId,
+        manager,
+      );
+      if (
+        allocation.totals.principal >
+          EmployeeFinanceMoney.toCents(balance.principal) ||
+        allocation.totals.interest >
+          EmployeeFinanceMoney.toCents(balance.interest) ||
+        allocation.totals.fee > EmployeeFinanceMoney.toCents(balance.fees)
+      ) {
+        throw new ConflictException(
+          'The recovery no longer matches the Staff Finance ledger. Reconcile the account first.',
+        );
+      }
+    }
+    await installmentsRepository.save(
       allocation.allocations.map((item) => item.installment),
     );
-    await this.allocationRepository.save(
+    await allocationsRepository.save(
       allocation.allocations.map((item) =>
-        this.allocationRepository.create({
+        allocationsRepository.create({
           companyId: repayment.companyId,
           repaymentId: repayment.id,
           installmentId: item.installment.id,
@@ -3885,29 +4021,33 @@ export class EmployeeFinanceRepaymentService {
         }),
       ),
     );
-    await this.ledgerService.post({
-      companyId: repayment.companyId,
-      accountId: repayment.accountId,
-      entryType:
-        repayment.repaymentType === 'ADDITIONAL_REPAYMENT'
-          ? EmployeeFinanceLedgerEntryTypeEnum.ADDITIONAL_REPAYMENT
-          : repayment.repaymentType === 'SETTLEMENT_REPAYMENT'
-            ? EmployeeFinanceLedgerEntryTypeEnum.SETTLEMENT_REPAYMENT
-            : EmployeeFinanceLedgerEntryTypeEnum.DIRECT_REPAYMENT,
-      direction: 'CREDIT',
-      principalAmount: EmployeeFinanceMoney.fromCents(
-        allocation.totals.principal,
-      ),
-      interestAmount: EmployeeFinanceMoney.fromCents(
-        allocation.totals.interest,
-      ),
-      feeAmount: EmployeeFinanceMoney.fromCents(allocation.totals.fee),
-      effectiveDate: repayment.paymentDate,
-      sourceType: 'REPAYMENT',
-      sourceId: String(repayment.id),
-      idempotencyKey: `repayment:${repayment.id}`,
-      postedByCompanyUserId: repayment.approvedByCompanyUserId,
-    });
+    await this.ledgerService.post(
+      {
+        companyId: repayment.companyId,
+        accountId: repayment.accountId,
+        entryType: payroll
+          ? EmployeeFinanceLedgerEntryTypeEnum.PAYROLL_REPAYMENT
+          : repayment.repaymentType === 'ADDITIONAL_REPAYMENT'
+            ? EmployeeFinanceLedgerEntryTypeEnum.ADDITIONAL_REPAYMENT
+            : repayment.repaymentType === 'SETTLEMENT_REPAYMENT'
+              ? EmployeeFinanceLedgerEntryTypeEnum.SETTLEMENT_REPAYMENT
+              : EmployeeFinanceLedgerEntryTypeEnum.DIRECT_REPAYMENT,
+        direction: 'CREDIT',
+        principalAmount: EmployeeFinanceMoney.fromCents(
+          allocation.totals.principal,
+        ),
+        interestAmount: EmployeeFinanceMoney.fromCents(
+          allocation.totals.interest,
+        ),
+        feeAmount: EmployeeFinanceMoney.fromCents(allocation.totals.fee),
+        effectiveDate: repayment.paymentDate,
+        sourceType: 'REPAYMENT',
+        sourceId: String(repayment.id),
+        idempotencyKey: `repayment:${repayment.id}`,
+        postedByCompanyUserId: repayment.approvedByCompanyUserId,
+      },
+      manager,
+    );
     if (quote && this.quoteRepository) {
       quote.status = 'SETTLED';
       quote.settledAt = new Date();

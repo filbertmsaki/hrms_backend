@@ -7,7 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { EntityManager, In, MoreThan, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
@@ -33,14 +33,27 @@ import {
   AssignEmployeeSalaryDto,
   PayrollProfileQueryDto,
   SalaryComponentOverrideDto,
+  SalaryProposalDto,
   UpsertEmployeePayrollProfileDto,
 } from '../dto/employee-salary.dto';
 import { EmployeePayrollProfile } from '../entities/employee-payroll-profile.entity';
-import { SalaryStructureStatusEnum } from '../payroll.enums';
+import {
+  EmployeePayrollEnrollmentStatusEnum,
+  SalaryStructureStatusEnum,
+  StatutoryApplicabilityEnum,
+  StatutorySchemeTypeEnum,
+} from '../payroll.enums';
+import {
+  EmployeePayrollEnrollment,
+  EmployeeStatutoryMembership,
+} from '../entities/employee-payroll-enrollment.entities';
+import { PayrollSettings } from '../entities/payroll-settings.entity';
+import { PayrollAuditLog } from '../entities/payroll-audit-log.entity';
 import { PayrollAuditService } from './payroll-audit.service';
 import { PayrollMoney } from './payroll-money.util';
 import {
   buildSalaryBreakdown,
+  fitSalaryOverridesToStructure,
   normalizeSalaryOverrideInputs,
 } from './salary-breakdown';
 import {
@@ -49,14 +62,16 @@ import {
 } from './salary-structures.service';
 import { StatutoryConfigurationService } from './statutory-configuration.service';
 import { payrollSelfApprovalAllowed } from './payroll-self-approval';
+import { payrollBusinessDate } from './payroll-setup.helpers';
+import { countPayrollEmployerHeadcount } from './payroll-employer-headcount';
+import {
+  assertSalaryChangeWindow,
+  lockPayrollLifecycle,
+} from './payroll-change-window';
 
 function clean(value: string | undefined | null) {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
-}
-
-function dateString(date: Date) {
-  return date.toISOString().slice(0, 10);
 }
 
 function normalizeStructureCode(code: string) {
@@ -148,6 +163,7 @@ export class EmployeePayrollProfileService {
       where: { id: dto.employee_id, company_id: companyId },
     });
     if (!employee) throw new NotFoundException('Employee not found.');
+    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
     const existing = await this.repository.findOne({
       where: { companyId, employeeId: dto.employee_id },
@@ -264,49 +280,76 @@ export class EmployeePayrollProfileService {
     // Enrollment activation owns payroll eligibility. A saved profile alone
     // does not put an employee on payroll.
     profile.payrollEnabled = existing?.payrollEnabled ?? false;
-    profile.payrollHold = dto.payroll_hold ?? false;
-    profile.payrollHoldReason = clean(dto.payroll_hold_reason);
+    profile.payrollHold = dto.payroll_hold ?? existing?.payrollHold ?? false;
+    profile.payrollHoldReason =
+      dto.payroll_hold_reason === undefined
+        ? (existing?.payrollHoldReason ?? null)
+        : clean(dto.payroll_hold_reason);
     profile.effectiveFrom = dto.effective_from;
     profile.effectiveTo = dto.effective_to ?? null;
     profile.updatedByCompanyUserId = actor.companyMembershipId ?? null;
 
-    const saved =
-      dto.expected_version === undefined
-        ? await this.repository.save(profile)
-        : await this.repository.manager.transaction(async (manager) => {
-            await manager.getRepository(Employee).findOneOrFail({
-              where: { id: employee.id, company_id: companyId },
-              lock: { mode: 'pessimistic_write' },
-            });
-            const repository = manager.getRepository(EmployeePayrollProfile);
-            const current = await repository.findOne({
-              where: { companyId, employeeId: employee.id },
-              lock: { mode: 'pessimistic_write' },
-            });
-            if ((current?.version ?? 0) !== dto.expected_version)
-              throw new ConflictException(
-                'The payroll profile changed. Reload before saving.',
-              );
-            return repository.save(profile);
-          });
-    await this.auditService.log({
-      actor,
-      action: existing ? 'payroll.profile.updated' : 'payroll.profile.created',
-      entityType: 'EMPLOYEE_PAYROLL_PROFILE',
-      entityId: saved.id,
-      summary: { employee_id: saved.employeeId },
-      beforeValues,
-      afterValues: this.mask(saved),
+    const saved = await this.repository.manager.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const repository = manager.getRepository(EmployeePayrollProfile);
+      const current = await repository.findOne({
+        where: { companyId, employeeId: employee.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (
+        (current?.version ?? 0) !==
+        (dto.expected_version ?? existing?.version ?? 0)
+      )
+        throw new ConflictException(
+          'The payroll profile changed. Reload before saving.',
+        );
+      if (
+        (profile.payrollHold !== (current?.payrollHold ?? false) ||
+          profile.payrollHoldReason !== (current?.payrollHoldReason ?? null)) &&
+        (await manager.getRepository(EmployeePayrollEnrollment).existsBy({
+          companyId,
+          employeeId: employee.id,
+          status: In([
+            EmployeePayrollEnrollmentStatusEnum.APPROVED,
+            EmployeePayrollEnrollmentStatusEnum.SCHEDULED,
+            EmployeePayrollEnrollmentStatusEnum.ACTIVE,
+          ]),
+        }))
+      )
+        throw new ConflictException(
+          'Use Payroll Activation to change the hold on an approved enrollment.',
+        );
+      const next = await repository.save(profile);
+      await this.auditService.log(
+        {
+          actor,
+          action: existing
+            ? 'payroll.profile.updated'
+            : 'payroll.profile.created',
+          entityType: 'EMPLOYEE_PAYROLL_PROFILE',
+          entityId: next.id,
+          summary: { employee_id: next.employeeId },
+          beforeValues,
+          afterValues: this.mask(next),
+        },
+        manager,
+      );
+      return next;
     });
     return this.mask(saved);
   }
 
   async list(actor: AuthenticatedUser, query: PayrollProfileQueryDto) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const employeeIds =
+      await this.hrAccessService.getAccessibleEmployeeIds(actor);
+    if (employeeIds?.length === 0) return [];
     const qb = this.repository
       .createQueryBuilder('profile')
       .where('profile.companyId = :companyId', { companyId })
       .orderBy('profile.id', 'DESC');
+    if (employeeIds)
+      qb.andWhere('profile.employeeId IN (:...employeeIds)', { employeeIds });
     if (query.employee_id) {
       qb.andWhere('profile.employeeId = :employeeId', {
         employeeId: query.employee_id,
@@ -544,31 +587,40 @@ export class EmployeeSalaryService {
     actor: AuthenticatedUser,
     employeeId: number,
     asOf?: string,
+    historyPage?: number,
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const employee = await this.findEmployee(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-    const onDate = asOf ?? dateString(new Date());
-    const history = await this.compensationRepository.find({
-      where: { companyId, employeeId },
-      order: { effectiveFrom: 'DESC', id: 'DESC' },
-    });
-    const current =
-      history.find(
-        (item) =>
-          PAYABLE_COMPENSATION_STATUSES.includes(item.status) &&
-          item.effectiveFrom <= onDate &&
-          (!item.effectiveTo || item.effectiveTo >= onDate),
-      ) ??
-      history.find((item) =>
-        PAYABLE_COMPENSATION_STATUSES.includes(item.status),
-      ) ??
-      history.find(
-        (item) =>
-          item.status ===
-          EmployeeCompensationVersionStatusEnum.PENDING_APPROVAL,
-      ) ??
-      null;
+    const onDate = asOf ?? payrollBusinessDate();
+    const scope = { companyId, employeeId };
+    const order = { effectiveFrom: 'DESC', id: 'DESC' } as const;
+    const pageSize = 20;
+    const [current, pending, scheduled, [history, total]] = await Promise.all([
+      this.getEffectiveSalary(companyId, employeeId, onDate),
+      this.compensationRepository.findOne({
+        where: {
+          ...scope,
+          status: EmployeeCompensationVersionStatusEnum.PENDING_APPROVAL,
+        },
+        order,
+      }),
+      this.compensationRepository.find({
+        where: {
+          ...scope,
+          status: In(PAYABLE_COMPENSATION_STATUSES),
+          effectiveFrom: MoreThan(onDate),
+        },
+        order: { effectiveFrom: 'ASC', id: 'ASC' },
+      }),
+      this.compensationRepository.findAndCount({
+        where: scope,
+        order,
+        ...(historyPage
+          ? { take: pageSize, skip: (historyPage - 1) * pageSize }
+          : {}),
+      }),
+    ]);
 
     const warnings: string[] = [];
     let resolved: ResolvedSalaryStructure | null = null;
@@ -588,7 +640,30 @@ export class EmployeeSalaryService {
       }
     }
 
-    const people = await this.approvalPeople(history);
+    const [people, events] = await Promise.all([
+      this.approvalPeople([
+        ...history,
+        ...scheduled,
+        ...(current ? [current] : []),
+        ...(pending ? [pending] : []),
+      ]),
+      history.length
+        ? this.compensationRepository.manager
+            .getRepository(PayrollAuditLog)
+            .find({
+              where: {
+                companyId,
+                entityType: 'EMPLOYEE_COMPENSATION_VERSION',
+                entityId: In(history.map((item) => String(item.id))),
+              },
+              order: { createdAt: 'ASC', id: 'ASC' },
+            })
+        : Promise.resolve<PayrollAuditLog[]>([]),
+    ]);
+    const withApproval = (item: EmployeeCompensationVersion) => ({
+      ...item,
+      approval: this.approvalDetails(item, people),
+    });
     return {
       employee: {
         id: employee.id,
@@ -600,9 +675,9 @@ export class EmployeeSalaryService {
         hire_date: employee.hire_date,
       },
       as_of: onDate,
-      compensation: current
-        ? { ...current, approval: this.approvalDetails(current, people) }
-        : null,
+      compensation: current ? withApproval(current) : null,
+      pending_compensation: pending ? withApproval(pending) : null,
+      scheduled_compensation: scheduled.map(withApproval),
       salary_structure: resolved
         ? {
             id: resolved.structure.id,
@@ -613,6 +688,15 @@ export class EmployeeSalaryService {
             currency: resolved.structure.currency,
             effective_from: resolved.structure.effectiveFrom,
             effective_to: resolved.structure.effectiveTo,
+            grade: resolved.structure.salaryGrade
+              ? {
+                  code: resolved.structure.salaryGrade.code,
+                  name: resolved.structure.salaryGrade.name,
+                  minimum: resolved.structure.salaryGrade.minimumAmount,
+                  midpoint: resolved.structure.salaryGrade.midpointAmount,
+                  maximum: resolved.structure.salaryGrade.maximumAmount,
+                }
+              : null,
           }
         : null,
       breakdown: current
@@ -620,9 +704,20 @@ export class EmployeeSalaryService {
         : null,
       warnings,
       history: history.map((item) => ({
-        ...item,
-        approval: this.approvalDetails(item, people),
+        ...withApproval(item),
+        events: events
+          .filter((event) => event.entityId === String(item.id))
+          .map((event) => ({
+            action: event.action.split('.').at(-1),
+            at: event.createdAt,
+            reason:
+              typeof event.summary?.reason === 'string'
+                ? event.summary.reason
+                : null,
+          })),
       })),
+      history_total: total,
+      history_page_size: historyPage ? pageSize : total,
     };
   }
 
@@ -633,6 +728,7 @@ export class EmployeeSalaryService {
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const employee = await this.findEmployee(companyId, employeeId);
+    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
     if (PayrollMoney.toCents(dto.base_salary) <= 0n) {
       throw new BadRequestException('Base salary must be greater than zero.');
     }
@@ -654,6 +750,10 @@ export class EmployeeSalaryService {
 
     const saved = await this.compensationRepository.manager.transaction(
       async (manager) => {
+        await manager.getRepository(Employee).findOneOrFail({
+          where: { id: employeeId, company_id: companyId },
+          lock: { mode: 'pessimistic_write' },
+        });
         const repository = manager.getRepository(EmployeeCompensationVersion);
         const existing = await repository
           .createQueryBuilder('compensation')
@@ -709,7 +809,7 @@ export class EmployeeSalaryService {
             `Salary currency ${currency} does not match structure currency ${resolved.structure.currency}.`,
           );
         }
-        return repository.save(
+        const version = await repository.save(
           repository.create({
             companyId,
             employeeId: employee.id,
@@ -734,28 +834,19 @@ export class EmployeeSalaryService {
             payrollSyncStatus: 'PENDING_APPROVAL',
           }),
         );
+        await this.auditService.log(
+          {
+            actor,
+            action: 'payroll.employee_salary.assigned',
+            entityType: 'EMPLOYEE_COMPENSATION_VERSION',
+            entityId: version.id,
+            summary: { employee_id: employeeId, status: version.status },
+          },
+          manager,
+        );
+        return version;
       },
     );
-    await this.auditService.log({
-      actor,
-      action: 'payroll.employee_salary.assigned',
-      entityType: 'EMPLOYEE_COMPENSATION_VERSION',
-      entityId: saved.id,
-      summary: {
-        employee_id: employee.id,
-        salary_structure_code: code,
-        base_salary: saved.baseSalary,
-        effective_from: saved.effectiveFrom,
-      },
-      beforeValues: null,
-      afterValues: {
-        employee_id: employee.id,
-        status: saved.status,
-        base_salary: saved.baseSalary,
-        currency: saved.currency,
-        effective_from: saved.effectiveFrom,
-      },
-    });
     void this.notificationsService
       .createAndPush({
         company_id: companyId,
@@ -781,11 +872,95 @@ export class EmployeeSalaryService {
     return { compensation: saved, status: saved.status };
   }
 
+  async previewProposal(
+    actor: AuthenticatedUser,
+    employeeId: number,
+    dto: SalaryProposalDto,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const employee = await this.findEmployee(companyId, employeeId);
+    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+    const resolved = await this.structureResolver.resolve(
+      companyId,
+      normalizeStructureCode(dto.salary_structure_code),
+      dto.effective_from,
+    );
+    if (
+      !resolved ||
+      resolved.structure.status !== SalaryStructureStatusEnum.ACTIVE
+    )
+      throw new BadRequestException(
+        'Choose an approved salary structure effective on this date.',
+      );
+    const { currency, minimumBasic, maximumBasic } = resolved.structure;
+    const basic = PayrollMoney.toCents(dto.base_salary);
+    if (
+      basic <= 0n ||
+      (minimumBasic && basic < PayrollMoney.toCents(minimumBasic)) ||
+      (maximumBasic && basic > PayrollMoney.toCents(maximumBasic))
+    )
+      throw new BadRequestException(
+        'Enter a positive basic salary within the structure range.',
+      );
+    const proposal = this.compensationRepository.create({
+      companyId,
+      employeeId,
+      currency,
+      baseSalary: dto.base_salary,
+      componentOverrides:
+        dto.component_overrides === undefined
+          ? fitSalaryOverridesToStructure(
+              (
+                await this.getEffectiveSalary(
+                  companyId,
+                  employeeId,
+                  dto.effective_from,
+                )
+              )?.componentOverrides ?? null,
+              resolved.components,
+            )
+          : normalizeSalaryOverrides(dto.component_overrides, resolved),
+    });
+    return {
+      currency,
+      breakdown: {
+        basic_salary: PayrollMoney.add(dto.base_salary),
+        as_of: dto.effective_from,
+        ...(await this.buildBreakdown(proposal, resolved, dto.effective_from)),
+      },
+    };
+  }
+
+  private getEffectiveSalary(
+    companyId: number,
+    employeeId: number,
+    onDate: string,
+  ) {
+    return this.compensationRepository
+      .createQueryBuilder('salary')
+      .where({ companyId, employeeId })
+      .andWhere('salary.status IN (:...statuses)', {
+        statuses: [
+          ...PAYABLE_COMPENSATION_STATUSES,
+          EmployeeCompensationVersionStatusEnum.SUPERSEDED,
+        ],
+      })
+      .andWhere(
+        'salary.effectiveFrom <= :onDate AND (salary.effectiveTo IS NULL OR salary.effectiveTo >= :onDate)',
+        { onDate },
+      )
+      .orderBy('salary.effectiveFrom', 'DESC')
+      .addOrderBy('salary.id', 'DESC')
+      .getOne();
+  }
+
   async approveInitialSalary(actor: AuthenticatedUser, employeeId: number) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
-    await this.findEmployee(companyId, employeeId);
+    const employee = await this.findEmployee(companyId, employeeId);
+    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
     const saved = await this.compensationRepository.manager.transaction(
       async (manager) => {
+        await lockPayrollLifecycle(manager, companyId);
         const repository = manager.getRepository(EmployeeCompensationVersion);
         const pending = await repository
           .createQueryBuilder('compensation')
@@ -798,44 +973,38 @@ export class EmployeeSalaryService {
           .getOne();
         if (!pending)
           throw new NotFoundException('Pending starting salary not found.');
-        if (
-          !actor.companyMembershipId ||
-          actor.employeeId === employeeId ||
-          (pending.createdByCompanyUserId === actor.companyMembershipId &&
-            !(await payrollSelfApprovalAllowed(manager, companyId)))
-        ) {
-          throw new ForbiddenException(
-            'Starting salary requires a different approver.',
+        await this.assertInitialApprover(manager, actor, pending);
+        await assertSalaryChangeWindow(
+          manager,
+          companyId,
+          employeeId,
+          pending.effectiveFrom,
+        );
+        pending.salarySnapshot = await this.snapshot(manager, pending);
+        if (!pending.salarySnapshot)
+          throw new ConflictException(
+            'The starting salary structure must be effective before approval.',
           );
-        }
-        if (
-          pending.assignedApproverCompanyUserId &&
-          pending.assignedApproverCompanyUserId !== actor.companyMembershipId
-        ) {
-          throw new ForbiddenException(
-            'This starting salary is assigned to another approver.',
-          );
-        }
-        pending.status = EmployeeCompensationVersionStatusEnum.ACTIVE;
-        pending.approvedByCompanyUserId = actor.companyMembershipId;
+        pending.status =
+          pending.effectiveFrom > payrollBusinessDate()
+            ? EmployeeCompensationVersionStatusEnum.SCHEDULED
+            : EmployeeCompensationVersionStatusEnum.ACTIVE;
+        pending.approvedByCompanyUserId = actor.companyMembershipId ?? null;
         pending.payrollSyncStatus = 'READY';
-        return repository.save(pending);
+        const version = await repository.save(pending);
+        await this.auditService.log(
+          {
+            actor,
+            action: 'payroll.employee_salary.approved',
+            entityType: 'EMPLOYEE_COMPENSATION_VERSION',
+            entityId: version.id,
+            summary: { employee_id: employeeId, status: version.status },
+          },
+          manager,
+        );
+        return version;
       },
     );
-    await this.auditService.log({
-      actor,
-      action: 'payroll.employee_salary.approved',
-      entityType: 'EMPLOYEE_COMPENSATION_VERSION',
-      entityId: saved.id,
-      summary: { employee_id: employeeId },
-      beforeValues: {
-        status: EmployeeCompensationVersionStatusEnum.PENDING_APPROVAL,
-      },
-      afterValues: {
-        status: saved.status,
-        approved_by_company_user_id: saved.approvedByCompanyUserId,
-      },
-    });
     if (saved.createdByCompanyUserId) {
       void this.notificationsService
         .createAndPush({
@@ -862,6 +1031,78 @@ export class EmployeeSalaryService {
         );
     }
     return saved;
+  }
+
+  async rejectInitialSalary(
+    actor: AuthenticatedUser,
+    employeeId: number,
+    reason: string,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    await this.hrAccessService.assertCanAccessEmployee(
+      actor,
+      await this.findEmployee(companyId, employeeId),
+    );
+    const explanation = clean(reason);
+    if (!explanation)
+      throw new BadRequestException(
+        'Enter a reason for rejecting the starting salary.',
+      );
+    return this.compensationRepository.manager.transaction(async (manager) => {
+      const repository = manager.getRepository(EmployeeCompensationVersion);
+      const pending = await repository.findOne({
+        where: {
+          companyId,
+          employeeId,
+          status: EmployeeCompensationVersionStatusEnum.PENDING_APPROVAL,
+        },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!pending)
+        throw new NotFoundException('Pending starting salary not found.');
+      await this.assertInitialApprover(manager, actor, pending);
+      pending.status = EmployeeCompensationVersionStatusEnum.REJECTED;
+      pending.payrollSyncStatus = 'REJECTED';
+      await repository.save(pending);
+      await this.auditService.log(
+        {
+          actor,
+          entityType: 'EMPLOYEE_COMPENSATION_VERSION',
+          entityId: pending.id,
+          action: 'payroll.employee_salary.rejected',
+          summary: {
+            employee_id: employeeId,
+            reason: explanation,
+            status: pending.status,
+          },
+        },
+        manager,
+      );
+      return { id: pending.id, status: pending.status };
+    });
+  }
+
+  private async assertInitialApprover(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    pending: EmployeeCompensationVersion,
+  ) {
+    if (
+      !actor.companyMembershipId ||
+      actor.employeeId === pending.employeeId ||
+      (pending.createdByCompanyUserId === actor.companyMembershipId &&
+        !(await payrollSelfApprovalAllowed(manager, pending.companyId)))
+    )
+      throw new ForbiddenException(
+        'Starting salary requires a different approver.',
+      );
+    if (
+      pending.assignedApproverCompanyUserId &&
+      pending.assignedApproverCompanyUserId !== actor.companyMembershipId
+    )
+      throw new ForbiddenException(
+        'This starting salary is assigned to another approver.',
+      );
   }
 
   private async findEligibleApprover(companyId: number, companyUserId: number) {
@@ -912,7 +1153,7 @@ export class EmployeeSalaryService {
         ReturnType<EmployeeSalaryService['approverIdentity']>
       >();
     const members = await this.companyUserRepository.find({
-      where: { id: In(ids) },
+      where: { id: In(ids), company_id: rows[0].companyId },
       relations: { user: true },
     });
     return new Map(
@@ -973,34 +1214,96 @@ export class EmployeeSalaryService {
       selected_default_avatar: avatar.selected_default_avatar,
     };
   }
+  async snapshot(manager: EntityManager, version: EmployeeCompensationVersion) {
+    if (!version.salaryStructureCode) return null;
+    const resolved = await this.structureResolver.resolve(
+      version.companyId,
+      version.salaryStructureCode,
+      version.effectiveFrom,
+      manager,
+    );
+    if (!resolved) return null;
+    const breakdown = await this.buildBreakdown(
+      version,
+      resolved,
+      version.effectiveFrom,
+      manager,
+    );
+    return breakdown
+      ? {
+          structure: {
+            id: resolved.structure.id,
+            code: resolved.structure.code,
+            name: resolved.structure.name,
+            version: resolved.structure.versionNumber,
+          },
+          breakdown,
+        }
+      : null;
+  }
+
   private async buildBreakdown(
     compensation: EmployeeCompensationVersion,
     resolved: ResolvedSalaryStructure | null,
     onDate: string,
+    manager: EntityManager = this.compensationRepository.manager,
   ) {
     if (!resolved) return null;
-    const profile = await this.profileRepository.findOneBy({
-      companyId: compensation.companyId,
-      employeeId: compensation.employeeId,
-    });
-    const memberships = [
-      profile?.socialSecuritySchemeCode,
-      profile?.healthInsuranceSchemeCode,
-    ]
-      .map((code) => code?.trim().toUpperCase())
-      .filter((code): code is string => Boolean(code));
+    const { companyId, employeeId } = compensation;
+    const scope = { companyId, employeeId };
+    const [
+      profile,
+      enrolled,
+      membershipsOnFile,
+      employee,
+      settings,
+      statutorySchemes,
+      employerHeadcount,
+    ] = await Promise.all([
+      manager.getRepository(EmployeePayrollProfile).findOneBy(scope),
+      manager.getRepository(EmployeePayrollEnrollment).existsBy({
+        ...scope,
+        status: EmployeePayrollEnrollmentStatusEnum.ACTIVE,
+      }),
+      manager.getRepository(EmployeeStatutoryMembership).findBy(scope),
+      manager
+        .getRepository(Employee)
+        .findOneByOrFail({ id: employeeId, company_id: companyId }),
+      manager.getRepository(PayrollSettings).findOneBy({ companyId }),
+      this.statutoryService.effectiveSchemeInputs(companyId, onDate, manager),
+      countPayrollEmployerHeadcount(manager, companyId, onDate),
+    ]);
+    const memberships =
+      enrolled || membershipsOnFile.length
+        ? membershipsOnFile
+            .filter(
+              (entry) =>
+                entry.effectiveFrom <= onDate &&
+                (!entry.effectiveTo || entry.effectiveTo >= onDate),
+            )
+            .map((entry) => entry.schemeCode)
+        : [
+            profile?.socialSecuritySchemeCode,
+            profile?.healthInsuranceSchemeCode,
+          ].filter((code): code is string => Boolean(code));
     return buildSalaryBreakdown({
       lines: resolved.lines,
       baseSalary: compensation.baseSalary,
       overrides: compensation.componentOverrides,
-      statutorySchemes: await this.statutoryService.effectiveSchemeInputs(
-        compensation.companyId,
-        onDate,
-      ),
+      statutorySchemes,
       statutoryContext: {
         memberships,
-        loanBeneficiary: false,
+        loanBeneficiary: statutorySchemes.some(
+          (scheme) =>
+            memberships.includes(scheme.schemeCode) &&
+            (scheme.schemeType === StatutorySchemeTypeEnum.STUDENT_LOAN ||
+              scheme.applicability ===
+                StatutoryApplicabilityEnum.LOAN_BENEFICIARIES),
+        ),
         taxResidencyCode: profile?.taxResidencyCode ?? null,
+        employmentType: employee.employment_type,
+        employerHeadcount,
+        employerSector: settings?.employerSector,
       },
     });
   }

@@ -6,7 +6,7 @@ The legacy payroll engine was removed on 2026-12-04. That removal took out runs,
 2. **Employee payroll enrollment.** HR prepares a dated assignment in Payroll → Enrollment, using company settings and existing employee records.
 3. **Validation and activation before monthly payroll.** The backend validates the draft and the authorized enrollment. Future approvals activate on their effective date.
 
-See the [enrollment and activation guide](payroll-enrollment-activation.md). Salary previews and opening a payroll period are part of setup and enrollment. Pay runs, payments, statutory remittances and journal posting are a separate delivery.
+See the [enrollment and activation guide](payroll-enrollment-activation.md) for employee salary, enrollment and internal payroll runs. Finance retains responsibility for bank submission, statutory remittances and ERP journal posting.
 
 ## What HR configures (Payroll → Setup)
 
@@ -74,9 +74,9 @@ After migrating, run the company seed (`npm run seed:company -- <pack>`) or crea
 
 ## Known gaps and behaviour changes
 
-- **No payroll processing yet.** Loan recovery, leave encashment payment and final settlement pay are no longer handed to payroll:
+- Leave encashment payment and final settlements remain separate from the internal run:
   - Leave encashments record a free-text payroll period code.
-  - Loan eligibility uses base salary.
+  - Loan eligibility uses effective basic salary. Confirmed internal payroll payments post approved installment recoveries to Staff Finance.
   - Offboarding final salary uses a local proration utility.
 - The removed endpoints include the leave payroll-component and encashment sync/handoff endpoints, the employee-finance payroll controller, the contract payroll-run warnings, and payroll analytics reports and widgets.
 - Compensation records that point at old structure codes (e.g. `STD-MONTHLY`) show a warning until the employee is enrolled on a new structure in phase 2.

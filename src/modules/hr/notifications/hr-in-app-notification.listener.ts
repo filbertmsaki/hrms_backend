@@ -2084,21 +2084,30 @@ export class HrInAppNotificationListener {
         ? [employee.first_name, employee.last_name].filter(Boolean).join(' ')
         : 'An employee';
       const isAttendance = event.requestKind === 'attendance_correction';
+      const isFamily = event.requestKind === 'family_contact';
       const label = isAttendance
         ? 'attendance correction request'
-        : 'profile update request';
+        : isFamily
+          ? 'family contact change'
+          : 'profile update request';
       const type = isAttendance
         ? NotificationTypeEnum.ATTENDANCE_CORRECTION
         : NotificationTypeEnum.GENERAL;
       const entityType = isAttendance
         ? 'ATTENDANCE_CORRECTION_REQUEST'
-        : 'PROFILE_UPDATE_REQUEST';
+        : isFamily
+          ? 'FAMILY_CONTACT_CHANGE'
+          : 'PROFILE_UPDATE_REQUEST';
       const reviewerUrl = isAttendance
         ? `/dashboard/attendance/correction-requests?highlight=${event.requestId}`
-        : `/dashboard/employees/profile-update-approvals?highlight=${event.requestId}`;
+        : isFamily
+          ? '/dashboard/employees/profile-change-requests'
+          : `/dashboard/employees/profile-update-approvals?highlight=${event.requestId}`;
       const employeeUrl = isAttendance
         ? `/me/attendance/correction-requests/${event.requestId}`
-        : '/dashboard/profile';
+        : isFamily
+          ? '/dashboard/me/profile?tab=personal&section=family-contacts'
+          : '/dashboard/profile';
       const base = {
         company_id: event.companyId,
         sender_company_user_id: event.actorCompanyUserId,
@@ -2148,7 +2157,9 @@ export class HrInAppNotificationListener {
             receiver_company_user_id: receiverCompanyUserId,
             priority: NotificationPriorityEnum.HIGH,
             title: 'Approval Required',
-            message: `${employeeName} has a ${label} awaiting your review.`,
+            message: isFamily
+              ? 'A family contact change is awaiting HR review.'
+              : `${employeeName} has a ${label} awaiting your review.`,
             action_url: reviewerUrl,
             dedupe_key: `self-service:${event.requestKind}:${event.requestId}:${event.toStatus}:${receiverCompanyUserId}`,
           })),

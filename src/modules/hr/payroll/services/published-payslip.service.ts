@@ -22,6 +22,9 @@ import {
   PublishedPayslipPaymentStatus,
 } from '../entities/published-payslip.entity';
 import { PayrollAuditService } from './payroll-audit.service';
+import { EmployeeFinanceRepaymentService } from '../../employee-finance/services/employee-finance-core.services';
+import { PayrollRun } from '../entities/payroll-run.entity';
+import { PayrollPeriod } from '../entities/payroll-calendar.entities';
 import { PayrollMoney } from './payroll-money.util';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 
@@ -77,18 +80,20 @@ export class PublishedPayslipService {
     private readonly audit: PayrollAuditService,
     @InjectRepository(PublishedPayslip)
     private readonly payslips: Repository<PublishedPayslip>,
+    private readonly repayments: EmployeeFinanceRepaymentService,
   ) {}
 
   async publish(
     actor: AuthenticatedUser,
     dto: PublishPayslipDto,
+    transaction?: EntityManager,
   ): Promise<FinancePayslip> {
     const companyId = this.hrAccess.ensureActorCompanyId(actor);
     const publishedByCompanyUserId =
       this.hrAccess.ensureActorMembershipId(actor);
     const employeeId = dto.employee_id;
     const values = finalizedValues(dto);
-    return this.dataSource.transaction(async (manager) => {
+    const publish = async (manager: EntityManager) => {
       await this.assertEmployeeInScope(manager, actor, companyId, employeeId);
       const repository = manager.getRepository(PublishedPayslip);
       const inserted = await repository
@@ -127,7 +132,10 @@ export class PublishedPayslipService {
         );
       }
       return financePayslip(row);
-    });
+    };
+    return transaction
+      ? publish(transaction)
+      : this.dataSource.transaction(publish);
   }
 
   async updatePayment(
@@ -163,6 +171,9 @@ export class PublishedPayslipService {
         );
       }
 
+      if (dto.payment_status === PublishedPayslipPaymentStatus.PAID && date) {
+        await this.postInternalRunRecoveries(manager, actor, row, date);
+      }
       const before = paymentAuditValues(row);
       row.paymentStatus = dto.payment_status;
       row.paymentDate = date;
@@ -183,6 +194,44 @@ export class PublishedPayslipService {
       );
       return financePayslip(saved);
     });
+  }
+
+  private async postInternalRunRecoveries(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    payslip: PublishedPayslip,
+    paymentDate: string,
+  ) {
+    const id = /^RUN-(\d+)-\d+$/.exec(payslip.reference)?.[1];
+    if (!id) return;
+    const run = await manager.getRepository(PayrollRun).findOneBy({
+      id: Number(id),
+      companyId: payslip.companyId,
+      status: 'LOCKED',
+    });
+    const result = run?.results.find(
+      (row) =>
+        row.publishedPayslipId === payslip.id &&
+        row.employeeId === payslip.employeeId,
+    );
+    if (!run || !result?.recoveries.length) return;
+    const period = await manager.getRepository(PayrollPeriod).findOneByOrFail({
+      id: run.periodId,
+      companyId: payslip.companyId,
+    });
+    for (const recovery of [...result.recoveries].sort(
+      (left, right) => left.accountId - right.accountId,
+    )) {
+      await this.repayments.recordPayrollRecovery(manager, {
+        ...recovery,
+        companyId: payslip.companyId,
+        employeeId: payslip.employeeId,
+        runId: run.id,
+        paymentDate,
+        scheduledPaymentDate: period.paymentDate,
+        confirmedBy: this.hrAccess.ensureActorMembershipId(actor),
+      });
+    }
   }
 
   async currentForEmployee(

@@ -34,6 +34,7 @@ import { EmployeeNumberService } from './employee-number.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
 import { EmployeesService } from './employees.service';
 import { EmployeeProfileRecordsService } from './employee-profile-records.service';
+import { FamilyContactsModule } from './family-contacts.module';
 import {
   HrProfileRecordChangesController,
   MyProfileRecordsController,
@@ -114,6 +115,7 @@ import { ConditionalBullModule } from '../../../infrastructure/queues/conditiona
     UsersModule,
     DefaultAvatarsModule,
     HrSharedModule,
+    FamilyContactsModule,
     forwardRef(() => OnboardingModule),
     HrLaunchReadinessModule,
     LeaveModule,

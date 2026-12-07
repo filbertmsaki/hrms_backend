@@ -24,6 +24,7 @@ import { TeamAttendanceQueryDto } from './dtos/team-attendance-query.dto';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { UsersService } from '../../users/users.service';
 import { EmployeesService } from '../employees/employees.service';
+import { FamilyContactsService } from '../employees/family-contacts.service';
 import { LeaveService } from '../leave/leave.service';
 import { CancelLeaveRequestDto } from '../leave/dtos/cancel-leave-request.dto';
 import { UpdateLeaveRequestDto } from '../leave/dtos/update-leave-request.dto';
@@ -180,6 +181,7 @@ export class EmployeeSelfServiceService {
     private readonly offboardingService: OffboardingService,
     private readonly hrAccessService: HrAccessService,
     private readonly defaultAvatarsService: DefaultAvatarsService,
+    private readonly familyContacts: FamilyContactsService,
     @Optional()
     @Inject(WorkActivityInsightsService)
     private readonly workActivityInsightsService: WorkActivityInsightsPort = {
@@ -2088,6 +2090,10 @@ export class EmployeeSelfServiceService {
   ) {
     const companyId = this.ensureCompanyId(actor);
     const employeeId = await this.resolveEmployeeId(actor);
+    await this.assertLegacyEmergencyUpdateAllowed(
+      companyId,
+      dto.requested_changes,
+    );
 
     const request = this.profileUpdateRequestRepository.create({
       companyId,
@@ -2118,6 +2124,11 @@ export class EmployeeSelfServiceService {
           if (!request) {
             throw new NotFoundException('Profile update request not found.');
           }
+
+          await this.assertLegacyEmergencyUpdateAllowed(
+            companyId,
+            request.requestedChanges,
+          );
 
           if (!this.isEditableSelfServiceStatus(request.status)) {
             throw new BadRequestException(
@@ -2163,6 +2174,10 @@ export class EmployeeSelfServiceService {
       );
     }
     if (dto.requested_changes !== undefined) {
+      await this.assertLegacyEmergencyUpdateAllowed(
+        companyId,
+        dto.requested_changes,
+      );
       request.requestedChanges = dto.requested_changes;
     }
     if (dto.reason !== undefined) request.reason = dto.reason ?? null;
@@ -2203,6 +2218,21 @@ export class EmployeeSelfServiceService {
       created_at: r.createdAt,
       updated_at: r.updatedAt,
     };
+  }
+
+  private async assertLegacyEmergencyUpdateAllowed(
+    companyId: number,
+    changes: Record<string, unknown>,
+  ) {
+    if (
+      (changes.emergency_contact_name !== undefined ||
+        changes.emergency_contact_phone !== undefined) &&
+      !(await this.familyContacts.policy(companyId)).allow_self_service
+    ) {
+      throw new ForbiddenException(
+        'Self-service family contact updates are unavailable.',
+      );
+    }
   }
 
   // ─── Manager / Team Attendance ──────────────────────────────────────────────

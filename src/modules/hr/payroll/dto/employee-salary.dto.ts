@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   ArrayUnique,
+  Matches,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -13,6 +14,7 @@ import {
   Length,
   MaxLength,
   Min,
+  MinLength,
   ValidateNested,
 } from 'class-validator';
 
@@ -122,8 +124,7 @@ export class SalaryComponentOverrideDto {
   excluded?: boolean;
 }
 
-/** Initial salary set-up for an employee who has no active compensation. */
-export class AssignEmployeeSalaryDto {
+export class SalaryProposalDto {
   @IsString()
   @MaxLength(100)
   salary_structure_code: string;
@@ -137,18 +138,22 @@ export class AssignEmployeeSalaryDto {
   currency?: string;
 
   @IsDateString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
   effective_from: string;
-
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  assigned_approver_company_user_id: number;
 
   @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => SalaryComponentOverrideDto)
   component_overrides?: SalaryComponentOverrideDto[];
+}
+
+/** Initial salary set-up for an employee who has no active compensation. */
+export class AssignEmployeeSalaryDto extends SalaryProposalDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  assigned_approver_company_user_id: number;
 
   @IsOptional()
   @IsString()
@@ -171,8 +176,22 @@ export class AssignSalaryApproversDto {
   company_user_ids: number[];
 }
 
+export class RejectStartingSalaryDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(2000)
+  reason: string;
+}
+
 export class EmployeeSalaryPreviewQueryDto {
   @IsOptional()
   @IsDateString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
   as_of?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  history_page?: number;
 }

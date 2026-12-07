@@ -1,3 +1,5 @@
+import { FAMILY_CONTACT_ROLE_GRANTS } from '../hr/employees/family-contact-permissions';
+
 export type CompanyRoleSeed = {
   name: string;
   displayName: string;
@@ -1581,6 +1583,11 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
 export const COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = RAW_COMPANY_ROLE_SEEDS.map(
   (role) => ({
     ...role,
-    permissionNames: Array.from(new Set(role.permissionNames)),
+    permissionNames: Array.from(
+      new Set([
+        ...role.permissionNames,
+        ...(FAMILY_CONTACT_ROLE_GRANTS[role.name] ?? []),
+      ]),
+    ),
   }),
 );

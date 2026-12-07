@@ -1,4 +1,5 @@
 import { PermissionScope } from './enums/permission-scope.enum';
+import { FAMILY_CONTACT_PERMISSION_DEFINITIONS } from '../hr/employees/family-contact-permissions';
 
 type PermissionSeed = {
   name: string;
@@ -78,6 +79,7 @@ export function resolvePermissionScope(name: string): PermissionScope {
 }
 
 export const PERMISSION_SEEDS: PermissionSeed[] = [
+  ...FAMILY_CONTACT_PERMISSION_DEFINITIONS,
   // Installation-managed KPI and performance definitions. Grants are assigned separately.
   {
     name: 'kpi_applicability_rules:create',

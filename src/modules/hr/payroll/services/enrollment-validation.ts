@@ -76,6 +76,8 @@ export type EnrollmentSchemeInput = StatutorySchemeInput & {
 
 /** Everything validation reads, loaded by the activation service. */
 export type EnrollmentValidationInput = {
+  periodEarnings?: Parameters<typeof buildSalaryBreakdown>[0]['periodEarnings'];
+  periodBasicSalary?: string;
   enrollmentId: number;
   effectiveFrom: string;
   /** Defaults to now. */
@@ -204,15 +206,18 @@ export function enrollmentStatutoryContext(
 export function enrollmentSalaryBreakdown(input: EnrollmentValidationInput) {
   if (!input.structure?.lines.length || !input.compensation) return null;
   try {
+    const basicSalary =
+      input.periodBasicSalary ?? input.compensation.baseSalary;
     return {
-      basic_salary: PayrollMoney.add(input.compensation.baseSalary),
+      basic_salary: PayrollMoney.add(basicSalary),
       as_of: input.effectiveFrom,
       ...buildSalaryBreakdown({
         lines: input.structure.lines,
-        baseSalary: input.compensation.baseSalary,
+        baseSalary: basicSalary,
         overrides: input.compensation.overrides,
         statutorySchemes: input.statutorySchemes,
         statutoryContext: enrollmentStatutoryContext(input),
+        periodEarnings: input.periodEarnings,
       }),
     };
   } catch {

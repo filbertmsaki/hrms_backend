@@ -8,6 +8,7 @@ import { Company } from '../src/modules/companies/entities/company.entity';
 import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
 import { User } from '../src/modules/users/entities/user.entity';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
+import { EmployeeRelative } from '../src/modules/hr/employees/entities/employee-relative.entity';
 import { EmployeeBankAccount } from '../src/modules/hr/employees/entities/employee-bank-account.entity';
 import { Position } from '../src/modules/hr/positions/entities/position.entity';
 import { EmployeePayrollProfile } from '../src/modules/hr/payroll/entities/employee-payroll-profile.entity';
@@ -106,6 +107,17 @@ describe('Onboarding readiness and activation (real PostgreSQL)', () => {
       hire_date: '2026-01-01',
       primary_position_id: position.id,
       reports_to: manager.id,
+    });
+    await source.getRepository(EmployeeRelative).save({
+      employee_id: employee.id,
+      full_name: 'Onboarding Contact',
+      relationship: 'sister',
+      phone: '+255762650393',
+      is_relative: true,
+      is_next_of_kin: true,
+      is_primary_next_of_kin: true,
+      is_emergency_contact: true,
+      emergency_priority: 1,
     });
     actor = {
       id: userId,
@@ -401,6 +413,31 @@ describe('Onboarding readiness and activation (real PostgreSQL)', () => {
       ).employment_status,
     ).toBe('active');
     expect((await service.getOverview(companyId, 0, actor)).data).toEqual([]);
+  });
+
+  it('blocks final activation when family contact requirements are incomplete', async () => {
+    await makeReady();
+    await source
+      .getRepository(EmployeeRelative)
+      .update({ employee_id: employee.id }, { archived_at: new Date() });
+    const readiness = await service.getActivationReadiness(
+      companyId,
+      onboarding.id,
+      actor,
+    );
+    expect(readiness.ready_to_activate).toBe(false);
+    expect(readiness.requirements).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: 'Family & Contacts — next of kin',
+          status: 'blocked',
+        }),
+        expect.objectContaining({
+          label: 'Family & Contacts — emergency contacts',
+          status: 'blocked',
+        }),
+      ]),
+    );
   });
 
   it('rolls back employee/request changes if a transactional activation step fails, then allows retry', async () => {

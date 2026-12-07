@@ -245,6 +245,9 @@ describe('EmployeeSelfServiceService', () => {
           default_avatar_id: null,
         }),
       } as unknown as DefaultAvatarsService,
+      {
+        policy: jest.fn().mockResolvedValue({ allow_self_service: true }),
+      } as never,
     );
   });
 
