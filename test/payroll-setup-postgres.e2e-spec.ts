@@ -349,6 +349,16 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       .post(api(`/salary-structures/${str003.id}/submit`))
       .set('Authorization', maker)
       .expect(201);
+    const ownPending = await http()
+      .get(api(`/salary-structures/${str003.id}`))
+      .set('Authorization', maker)
+      .expect(200);
+    expect(ownPending.body.can_approve).toBe(true);
+    const otherPending = await http()
+      .get(api(`/salary-structures/${str003.id}`))
+      .set('Authorization', otherPreparer)
+      .expect(200);
+    expect(otherPending.body.can_approve).toBe(false);
     await http()
       .post(api(`/salary-structures/${str003.id}/approve`))
       .set('Authorization', otherPreparer)

@@ -214,6 +214,7 @@ export class SalaryStructuresService {
       .getRawOne<{ count: string }>();
     return {
       ...structure,
+      can_approve: canApproveStructure(actor, structure),
       lines: resolved.lines,
       versions,
       employee_count: Number(employees?.count ?? 0),
@@ -479,12 +480,7 @@ export class SalaryStructuresService {
           'Only a structure pending approval can be approved.',
         );
       assertCompanyApprover(actor);
-      if (
-        !hasPermission(actor.permissions, 'payroll:structure-approve') &&
-        (!hasPermission(actor.permissions, 'payroll:config') ||
-          (actor.companyMembershipId !== structure.createdByCompanyUserId &&
-            actor.companyMembershipId !== structure.submittedByCompanyUserId))
-      )
+      if (!canApproveStructure(actor, structure))
         throw new ForbiddenException(
           'You can only approve a salary structure you prepared or submitted.',
         );
@@ -840,6 +836,20 @@ function assertCompanyApprover(actor: AuthenticatedUser) {
     throw new ForbiddenException(
       'Only a member of this company can approve salary structures.',
     );
+}
+
+function canApproveStructure(
+  actor: AuthenticatedUser,
+  structure: SalaryStructure,
+) {
+  const membershipId = actor.companyMembershipId;
+  return (
+    !!membershipId &&
+    (hasPermission(actor.permissions, 'payroll:structure-approve') ||
+      (hasPermission(actor.permissions, 'payroll:config') &&
+        (membershipId === structure.createdByCompanyUserId ||
+          membershipId === structure.submittedByCompanyUserId)))
+  );
 }
 
 /** For previews: assume membership of every scheme the structure lists. */
