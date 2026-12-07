@@ -124,6 +124,7 @@ export type BreakdownLine = {
   calculation: string;
   amount: string;
   show_on_payslip: boolean;
+  non_cash?: true;
 };
 
 export type StructureLineWithComponent = Pick<
@@ -134,7 +135,11 @@ export type StructureLineWithComponent = Pick<
   | 'percentage'
   | 'applicability'
   | 'displayOrder'
-> & { component: SalaryComponent };
+> & {
+  component: SalaryComponent;
+  employeeAssignment?: boolean;
+  proration?: { days: number; totalDays: number };
+};
 
 /**
  * Monthly salary breakdown for one employee from a structure: earnings,
@@ -147,7 +152,7 @@ export function buildSalaryBreakdown(args: {
   overrides: Record<string, SalaryComponentOverride> | null;
   statutorySchemes: StatutorySchemeInput[];
   statutoryContext: StatutoryEmployeeContext;
-  periodEarnings?: Array<{ component: SalaryComponent; amount: string }>;
+  periodComponents?: Array<{ component: SalaryComponent; amount: string }>;
 }) {
   const ordered = [...args.lines].sort(
     (a, b) =>
@@ -178,17 +183,45 @@ export function buildSalaryBreakdown(args: {
     component: SalaryComponent,
     amount: string,
     calculation: string,
+    structureLine?: StructureLineWithComponent,
   ) => {
+    const proration = structureLine?.proration;
+    if (proration)
+      amount = PayrollMoney.multiplyRatio(
+        amount,
+        proration.days,
+        proration.totalDays,
+      );
     const row: BreakdownLine = {
       component_code: component.code,
       component_name: component.name,
       category: component.category,
-      calculation,
+      calculation: structureLine?.employeeAssignment
+        ? 'Approved employee assignment'
+        : calculation,
       amount,
       show_on_payslip: component.showOnPayslip,
+      ...(component.category === SalaryComponentCategoryEnum.EARNING &&
+      !component.includeInGross
+        ? { non_cash: true }
+        : {}),
     };
+    const target =
+      component.category === SalaryComponentCategoryEnum.EARNING
+        ? earnings
+        : component.category === SalaryComponentCategoryEnum.DEDUCTION
+          ? deductions
+          : employer;
+    const prior = structureLine?.employeeAssignment
+      ? target.find(
+          (item) =>
+            item.component_code === component.code &&
+            item.calculation === row.calculation,
+        )
+      : undefined;
+    if (prior) prior.amount = PayrollMoney.add(prior.amount, amount);
+    else target.push(row);
     if (component.category === SalaryComponentCategoryEnum.EARNING) {
-      earnings.push(row);
       if (component.includeInGross)
         bases.gross = PayrollMoney.add(bases.gross, amount);
       if (component.includeInPaye)
@@ -199,16 +232,14 @@ export function buildSalaryBreakdown(args: {
         bases.sdlBase = PayrollMoney.add(bases.sdlBase, amount);
       if (component.includeInWcf)
         bases.wcfBase = PayrollMoney.add(bases.wcfBase, amount);
-    } else if (component.category === SalaryComponentCategoryEnum.DEDUCTION) {
-      deductions.push(row);
-    } else {
-      employer.push(row);
     }
   };
 
   for (const line of ordered) {
     const component = line.component;
-    const override = args.overrides?.[component.code];
+    const override = line.employeeAssignment
+      ? undefined
+      : args.overrides?.[component.code];
     if (override?.excluded) {
       excluded.push(component.code);
       continue;
@@ -245,6 +276,7 @@ export function buildSalaryBreakdown(args: {
         component,
         PayrollMoney.multiplyPercent(args.baseSalary, rate),
         `${Number(rate)}% of basic`,
+        line,
       );
       continue;
     }
@@ -254,15 +286,18 @@ export function buildSalaryBreakdown(args: {
       component,
       PayrollMoney.add(amount),
       override?.amount ? 'Employee override' : 'Fixed',
+      line,
     );
   }
 
-  for (const earning of args.periodEarnings ?? []) {
-    push(earning.component, earning.amount, 'Approved payroll period input');
+  for (const input of args.periodComponents ?? []) {
+    push(input.component, input.amount, 'Approved payroll period input');
   }
 
   for (const line of percentageOfGross) {
-    const override = args.overrides?.[line.component.code];
+    const override = line.employeeAssignment
+      ? undefined
+      : args.overrides?.[line.component.code];
     const rate =
       override?.rate ??
       line.percentage ??
@@ -278,6 +313,7 @@ export function buildSalaryBreakdown(args: {
       line.component,
       PayrollMoney.multiplyPercent(bases.gross, rate),
       `${Number(rate)}% of gross`,
+      line,
     );
   }
 

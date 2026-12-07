@@ -1,10 +1,12 @@
 import {
   Body,
   Controller,
+  DefaultValuePipe,
   Get,
   Param,
   ParseIntPipe,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -87,6 +89,24 @@ export class PayrollRunsController {
     @Param('employeeId', ParseIntPipe) employeeId: number,
   ) {
     return this.runs.inputWorkspace(req.user, employeeId);
+  }
+
+  @Get('employees/:employeeId/inputs/history')
+  @PermissionsAny(
+    'payroll:inputs-read',
+    'payroll:inputs',
+    'payroll:inputs-approve',
+  )
+  inputHistory(
+    @Req() req: Authed,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+  ) {
+    return this.runs.inputHistory(
+      req.user,
+      employeeId,
+      Math.max(1, Math.min(100000, page)),
+    );
   }
 
   @Post('employees/:employeeId/inputs')

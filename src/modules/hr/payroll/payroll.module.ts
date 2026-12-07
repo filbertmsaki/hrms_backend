@@ -14,6 +14,7 @@ import { EmployeeBankAccount } from '../employees/entities/employee-bank-account
 import { Employee } from '../employees/entities/employee.entity';
 import { HrSharedModule } from '../shared/hr-shared.module';
 import { EmployeePayrollController } from './controllers/employee-payroll.controller';
+import { EmployeePayrollComponentsController } from './controllers/employee-payroll-components.controller';
 import { EmployeePayrollEnrollmentsController } from './controllers/employee-payroll-enrollments.controller';
 import { MyFinancePayrollController } from './controllers/my-finance-payroll.controller';
 import { PayrollActivationController } from './controllers/payroll-activation.controller';
@@ -27,6 +28,7 @@ import {
   EmployeeStatutoryMembership,
 } from './entities/employee-payroll-enrollment.entities';
 import { EmployeePayrollProfile } from './entities/employee-payroll-profile.entity';
+import { EmployeePayrollComponentChange } from './entities/employee-payroll-component.entity';
 import { PayrollEnrollmentInputs } from './entities/payroll-enrollment-inputs.entity';
 import {
   PayrollAccountingMapping,
@@ -62,6 +64,7 @@ import {
   EmployeeSalaryService,
 } from './services/employee-salary.service';
 import { EmployeePayrollEnrollmentService } from './services/employee-payroll-enrollment.service';
+import { EmployeePayrollComponentsService } from './services/employee-payroll-components.service';
 import { EnrollmentReadinessService } from './services/enrollment-readiness.service';
 import { MyFinanceOverviewService } from './services/my-finance-overview.service';
 import { MyPayslipPdfService } from './services/my-payslip-pdf.service';
@@ -99,6 +102,7 @@ export const PAYROLL_ENTITIES = [
   PayrollApprovalLevel,
   PayrollAuditLog,
   EmployeePayrollProfile,
+  EmployeePayrollComponentChange,
   EmployeePayrollEnrollment,
   EmployeePayrollEnrollmentApproval,
   PayrollEnrollmentInputs,
@@ -130,6 +134,7 @@ export const PAYROLL_ENTITIES = [
   controllers: [
     PayrollSetupController,
     EmployeePayrollController,
+    EmployeePayrollComponentsController,
     PayrollOvertimeRequestsController,
     EmployeePayrollEnrollmentsController,
     PayrollActivationController,
@@ -151,6 +156,7 @@ export const PAYROLL_ENTITIES = [
     EmployeeSalaryService,
     PayrollOvertimeRequestService,
     EmployeePayrollEnrollmentService,
+    EmployeePayrollComponentsService,
     EnrollmentReadinessService,
     PayrollActivationService,
     MyFinanceOverviewService,

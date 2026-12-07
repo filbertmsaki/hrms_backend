@@ -1,12 +1,14 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import {
+  Between,
   EntityManager,
   In,
   LessThanOrEqual,
   MoreThanOrEqual,
   IsNull,
 } from 'typeorm';
+import Decimal from 'decimal.js';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import {
   EmploymentContract,
@@ -37,6 +39,8 @@ import {
 } from '../entities/employee-payroll-enrollment.entities';
 import { EmployeePayrollProfile } from '../entities/employee-payroll-profile.entity';
 import { PayrollPeriodInput } from '../entities/payroll-run.entity';
+import { PayrollOvertimeRequest } from '../entities/payroll-overtime-request.entity';
+import { PayrollPolicy } from '../entities/payroll-policy.entity';
 import { PayrollAccountingMapping } from '../entities/payroll-accounting.entities';
 import {
   PayrollCalendar,
@@ -66,9 +70,17 @@ import {
   ValidationCheck,
 } from './enrollment-validation';
 import { PayrollMoney } from './payroll-money.util';
+import {
+  acceptsPeriodInput,
+  replacesPlaceholder,
+  resolveEmployeePayrollComponents,
+} from './employee-payroll-components.service';
 import { countPayrollEmployerHeadcount } from './payroll-employer-headcount';
 import { PayrollSetupStatusService } from './payroll-setup-status.service';
-import { fitSalaryOverridesToStructure } from './salary-breakdown';
+import {
+  fitSalaryOverridesToStructure,
+  type StructureLineWithComponent,
+} from './salary-breakdown';
 import { SalaryStructureResolver } from './salary-structures.service';
 import { statutorySkipReason } from './statutory-calculator';
 import { StatutoryConfigurationService } from './statutory-configuration.service';
@@ -140,6 +152,8 @@ export class EnrollmentReadinessService {
       allowHold?: boolean;
       setupCache?: SetupReadinessCache;
       periodBasicSalary?: string;
+      splitBasic?: boolean;
+      periodSalary?: EmployeeCompensationVersion[];
     },
   ) {
     const { companyId, employeeId } = row;
@@ -359,22 +373,79 @@ export class EnrollmentReadinessService {
           order: { id: 'ASC' },
         })
       : [];
-    const periodComponents = periodInputs.length
+    const inputComponents = periodInputs.length
       ? await manager.getRepository(SalaryComponent).findBy({
           companyId,
           code: In([
             ...new Set(periodInputs.map((item) => item.componentCode)),
           ]),
-          status: PayrollRecordStatusEnum.ACTIVE,
-          category: SalaryComponentCategoryEnum.EARNING,
         })
       : [];
-    const periodEarnings = periodInputs.flatMap((item) => {
-      const component = periodComponents.find(
+    const periodComponents = periodInputs.flatMap((item) => {
+      const component = inputComponents.find(
         (entry) => entry.code === item.componentCode,
       );
-      return component ? [{ component, amount: item.amount }] : [];
+      return component && acceptsPeriodInput(component)
+        ? [{ component, amount: item.amount }]
+        : [];
     });
+    const baseLines = resolved?.lines ?? [];
+    const overtime = firstPeriod
+      ? await this.approvedOvertime(
+          manager,
+          firstPeriod,
+          row,
+          baseLines,
+          options?.periodSalary ?? (compensation ? [compensation] : []),
+        )
+      : null;
+    const individual = await resolveEmployeePayrollComponents(
+      manager,
+      companyId,
+      employeeId,
+      date,
+      options?.periodBasicSalary && firstPeriod
+        ? {
+            startDate: firstPeriod.startDate,
+            endDate: firstPeriod.endDate,
+            prorationMethod: settings?.prorationMethod,
+            splitBasic: options.splitBasic,
+          }
+        : undefined,
+    );
+    const assignmentCodes = new Set(
+      individual.lines.map((line) => line.component.code),
+    );
+    const assignedLines = individual.lines.filter(({ component }) => {
+      if (
+        baseLines.some(
+          (line) =>
+            line.component.code === component.code &&
+            !replacesPlaceholder(line),
+        ) ||
+        adjustments.lines.some((line) => line.code === component.code) ||
+        periodComponents.some((item) => item.component.code === component.code)
+      ) {
+        individual.problems.push(
+          `${component.code} duplicates a salary component, period input, or authorized deduction.`,
+        );
+        return false;
+      }
+      return true;
+    });
+    const duplicatePeriodInput = periodComponents.some(
+      ({ component }) =>
+        adjustments.lines.some((line) => line.code === component.code) ||
+        baseLines.some(
+          (line) =>
+            line.component.code === component.code &&
+            ![
+              SalaryComponentCalculationEnum.VARIABLE,
+              SalaryComponentCalculationEnum.CALCULATED,
+              SalaryComponentCalculationEnum.POLICY_BASED,
+            ].includes(line.calculationMethod),
+        ),
+    );
     const input: EnrollmentValidationInput = {
       enrollmentId: row.id,
       effectiveFrom: date,
@@ -428,7 +499,14 @@ export class EnrollmentReadinessService {
             ...resolved.structure,
             // The resolver only returns approved versions within their dated window.
             status: SalaryStructureStatusEnum.ACTIVE,
-            lines: resolved.lines,
+            lines: [
+              ...baseLines.filter(
+                (line) =>
+                  !assignmentCodes.has(line.component.code) ||
+                  !replacesPlaceholder(line),
+              ),
+              ...assignedLines,
+            ],
           }
         : null,
       gradeCode,
@@ -440,7 +518,10 @@ export class EnrollmentReadinessService {
       memberships: onDate,
       employerSector: settings?.employerSector ?? null,
       employerHeadcount: headcount,
-      periodEarnings,
+      periodComponents: [
+        ...periodComponents,
+        ...(overtime?.input ? [overtime.input] : []),
+      ],
       periodBasicSalary: options?.periodBasicSalary,
       negativeNetSalaryPolicy: settings?.negativeNetSalaryPolicy ?? null,
       additionalLines: adjustments.lines.map(
@@ -697,9 +778,19 @@ export class EnrollmentReadinessService {
     );
     add(
       'APPROVED_PERIOD_INPUTS',
-      periodEarnings.length === periodInputs.length,
-      'Approved one-time earnings require their configured earning components to stay active.',
+      periodComponents.length === periodInputs.length && !duplicatePeriodInput,
+      duplicatePeriodInput
+        ? 'A payroll period input duplicates a structure component or an authorized deduction.'
+        : 'Approved period inputs require eligible components to stay active.',
     );
+    add(
+      'EMPLOYEE_COMPONENTS',
+      !individual.problems.length,
+      [...new Set(individual.problems)].join(' ') ||
+        'Employee component assignments are eligible for this period.',
+    );
+    if (overtime?.problem)
+      add('OVERTIME_CONFIGURATION', false, overtime.problem);
     add(
       'SALARY_SIMULATION',
       !!validation.preview &&
@@ -780,9 +871,114 @@ export class EnrollmentReadinessService {
             item.creditAccountId,
           ]),
         ],
+        ...(individual.revisions.length
+          ? { employeeComponents: individual.revisions }
+          : {}),
+        ...(overtime?.input ? { overtime: overtime.ids } : {}),
         preview: validation.preview,
       }),
     };
+  }
+
+  private async approvedOvertime(
+    manager: EntityManager,
+    period: PayrollPeriod,
+    enrollment: EmployeePayrollEnrollment,
+    lines: StructureLineWithComponent[],
+    salary: EmployeeCompensationVersion[],
+  ) {
+    const { companyId, employeeId } = enrollment;
+    const rows = await manager.getRepository(PayrollOvertimeRequest).find({
+      where: {
+        companyId,
+        employeeId,
+        workDate: Between(period.startDate, period.endDate),
+        status: 'APPROVED',
+      },
+      order: { id: 'ASC' },
+    });
+    if (!rows.length) return null;
+    const policy = await manager
+      .getRepository(PayrollPolicy)
+      .findOneBy({ companyId, policyKey: 'OVERTIME', isActive: true });
+    const payable = rows.filter(
+      (row) =>
+        !(
+          policy?.treatment === 'NOT_PAID' &&
+          policy.effectiveFrom <= row.workDate
+        ) &&
+        coversDate(
+          enrollment.effectiveFrom,
+          enrollment.effectiveTo,
+          row.workDate,
+        ),
+    );
+    if (!payable.length) return null;
+    const line = lines.find((item) => item.component.code === 'OVERTIME');
+    const component =
+      line?.component ??
+      (await manager
+        .getRepository(SalaryComponent)
+        .findOneBy({ companyId, code: 'OVERTIME' }));
+    const multiplier = Number(component?.calculationConfig?.hourly_multiplier);
+    const divisor = Number(component?.calculationConfig?.monthly_hours_divisor);
+    if (
+      !component ||
+      (line?.calculationMethod ?? component.calculationMethod) !==
+        SalaryComponentCalculationEnum.HOURLY_FORMULA ||
+      component.status !== PayrollRecordStatusEnum.ACTIVE ||
+      !component.includeInGross ||
+      !(multiplier > 0 && divisor > 0)
+    ) {
+      return {
+        problem:
+          'Approved overtime requires an hourly OVERTIME component and its configured multiplier and monthly hours.',
+        input: null,
+      };
+    }
+    let amount = new Decimal(0);
+    const ids: number[] = [];
+    for (const row of payable) {
+      const version =
+        salary.find((item) =>
+          coversDate(item.effectiveFrom, item.effectiveTo, row.workDate),
+        ) ??
+        (await manager
+          .getRepository(EmployeeCompensationVersion)
+          .createQueryBuilder('salary')
+          .where({ companyId, employeeId, status: In(approved) })
+          .andWhere(
+            'salary.effectiveFrom <= :date AND (salary.effectiveTo IS NULL OR salary.effectiveTo >= :date)',
+            { date: row.workDate },
+          )
+          .orderBy('salary.effectiveFrom', 'DESC')
+          .addOrderBy('salary.id', 'DESC')
+          .getOne());
+      if (!version)
+        return {
+          problem:
+            'Approved overtime requires a salary effective on each work date.',
+          input: null,
+        };
+      if (version.componentOverrides?.OVERTIME?.excluded) continue;
+      ids.push(row.id);
+      amount = amount.plus(
+        new Decimal(version.baseSalary)
+          .times(multiplier)
+          .times(row.requestedMinutes)
+          .div(divisor)
+          .div(60),
+      );
+    }
+    return ids.length
+      ? {
+          input: {
+            component,
+            amount: amount.toFixed(2, Decimal.ROUND_HALF_UP),
+          },
+          ids,
+        }
+      : null;
   }
 
   /** Calculate due amounts using existing schedules. The preview never posts recoveries. */

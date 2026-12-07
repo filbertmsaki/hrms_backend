@@ -44,7 +44,6 @@ import {
   PayrollPeriodStatusEnum,
   PayrollProrationMethodEnum,
   PayrollRecordStatusEnum,
-  SalaryComponentCalculationEnum,
   SalaryComponentCategoryEnum,
 } from '../payroll.enums';
 import {
@@ -53,6 +52,7 @@ import {
   type SetupReadinessCache,
 } from './enrollment-readiness.service';
 import { failedErrors } from './enrollment-validation';
+import { acceptsPeriodInput } from './employee-payroll-components.service';
 import { PayrollAuditService } from './payroll-audit.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
 import { PayrollMoney } from './payroll-money.util';
@@ -357,21 +357,7 @@ export class PayrollRunService {
         take: 24,
       }),
       this.dataSource.getRepository(SalaryComponent).find({
-        where: [
-          {
-            companyId,
-            status: PayrollRecordStatusEnum.ACTIVE,
-            category: SalaryComponentCategoryEnum.EARNING,
-            calculationMethod: SalaryComponentCalculationEnum.VARIABLE,
-          },
-          {
-            companyId,
-            status: PayrollRecordStatusEnum.ACTIVE,
-            category: SalaryComponentCategoryEnum.EARNING,
-            code: 'ARREARS',
-          },
-        ],
-        select: { code: true, name: true },
+        where: { companyId, status: PayrollRecordStatusEnum.ACTIVE },
         order: { name: 'ASC' },
       }),
     ]);
@@ -383,7 +369,46 @@ export class PayrollRunService {
         cutoffDate,
       })),
       sourcePeriods: sourcePeriods.map(({ id, name }) => ({ id, name })),
-      components,
+      components: components
+        .filter(acceptsPeriodInput)
+        .map(({ code, name, category }) => ({ code, name, category })),
+    };
+  }
+
+  async inputHistory(
+    actor: AuthenticatedUser,
+    employeeId: number,
+    page: number,
+  ) {
+    const companyId = await this.employeeScope(actor, employeeId);
+    const pageSize = 20;
+    const [rows, total] = await this.dataSource
+      .getRepository(PayrollPeriodInput)
+      .findAndCount({
+        where: { companyId, employeeId },
+        order: { id: 'DESC' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      });
+    const [periods, components] = await Promise.all([
+      this.dataSource
+        .getRepository(PayrollPeriod)
+        .findBy({ companyId, id: In(rows.map((row) => row.periodId)) }),
+      this.dataSource
+        .getRepository(SalaryComponent)
+        .findBy({ companyId, code: In(rows.map((row) => row.componentCode)) }),
+    ]);
+    return {
+      total,
+      pageSize,
+      entries: rows.map((row) => ({
+        ...row,
+        periodName:
+          periods.find((period) => period.id === row.periodId)?.name ?? '',
+        componentName:
+          components.find((component) => component.code === row.componentCode)
+            ?.name ?? row.componentCode,
+      })),
     };
   }
 
@@ -417,28 +442,28 @@ export class PayrollRunService {
         companyId,
         code: dto.component_code,
         status: PayrollRecordStatusEnum.ACTIVE,
-        category: SalaryComponentCategoryEnum.EARNING,
       });
-      if (
-        !component ||
-        !component.includeInGross ||
-        (component.code !== 'ARREARS' &&
-          component.calculationMethod !==
-            SalaryComponentCalculationEnum.VARIABLE)
-      )
+      if (!component || !acceptsPeriodInput(component))
         throw new BadRequestException(
-          'Choose an active variable earning included in gross pay.',
+          'Choose an active component configured for individual period inputs.',
         );
       const amount = PayrollMoney.add(dto.amount);
       const reason = dto.reason.trim();
       if (PayrollMoney.toCents(amount) <= 0n || !reason)
         throw new BadRequestException('Enter a positive amount and a reason.');
       const reference = dto.reference?.trim() || null;
+      const deduction =
+        component.category === SalaryComponentCategoryEnum.DEDUCTION;
+      if (
+        component.category !== SalaryComponentCategoryEnum.EARNING &&
+        !reference
+      )
+        throw new BadRequestException('Enter the authorization reference.');
       const repository = manager.getRepository(PayrollPeriodInput);
-      if (component.code === 'ARREARS') {
+      if (component.code === 'ARREARS' || (deduction && dto.source_period_id)) {
         if (!dto.source_period_id || !reference)
           throw new BadRequestException(
-            'An arrears correction needs the source period and a unique reference.',
+            'A correction needs the source period and a unique reference.',
           );
         const source = await this.period(
           manager,
@@ -465,11 +490,23 @@ export class PayrollRunService {
           })
         )
           throw new ConflictException(
-            'This arrears reference is already recorded.',
+            'This correction reference is already recorded.',
           );
       } else if (dto.source_period_id) {
         throw new BadRequestException(
-          'A source period is only used for arrears.',
+          'A source period is only used for arrears or deduction corrections.',
+        );
+      } else if (
+        await repository.existsBy({
+          companyId,
+          employeeId,
+          periodId: period.id,
+          componentCode: component.code,
+          status: In(['DRAFT', 'APPROVED']),
+        })
+      ) {
+        throw new ConflictException(
+          'This employee already has an input for this component and period.',
         );
       }
       const row = await repository.save(
@@ -515,6 +552,13 @@ export class PayrollRunService {
         if (row.requestedBy === memberId)
           throw new ForbiddenException(
             'The preparer cannot approve this payroll input.',
+          );
+        const component = await manager
+          .getRepository(SalaryComponent)
+          .findOneBy({ companyId, code: row.componentCode });
+        if (!component || !acceptsPeriodInput(component))
+          throw new ConflictException(
+            'The component is no longer eligible for period inputs.',
           );
       } else if (row.requestedBy !== memberId) {
         throw new ForbiddenException(
@@ -617,7 +661,12 @@ export class PayrollRunService {
         manager,
         row,
         period.endDate,
-        { setupCache, periodBasicSalary: basicSalary },
+        {
+          setupCache,
+          periodBasicSalary: basicSalary,
+          splitBasic: versions.length > 1,
+          periodSalary: versions,
+        },
       );
       if (
         !validation.compensationVersionId ||
@@ -870,6 +919,7 @@ function toPayslipLine(item: {
   name: string;
   amount: string;
   category: string;
+  nonCash?: true;
 }): FinanceSalaryLine {
   const categories: Record<string, FinanceSalaryLine['category']> = {
     BASIC: Line.BASIC,
@@ -885,8 +935,9 @@ function toPayslipLine(item: {
     NHIF_EE: Line.HEALTH_INSURANCE,
   };
   return {
-    category:
-      item.category === 'EMPLOYER_CONTRIBUTION'
+    category: item.nonCash
+      ? Line.NON_CASH_BENEFIT
+      : item.category === 'EMPLOYER_CONTRIBUTION'
         ? Line.EMPLOYER_CONTRIBUTION
         : (categories[item.code] ??
           (item.category === 'DEDUCTION'

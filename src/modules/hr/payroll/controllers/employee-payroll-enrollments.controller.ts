@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  DefaultValuePipe,
   Get,
   Param,
   ParseIntPipe,
@@ -87,6 +88,20 @@ export class EmployeePayrollEnrollmentsController {
     @Param('employeeId', ParseIntPipe) employeeId: number,
   ) {
     return this.enrollments.employeeEnrollmentWorkspace(req.user, employeeId);
+  }
+
+  @Get('employee/:employeeId/history')
+  @PermissionsAny(READ, WRITE, 'payroll:activate')
+  employeeHistory(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+  ) {
+    return this.enrollments.employeeEnrollmentHistory(
+      req.user,
+      employeeId,
+      Math.max(1, Math.min(100000, page)),
+    );
   }
 
   @Get('employee/:employeeId/options')

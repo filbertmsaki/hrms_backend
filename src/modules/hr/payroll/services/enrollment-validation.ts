@@ -44,6 +44,7 @@ export type EnrollmentValidationPreview = {
     code: string;
     name: string;
     category: 'EARNING' | 'DEDUCTION' | 'EMPLOYER_CONTRIBUTION';
+    nonCash?: true;
     amount: string;
   }[];
   statutory: {
@@ -76,7 +77,9 @@ export type EnrollmentSchemeInput = StatutorySchemeInput & {
 
 /** Everything validation reads, loaded by the activation service. */
 export type EnrollmentValidationInput = {
-  periodEarnings?: Parameters<typeof buildSalaryBreakdown>[0]['periodEarnings'];
+  periodComponents?: Parameters<
+    typeof buildSalaryBreakdown
+  >[0]['periodComponents'];
   periodBasicSalary?: string;
   enrollmentId: number;
   effectiveFrom: string;
@@ -217,7 +220,7 @@ export function enrollmentSalaryBreakdown(input: EnrollmentValidationInput) {
         overrides: input.compensation.overrides,
         statutorySchemes: input.statutorySchemes,
         statutoryContext: enrollmentStatutoryContext(input),
-        periodEarnings: input.periodEarnings,
+        periodComponents: input.periodComponents,
       }),
     };
   } catch {
@@ -246,6 +249,7 @@ function previewOf(
       name: line.component_name,
       category: category(line.category),
       amount: line.amount,
+      ...(line.non_cash ? { nonCash: true } : {}),
     })),
     statutory: breakdown.statutory_lines.map((line) => ({
       schemeCode: line.scheme_code,

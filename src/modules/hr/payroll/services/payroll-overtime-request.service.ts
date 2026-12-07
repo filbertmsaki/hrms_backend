@@ -26,6 +26,8 @@ import { PayrollAuditService } from './payroll-audit.service';
 import { PayrollPeriod } from '../entities/payroll-calendar.entities';
 import { PayrollPolicy } from '../entities/payroll-policy.entity';
 import { PayrollPeriodStatusEnum } from '../payroll.enums';
+import { lockPayrollLifecycle } from './payroll-change-window';
+import { payrollBusinessDate } from './payroll-setup.helpers';
 
 /** Period statuses after which overtime inputs for its dates are frozen. */
 const INPUT_CLOSED_PERIOD_STATUSES = [
@@ -224,6 +226,32 @@ export class PayrollOvertimeRequestService {
     return this.decorate(companyId, rows);
   }
 
+  async listForEmployee(actor: AuthenticatedUser, employeeId: number) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const employee = await this.employeeRepository.findOneBy({
+      id: employeeId,
+      company_id: companyId,
+    });
+    if (!employee) throw new NotFoundException('Employee not found.');
+    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+    const canReview = hasPermission(actor.permissions, OVERTIME_HR_REVIEW);
+    const rows = await this.requestRepository.find({
+      where: {
+        companyId,
+        employeeId,
+        ...(canReview ? {} : { status: In(['APPROVED', 'REJECTED'] as const) }),
+      },
+      order: { workDate: 'DESC', id: 'DESC' },
+      take: 50,
+    });
+    return rows.map((row) => ({
+      ...row,
+      hrReviewBlockedReason: canReview
+        ? this.hrReviewBlockedReason(actor, row)
+        : null,
+    }));
+  }
+
   async decideManager(
     actor: AuthenticatedUser,
     id: number,
@@ -350,76 +378,93 @@ export class PayrollOvertimeRequestService {
     next: PayrollOvertimeRequestStatus,
     fields: Partial<PayrollOvertimeRequest>,
   ) {
-    if (next === 'APPROVED') {
-      const currentSummary = await this.attendanceRepository.findOne({
-        where: {
-          companyId: request.companyId,
-          employeeId: request.employeeId,
-          attendanceDate: request.workDate,
+    return this.requestRepository.manager.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, request.companyId);
+      if (next === 'APPROVED') {
+        const currentSummary = await manager
+          .getRepository(AttendanceDailySummary)
+          .findOne({
+            where: {
+              companyId: request.companyId,
+              employeeId: request.employeeId,
+              attendanceDate: request.workDate,
+            },
+          });
+        const currentCalculatedMinutes = Math.max(
+          0,
+          Number(currentSummary?.overtimeMinutes ?? 0),
+        );
+        if (
+          !currentSummary ||
+          currentCalculatedMinutes < request.requestedMinutes
+        ) {
+          throw new ConflictException(
+            'Calculated overtime changed after this request was submitted. Recalculate attendance and submit a request for the current payable amount.',
+          );
+        }
+        if (
+          !(await this.isApprovalRequired(
+            request.companyId,
+            request.workDate,
+            currentSummary,
+          ))
+        ) {
+          throw new ConflictException(
+            'The effective attendance policy no longer requires approval for this overtime request.',
+          );
+        }
+        const closedPeriod = await manager
+          .getRepository(PayrollPeriod)
+          .createQueryBuilder('period')
+          .where('period.companyId = :companyId', {
+            companyId: request.companyId,
+          })
+          .andWhere(':workDate BETWEEN period.startDate AND period.endDate', {
+            workDate: request.workDate,
+          })
+          .andWhere(
+            '(period.status IN (:...statuses) OR period.cutoffDate < :today)',
+            {
+              statuses: INPUT_CLOSED_PERIOD_STATUSES,
+              today: payrollBusinessDate(),
+            },
+          )
+          .getOne();
+        if (closedPeriod) {
+          throw new ConflictException(
+            'Overtime cannot be approved after payroll input has closed for this date.',
+          );
+        }
+      }
+      const repository = manager.getRepository(PayrollOvertimeRequest);
+      const result = await repository.update(
+        { id: request.id, companyId: request.companyId, status: expected },
+        { ...fields, status: next },
+      );
+      if (!result.affected) {
+        throw new ConflictException(
+          'This request has already moved to another stage.',
+        );
+      }
+      await this.auditService.log(
+        {
+          actor,
+          action: `payroll.overtime.${next === 'REJECTED' ? 'rejected' : next === 'APPROVED' ? 'approved' : 'manager_approved'}`,
+          entityType: 'PAYROLL_OVERTIME_REQUEST',
+          entityId: request.id,
+          summary: {
+            employee_id: request.employeeId,
+            work_date: request.workDate,
+            requested_minutes: request.requestedMinutes,
+          },
         },
+        manager,
+      );
+      return repository.findOneByOrFail({
+        companyId: request.companyId,
+        id: request.id,
       });
-      const currentCalculatedMinutes = Math.max(
-        0,
-        Number(currentSummary?.overtimeMinutes ?? 0),
-      );
-      if (
-        !currentSummary ||
-        currentCalculatedMinutes < request.requestedMinutes
-      ) {
-        throw new ConflictException(
-          'Calculated overtime changed after this request was submitted. Recalculate attendance and submit a request for the current payable amount.',
-        );
-      }
-      if (
-        !(await this.isApprovalRequired(
-          request.companyId,
-          request.workDate,
-          currentSummary,
-        ))
-      ) {
-        throw new ConflictException(
-          'The effective attendance policy no longer requires approval for this overtime request.',
-        );
-      }
-      const closedPeriod = await this.payrollPeriodRepository
-        .createQueryBuilder('period')
-        .where('period.companyId = :companyId', {
-          companyId: request.companyId,
-        })
-        .andWhere(':workDate BETWEEN period.startDate AND period.endDate', {
-          workDate: request.workDate,
-        })
-        .andWhere('period.status IN (:...statuses)', {
-          statuses: INPUT_CLOSED_PERIOD_STATUSES,
-        })
-        .getOne();
-      if (closedPeriod) {
-        throw new ConflictException(
-          'Overtime cannot be approved after payroll input has closed for this date.',
-        );
-      }
-    }
-    const result = await this.requestRepository.update(
-      { id: request.id, companyId: request.companyId, status: expected },
-      { ...fields, status: next },
-    );
-    if (!result.affected) {
-      throw new ConflictException(
-        'This request has already moved to another stage.',
-      );
-    }
-    await this.auditService.log({
-      actor,
-      action: `payroll.overtime.${next === 'REJECTED' ? 'rejected' : next === 'APPROVED' ? 'approved' : 'manager_approved'}`,
-      entityType: 'PAYROLL_OVERTIME_REQUEST',
-      entityId: request.id,
-      summary: {
-        employee_id: request.employeeId,
-        work_date: request.workDate,
-        requested_minutes: request.requestedMinutes,
-      },
     });
-    return this.findRequest(request.companyId, request.id);
   }
 
   private async decorate(companyId: number, rows: PayrollOvertimeRequest[]) {

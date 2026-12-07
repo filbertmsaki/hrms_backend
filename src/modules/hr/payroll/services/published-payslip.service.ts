@@ -383,6 +383,7 @@ function finalizedValues(dto: PublishPayslipDto): PublishedValues {
         'Only adjustment lines may have a negative amount.',
       );
     }
+    if (line.category === LineCategory.NON_CASH_BENEFIT) continue;
     if (line.category === LineCategory.EMPLOYER_CONTRIBUTION) {
       employer += amount;
     } else if (DEDUCTION_CATEGORIES.has(line.category)) {

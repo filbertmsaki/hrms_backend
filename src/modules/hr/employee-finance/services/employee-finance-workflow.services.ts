@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
@@ -11,6 +12,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { NotificationPriorityEnum } from '../../../notifications/enums/notification-priority.enum';
+import { HrAccessService } from '../../shared/hr-access.service';
 import {
   CreateEmployeeFinanceAdjustmentDto,
   DecideEmployeeFinanceServicingRequestDto,
@@ -35,6 +37,7 @@ import {
   EmployeeFinanceAuditService,
   EmployeeFinanceLedgerService,
   OPEN_INSTALLMENT_STATUSES,
+  assertFinanceAccountScope,
   installmentRemainder,
 } from './employee-finance-core.services';
 import { EmployeeFinanceMoney } from './employee-finance-money.util';
@@ -255,17 +258,37 @@ export class EmployeeFinanceAdjustmentService {
     private readonly accountRepository: Repository<EmployeeFinanceAccount>,
     @InjectRepository(EmployeeFinanceInstallment)
     private readonly installmentRepository: Repository<EmployeeFinanceInstallment>,
+    @Optional()
+    private readonly servicingAccess?: HrAccessService,
   ) {}
 
-  list(
+  async list(
     actor: AuthenticatedUser,
     query: { status?: string; account_id?: number },
   ) {
+    const accessible =
+      await this.servicingAccess?.getAccessibleEmployeeIds(actor);
+    let scopedAccounts: number[] | null = null;
+    if (accessible) {
+      const accounts = await this.accountRepository.find({
+        select: { id: true },
+        where: {
+          companyId: actor.companyId!,
+          employeeId: In(accessible),
+          ...(query.account_id ? { id: query.account_id } : {}),
+        },
+      });
+      scopedAccounts = accounts.map((row) => row.id);
+    }
     return this.adjustmentRepository.find({
       where: {
         companyId: actor.companyId!,
         ...(query.status ? { status: query.status } : {}),
-        ...(query.account_id ? { accountId: Number(query.account_id) } : {}),
+        ...(scopedAccounts
+          ? { accountId: In(scopedAccounts) }
+          : query.account_id
+            ? { accountId: Number(query.account_id) }
+            : {}),
       },
       order: { id: 'DESC' },
       take: 500,
@@ -281,6 +304,7 @@ export class EmployeeFinanceAdjustmentService {
       actor.companyId!,
       accountId,
     );
+    await assertFinanceAccountScope(this.servicingAccess, actor, account);
     const reason = dto.reason?.trim() ?? '';
     if (reason.length < 3) {
       throw new BadRequestException('A reason is required.');
@@ -344,6 +368,7 @@ export class EmployeeFinanceAdjustmentService {
       adjustment.companyId,
       adjustment.accountId,
     );
+    await assertFinanceAccountScope(this.servicingAccess, actor, account);
     if (approved) {
       await this.apply(adjustment, account, actor);
     }

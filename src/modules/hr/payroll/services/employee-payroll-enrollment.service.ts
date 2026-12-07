@@ -273,6 +273,27 @@ export class EmployeePayrollEnrollmentService {
     };
   }
 
+  async employeeEnrollmentHistory(
+    actor: AuthenticatedUser,
+    employeeId: number,
+    page: number,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    await this.assertEmployeeInScope(actor, employeeId);
+    const pageSize = 20;
+    const [rows, total] = await this.summaryQuery(companyId)
+      .andWhere('enrollment.employeeId = :employeeId', { employeeId })
+      .orderBy('enrollment.id', 'DESC')
+      .skip((page - 1) * pageSize)
+      .take(pageSize)
+      .getManyAndCount();
+    return {
+      entries: await this.toSummaries(companyId, rows),
+      pageSize,
+      total,
+    };
+  }
+
   async employeeOptions(
     actor: AuthenticatedUser,
     employeeId: number,

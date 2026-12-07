@@ -372,6 +372,17 @@ export function installmentRemainder(installment: {
   return { fee, interest, principal, total: fee + interest + principal };
 }
 
+export async function assertFinanceAccountScope(
+  access: HrAccessService | undefined,
+  actor: AuthenticatedUser,
+  account: Pick<EmployeeFinanceAccount, 'employeeId' | 'companyId'>,
+) {
+  await access?.assertCanAccessEmployee(actor, {
+    id: account.employeeId,
+    company_id: account.companyId,
+  } as Employee);
+}
+
 /**
  * Applies a credit to instalments oldest-first, fee -> interest ->
  * principal within each, and returns the per-component totals so the ledger
@@ -1666,10 +1677,21 @@ export class EmployeeFinanceAccountService {
     return account;
   }
 
-  list(actor: AuthenticatedUser, query: EmployeeFinanceQueryDto) {
+  async list(actor: AuthenticatedUser, query: EmployeeFinanceQueryDto) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const accessible =
+      await this.hrAccessService.getAccessibleEmployeeIds(actor);
     const where: Record<string, unknown> = {
-      companyId: actor.companyId!,
+      companyId,
     };
+    if (accessible !== null) {
+      if (
+        !accessible.length ||
+        (query.employee_id && !accessible.includes(query.employee_id))
+      )
+        return [];
+      where.employeeId = In(accessible);
+    }
     if (query.employee_id) where.employeeId = query.employee_id;
     if (query.status) where.status = query.status;
     return this.accountRepository.find({ where, order: { id: 'DESC' } });
@@ -1699,12 +1721,11 @@ export class EmployeeFinanceAccountService {
       },
     });
     if (!account) throw new NotFoundException('Finance account not found.');
-    if (actor.employeeId && actor.employeeId !== account.employeeId) {
+    if (!options.selfService)
       await this.hrAccessService.assertCanAccessEmployee(actor, {
         id: account.employeeId,
         company_id: account.companyId,
       } as Employee);
-    }
     const [
       installments,
       ledger,
@@ -3752,6 +3773,8 @@ export class EmployeeFinanceRepaymentService {
     private readonly auditService?: EmployeeFinanceAuditService,
     @Optional()
     private readonly accountStatusService?: EmployeeFinanceAccountStatusService,
+    @Optional()
+    private readonly servicingAccess?: HrAccessService,
   ) {}
 
   async create(
@@ -3762,6 +3785,7 @@ export class EmployeeFinanceRepaymentService {
       where: { id: dto.account_id, companyId: actor.companyId! },
     });
     if (!account) throw new NotFoundException('Finance account not found.');
+    await assertFinanceAccountScope(this.servicingAccess, actor, account);
     if (!SERVICEABLE_ACCOUNT_STATUSES.includes(account.status)) {
       throw new ConflictException(
         `Repayments cannot be recorded on a ${account.status.toLowerCase()} account.`,
@@ -3830,6 +3854,14 @@ export class EmployeeFinanceRepaymentService {
       where: { id, companyId: actor.companyId! },
     });
     if (!repayment) throw new NotFoundException('Repayment not found.');
+    if (this.servicingAccess) {
+      const account = await this.accountRepository.findOneBy({
+        id: repayment.accountId,
+        companyId: repayment.companyId,
+      });
+      if (!account) throw new NotFoundException('Finance account not found.');
+      await assertFinanceAccountScope(this.servicingAccess, actor, account);
+    }
     if (
       ![
         EmployeeFinanceRepaymentStatusEnum.DRAFT,
@@ -4184,6 +4216,8 @@ export class EmployeeFinanceSettlementService {
     private readonly auditService?: EmployeeFinanceAuditService,
     @Optional()
     private readonly notifier?: EmployeeFinanceNotifierService,
+    @Optional()
+    private readonly servicingAccess?: HrAccessService,
   ) {}
 
   async quote(actor: AuthenticatedUser, accountId: number) {
@@ -4191,6 +4225,7 @@ export class EmployeeFinanceSettlementService {
       where: { id: accountId, companyId: actor.companyId! },
     });
     if (!account) throw new NotFoundException('Finance account not found.');
+    await assertFinanceAccountScope(this.servicingAccess, actor, account);
     if (!SERVICEABLE_ACCOUNT_STATUSES.includes(account.status)) {
       throw new ConflictException(
         `A ${account.status.toLowerCase()} account cannot be settled early.`,
@@ -4280,6 +4315,11 @@ export class EmployeeFinanceSettlementService {
       where: { id: quoteId, companyId: actor.companyId! },
     });
     if (!quote) throw new NotFoundException('Settlement quote not found.');
+    const account = await this.accountRepository.findOne({
+      where: { id: quote.accountId, companyId: quote.companyId },
+    });
+    if (!account) throw new NotFoundException('Finance account not found.');
+    await assertFinanceAccountScope(this.servicingAccess, actor, account);
     if (quote.status !== 'OPEN') {
       throw new ConflictException(
         `This quote is ${quote.status.toLowerCase()}.`,
@@ -4290,10 +4330,6 @@ export class EmployeeFinanceSettlementService {
       await this.quoteRepository.save(quote);
       throw new ConflictException('This quote has expired; issue a new one.');
     }
-    const account = await this.accountRepository.findOne({
-      where: { id: quote.accountId, companyId: quote.companyId },
-    });
-    if (!account) throw new NotFoundException('Finance account not found.');
     const balance = await this.ledgerService.calculateBalance(
       account.companyId,
       account.id,
@@ -4369,6 +4405,8 @@ export class EmployeeFinanceDefermentService {
     private readonly accountStatusService?: EmployeeFinanceAccountStatusService,
     @Optional()
     private readonly notifier?: EmployeeFinanceNotifierService,
+    @Optional()
+    private readonly servicingAccess?: HrAccessService,
   ) {}
 
   /**
@@ -4388,6 +4426,8 @@ export class EmployeeFinanceDefermentService {
     if (options.selfService && account.employeeId !== actor.employeeId) {
       throw new ForbiddenException('You can only defer your own loan.');
     }
+    if (!options.selfService)
+      await assertFinanceAccountScope(this.servicingAccess, actor, account);
     if (
       ![
         EmployeeFinanceAccountStatusEnum.ACTIVE,
@@ -4516,6 +4556,7 @@ export class EmployeeFinanceDefermentService {
       where: { id: request.accountId, companyId: request.companyId },
     });
     if (!account) throw new NotFoundException('Finance account not found.');
+    await assertFinanceAccountScope(this.servicingAccess, actor, account);
     if (approved) {
       const installment = await this.installmentRepository.findOne({
         where: { id: request.installmentId, companyId: request.companyId },
@@ -4627,6 +4668,8 @@ export class EmployeeFinanceRescheduleService {
     private readonly accountStatusService?: EmployeeFinanceAccountStatusService,
     @Optional()
     private readonly notifier?: EmployeeFinanceNotifierService,
+    @Optional()
+    private readonly servicingAccess?: HrAccessService,
   ) {}
 
   /**
@@ -4642,6 +4685,7 @@ export class EmployeeFinanceRescheduleService {
       where: { id: accountId, companyId: actor.companyId! },
     });
     if (!account) throw new NotFoundException('Finance account not found.');
+    await assertFinanceAccountScope(this.servicingAccess, actor, account);
     if (
       ![
         EmployeeFinanceAccountStatusEnum.ACTIVE,
@@ -4745,6 +4789,7 @@ export class EmployeeFinanceRescheduleService {
       where: { id: reschedule.accountId, companyId: reschedule.companyId },
     });
     if (!account) throw new NotFoundException('Finance account not found.');
+    await assertFinanceAccountScope(this.servicingAccess, actor, account);
     if (approved) {
       if (account.scheduleVersion !== reschedule.oldScheduleVersion) {
         throw new ConflictException(

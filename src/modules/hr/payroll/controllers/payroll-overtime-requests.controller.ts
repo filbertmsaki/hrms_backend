@@ -11,7 +11,10 @@ import {
 import { AuthGuard } from '@nestjs/passport';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
-import { Permissions } from '../../../../common/decorators/permissions.decorator';
+import {
+  Permissions,
+  PermissionsAny,
+} from '../../../../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
@@ -99,5 +102,19 @@ export class PayrollOvertimeRequestsController {
   @Permissions('payroll:inputs-read')
   listPayroll(@Req() req: AuthedRequest) {
     return this.service.listPayroll(req.user);
+  }
+
+  @Get('employees/:employeeId')
+  @PermissionsAny(
+    'payroll:inputs-read',
+    'payroll:inputs',
+    'payroll:inputs-approve',
+    OVERTIME_HR_REVIEW,
+  )
+  listForEmployee(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+  ) {
+    return this.service.listForEmployee(req.user, employeeId);
   }
 }

@@ -63,9 +63,11 @@ function payrollLine(
   label: string,
   amount: string,
   kind: string,
+  nonCash?: true,
 ): FinanceSalaryLine {
-  const category =
-    kind === 'EMPLOYER_CONTRIBUTION'
+  const category = nonCash
+    ? 'NON_CASH_BENEFIT'
+    : kind === 'EMPLOYER_CONTRIBUTION'
       ? 'EMPLOYER_CONTRIBUTION'
       : (estimateCategories[code] ??
         (kind === 'EARNING' ? 'OTHER_EARNING' : 'OTHER_DEDUCTION'));
@@ -234,7 +236,13 @@ export class MyFinanceOverviewService {
           lines: preview.lines
             .filter((line) => !hiddenCodes.has(line.code))
             .map((line) =>
-              payrollLine(line.code, line.name, line.amount, line.category),
+              payrollLine(
+                line.code,
+                line.name,
+                line.amount,
+                line.category,
+                line.nonCash,
+              ),
             ),
         };
       }
@@ -267,6 +275,7 @@ export class MyFinanceOverviewService {
             line.component_name,
             line.amount,
             line.category,
+            line.non_cash,
           ),
         ),
     };

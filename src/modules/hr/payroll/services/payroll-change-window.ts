@@ -57,7 +57,7 @@ export async function assertSalaryChangeWindow(
     )
     .andWhere('period.endDate >= :effectiveFrom', { effectiveFrom })
     .andWhere(
-      '(period.status IN (:...started) OR (period.startDate <= :effectiveFrom AND period.cutoffDate < :approvalDate))',
+      '(period.status IN (:...started) OR period.cutoffDate < :approvalDate)',
       {
         started: STARTED_PAYROLL_PERIODS,
         approvalDate: payrollBusinessDate(approvedAt),

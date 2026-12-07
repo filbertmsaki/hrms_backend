@@ -22,6 +22,18 @@ The first-period simulation combines salary structure and statutory calculations
 
 The default Alliance workflow uses the HR Officer for preparation, with separate HR review, finance review and final authorization levels. Configure named reviewers or company roles and assign distinct eligible people. The enrollment workflow can only approve directly with no active workflow when the company explicitly disables the approval requirement.
 
+## Employee salary and payroll changes
+
+Use the Salary & Payroll tab to prepare changes to basic salary, grade, structure, or a component already included in the structure. These changes use Employee Movements and the dated salary versions created at approval. The salary preview shows gross, employee deductions, and net for the proposed structure and applicable employee assignments. View the period simulation for overtime, one-time inputs, authorized enrollment deductions, and Staff Finance installments.
+
+The Earnings & Allowances, Deductions & Contributions, Employee Benefits, and Loans & Salary Advances sections support separately assigned monthly components from the approved company catalog. The component must allow employee-level assignments. The company component determines calculation method, tax bases, cash treatment, and proration. A separate payroll reviewer approves or rejects each change. A later approved change replaces the earlier assignment from its effective date. Enter an expiry for temporary assignments or request a stop date to suspend or discontinue an assignment. Submit a new dated change to resume it.
+
+For components with calendar-day proration, payroll uses the dates each version was effective in the period. Other components use the assignment effective on the period end date. Split periods that need a different proration method or simultaneous changes to a percentage assignment and its salary base require review before calculation. Any overlap with a structure component or separately authorized deduction must be resolved before payroll can continue.
+
+Record lender details and the payroll authorization reference for external deductions. Configure a distinct deduction component for each independently tracked payroll obligation. The lender maintains its loan balance and settlement record. Staff Finance accounts continue to use their own schedules, balances, approved deferments, rescheduling, adjustments, and settlement quotes. Approved Staff Finance recoveries enter payroll from the account schedule.
+
+Salary & Payroll History shows salary versions, recurring assignment changes, one-time inputs, and enrollment records. The account drawer contains the repayment schedule and servicing history for each Staff Finance account. View, preparation, review, and Finance permissions follow the grants of each source workflow.
+
 ## API and verification
 
 | Area | Endpoint |
@@ -39,8 +51,8 @@ Request fields use snake case. Enrollment responses use camel case. Money uses d
 ## Internal payroll runs
 
 1. Open an eligible period in **Payroll → Activation**. The period drawer shows run controls for users with the corresponding payroll grants.
-2. Prepare one-time earnings or a positive arrears correction in **Salary & Payroll**. Arrears require an earlier finalized internal run for the employee and a unique correction reference. A separate reviewer approves each input before the receiving period's cutoff.
-3. Calculate the run. The calculation uses the approved compensation covering the period, configured statutory rules, approved period inputs, and Staff Finance installments. It applies calendar-day weighting to basic salary changes within the same structure and component configuration. Partial-period enrollments, mid-period changes to structure, currency or overrides, and other proration methods for split salary periods require reviewed processing before the run can continue.
+2. Prepare eligible one-time earnings and deductions in **Salary & Payroll**. Arrears and linked deduction corrections use an earlier finalized internal run for the employee and a unique correction reference. A separate reviewer approves each input before the receiving period's cutoff.
+3. Calculate the run. The calculation uses approved compensation, dated employee component assignments, configured statutory rules, approved period inputs, approved overtime, and Staff Finance installments. Approved overtime uses the basic salary effective on the work date and the configured hourly multiplier and divisor. Benefits in kind use the configured statutory bases and appear separately on published payslips. The run applies calendar-day weighting to basic salary changes within the same structure and component configuration. Partial-period enrollments, mid-period changes to structure, currency or overrides, and other proration methods for split salary periods require reviewed processing before the run can continue.
 4. Have a separate reviewer approve the calculation. Source changes require recalculation and approval. After cutoff, the authorized user locks the run and publishes the approved payslips as pending payment. Finance can download the journal and record confirmed payment outcomes.
 5. Confirmed payments post Staff Finance recoveries using the run and account reference. Repeating the confirmation preserves a single posting. Close the period after payment confirmation and recovery reconciliation.
 

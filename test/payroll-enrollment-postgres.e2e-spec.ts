@@ -43,7 +43,10 @@ import {
 } from '../src/modules/hr/payroll/entities/payroll-calendar.entities';
 import { EmployeePayrollProfile } from '../src/modules/hr/payroll/entities/employee-payroll-profile.entity';
 import { EmployeePayrollEnrollment } from '../src/modules/hr/payroll/entities/employee-payroll-enrollment.entities';
+import { PayrollAccountingMapping } from '../src/modules/hr/payroll/entities/payroll-accounting.entities';
+import { SalaryComponent } from '../src/modules/hr/payroll/entities/salary-component.entity';
 import { PayrollPolicy } from '../src/modules/hr/payroll/entities/payroll-policy.entity';
+import { PayrollOvertimeRequest } from '../src/modules/hr/payroll/entities/payroll-overtime-request.entity';
 import { PayrollSettings } from '../src/modules/hr/payroll/entities/payroll-settings.entity';
 import { SalaryGrade } from '../src/modules/hr/payroll/entities/salary-grade.entity';
 import { Position } from '../src/modules/hr/positions/entities/position.entity';
@@ -54,6 +57,9 @@ import {
 } from '../src/modules/hr/payroll/entities/statutory.entities';
 import {
   PayrollApproverTypeEnum,
+  SalaryComponentCalculationEnum,
+  SalaryComponentCategoryEnum,
+  SalaryComponentFrequencyEnum,
   SalaryStructureStatusEnum,
   StatutoryVersionStatusEnum,
 } from '../src/modules/hr/payroll/payroll.enums';
@@ -93,6 +99,8 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       for (const table of [
         'published_payslips',
         'employee_payroll_period_inputs',
+        'employee_payroll_component_changes',
+        'payroll_overtime_requests',
         'payroll_runs',
         'employee_finance_repayment_allocations',
         'employee_finance_repayments',
@@ -201,6 +209,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         'payroll:activate',
         'employee_salary:read',
         'payroll:inputs',
+        'payroll:inputs-approve',
         'payroll:runs-process',
       ],
       encoded,
@@ -567,8 +576,100 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       status: EmployeeCompensationVersionStatusEnum.ACTIVE,
       approvedByCompanyUserId: finance.companyUserId,
     });
+    const componentRepository = db.getRepository(SalaryComponent);
+    const mappings = db.getRepository(PayrollAccountingMapping);
+    const medical = await componentRepository.findOneByOrFail({
+      companyId,
+      code: 'MEDICAL',
+    });
+    const template = await mappings.findOneByOrFail({
+      companyId,
+      componentId: medical.id,
+    });
+    for (const definition of [
+      {
+        code: 'HOUSING_IN_KIND',
+        name: 'Employer housing',
+        category: SalaryComponentCategoryEnum.EARNING,
+        calculationMethod: SalaryComponentCalculationEnum.FIXED_AMOUNT,
+        frequency: SalaryComponentFrequencyEnum.MONTHLY,
+        includeInPaye: true,
+        allowEmployeeOverride: true,
+        prorate: true,
+      },
+      {
+        code: 'AUTHORIZED_DUE',
+        name: 'Authorized one-time deduction',
+        category: SalaryComponentCategoryEnum.DEDUCTION,
+        calculationMethod: SalaryComponentCalculationEnum.VARIABLE,
+        frequency: SalaryComponentFrequencyEnum.ONE_OFF,
+      },
+    ]) {
+      const component = await componentRepository.save({
+        companyId,
+        ...definition,
+      });
+      await mappings.save({
+        companyId,
+        componentId: component.id,
+        debitAccountId: template.debitAccountId,
+        creditAccountId: template.creditAccountId,
+      });
+    }
+    const components = `/api/payroll/employees/${employeeId}/components`;
+    const housing = {
+      component_code: 'HOUSING_IN_KIND',
+      section: 'BENEFIT',
+      amount: '31000.00',
+      effective_from: `${year}-01-16`,
+      reference: 'HOUSING-1',
+      reason: 'Housing entitlement approved by HR',
+    };
+    const makeAssignment = (body: Record<string, unknown>) =>
+      call()
+        .post(components)
+        .set('Authorization', maker.authorization)
+        .send(body);
+    await makeAssignment({
+      ...housing,
+      component_code: 'PAYE',
+      section: 'DEDUCTION',
+    }).expect(400);
+    const proposed = await makeAssignment(housing).expect(201);
+    await makeAssignment(housing).expect(409);
+    const approveHousing = (authorization: string) =>
+      call()
+        .post(`${components}/${proposed.body.id}/approve`)
+        .set('Authorization', authorization)
+        .send({ expected_version: proposed.body.version });
+    await approveHousing(maker.authorization).expect(403);
+    await approveHousing(finance.authorization).expect(201);
+    await call()
+      .get(components)
+      .set('Authorization', hr.authorization)
+      .expect(403);
+    const componentHistory = await call()
+      .get(components)
+      .set('Authorization', maker.authorization)
+      .expect(200);
+    expect(componentHistory.body.history).toMatchObject([
+      {
+        componentCode: 'HOUSING_IN_KIND',
+        status: 'APPROVED',
+        requestedBy: maker.companyUserId,
+        decidedBy: finance.companyUserId,
+        amount: '31000.00',
+      },
+    ]);
+
     const opened = await openJanuary().expect(201);
     expect(opened.body).toMatchObject({ status: 'OPEN', ready: true });
+    await makeAssignment({
+      ...housing,
+      stopped: true,
+      amount: undefined,
+      previous_id: proposed.body.id,
+    }).expect(409);
 
     const employeeSalary = `/api/payroll/employees/${employeeId}/salary?as_of=${start}&history_page=1`;
     await call()
@@ -600,8 +701,32 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .set('Authorization', finance.authorization)
       .send({ expected_version: bonus.body.version })
       .expect(201);
+    const deduct = (ref?: string) =>
+      call().post(inputs).set('Authorization', maker.authorization).send({
+        period_id: periods[0].id,
+        component_code: 'AUTHORIZED_DUE',
+        amount: '2500.00',
+        reason: 'Single authorized deduction',
+        reference: ref,
+      });
+    await deduct().expect(400);
+    const oneTime = await deduct('AUTH-781').expect(201);
+    await deduct('AUTH-782').expect(409);
+    await call()
+      .post(`${inputs}/${oneTime.body.id}/approve`)
+      .set('Authorization', finance.authorization)
+      .send({ expected_version: oneTime.body.version })
+      .expect(201);
 
     const runPath = `/api/payroll/runs/periods/${periods[0].id}`;
+    await db.getRepository(PayrollOvertimeRequest).save({
+      companyId,
+      employeeId,
+      workDate: `${year}-01-17`,
+      requestedMinutes: 120,
+      reason: 'Approved weekend work',
+      status: 'APPROVED',
+    });
     const calculated = await call()
       .post(`${runPath}/calculate`)
       .set('Authorization', maker.authorization)
@@ -609,6 +734,25 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .expect(201);
     expect(calculated.body.results[0].lines).toContainEqual(
       expect.objectContaining({ code: 'BONUS', amount: '10000.00' }),
+    );
+    expect(calculated.body.results[0].lines).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'OVERTIME',
+          category: 'OVERTIME',
+          amount: '32307.69',
+        }),
+        expect.objectContaining({
+          code: 'HOUSING_IN_KIND',
+          category: 'NON_CASH_BENEFIT',
+          amount: '16000.00',
+        }),
+        expect.objectContaining({
+          code: 'AUTHORIZED_DUE',
+          category: 'OTHER_DEDUCTION',
+          amount: '2500.00',
+        }),
+      ]),
     );
     expect(calculated.body.results[0].basicSalary).toBe('2051612.90');
     const approved = await call()

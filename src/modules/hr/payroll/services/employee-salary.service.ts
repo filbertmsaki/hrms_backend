@@ -52,6 +52,10 @@ import { PayrollAuditLog } from '../entities/payroll-audit-log.entity';
 import { PayrollAuditService } from './payroll-audit.service';
 import { PayrollMoney } from './payroll-money.util';
 import {
+  replacesPlaceholder,
+  resolveEmployeePayrollComponents,
+} from './employee-payroll-components.service';
+import {
   buildSalaryBreakdown,
   fitSalaryOverridesToStructure,
   normalizeSalaryOverrideInputs,
@@ -1259,6 +1263,7 @@ export class EmployeeSalaryService {
       settings,
       statutorySchemes,
       employerHeadcount,
+      individual,
     ] = await Promise.all([
       manager.getRepository(EmployeePayrollProfile).findOneBy(scope),
       manager.getRepository(EmployeePayrollEnrollment).existsBy({
@@ -1272,6 +1277,7 @@ export class EmployeeSalaryService {
       manager.getRepository(PayrollSettings).findOneBy({ companyId }),
       this.statutoryService.effectiveSchemeInputs(companyId, onDate, manager),
       countPayrollEmployerHeadcount(manager, companyId, onDate),
+      resolveEmployeePayrollComponents(manager, companyId, employeeId, onDate),
     ]);
     const memberships =
       enrolled || membershipsOnFile.length
@@ -1286,8 +1292,29 @@ export class EmployeeSalaryService {
             profile?.socialSecuritySchemeCode,
             profile?.healthInsuranceSchemeCode,
           ].filter((code): code is string => Boolean(code));
-    return buildSalaryBreakdown({
-      lines: resolved.lines,
+    const additions = individual.lines.filter(({ component }) => {
+      if (
+        !resolved.lines.some(
+          (line) =>
+            line.component.code === component.code &&
+            !replacesPlaceholder(line),
+        )
+      )
+        return true;
+      individual.problems.push(
+        `${component.code} is already assigned through the salary structure.`,
+      );
+      return false;
+    });
+    const addedCodes = new Set(additions.map((line) => line.component.code));
+    const breakdown = buildSalaryBreakdown({
+      lines: [
+        ...resolved.lines.filter(
+          (line) =>
+            !addedCodes.has(line.component.code) || !replacesPlaceholder(line),
+        ),
+        ...additions,
+      ],
       baseSalary: compensation.baseSalary,
       overrides: compensation.componentOverrides,
       statutorySchemes,
@@ -1306,6 +1333,10 @@ export class EmployeeSalaryService {
         employerSector: settings?.employerSector,
       },
     });
+    return {
+      ...breakdown,
+      warnings: [...breakdown.warnings, ...individual.problems],
+    };
   }
 
   private async findEmployee(companyId: number, employeeId: number) {
