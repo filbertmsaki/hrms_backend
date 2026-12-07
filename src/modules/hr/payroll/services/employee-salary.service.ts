@@ -977,7 +977,7 @@ export class EmployeeSalaryService {
           .getOne();
         if (!pending)
           throw new NotFoundException('Pending starting salary not found.');
-        await this.assertInitialApprover(manager, actor, pending);
+        await this.assertInitialApprover(manager, actor, pending, 'approve');
         await assertSalaryChangeWindow(
           manager,
           companyId,
@@ -995,6 +995,8 @@ export class EmployeeSalaryService {
             : EmployeeCompensationVersionStatusEnum.ACTIVE;
         pending.approvedByCompanyUserId = actor.companyMembershipId ?? null;
         pending.payrollSyncStatus = 'READY';
+        const usedOwnSalaryException = actor.employeeId === pending.employeeId;
+        pending.uatOwnSalaryApprovalException = false;
         const version = await repository.save(pending);
         await this.auditService.log(
           {
@@ -1002,7 +1004,13 @@ export class EmployeeSalaryService {
             action: 'payroll.employee_salary.approved',
             entityType: 'EMPLOYEE_COMPENSATION_VERSION',
             entityId: version.id,
-            summary: { employee_id: employeeId, status: version.status },
+            summary: {
+              employee_id: employeeId,
+              status: version.status,
+              ...(usedOwnSalaryException
+                ? { uat_own_salary_approval_exception_used: true }
+                : {}),
+            },
           },
           manager,
         );
@@ -1064,9 +1072,10 @@ export class EmployeeSalaryService {
       });
       if (!pending)
         throw new NotFoundException('Pending starting salary not found.');
-      await this.assertInitialApprover(manager, actor, pending);
+      await this.assertInitialApprover(manager, actor, pending, 'reject');
       pending.status = EmployeeCompensationVersionStatusEnum.REJECTED;
       pending.payrollSyncStatus = 'REJECTED';
+      pending.uatOwnSalaryApprovalException = false;
       await repository.save(pending);
       await this.auditService.log(
         {
@@ -1090,11 +1099,19 @@ export class EmployeeSalaryService {
     manager: EntityManager,
     actor: AuthenticatedUser,
     pending: EmployeeCompensationVersion,
+    decision: 'approve' | 'reject',
   ) {
+    const memberId = actor.companyMembershipId;
+    const ownSalary = actor.employeeId === pending.employeeId;
+    const allowsOwnApproval =
+      decision === 'approve' &&
+      process.env.APP_ENV === 'uat' &&
+      pending.uatOwnSalaryApprovalException &&
+      pending.assignedApproverCompanyUserId === memberId;
     if (
-      !actor.companyMembershipId ||
-      actor.employeeId === pending.employeeId ||
-      (pending.createdByCompanyUserId === actor.companyMembershipId &&
+      !memberId ||
+      (ownSalary && !allowsOwnApproval) ||
+      ((ownSalary || pending.createdByCompanyUserId === memberId) &&
         !(await payrollSelfApprovalAllowed(manager, pending.companyId)))
     )
       throw new ForbiddenException(
@@ -1102,7 +1119,7 @@ export class EmployeeSalaryService {
       );
     if (
       pending.assignedApproverCompanyUserId &&
-      pending.assignedApproverCompanyUserId !== actor.companyMembershipId
+      pending.assignedApproverCompanyUserId !== memberId
     )
       throw new ForbiddenException(
         'This starting salary is assigned to another approver.',

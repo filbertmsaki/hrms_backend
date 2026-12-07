@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -40,6 +41,10 @@ export type SalaryComponentOverride = {
   'companyId',
   'salaryStructureCode',
 ])
+@Check(
+  'CHK_uat_starting_salary_approval_exception',
+  'NOT "uat_own_salary_approval_exception" OR ("status" = \'PENDING_APPROVAL\' AND "movement_id" IS NULL AND "assigned_approver_company_user_id" IS NOT NULL)',
+)
 export class EmployeeCompensationVersion {
   @PrimaryGeneratedColumn()
   id: number;
@@ -121,6 +126,9 @@ export class EmployeeCompensationVersion {
     nullable: true,
   })
   assignedApproverCompanyUserId: number | null;
+
+  @Column({ name: 'uat_own_salary_approval_exception', default: false })
+  uatOwnSalaryApprovalException: boolean;
 
   @Column({ name: 'created_by_company_user_id', type: 'int', nullable: true })
   createdByCompanyUserId: number | null;

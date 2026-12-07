@@ -48,6 +48,7 @@ import { SalaryComponent } from '../src/modules/hr/payroll/entities/salary-compo
 import { PayrollPolicy } from '../src/modules/hr/payroll/entities/payroll-policy.entity';
 import { PayrollOvertimeRequest } from '../src/modules/hr/payroll/entities/payroll-overtime-request.entity';
 import { PayrollSettings } from '../src/modules/hr/payroll/entities/payroll-settings.entity';
+import { PayrollAuditLog } from '../src/modules/hr/payroll/entities/payroll-audit-log.entity';
 import { SalaryGrade } from '../src/modules/hr/payroll/entities/salary-grade.entity';
 import { Position } from '../src/modules/hr/positions/entities/position.entity';
 import { SalaryStructure } from '../src/modules/hr/payroll/entities/salary-structure.entities';
@@ -972,5 +973,76 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     expect(
       (await approveUpdated(maker.authorization).expect(201)).body.status,
     ).toBe('SCHEDULED');
+
+    const ownSalaryApprover = await member(
+      'ownpay',
+      ['payroll:salary-approve'],
+      encoded,
+    );
+    const ownEmployeeId = employees[1].id;
+    await db.getRepository(Employee).update(ownEmployeeId, {
+      company_user_id: ownSalaryApprover.companyUserId,
+    });
+    const compensation = db.getRepository(EmployeeCompensationVersion);
+    const ownPending = await compensation.save({
+      companyId,
+      employeeId: ownEmployeeId,
+      baseSalary: '2000000',
+      currency: 'TZS',
+      salaryStructureCode: 'STR003',
+      effectiveFrom: start,
+      status: EmployeeCompensationVersionStatusEnum.PENDING_APPROVAL,
+      assignedApproverCompanyUserId: ownSalaryApprover.companyUserId,
+      createdByCompanyUserId: ownSalaryApprover.companyUserId,
+    });
+    const approveOwnSalary = () =>
+      call()
+        .post(`/api/payroll/employees/${ownEmployeeId}/salary/approve`)
+        .set('Authorization', ownSalaryApprover.authorization);
+    const previousEnvironment = process.env.APP_ENV;
+    try {
+      process.env.APP_ENV = 'uat';
+      await approveOwnSalary().expect(403);
+      await compensation.update(ownPending.id, {
+        uatOwnSalaryApprovalException: true,
+        assignedApproverCompanyUserId: finance.companyUserId,
+      });
+      await approveOwnSalary().expect(403);
+      await compensation.update(ownPending.id, {
+        assignedApproverCompanyUserId: ownSalaryApprover.companyUserId,
+      });
+      await call()
+        .post(`/api/payroll/employees/${ownEmployeeId}/salary/reject`)
+        .set('Authorization', ownSalaryApprover.authorization)
+        .send({ reason: 'Test that the exception is approval only' })
+        .expect(403);
+      process.env.APP_ENV = 'test';
+      await approveOwnSalary().expect(403);
+      process.env.APP_ENV = 'uat';
+      await settings.update({ companyId }, { allowSelfApproval: false });
+      await approveOwnSalary().expect(403);
+      await settings.update({ companyId }, { allowSelfApproval: true });
+      await approveOwnSalary().expect(201);
+    } finally {
+      if (previousEnvironment === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = previousEnvironment;
+    }
+    expect(
+      await compensation.findOneByOrFail({ id: ownPending.id }),
+    ).toMatchObject({
+      status: EmployeeCompensationVersionStatusEnum.SCHEDULED,
+      approvedByCompanyUserId: ownSalaryApprover.companyUserId,
+      uatOwnSalaryApprovalException: false,
+    });
+    expect(
+      await db.getRepository(PayrollAuditLog).findOneByOrFail({
+        companyId,
+        entityId: String(ownPending.id),
+        action: 'payroll.employee_salary.approved',
+      }),
+    ).toMatchObject({
+      actorCompanyUserId: ownSalaryApprover.companyUserId,
+      summary: { uat_own_salary_approval_exception_used: true },
+    });
   });
 });
