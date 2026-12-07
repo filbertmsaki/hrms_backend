@@ -37,6 +37,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
   let maker: string;
   let checker: string;
   let soloHr: string;
+  let otherPreparer: string;
 
   beforeAll(async () => {
     app = await createE2eApp();
@@ -103,6 +104,10 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       'payroll:config-read',
       'payroll:statutory-approve',
       'payroll:structure-approve',
+    ]);
+    otherPreparer = await login('other', [
+      'payroll:config',
+      'payroll:config-read',
     ]);
   });
 
@@ -342,15 +347,15 @@ describe('Payroll setup (e2e, real Postgres)', () => {
 
     await http()
       .post(api(`/salary-structures/${str003.id}/submit`))
-      .set('Authorization', soloHr)
+      .set('Authorization', maker)
       .expect(201);
     await http()
       .post(api(`/salary-structures/${str003.id}/approve`))
-      .set('Authorization', maker)
+      .set('Authorization', otherPreparer)
       .expect(403);
     await http()
       .post(api(`/salary-structures/${str003.id}/approve`))
-      .set('Authorization', soloHr)
+      .set('Authorization', maker)
       .expect(201);
     const approved = await http()
       .get(api(`/salary-structures/${str003.id}`))

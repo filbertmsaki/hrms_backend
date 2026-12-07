@@ -545,7 +545,7 @@ export class PayrollSetupController {
   }
 
   @Post('salary-structures/:id/approve')
-  @Permissions('payroll:structure-approve')
+  @PermissionsAny('payroll:structure-approve', WRITE)
   approveStructure(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,

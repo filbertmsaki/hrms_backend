@@ -8,6 +8,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { hasPermission } from '../../../../common/utils/permission.util';
 import { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { HrAccessService } from '../../shared/hr-access.service';
 import {
@@ -478,6 +479,15 @@ export class SalaryStructuresService {
           'Only a structure pending approval can be approved.',
         );
       assertCompanyApprover(actor);
+      if (
+        !hasPermission(actor.permissions, 'payroll:structure-approve') &&
+        (!hasPermission(actor.permissions, 'payroll:config') ||
+          (actor.companyMembershipId !== structure.createdByCompanyUserId &&
+            actor.companyMembershipId !== structure.submittedByCompanyUserId))
+      )
+        throw new ForbiddenException(
+          'You can only approve a salary structure you prepared or submitted.',
+        );
       await this.assertAfterActive(manager, structure);
       return this.activate(manager, actor, structure, 'approved');
     });
