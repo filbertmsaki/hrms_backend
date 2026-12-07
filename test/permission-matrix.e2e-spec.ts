@@ -681,6 +681,8 @@ describe('Permission matrix (e2e, real Postgres)', () => {
     };
     await http.post(root).set('Authorization', auth).send(salary).expect(403);
     await grant('employee_movements:backdate');
+    await http.post(root).set('Authorization', auth).send(salary).expect(403);
+    await grant('employee_salary:read');
     await http
       .post(root)
       .set('Authorization', auth)
@@ -757,6 +759,7 @@ describe('Permission matrix (e2e, real Postgres)', () => {
         'data_scope:company',
         'employee_movements:approve',
         'employee_movements:finance-approve',
+        'employee_salary:read',
       ])
         await dataSource.getRepository(CompanyUserPermission).save({
           company_user_id: member.id,
@@ -823,9 +826,6 @@ describe('Permission matrix (e2e, real Postgres)', () => {
       expect(await versions.findOneByOrFail({ id: original.id })).toMatchObject(
         { effectiveTo: day(-2) },
       );
-      // Payroll runs are rebuilt in the monthly payroll phase; the dated
-      // compensation versions above are what that engine will read.
-
       const report = async (name: string, manager: number | null) =>
         employees.save(
           employees.create({
@@ -892,6 +892,7 @@ describe('Permission matrix (e2e, real Postgres)', () => {
         .expect(200)
         .expect(defaults);
     } finally {
+      await revokePermission((await permission('employee_salary:read')).id);
       await versions.delete({ companyId });
       await dataSource.query(
         'DELETE FROM employee_employment_events WHERE company_id=$1',
