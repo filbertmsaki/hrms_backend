@@ -63,10 +63,7 @@ import { TemplateCompany, TemplateOptions } from './template-types';
 
 /** The calendar year a newly set-up company starts payroll in. */
 export function seedCalendarYear(today = new Date()) {
-  // From November, set up next year's calendar.
-  return today.getUTCMonth() >= 10
-    ? today.getUTCFullYear() + 1
-    : today.getUTCFullYear();
+  return today.getFullYear();
 }
 
 /**
