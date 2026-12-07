@@ -192,6 +192,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       nonWorkingDayRule: 'PREVIOUS_WORKING_DAY',
     });
     const year = Number(calendar.startDate.slice(0, 4));
+    expect(year).toBe(new Date().getFullYear());
     const periods = await http()
       .get(api(`/calendars/${calendar.id}/periods`))
       .set('Authorization', maker)
@@ -379,7 +380,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
 
     const status = await http()
       .get(api('/status'))
-      .query({ target_date: targetDate })
+      .query({ target_date: midyear })
       .set('Authorization', maker)
       .expect(200);
     expect(step(status.body, 'statutory')?.complete).toBe(true);
