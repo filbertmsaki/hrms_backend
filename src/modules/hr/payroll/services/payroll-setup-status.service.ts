@@ -483,9 +483,8 @@ export class PayrollSetupStatusService {
           ...(unmapped.length
             ? [
                 `${unmapped.length} active components have no GL mapping (${unmapped
-                  .slice(0, 5)
                   .map((item) => item.code)
-                  .join(', ')}${unmapped.length > 5 ? '…' : ''}).`,
+                  .join(', ')}).`,
               ]
             : []),
           ...(!netMapped ? ['The net salary payment is not mapped.'] : []),
