@@ -105,7 +105,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       'payroll:statutory-approve',
       'payroll:structure-approve',
     ]);
-    otherPreparer = await login('other', [
+    otherPreparer = await login('otherprep', [
       'payroll:config',
       'payroll:config-read',
     ]);
