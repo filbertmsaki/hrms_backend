@@ -11,11 +11,9 @@ import {
   VersionColumn,
 } from 'typeorm';
 import { Employee } from '../../employees/entities/employee.entity';
-import { EmployeeBankAccount } from '../../employees/entities/employee-bank-account.entity';
 
 @Entity('employee_payroll_profiles')
 @Unique('UQ_employee_payroll_profile', ['companyId', 'employeeId'])
-@Unique('UQ_employee_payroll_number', ['companyId', 'payrollNumber'])
 @Index('IDX_employee_payroll_profile_company_enabled', [
   'companyId',
   'payrollEnabled',
@@ -30,57 +28,6 @@ export class EmployeePayrollProfile {
   @Column({ name: 'employee_id' })
   employeeId: number;
 
-  @Column({ name: 'payroll_number', type: 'varchar', length: 60 })
-  payrollNumber: string;
-
-  @Column({
-    name: 'social_security_scheme_code',
-    type: 'varchar',
-    length: 60,
-    nullable: true,
-  })
-  socialSecuritySchemeCode: string | null;
-
-  @Column({
-    name: 'social_security_number',
-    type: 'varchar',
-    length: 100,
-    nullable: true,
-  })
-  socialSecurityNumber: string | null;
-
-  @Column({
-    name: 'health_insurance_scheme_code',
-    type: 'varchar',
-    length: 60,
-    nullable: true,
-  })
-  healthInsuranceSchemeCode: string | null;
-
-  @Column({
-    name: 'health_insurance_number',
-    type: 'varchar',
-    length: 100,
-    nullable: true,
-  })
-  healthInsuranceNumber: string | null;
-
-  @Column({
-    name: 'tax_residency_code',
-    type: 'varchar',
-    length: 40,
-    default: 'RESIDENT',
-  })
-  taxResidencyCode: string;
-
-  @Column({
-    name: 'employment_tax_category',
-    type: 'varchar',
-    length: 60,
-    default: 'PRIMARY_EMPLOYMENT',
-  })
-  employmentTaxCategory: string;
-
   @Column({
     name: 'payment_method',
     type: 'varchar',
@@ -88,9 +35,6 @@ export class EmployeePayrollProfile {
     default: 'BANK_TRANSFER',
   })
   paymentMethod: string;
-
-  @Column({ name: 'primary_bank_account_id', type: 'int', nullable: true })
-  primaryBankAccountId: number | null;
 
   @Column({ type: 'varchar', length: 3, default: 'TZS' })
   currency: string;
@@ -136,11 +80,4 @@ export class EmployeePayrollProfile {
   @ManyToOne(() => Employee, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'employee_id' })
   employee: Employee;
-
-  @ManyToOne(() => EmployeeBankAccount, {
-    nullable: true,
-    onDelete: 'SET NULL',
-  })
-  @JoinColumn({ name: 'primary_bank_account_id' })
-  primaryBankAccount: EmployeeBankAccount | null;
 }

@@ -44,6 +44,7 @@ import { DefaultAvatar } from '../../default-avatars/entities/default-avatar.ent
 @Entity('employees')
 @Index('IDX_employee_company', ['company_id'])
 @Index('IDX_employee_employee_no', ['employee_no'])
+@Index('UQ_employee_external_payroll_number', { synchronize: false })
 @Index('IDX_employee_employment_status', ['employment_status'])
 @Index('IDX_employee_primary_branch', ['primary_branch_id'])
 @Index('IDX_employee_primary_department', ['primary_department_id'])
@@ -63,6 +64,9 @@ export class Employee {
 
   @Column({ length: 50 })
   employee_no: string;
+
+  @Column({ type: 'varchar', length: 60, nullable: true })
+  payroll_external_number: string | null;
 
   @Column({ length: 100 })
   first_name: string;

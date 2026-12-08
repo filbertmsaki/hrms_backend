@@ -23,6 +23,10 @@ import {
   EmployeeCompensationVersionStatusEnum,
   SalaryComponentOverride,
 } from '../../employee-movements/entities/employee-compensation-version.entity';
+import {
+  employeePayrollNumber,
+  resolveEmployeePayrollData,
+} from '../../employees/employee-payroll-source';
 import { EmployeeBankAccount } from '../../employees/entities/employee-bank-account.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
@@ -41,10 +45,7 @@ import {
   StatutoryApplicabilityEnum,
   StatutorySchemeTypeEnum,
 } from '../payroll.enums';
-import {
-  EmployeePayrollEnrollment,
-  EmployeeStatutoryMembership,
-} from '../entities/employee-payroll-enrollment.entities';
+import { EmployeePayrollEnrollment } from '../entities/employee-payroll-enrollment.entities';
 import { PayrollSettings } from '../entities/payroll-settings.entity';
 import { PayrollAuditLog } from '../entities/payroll-audit-log.entity';
 import { PayrollAuditService } from './payroll-audit.service';
@@ -177,31 +178,7 @@ export class EmployeePayrollProfileService {
       throw new ConflictException(
         'The payroll profile changed. Reload before saving.',
       );
-    if (dto.preserve_existing_identifiers && existing)
-      dto = {
-        ...dto,
-        social_security_number:
-          dto.social_security_number ??
-          existing.socialSecurityNumber ??
-          undefined,
-        health_insurance_number:
-          dto.health_insurance_number ??
-          existing.healthInsuranceNumber ??
-          undefined,
-      };
-
-    if (dto.primary_bank_account_id) {
-      const bank = await this.bankRepository.findOne({
-        where: {
-          id: dto.primary_bank_account_id,
-          employee_id: dto.employee_id,
-        },
-      });
-      if (!bank)
-        throw new BadRequestException('Primary bank account not found.');
-    }
-
-    const beforeValues = existing ? this.mask({ ...existing }) : null;
+    const beforeValues = existing ? { ...existing } : null;
     const profile =
       existing ??
       this.repository.create({
@@ -210,16 +187,7 @@ export class EmployeePayrollProfileService {
         createdByCompanyUserId: actor.companyMembershipId ?? null,
       });
 
-    profile.payrollNumber = dto.payroll_number.trim();
-    profile.socialSecuritySchemeCode = clean(dto.social_security_scheme_code);
-    profile.socialSecurityNumber = clean(dto.social_security_number);
-    profile.healthInsuranceSchemeCode = clean(dto.health_insurance_scheme_code);
-    profile.healthInsuranceNumber = clean(dto.health_insurance_number);
-    profile.taxResidencyCode = dto.tax_residency_code?.trim() ?? 'RESIDENT';
-    profile.employmentTaxCategory =
-      dto.employment_tax_category?.trim() ?? 'PRIMARY_EMPLOYMENT';
     profile.paymentMethod = dto.payment_method?.trim() ?? 'BANK_TRANSFER';
-    profile.primaryBankAccountId = dto.primary_bank_account_id ?? null;
     profile.currency = (dto.currency ?? 'TZS').trim().toUpperCase();
     profile.payFrequency = dto.pay_frequency?.trim() ?? 'MONTHLY';
     // Enrollment activation owns payroll eligibility. A saved profile alone
@@ -275,13 +243,13 @@ export class EmployeePayrollProfileService {
           entityId: next.id,
           summary: { employee_id: next.employeeId },
           beforeValues,
-          afterValues: this.mask(next),
+          afterValues: { ...next },
         },
         manager,
       );
       return next;
     });
-    return this.mask(saved);
+    return { ...saved, payrollNumber: employeePayrollNumber(employee) };
   }
 
   async list(actor: AuthenticatedUser, query: PayrollProfileQueryDto) {
@@ -300,19 +268,22 @@ export class EmployeePayrollProfileService {
         employeeId: query.employee_id,
       });
     }
-    return (await qb.getMany()).map((item) => this.mask(item));
-  }
-
-  private mask(profile: EmployeePayrollProfile) {
-    const maskValue = (value: string | null) =>
-      value
-        ? `${'*'.repeat(Math.max(value.length - 4, 0))}${value.slice(-4)}`
-        : null;
-    return {
+    const profiles = await qb.getMany();
+    if (!profiles.length) return [];
+    const employees = await this.employeeRepository.find({
+      where: {
+        id: In(profiles.map((item) => item.employeeId)),
+        company_id: companyId,
+      },
+      select: ['id', 'employee_no', 'payroll_external_number'],
+    });
+    const numbers = new Map(
+      employees.map((item) => [item.id, employeePayrollNumber(item)]),
+    );
+    return profiles.map((profile) => ({
       ...profile,
-      socialSecurityNumber: maskValue(profile.socialSecurityNumber),
-      healthInsuranceNumber: maskValue(profile.healthInsuranceNumber),
-    };
+      payrollNumber: numbers.get(profile.employeeId) ?? null,
+    }));
   }
 }
 
@@ -1209,23 +1180,13 @@ export class EmployeeSalaryService {
   ) {
     if (!resolved) return null;
     const { companyId, employeeId } = compensation;
-    const scope = { companyId, employeeId };
     const [
-      profile,
-      enrolled,
-      membershipsOnFile,
       employee,
       settings,
       statutorySchemes,
       employerHeadcount,
       individual,
     ] = await Promise.all([
-      manager.getRepository(EmployeePayrollProfile).findOneBy(scope),
-      manager.getRepository(EmployeePayrollEnrollment).existsBy({
-        ...scope,
-        status: EmployeePayrollEnrollmentStatusEnum.ACTIVE,
-      }),
-      manager.getRepository(EmployeeStatutoryMembership).findBy(scope),
       manager
         .getRepository(Employee)
         .findOneByOrFail({ id: employeeId, company_id: companyId }),
@@ -1234,19 +1195,14 @@ export class EmployeeSalaryService {
       countPayrollEmployerHeadcount(manager, companyId, onDate),
       resolveEmployeePayrollComponents(manager, companyId, employeeId, onDate),
     ]);
-    const memberships =
-      enrolled || membershipsOnFile.length
-        ? membershipsOnFile
-            .filter(
-              (entry) =>
-                entry.effectiveFrom <= onDate &&
-                (!entry.effectiveTo || entry.effectiveTo >= onDate),
-            )
-            .map((entry) => entry.schemeCode)
-        : [
-            profile?.socialSecuritySchemeCode,
-            profile?.healthInsuranceSchemeCode,
-          ].filter((code): code is string => Boolean(code));
+    const payrollData = await resolveEmployeePayrollData(
+      manager,
+      employee,
+      onDate,
+    );
+    const memberships = payrollData.memberships.map(
+      (entry) => entry.schemeCode,
+    );
     const additions = individual.lines.filter(({ component }) => {
       if (
         !resolved.lines.some(
@@ -1282,7 +1238,7 @@ export class EmployeeSalaryService {
               scheme.applicability ===
                 StatutoryApplicabilityEnum.LOAN_BENEFICIARIES),
         ),
-        taxResidencyCode: profile?.taxResidencyCode ?? null,
+        taxResidencyCode: payrollData.tax?.taxResidencyCode ?? null,
         employmentType: employee.employment_type,
         employerHeadcount,
         employerSector: settings?.employerSector,

@@ -23,7 +23,11 @@ import { Document } from '../documents/entities/document.entity';
 import { Employee } from '../employees/entities/employee.entity';
 import { EmployeeBankAccount } from '../employees/entities/employee-bank-account.entity';
 import { EmployeeIdentification } from '../employees/entities/employee-identification.entity';
+import { EmployeeTaxDetails } from '../employees/entities/employee-tax-details.entity';
 import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
+import { EmployeeStatutoryMembership } from '../payroll/entities/employee-payroll-enrollment.entities';
+import { PayrollSettings } from '../payroll/entities/payroll-settings.entity';
+import { StatutoryScheme } from '../payroll/entities/statutory.entities';
 import {
   EmployeeCompensationVersion,
   EmployeeCompensationVersionStatusEnum,
@@ -1707,11 +1711,6 @@ describe('OnboardingService', () => {
         findOne: jest.fn().mockResolvedValue({
           payrollEnabled: true,
           payrollHold: false,
-          socialSecuritySchemeCode: 'NSSF',
-          socialSecurityNumber: 'NSSF-123',
-          healthInsuranceSchemeCode: 'NHIF',
-          healthInsuranceNumber: 'NHIF-123',
-          primaryBankAccountId: null,
         }),
       };
       const salaryRepo = {
@@ -1735,9 +1734,9 @@ describe('OnboardingService', () => {
         }),
       };
       const bankRepo = {
-        findOne: jest
+        find: jest
           .fn()
-          .mockResolvedValueOnce({ verification_status: 'VERIFIED' }),
+          .mockResolvedValue([{ verification_status: 'VERIFIED' }]),
       };
 
       const manager = {
@@ -1757,6 +1756,23 @@ describe('OnboardingService', () => {
           if (entity === Employee) return employeeRepo;
           if (entity === LeaveType) return leaveTypeRepo;
           if (entity === EmployeePayrollProfile) return payrollProfileRepo;
+          if (entity === EmployeeTaxDetails)
+            return {
+              find: jest.fn().mockResolvedValue([
+                {
+                  effectiveFrom: '2026-01-01',
+                  effectiveTo: null,
+                  taxResidencyCode: 'RESIDENT',
+                },
+              ]),
+            };
+          if (entity === PayrollSettings)
+            return { findOne: jest.fn().mockResolvedValue(null) };
+          if (
+            entity === EmployeeStatutoryMembership ||
+            entity === StatutoryScheme
+          )
+            return { find: jest.fn().mockResolvedValue([]) };
           if (entity === EmployeeIdentification)
             return {
               find: jest
@@ -1837,7 +1853,11 @@ describe('OnboardingService', () => {
         if (
           entity === OnboardingTask ||
           entity === OnboardingApproval ||
-          entity === EmployeeIdentification
+          entity === EmployeeIdentification ||
+          entity === EmployeeTaxDetails ||
+          entity === EmployeeStatutoryMembership ||
+          entity === EmployeeBankAccount ||
+          entity === StatutoryScheme
         )
           return { find: jest.fn().mockResolvedValue([]) };
         if (entity === Employee) return employeeRepo;

@@ -395,6 +395,47 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .get(`${base}/employee/${employeeId}`)
       .set('Authorization', maker.authorization)
       .expect(200, '');
+    const sourcePath = `/api/payroll/employees/${employeeId}/source-data`;
+    await call()
+      .put(`${sourcePath}/identifier`)
+      .set('Authorization', maker.authorization)
+      .send({
+        external_payroll_number: 'EXTERNAL-PAY-125',
+        expected_external_payroll_number: null,
+      })
+      .expect(200);
+    await call()
+      .put(`${sourcePath}/identifier`)
+      .set('Authorization', maker.authorization)
+      .send({
+        external_payroll_number: 'STALE-WRITE',
+        expected_external_payroll_number: null,
+      })
+      .expect(409);
+    await call()
+      .post(`${sourcePath}/tax-details`)
+      .set('Authorization', maker.authorization)
+      .send({
+        tax_residency_code: 'RESIDENT',
+        employment_tax_category: 'PRIMARY_EMPLOYMENT',
+        effective_from: start,
+      })
+      .expect(201);
+    const createMembership = async (schemeCode: string, number: string) => {
+      const { body } = await call()
+        .post(`${sourcePath}/memberships`)
+        .set('Authorization', maker.authorization)
+        .send({
+          scheme_code: schemeCode,
+          membership_number: number,
+          effective_from: start,
+        })
+        .expect(201);
+      expect(body.membershipNumber).not.toBe(number);
+      return body as { id: number; version: number };
+    };
+    const pensionSource = await createMembership('NSSF', 'NSSF-FIXTURE-1');
+    const loanSource = await createMembership('HESLB', 'LOAN-FIXTURE-1');
     const draft = await call()
       .post(base)
       .set('Authorization', maker.authorization)
@@ -402,19 +443,6 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         employee_id: employeeId,
         effective_from: start,
         compensation_version_id: salary.id,
-        bank_account_id: bank.id,
-        memberships: [
-          {
-            scheme_code: 'NSSF',
-            membership_number: 'NSSF-FIXTURE-1',
-            verification_reference: 'Fixture pension confirmation',
-          },
-          {
-            scheme_code: 'HESLB',
-            membership_number: 'LOAN-FIXTURE-1',
-            verification_reference: 'Fixture student loan obligation',
-          },
-        ],
         deductions: [
           {
             component_code: 'WELFARE',
@@ -428,19 +456,38 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     const id = draft.body.id as number;
     expect(draft.body.status).toBe('DRAFT');
     expect(draft.body.gradeCode).toBe('G04');
+    expect(draft.body.profile.payrollNumber).toBe('EXTERNAL-PAY-125');
     expect(draft.body.profile.taxpayerIdentificationNumber).toBeNull();
     const stagedInputs = db.getRepository(PayrollEnrollmentInputs);
     const { payload } = await stagedInputs.findOneByOrFail({
       enrollmentId: id,
     });
-    expect(payload.profile).not.toHaveProperty('taxpayerIdentificationNumber');
+    expect(payload).not.toHaveProperty('profile');
+    expect(payload).not.toHaveProperty('memberships');
     const legacyProfile = {
-      ...payload.profile,
       taxpayerIdentificationNumber: '987654321',
+      payrollNumber: 'STALE-PAYROLL-DRAFT',
     };
     await stagedInputs.update(
       { enrollmentId: id },
-      { payload: { ...payload, profile: legacyProfile } },
+      {
+        payload: {
+          ...payload,
+          profile: legacyProfile,
+          ...{
+            memberships: [
+              {
+                schemeCode: 'NSSF',
+                membershipNumber: 'OLD-FIXTURE',
+                effectiveFrom: start,
+                effectiveTo: null,
+                verificationReference: 'Old draft reference',
+                exceptionReference: null,
+              },
+            ],
+          },
+        },
+      },
     );
     if (process.env.FIELD_ENCRYPTION_ENABLED === 'true') {
       const [encryption] = await db.query<{ staged: boolean; bank: boolean }[]>(
@@ -467,6 +514,19 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         .set('Authorization', authorization)
         .send({});
     const returned = await submit().expect(400);
+    expect(returned.body.validation.checks).toContainEqual(
+      expect.objectContaining({ code: 'PENSION_ELIGIBILITY', passed: false }),
+    );
+    for (const record of [pensionSource, loanSource]) {
+      await call()
+        .post(`${sourcePath}/memberships/${record.id}/verify`)
+        .set('Authorization', maker.authorization)
+        .send({
+          expected_version: record.version,
+          verification_reference: 'Verified in Employee Profile',
+        })
+        .expect(201);
+    }
     expect(returned.body.validation.checks).toContainEqual(
       expect.objectContaining({ code: 'BANK_VERIFIED', passed: false }),
     );
@@ -513,6 +573,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     expect(updatedDraft.body.profile.taxpayerIdentificationNumber).toBe(
       '\u2022'.repeat(5) + '6789',
     );
+    expect(updatedDraft.body.profile.payrollNumber).toBe('EXTERNAL-PAY-125');
     await db.getRepository(EmployeeBankAccount).update(bank.id, {
       verification_status: 'VERIFIED',
       verified_at: new Date(),
@@ -665,16 +726,13 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       await db
         .getRepository(EmployeePayrollProfile)
         .findOneByOrFail({ companyId, employeeId }),
-    ).toMatchObject({ payrollEnabled: true, primaryBankAccountId: bank.id });
+    ).toMatchObject({ payrollEnabled: true });
     await call()
       .post('/api/payroll/employees/profiles')
       .set('Authorization', maker.authorization)
       .send({
         employee_id: employeeId,
-        payroll_number: 'PAY-TEST',
         effective_from: start,
-        preserve_existing_identifiers: true,
-        primary_bank_account_id: bank.id,
         payroll_hold: true,
         payroll_hold_reason: 'Payroll hold must use Activation',
       })

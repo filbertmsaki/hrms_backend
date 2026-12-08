@@ -66,8 +66,18 @@ import {
   contactDesignations,
   isActiveFamilyContact,
 } from '../employees/family-contact-rules';
-import { EmployeeBankAccount } from '../employees/entities/employee-bank-account.entity';
-import { findVerifiedEmployeeTaxId } from '../employees/employee-tax-identification';
+import {
+  resolveEmployeePayrollData,
+  selectEmployeePayrollBank,
+} from '../employees/employee-payroll-source';
+import { employeeStatutoryReadiness } from '../payroll/services/employee-statutory-readiness';
+import { loadEffectiveStatutorySchemes } from '../payroll/services/statutory-configuration.service';
+import { statutorySkipReason } from '../payroll/services/statutory-calculator';
+import {
+  StatutoryApplicabilityEnum,
+  StatutorySchemeTypeEnum,
+} from '../payroll/payroll.enums';
+import { PayrollSettings } from '../payroll/entities/payroll-settings.entity';
 import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
 import {
   EmployeeCompensationVersion,
@@ -5206,59 +5216,86 @@ export class OnboardingService {
     });
     const effectiveDate =
       employee.hire_date ?? new Date().toISOString().slice(0, 10);
-    const [profile, salary, contract, taxId] = await Promise.all([
-      manager.getRepository(EmployeePayrollProfile).findOne({
-        where: {
-          companyId,
-          employeeId,
-          payrollEnabled: true,
-          payrollHold: false,
-        },
-      }),
-      manager.getRepository(EmployeeCompensationVersion).findOne({
-        where: {
-          companyId,
-          employeeId,
-          status: EmployeeCompensationVersionStatusEnum.ACTIVE,
-        },
-        order: { effectiveFrom: 'DESC' },
-      }),
-      manager.getRepository(EmploymentContract).findOne({
-        where: {
-          companyId,
-          employeeId,
-          status: EmploymentContractStatus.SIGNED,
-        },
-        order: { version: 'DESC' },
-      }),
-      findVerifiedEmployeeTaxId(manager, employeeId, effectiveDate),
-    ]);
+    const [profile, salary, contract, source, schemes, settings] =
+      await Promise.all([
+        manager.getRepository(EmployeePayrollProfile).findOne({
+          where: {
+            companyId,
+            employeeId,
+            payrollEnabled: true,
+            payrollHold: false,
+          },
+        }),
+        manager.getRepository(EmployeeCompensationVersion).findOne({
+          where: {
+            companyId,
+            employeeId,
+            status: EmployeeCompensationVersionStatusEnum.ACTIVE,
+          },
+          order: { effectiveFrom: 'DESC' },
+        }),
+        manager.getRepository(EmploymentContract).findOne({
+          where: {
+            companyId,
+            employeeId,
+            status: EmploymentContractStatus.SIGNED,
+          },
+          order: { version: 'DESC' },
+        }),
+        resolveEmployeePayrollData(manager, employee, effectiveDate),
+        loadEffectiveStatutorySchemes(manager, companyId, effectiveDate),
+        manager
+          .getRepository(PayrollSettings)
+          .findOne({ where: { companyId } }),
+      ]);
     const missing: string[] = [];
     if (!employee.primary_position_id) missing.push('position');
     if (!employee.reports_to) missing.push('reporting manager');
     if (!profile) missing.push('payroll profile');
-    if (!taxId) missing.push('TIN');
-    if (!profile?.socialSecuritySchemeCode || !profile.socialSecurityNumber)
-      missing.push('pension enrollment');
-    if (!profile?.healthInsuranceSchemeCode || !profile.healthInsuranceNumber)
-      missing.push('health enrollment');
-    const bankRepository = manager.getRepository(EmployeeBankAccount);
-    if (!profile?.primaryBankAccountId) {
-      const verifiedBank = await bankRepository.findOne({
-        where: { employee_id: employeeId, verification_status: 'VERIFIED' },
-      });
-      if (!verifiedBank) missing.push('bank account');
-    } else {
-      const bank = await bankRepository.findOne({
-        where: { id: profile.primaryBankAccountId, employee_id: employeeId },
-      });
-      if (!bank || bank.verification_status !== 'VERIFIED') {
-        const verifiedBank = await bankRepository.findOne({
-          where: { employee_id: employeeId, verification_status: 'VERIFIED' },
-        });
-        if (!verifiedBank) missing.push('verified bank account');
-      }
-    }
+    const membershipCodes = source.memberships.map((item) => item.schemeCode);
+    const statutoryContext = {
+      memberships: membershipCodes,
+      loanBeneficiary: source.memberships.some(
+        (item) =>
+          item.schemeCode === 'HESLB' ||
+          schemes.some(
+            (scheme) =>
+              scheme.schemeCode === item.schemeCode &&
+              (scheme.schemeType === StatutorySchemeTypeEnum.STUDENT_LOAN ||
+                scheme.applicability ===
+                  StatutoryApplicabilityEnum.LOAN_BENEFICIARIES),
+          ),
+      ),
+      employmentType: employee.employment_type?.toUpperCase(),
+      taxResidencyCode: source.tax?.taxResidencyCode,
+      employerSector: settings?.employerSector,
+    };
+    const incomeTaxApplies = schemes.some(
+      (scheme) =>
+        scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
+        !statutorySkipReason(scheme, statutoryContext),
+    );
+    if (!source.taxId && (incomeTaxApplies || !schemes.length))
+      missing.push('TIN');
+    if (!source.tax) missing.push('tax details');
+    const memberships = employeeStatutoryReadiness(
+      schemes,
+      source.memberships,
+      statutoryContext,
+    );
+    if (!memberships.pensionReady) missing.push('pension enrollment');
+    if (!memberships.healthReady) missing.push('health enrollment');
+    if (!memberships.studentLoanReady || !memberships.schemesReady)
+      missing.push('statutory memberships');
+    if (
+      (profile?.paymentMethod ?? settings?.paymentMethod ?? 'BANK_TRANSFER') ===
+        'BANK_TRANSFER' &&
+      !selectEmployeePayrollBank(
+        source.accounts,
+        salary?.currency ?? settings?.currency ?? profile?.currency,
+      )
+    )
+      missing.push('bank account');
     if (
       !salary ||
       !salary.approvedByCompanyUserId ||

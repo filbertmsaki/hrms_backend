@@ -39,69 +39,6 @@ const toNullableText = ({ value }: { value: unknown }) => {
   return trimmed ? trimmed : null;
 };
 
-export class EnrollmentProfileDto {
-  /** Unique per company; defaults to the employee number. */
-  @IsOptional()
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim() : value,
-  )
-  @IsString()
-  @MinLength(1)
-  @MaxLength(60)
-  payroll_number?: string;
-
-  @IsOptional()
-  @Transform(toCode)
-  @IsString()
-  @MaxLength(40)
-  @Matches(CODE_PATTERN, { message: CODE_MESSAGE })
-  tax_residency_code?: string;
-
-  @IsOptional()
-  @Transform(toCode)
-  @IsString()
-  @MaxLength(60)
-  @Matches(CODE_PATTERN, { message: CODE_MESSAGE })
-  employment_tax_category?: string;
-}
-
-export class EnrollmentMembershipDto {
-  @Transform(toCode)
-  @IsString()
-  @MaxLength(30)
-  @Matches(CODE_PATTERN, { message: CODE_MESSAGE })
-  scheme_code: string;
-
-  @IsOptional()
-  @Transform(toNullableText)
-  @IsString()
-  @MaxLength(100)
-  membership_number?: string | null;
-
-  /** Defaults to the enrollment's effective date. */
-  @IsOptional()
-  @IsDateString({ strict: true })
-  @Matches(DATE_PATTERN)
-  effective_from?: string;
-
-  @IsOptional()
-  @IsDateString({ strict: true })
-  @Matches(DATE_PATTERN)
-  effective_to?: string | null;
-
-  @IsOptional()
-  @Transform(toNullableText)
-  @IsString()
-  @MaxLength(160)
-  verification_reference?: string | null;
-
-  @IsOptional()
-  @Transform(toNullableText)
-  @IsString()
-  @MaxLength(160)
-  exception_reference?: string | null;
-}
-
 export class EnrollmentDeductionDto {
   @Transform(toCode)
   @IsString()
@@ -182,21 +119,8 @@ export class SaveEnrollmentDto extends ExpectedVersionDto {
   compensation_version_id?: number | null;
 
   @IsOptional()
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim().toUpperCase() || null : value,
-  )
-  @IsString()
-  @MaxLength(20)
-  grade_code?: string | null;
-
-  @IsOptional()
   @IsEnum(PayrollPaymentMethodEnum)
   payment_method?: PayrollPaymentMethodEnum;
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  bank_account_id?: number | null;
 
   @IsOptional()
   @Transform(toNullableText)
@@ -229,19 +153,6 @@ export class SaveEnrollmentDto extends ExpectedVersionDto {
   @IsString()
   @MaxLength(4000)
   notes?: string | null;
-
-  @IsOptional()
-  @ValidateNested()
-  @Type(() => EnrollmentProfileDto)
-  profile?: EnrollmentProfileDto;
-
-  /** Replaces the employee's open memberships with this list. */
-  @IsOptional()
-  @IsArray()
-  @ArrayMaxSize(30)
-  @ValidateNested({ each: true })
-  @Type(() => EnrollmentMembershipDto)
-  memberships?: EnrollmentMembershipDto[];
 }
 
 export class BulkCreateEnrollmentsDto {

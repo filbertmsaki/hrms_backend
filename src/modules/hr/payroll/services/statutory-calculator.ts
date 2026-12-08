@@ -99,6 +99,7 @@ export type StatutorySchemeInput = {
   employerComponentCode: string | null;
   versionId: number | null;
   versionNumber: number | null;
+  membershipNumberRequired?: boolean;
   calculationMethod: StatutoryCalculationMethodEnum;
   calculationBase: StatutoryCalculationBaseEnum;
   employeeRate: string | null;

@@ -598,6 +598,7 @@ describe('EmployeesService.downloadDocument', () => {
 
 describe('EmployeesService.verifyBankAccount', () => {
   function setup() {
+    const manager = { query: jest.fn() };
     const employee = { id: 15, company_user_id: 51 };
     const account = {
       id: 4,
@@ -610,6 +611,10 @@ describe('EmployeesService.verifyBankAccount', () => {
       save: jest.fn(async (value: unknown) => value),
     };
     const service = {
+      dataSource: {
+        transaction: (work: (transaction: typeof manager) => unknown) =>
+          work(manager),
+      },
       findEmployeeByIdOrFail: jest.fn().mockResolvedValue(employee),
       hrAccessService: { assertCanAccessEmployee: jest.fn() },
       getEmployeeBankAccountRepository: jest.fn().mockReturnValue(repository),
@@ -628,13 +633,13 @@ describe('EmployeesService.verifyBankAccount', () => {
         account.id,
         reviewer,
       );
-    return { verify, repository, service };
+    return { verify, repository, service, manager };
   }
 
   it.each(['HR_ADMIN', 'HR_OFFICER', 'HR_MANAGER'])(
     'lets %s verify a bank account they created and records the verifier',
     async (role) => {
-      const { verify, repository, service } = setup();
+      const { verify, repository, service, manager } = setup();
 
       await expect(verify({ ...actor, roles: [role] })).resolves.toMatchObject({
         verification_status: 'VERIFIED',
@@ -653,6 +658,7 @@ describe('EmployeesService.verifyBankAccount', () => {
             verification_status: 'VERIFIED',
           }),
         }),
+        manager,
       );
     },
   );

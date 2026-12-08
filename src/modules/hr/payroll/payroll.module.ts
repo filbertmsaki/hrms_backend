@@ -29,6 +29,8 @@ import {
   EmployeeStatutoryMembership,
 } from './entities/employee-payroll-enrollment.entities';
 import { EmployeePayrollProfile } from './entities/employee-payroll-profile.entity';
+import { EmployeePayrollSourceController } from './controllers/employee-payroll-source.controller';
+import { EmployeePayrollSourceService } from './services/employee-payroll-source.service';
 import { EmployeePayrollComponentChange } from './entities/employee-payroll-component.entity';
 import { PayrollEnrollmentInputs } from './entities/payroll-enrollment-inputs.entity';
 import {
@@ -135,6 +137,7 @@ export const PAYROLL_ENTITIES = [
   ],
   controllers: [
     PayrollSetupController,
+    EmployeePayrollSourceController,
     EmployeePayrollController,
     EmployeePayrollComponentsController,
     PayrollOvertimeRequestsController,
@@ -145,6 +148,7 @@ export const PAYROLL_ENTITIES = [
     PayrollRunsController,
   ],
   providers: [
+    EmployeePayrollSourceService,
     FieldEncryptionStartupCheck,
     PayrollAuditService,
     PayrollSettingsService,

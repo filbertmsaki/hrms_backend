@@ -8,7 +8,9 @@ Open **Salary & Payroll** on the employee profile or **Payroll → Enrollment**.
 
 Starting salary uses the assigned salary approver. Salary adjustments use Employee Movements, with a Finance approval step for changes to compensation. Approved versions carry effective dates and retain the structure and component breakdown used at approval. A temporary revision includes its restoration date. Active enrollments pick up approved versions under the same structure by date. A different structure requires an approved replacement enrollment.
 
-The wizard saves proposed tax residency, tax category, membership, allocation and authorized adjustment details on the enrollment. Effective-dated memberships and the current payroll profile are applied at activation. Keep statutory verification or exception references with the proposed membership. Manage the TIN in **Employee Management → Identifications**. Payroll reads the verified Tax ID valid on the date being checked and displays it masked. Bank accounts are also verified in Employee Management. The API masks identifiers, and the bank account and enrollment input payload use field encryption when enabled.
+Manage the verified TIN in **Employee Profile → Identifications**. Maintain dated residency and employment tax category in **Salary & Payroll → Tax Details**, and membership dates and verification evidence in **Salary & Payroll → Statutory Memberships**. Set the preferred account under **Bank Accounts**. Payroll selects the verified account effective on the date and in the salary currency. The wizard saves the enrollment settings, approved expense allocation exceptions and authorized adjustments. Identifiers are masked in responses. Bank account numbers, membership numbers and the enrollment input payload use field encryption when enabled.
+
+Payroll reads approved compensation, dated assignments, the position-linked grade and the employee cost centre. A cost-centre override is an enrollment decision. Reviews compare the source records used by the preview. Published payslips and finalized results retain their original amounts.
 
 The first-period simulation combines salary structure and statutory calculations with authorized adjustments and due installments from Employee Finance. The preview is a full-month estimate. It caps installments at the outstanding balance and does not post or reserve recoveries. The statutory preview uses verified company settings and applicable employee information.
 
@@ -19,6 +21,19 @@ The first-period simulation combines salary structure and statutory calculations
 3. A material change requires submission and approval again. HR can withdraw a pending or approved enrollment to edit it or cancel it before activation. Records approved before this workflow was available need fresh review before activation.
 4. Future approvals remain scheduled through the day before the effective start. The scheduled job evaluates due records in the Africa/Dar_es_Salaam time zone. It revalidates before activation, records failures for follow-up, and closes any previous active assignment on the day before a replacement takes effect. The replacement and profile updates happen in the same transaction.
 5. In Payroll → Activation, authorized users can review readiness, put assignments on hold, release holds, or end assignments. An open period protects affected enrollment dates. Review the effective assignments and blocking checks for the period before opening it.
+
+## Upgrade existing employee records
+
+1. Apply `EmployeePayrollSourceRecords1798850000000` and `EmployeeExternalPayrollNumber1798860000000`. The existing payroll values and encrypted enrollment payloads are available for reconciliation.
+2. Run the report for each company with the deployment's database and field encryption configuration. The report prints record categories and internal employee IDs.
+
+   ```powershell
+   node dist/database/reconcile-employee-payroll-sources.js --company-id=1
+   node dist/database/reconcile-employee-payroll-sources.js --company-id=1 --apply
+   ```
+
+3. Review `conflicting` and `missing` records in Employee Profile. Check any legacy tax defaults the report flags. Legacy-only membership numbers need verification unless a matching published enrollment provides evidence. Review preferred bank accounts, cost-centre exceptions and older drafts with staged values. Repeat the dry run after reconciliation.
+4. Enable the backend and frontend together after company review. Recheck pending enrollments and resubmit any that require a new review. Existing finalized runs and payslips retain their snapshots.
 
 The default Alliance workflow uses the HR Officer for preparation, with separate HR review, finance review and final authorization levels. Configure named reviewers or company roles and assign distinct eligible people. The enrollment workflow can only approve directly with no active workflow when the company explicitly disables the approval requirement.
 

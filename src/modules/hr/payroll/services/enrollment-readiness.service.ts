@@ -25,14 +25,16 @@ import {
   EmployeeCompensationVersion,
   EmployeeCompensationVersionStatusEnum,
 } from '../../employee-movements/entities/employee-compensation-version.entity';
-import { EmployeeBankAccount } from '../../employees/entities/employee-bank-account.entity';
 import { Employee } from '../../employees/entities/employee.entity';
-import { findVerifiedEmployeeTaxId } from '../../employees/employee-tax-identification';
-import { Position } from '../../positions/entities/position.entity';
 import {
-  EmployeePayrollEnrollment,
-  EmployeeStatutoryMembership,
-} from '../entities/employee-payroll-enrollment.entities';
+  employeePayrollSourceHref,
+  employeePayrollNumber,
+  isEmployeePayrollNumberTaken,
+  resolveEmployeePayrollAssignment,
+  resolveEmployeePayrollData,
+  selectEmployeePayrollBank,
+} from '../../employees/employee-payroll-source';
+import { EmployeePayrollEnrollment } from '../entities/employee-payroll-enrollment.entities';
 import { EmployeePayrollProfile } from '../entities/employee-payroll-profile.entity';
 import { PayrollPeriodInput } from '../entities/payroll-run.entity';
 import { PayrollOvertimeRequest } from '../entities/payroll-overtime-request.entity';
@@ -42,21 +44,17 @@ import {
   PayrollCalendar,
   PayrollPeriod,
 } from '../entities/payroll-calendar.entities';
-import {
-  EnrollmentInputMembership,
-  PayrollEnrollmentInputs,
-} from '../entities/payroll-enrollment-inputs.entity';
+import { PayrollEnrollmentInputs } from '../entities/payroll-enrollment-inputs.entity';
 import { PayrollSettings } from '../entities/payroll-settings.entity';
 import { SalaryComponent } from '../entities/salary-component.entity';
 import { SalaryGrade } from '../entities/salary-grade.entity';
-import { StatutorySchemeVersion } from '../entities/statutory.entities';
+import { employeeStatutoryReadiness } from './employee-statutory-readiness';
 import {
   EmployeePayrollEnrollmentStatusEnum,
   PayrollRecordStatusEnum,
   SalaryComponentCalculationEnum,
   SalaryComponentCategoryEnum,
   SalaryStructureStatusEnum,
-  StatutoryApplicabilityEnum,
   StatutorySchemeTypeEnum,
 } from '../payroll.enums';
 import {
@@ -190,11 +188,9 @@ export class EnrollmentReadinessService {
       salary,
       profile,
       staged,
-      bank,
       contracts,
-      taxId,
       resolved,
-      rawSchemes,
+      schemes,
       gradeList,
       headcount,
     ] = await Promise.all([
@@ -234,13 +230,7 @@ export class EnrollmentReadinessService {
       manager
         .getRepository(PayrollEnrollmentInputs)
         .findOneBy({ enrollmentId: row.id }),
-      row.bankAccountId
-        ? manager
-            .getRepository(EmployeeBankAccount)
-            .findOneBy({ employee_id: employeeId, id: row.bankAccountId })
-        : Promise.resolve(null),
       loadPayrollContracts(manager, companyId, [employeeId]),
-      findVerifiedEmployeeTaxId(manager, employeeId, date),
       row.salaryStructureCode
         ? this.resolver.resolve(
             companyId,
@@ -259,53 +249,25 @@ export class EnrollmentReadinessService {
       throw new NotFoundException('Employee not found.');
     const employeeHref = `/dashboard/employees/profile/${encodeURIComponent(employee.employee_no)}`;
     const inputs = staged?.payload;
-    const memberships: EnrollmentInputMembership[] =
-      inputs?.memberships ??
-      (
-        await manager
-          .getRepository(EmployeeStatutoryMembership)
-          .findBy({ companyId, employeeId })
-      ).map((membership) => ({
-        schemeCode: membership.schemeCode,
-        membershipNumber: membership.membershipNumber,
-        effectiveFrom: membership.effectiveFrom,
-        effectiveTo: membership.effectiveTo,
-        verificationReference: null,
-        exceptionReference: null,
-      }));
-    const onDate = memberships.filter((item) =>
-      coversDate(item.effectiveFrom, item.effectiveTo, date),
-    );
-    const tax = inputs?.profile ?? profile;
-    const duplicatePayrollNumber = tax?.payrollNumber
-      ? await manager
-          .getRepository(EmployeePayrollProfile)
-          .createQueryBuilder('profile')
-          .where(
-            'profile.companyId = :companyId AND profile.employeeId <> :employeeId',
-            { companyId, employeeId },
-          )
-          .andWhere(
-            'lower(trim(profile.payrollNumber)) = lower(:payrollNumber)',
-            { payrollNumber: tax.payrollNumber },
-          )
-          .getExists()
-      : false;
-    const versionIds = rawSchemes.flatMap((item) =>
-      item.versionId === null ? [] : [item.versionId],
-    );
-    const versions = versionIds.length
-      ? await manager
-          .getRepository(StatutorySchemeVersion)
-          .findBy({ companyId, id: In(versionIds) })
-      : [];
-    const schemes = rawSchemes.map((item) => ({
+    const [source, assignment] = await Promise.all([
+      resolveEmployeePayrollData(manager, employee, date),
+      resolveEmployeePayrollAssignment(manager, employee, date),
+    ]);
+    const { taxId, tax } = source;
+    const onDate = source.memberships.map((item) => ({
       ...item,
-      membershipNumberRequired: versions.some(
-        (version) =>
-          version.id === item.versionId && version.membershipNumberRequired,
-      ),
+      verificationReference: item.verifiedAt
+        ? item.verificationReference
+        : null,
+      exceptionReference: item.verifiedAt ? item.exceptionReference : null,
     }));
+    const payrollNumber = employeePayrollNumber(employee);
+    const duplicatePayrollNumber = await isEmployeePayrollNumberTaken(
+      manager,
+      companyId,
+      employeeId,
+      payrollNumber,
+    );
     const compensation = historical
       ? salary[0]
       : salary.find(
@@ -313,19 +275,22 @@ export class EnrollmentReadinessService {
             item.id === row.compensationVersionId &&
             item.status !== EmployeeCompensationVersionStatusEnum.SUPERSEDED,
         );
-    const position = employee.primary_position_id
-      ? await manager.getRepository(Position).findOneBy({
-          company_id: companyId,
-          id: employee.primary_position_id,
-        })
-      : null;
-    const positionGradeId = position?.payroll_salary_grade_id;
+    const positionGradeId = assignment.position?.payroll_salary_grade_id;
     const gradeCode =
-      row.gradeCode ??
       gradeList.find((item) => item.id === positionGradeId)?.code ??
       gradeList.find((item) => item.id === resolved?.structure.salaryGradeId)
         ?.code ??
-      null;
+      row.gradeCode;
+    const bank =
+      row.paymentMethod === 'BANK_TRANSFER'
+        ? selectEmployeePayrollBank(
+            source.accounts,
+            compensation?.currency ?? settings?.currency,
+          )
+        : null;
+    const costCenter = row.costCenterOverride
+      ? row.costCenter
+      : assignment.costCenter;
     const grade = gradeList.find((item) => item.code === gradeCode) ?? null;
     const adjustments = await this.adjustments(
       manager,
@@ -442,15 +407,13 @@ export class EnrollmentReadinessService {
             periods: firstPeriod ? [firstPeriod] : [],
           }
         : null,
-      profile: tax
-        ? {
-            payrollNumber: tax.payrollNumber,
-            payrollNumberDuplicated: duplicatePayrollNumber,
-            taxResidencyCode: tax.taxResidencyCode,
-            payrollHold: profile?.payrollHold ?? false,
-            payrollHoldReason: profile?.payrollHoldReason ?? null,
-          }
-        : null,
+      profile: {
+        payrollNumber,
+        payrollNumberDuplicated: duplicatePayrollNumber,
+        taxResidencyCode: tax?.taxResidencyCode ?? null,
+        payrollHold: profile?.payrollHold ?? false,
+        payrollHoldReason: profile?.payrollHoldReason ?? null,
+      },
       compensation: compensation
         ? {
             id: compensation.id,
@@ -488,9 +451,12 @@ export class EnrollmentReadinessService {
       gradeCode,
       grade,
       paymentMethod: row.paymentMethod,
-      bankAccountId: row.bankAccountId,
+      bankAccountId: bank?.id ?? null,
       bankAccount: bank ? { id: bank.id, employeeId: bank.employee_id } : null,
-      statutorySchemes: schemes,
+      statutorySchemes: schemes.map((item) => ({
+        ...item,
+        membershipNumberRequired: !!item.membershipNumberRequired,
+      })),
       memberships: onDate,
       employerSector: settings?.employerSector ?? null,
       employerHeadcount: headcount,
@@ -560,6 +526,14 @@ export class EnrollmentReadinessService {
       employee.employee_no,
     );
     checks.push(contractCheck(contractWarning));
+    if (employee.exit_date && row.effectiveFrom > employee.exit_date) {
+      add(
+        'EMPLOYMENT_END',
+        false,
+        'The payroll enrollment starts after the employee’s employment end date.',
+        employeeHref,
+      );
+    }
     add(
       'SALARY_OVERLAP',
       salary.length <= 1,
@@ -591,19 +565,14 @@ export class EnrollmentReadinessService {
       !overlap || overlap.id === row.id,
       'A replacement must start after the current active enrollment.',
     );
-    const verifiedBank =
-      !!bank &&
-      bank.verification_status === 'VERIFIED' &&
-      coversDate(bank.effective_from, bank.effective_to, date) &&
-      bank.account_currency === (compensation?.currency ?? settings?.currency);
     if (row.paymentMethod === 'BANK_TRANSFER')
       add(
         'BANK_VERIFIED',
-        verifiedBank,
-        verifiedBank
+        !!bank,
+        bank
           ? 'Bank account is verified and effective for this currency.'
-          : 'Select a verified bank account effective on this date for the salary currency.',
-        employeeHref,
+          : 'Choose a verified preferred bank account for the salary currency on the employee profile.',
+        `${employeeHref}?missing=bank-accounts`,
       );
     const statutoryContext = enrollmentStatutoryContext(input);
     const paye = schemes.some(
@@ -627,79 +596,49 @@ export class EnrollmentReadinessService {
       taxProfileComplete,
       taxProfileComplete
         ? 'Tax residency and employment tax category are recorded.'
-        : 'Set the tax residency and employment tax category in the payroll profile.',
+        : 'Set the tax residency and employment tax category in Employee Profile.',
+      employeePayrollSourceHref(employee.employee_no, 'tax-details'),
     );
-    const pension = schemes.filter(
-      (scheme) => scheme.schemeType === StatutorySchemeTypeEnum.PENSION,
+    const membershipChecks = employeeStatutoryReadiness(
+      schemes,
+      source.memberships,
+      statutoryContext,
     );
-    const pensionMemberships = onDate.filter((item) =>
-      pension.some((scheme) => scheme.schemeCode === item.schemeCode),
+    const membershipHref = employeePayrollSourceHref(
+      employee.employee_no,
+      'statutory-memberships',
     );
-    const requiredPensions = pension.filter(
-      (scheme) =>
-        scheme.membershipNumberRequired &&
-        !statutorySkipReason(scheme, {
-          ...statutoryContext,
-          memberships: [...statutoryContext.memberships, scheme.schemeCode],
-        }),
-    );
-    const pensionCovered = requiredPensions.every((scheme) =>
-      pensionMemberships.some(
-        (item) =>
-          item.schemeCode === scheme.schemeCode &&
-          item.membershipNumber &&
-          item.verificationReference,
-      ),
-    );
-    const conflictingPension =
-      pensionMemberships.length > 1 &&
-      pensionMemberships.filter((item) => !item.exceptionReference).length > 1;
     add(
       'PENSION_ELIGIBILITY',
-      pensionCovered && !conflictingPension,
-      conflictingPension
+      membershipChecks.pensionReady,
+      membershipChecks.conflictingPension
         ? 'Conflicting pension memberships need an approved exception reference.'
-        : !pensionCovered
-          ? 'Add a verified membership for the applicable pension scheme.'
-          : 'Pension eligibility verified.',
+        : membershipChecks.pensionReady
+          ? 'Pension eligibility verified.'
+          : 'Add a verified membership for the applicable pension scheme.',
+      membershipHref,
     );
     add(
       'SCHEME_VERSIONS',
-      onDate.every((item) =>
-        schemes.some((scheme) => scheme.schemeCode === item.schemeCode),
-      ),
+      membershipChecks.schemesReady,
       'Every statutory membership needs an enabled, approved scheme effective on this date.',
-    );
-    const health = onDate.filter((item) =>
-      schemes.some(
-        (scheme) =>
-          scheme.schemeCode === item.schemeCode &&
-          scheme.schemeType === StatutorySchemeTypeEnum.HEALTH_INSURANCE,
-      ),
+      membershipHref,
     );
     add(
       'HEALTH_ELIGIBILITY',
-      health.every((item) => item.verificationReference),
-      health.length
-        ? 'Applicable health scheme memberships require a verification reference.'
-        : 'No employee health scheme selected.',
-    );
-    const loan = onDate.filter(
-      (item) =>
-        item.schemeCode === 'HESLB' ||
-        schemes.some(
-          (scheme) =>
-            scheme.schemeCode === item.schemeCode &&
-            scheme.applicability ===
-              StatutoryApplicabilityEnum.LOAN_BENEFICIARIES,
-        ),
+      membershipChecks.healthReady,
+      membershipChecks.healthReady
+        ? 'Health membership checks passed.'
+        : 'Verify the applicable employee health membership.',
+      membershipHref,
     );
     add(
       'STUDENT_LOAN_ELIGIBILITY',
-      loan.every((item) => item.membershipNumber && item.verificationReference),
-      loan.length
-        ? 'Student loan deductions require a verified repayment reference and membership number.'
-        : 'No applicable student loan selected.',
+      membershipChecks.studentLoanReady,
+      membershipChecks.studentLoanReady
+        ? 'Student loan membership checks passed.'
+        : 'Verify the student loan membership and repayment reference.',
+      membershipHref,
     );
     const duplicates = adjustments.lines.filter(({ code }) =>
       resolved?.lines.some(
@@ -722,7 +661,7 @@ export class EnrollmentReadinessService {
     const allocations = inputs?.expenseAllocations ?? [];
     const costCenters = [
       ...new Set(
-        [row.costCenter, ...allocations.map((item) => item.costCenter)].filter(
+        [costCenter, ...allocations.map((item) => item.costCenter)].filter(
           (item): item is string => !!item,
         ),
       ),
@@ -821,7 +760,19 @@ export class EnrollmentReadinessService {
           ?.versionId,
       ]),
       bank: bank && { id: bank.id, changedAt: bank.updated_at },
-      taxId: taxId?.id,
+      taxId: taxId && [taxId.id, taxId.verified_at],
+      taxRecord: tax && [
+        tax.id,
+        tax.taxResidencyCode,
+        tax.employmentTaxCategory,
+      ],
+      payrollNumber,
+      memberships: onDate.map((item) => [
+        item.id,
+        item.schemeCode,
+        item.verifiedAt,
+        item.exceptionReference,
+      ]),
       taxResidency: tax?.taxResidencyCode,
       taxCategory: tax?.employmentTaxCategory,
       grade: grade
@@ -831,7 +782,7 @@ export class EnrollmentReadinessService {
       employerSector: settings?.employerSector,
       accounting: [
         allocations,
-        row.costCenter,
+        costCenter,
         ...mapped.map((item) => [
           item.id,
           item.debitAccountId,

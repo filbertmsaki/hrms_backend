@@ -2,12 +2,6 @@ import { Column, Entity, JoinColumn, OneToOne, PrimaryColumn } from 'typeorm';
 import { encryptedColumnTransformer } from '../../../../common/crypto/field-encryption';
 import { EmployeePayrollEnrollment } from './employee-payroll-enrollment.entities';
 
-export type EnrollmentInputProfile = {
-  payrollNumber: string;
-  taxResidencyCode: string;
-  employmentTaxCategory: string;
-};
-
 export type EnrollmentInputMembership = {
   schemeCode: string;
   membershipNumber: string | null;
@@ -27,8 +21,6 @@ export type EnrollmentInputDeduction = {
 };
 
 export type EnrollmentInputs = {
-  profile: EnrollmentInputProfile;
-  memberships: EnrollmentInputMembership[];
   payrollGroup: string | null;
   expenseAllocations: { costCenter: string; percentage: string }[];
   deductions: EnrollmentInputDeduction[];

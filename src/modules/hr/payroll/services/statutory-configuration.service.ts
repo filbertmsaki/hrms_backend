@@ -240,7 +240,7 @@ export class StatutoryConfigurationService {
         EXISTS (SELECT 1 FROM employee_payroll_enrollments WHERE company_id = $1)
         OR EXISTS (SELECT 1 FROM published_payslips WHERE company_id = $1)
         OR EXISTS (SELECT 1 FROM employee_statutory_memberships WHERE company_id = $1 AND scheme_code = $2)
-        OR EXISTS (SELECT 1 FROM employee_payroll_profiles WHERE company_id = $1 AND (social_security_scheme_code = $2 OR health_insurance_scheme_code = $2)) AS used,
+        AS used,
         EXISTS (SELECT 1 FROM salary_components WHERE company_id = $1 AND statutory_scheme_code = $2) AS component_used`,
       [companyId, code],
     );
@@ -579,26 +579,11 @@ export class StatutoryConfigurationService {
     onDate: string,
     manager?: EntityManager,
   ): Promise<StatutorySchemeInput[]> {
-    const settings = await (manager ?? this.dataSource.manager)
-      .getRepository(PayrollSettings)
-      .findOne({ where: { companyId }, select: { jurisdictionCode: true } });
-    const schemes = await (
-      manager?.getRepository(StatutoryScheme) ?? this.schemeRepository
-    ).find({
-      where: {
-        companyId,
-        isActive: true,
-        jurisdictionCode: settings?.jurisdictionCode ?? 'TZ_MAINLAND',
-      },
-      relations: { versions: { taxBands: true } },
-      order: { code: 'ASC' },
-    });
-    return schemes.flatMap((scheme) => {
-      const version = (scheme.versions ?? []).find((item) =>
-        isEffective(item, onDate),
-      );
-      return version ? [toSchemeInput(scheme, version)] : [];
-    });
+    return loadEffectiveStatutorySchemes(
+      manager ?? this.dataSource.manager,
+      companyId,
+      onDate,
+    );
   }
 
   async preview(actor: AuthenticatedUser, dto: StatutoryPreviewDto) {
@@ -860,6 +845,7 @@ function toSchemeInput(
     employerComponentCode: scheme.employerComponentCode,
     versionId: version.id,
     versionNumber: version.versionNumber,
+    membershipNumberRequired: version.membershipNumberRequired,
     calculationMethod: version.calculationMethod,
     calculationBase: version.calculationBase,
     employeeRate: version.employeeRate,
@@ -878,4 +864,29 @@ function toSchemeInput(
         rate: band.rate,
       })),
   };
+}
+
+export async function loadEffectiveStatutorySchemes(
+  manager: EntityManager,
+  companyId: number,
+  onDate: string,
+): Promise<StatutorySchemeInput[]> {
+  const settings = await manager
+    .getRepository(PayrollSettings)
+    .findOne({ where: { companyId }, select: { jurisdictionCode: true } });
+  const schemes = await manager.getRepository(StatutoryScheme).find({
+    where: {
+      companyId,
+      isActive: true,
+      jurisdictionCode: settings?.jurisdictionCode ?? 'TZ_MAINLAND',
+    },
+    relations: { versions: { taxBands: true } },
+    order: { code: 'ASC' },
+  });
+  return schemes.flatMap((scheme) => {
+    const version = (scheme.versions ?? []).find((item) =>
+      isEffective(item, onDate),
+    );
+    return version ? [toSchemeInput(scheme, version)] : [];
+  });
 }

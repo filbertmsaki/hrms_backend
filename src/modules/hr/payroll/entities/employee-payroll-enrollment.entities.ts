@@ -11,6 +11,7 @@ import {
   UpdateDateColumn,
   VersionColumn,
 } from 'typeorm';
+import { encryptedColumnTransformer } from '../../../../common/crypto/field-encryption';
 import { Employee } from '../../employees/entities/employee.entity';
 import { EmployeeBankAccount } from '../../employees/entities/employee-bank-account.entity';
 import { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
@@ -99,6 +100,9 @@ export class EmployeePayrollEnrollment {
 
   @Column({ name: 'cost_center', type: 'varchar', length: 60, nullable: true })
   costCenter: string | null;
+
+  @Column({ name: 'cost_center_override', default: false })
+  costCenterOverride: boolean;
 
   @Column({ name: 'effective_from', type: 'date' })
   effectiveFrom: string;
@@ -313,11 +317,35 @@ export class EmployeeStatutoryMembership {
 
   @Column({
     name: 'membership_number',
-    type: 'varchar',
-    length: 100,
+    type: 'text',
     nullable: true,
+    transformer: encryptedColumnTransformer(
+      'employee_statutory_memberships.membership_number',
+    ),
   })
   membershipNumber: string | null;
+
+  @Column({
+    name: 'verification_reference',
+    type: 'varchar',
+    length: 160,
+    nullable: true,
+  })
+  verificationReference: string | null;
+
+  @Column({ name: 'verified_at', type: 'timestamptz', nullable: true })
+  verifiedAt: Date | null;
+
+  @Column({ name: 'verified_by_company_user_id', type: 'int', nullable: true })
+  verifiedByCompanyUserId: number | null;
+
+  @Column({
+    name: 'exception_reference',
+    type: 'varchar',
+    length: 160,
+    nullable: true,
+  })
+  exceptionReference: string | null;
 
   @Column({ name: 'effective_from', type: 'date' })
   effectiveFrom: string;

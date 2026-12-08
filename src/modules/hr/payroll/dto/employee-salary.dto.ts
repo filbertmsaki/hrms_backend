@@ -31,48 +31,13 @@ export class UpsertEmployeePayrollProfileDto {
   @Min(0)
   expected_version?: number;
 
-  @IsOptional()
-  @IsBoolean()
-  preserve_existing_identifiers?: boolean;
-
   @Type(() => Number)
   @IsNumber()
   employee_id: number;
 
-  @IsString()
-  payroll_number: string;
-
-  @IsOptional()
-  @IsString()
-  social_security_scheme_code?: string;
-
-  @IsOptional()
-  @IsString()
-  social_security_number?: string;
-
-  @IsOptional()
-  @IsString()
-  health_insurance_scheme_code?: string;
-
-  @IsOptional()
-  @IsString()
-  health_insurance_number?: string;
-
-  @IsOptional()
-  @IsString()
-  tax_residency_code?: string;
-
-  @IsOptional()
-  @IsString()
-  employment_tax_category?: string;
-
   @IsOptional()
   @IsString()
   payment_method?: string;
-
-  @IsOptional()
-  @Type(() => Number)
-  primary_bank_account_id?: number;
 
   @IsOptional()
   @IsString()

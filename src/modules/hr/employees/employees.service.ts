@@ -26,6 +26,7 @@ import { hashPassword } from '../../../common/utils/hash.util';
 import { hasPermission } from '../../../common/utils/permission.util';
 import { normalizeTanzaniaOrUgandaPhone } from '../../../common/utils/tanzania-phone.util';
 import { taxIdentificationDigits } from '../../../common/utils/tax-identification.util';
+import { lockPayrollLifecycle } from '../payroll/services/payroll-change-window';
 import { CompaniesService } from '../../companies/companies.service';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import type { RoleAssignmentScopeDto } from '../../companies/dtos/assign-company-user-role.dto';
@@ -6008,82 +6009,159 @@ export class EmployeesService {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
-    const repository = this.getEmployeeBankAccountRepository();
-    const bankAccount = await repository.findOne({
-      where: { id: bankAccountId, employee_id: employee.id },
+    return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const repository = this.getEmployeeBankAccountRepository(manager);
+      const bankAccount = await repository.findOne({
+        where: { id: bankAccountId, employee_id: employee.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!bankAccount) {
+        throw new NotFoundException('Employee bank account not found');
+      }
+
+      if (this.isArchivedBankAccount(bankAccount)) {
+        throw new NotFoundException('Employee bank account has been archived');
+      }
+
+      const beforeBankAccount = this.bankAuditSnapshot(bankAccount);
+      const routingDetails = (account: EmployeeBankAccount) => [
+        account.bank_name,
+        account.account_name,
+        account.account_number,
+        account.branch_name,
+        account.bank_code,
+        account.bank_branch_code,
+        account.account_currency,
+        account.account_type,
+        account.swift_code,
+        account.mobile_money_provider,
+      ];
+      const previousRouting = routingDetails(bankAccount);
+
+      if (dto.bank_name !== undefined)
+        bankAccount.bank_name = this.normalizeOptionalString(dto.bank_name);
+      if (dto.account_name !== undefined)
+        bankAccount.account_name = this.normalizeOptionalString(
+          dto.account_name,
+        );
+      if (
+        dto.account_number !== undefined &&
+        // The API returns masked numbers; a masked value sent back unchanged
+        // must not overwrite the real account number.
+        !looksMasked(dto.account_number) &&
+        dto.account_number.trim() !== bankAccount.account_number
+      ) {
+        bankAccount.account_number = dto.account_number.trim();
+      }
+      if (dto.branch_name !== undefined)
+        bankAccount.branch_name = this.normalizeOptionalString(dto.branch_name);
+      if (dto.bank_code !== undefined)
+        bankAccount.bank_code =
+          this.normalizeOptionalString(dto.bank_code)?.toUpperCase() ?? null;
+      if (dto.bank_branch_code !== undefined)
+        bankAccount.bank_branch_code = this.normalizeOptionalString(
+          dto.bank_branch_code,
+        );
+      if (dto.account_currency !== undefined)
+        bankAccount.account_currency =
+          this.normalizeOptionalString(dto.account_currency)?.toUpperCase() ??
+          'TZS';
+      if (dto.account_type !== undefined)
+        bankAccount.account_type = this.normalizeOptionalString(
+          dto.account_type,
+        );
+      if (dto.swift_code !== undefined)
+        bankAccount.swift_code = this.normalizeOptionalString(dto.swift_code);
+      if (dto.mobile_money_provider !== undefined)
+        bankAccount.mobile_money_provider = this.normalizeOptionalString(
+          dto.mobile_money_provider,
+        );
+      if (dto.effective_from !== undefined)
+        bankAccount.effective_from = this.normalizeOptionalString(
+          dto.effective_from,
+        );
+      if (dto.effective_to !== undefined)
+        bankAccount.effective_to = this.normalizeOptionalString(
+          dto.effective_to,
+        );
+      if (dto.is_primary !== undefined) bankAccount.is_primary = dto.is_primary;
+
+      if (
+        bankAccount.effective_from &&
+        bankAccount.effective_to &&
+        bankAccount.effective_to < bankAccount.effective_from
+      )
+        throw new BadRequestException(
+          'The bank account end date must be on or after its start date.',
+        );
+      if (
+        routingDetails(bankAccount).some(
+          (value, index) => value !== previousRouting[index],
+        )
+      ) {
+        bankAccount.verification_status = 'PENDING';
+        bankAccount.verified_at = null;
+        bankAccount.verified_by_company_user_id = null;
+        bankAccount.created_by_company_user_id =
+          actor.companyMembershipId ?? null;
+      }
+      if (
+        bankAccount.is_primary &&
+        (dto.is_primary ||
+          dto.account_currency !== undefined ||
+          dto.effective_from !== undefined ||
+          dto.effective_to !== undefined)
+      ) {
+        const otherAccounts = await repository.find({
+          where: {
+            employee_id: employee.id,
+            is_primary: true,
+            account_currency: bankAccount.account_currency,
+          },
+          select: [
+            'id',
+            'effective_from',
+            'effective_to',
+            'verification_status',
+          ],
+        });
+        if (
+          otherAccounts.some(
+            (other) =>
+              other.id !== bankAccount.id &&
+              other.verification_status !== ARCHIVED_BANK_ACCOUNT_STATUS &&
+              (!bankAccount.effective_to ||
+                !other.effective_from ||
+                other.effective_from <= bankAccount.effective_to) &&
+              (!other.effective_to ||
+                !bankAccount.effective_from ||
+                bankAccount.effective_from <= other.effective_to),
+          )
+        )
+          throw new ConflictException(
+            'End or clear the other preferred bank account for this currency before changing the preference.',
+          );
+      }
+      const saved = await repository.save(bankAccount);
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.EMPLOYEE_UPDATED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetCompanyUserId: employee.company_user_id,
+          resourceType: 'employee_bank_account',
+          resourceId: saved.id,
+          oldValues: beforeBankAccount,
+          newValues: this.bankAuditSnapshot(saved),
+          context: resolveAuditContext(),
+        },
+        manager,
+      );
+      return this.mapBankAccount(saved);
     });
-
-    if (!bankAccount) {
-      throw new NotFoundException('Employee bank account not found');
-    }
-
-    if (this.isArchivedBankAccount(bankAccount)) {
-      throw new NotFoundException('Employee bank account has been archived');
-    }
-
-    const beforeBankAccount = this.bankAuditSnapshot(bankAccount);
-
-    if (dto.bank_name !== undefined)
-      bankAccount.bank_name = this.normalizeOptionalString(dto.bank_name);
-    if (dto.account_name !== undefined)
-      bankAccount.account_name = this.normalizeOptionalString(dto.account_name);
-    if (
-      dto.account_number !== undefined &&
-      // The API returns masked numbers; a masked value sent back unchanged
-      // must not overwrite the real account number.
-      !looksMasked(dto.account_number) &&
-      dto.account_number.trim() !== bankAccount.account_number
-    ) {
-      bankAccount.account_number = dto.account_number.trim();
-      bankAccount.verification_status = 'PENDING';
-      bankAccount.verified_at = null;
-      bankAccount.verified_by_company_user_id = null;
-      bankAccount.created_by_company_user_id =
-        actor.companyMembershipId ?? null;
-    }
-    if (dto.branch_name !== undefined)
-      bankAccount.branch_name = this.normalizeOptionalString(dto.branch_name);
-    if (dto.bank_code !== undefined)
-      bankAccount.bank_code =
-        this.normalizeOptionalString(dto.bank_code)?.toUpperCase() ?? null;
-    if (dto.bank_branch_code !== undefined)
-      bankAccount.bank_branch_code = this.normalizeOptionalString(
-        dto.bank_branch_code,
-      );
-    if (dto.account_currency !== undefined)
-      bankAccount.account_currency =
-        this.normalizeOptionalString(dto.account_currency)?.toUpperCase() ??
-        'TZS';
-    if (dto.account_type !== undefined)
-      bankAccount.account_type = this.normalizeOptionalString(dto.account_type);
-    if (dto.swift_code !== undefined)
-      bankAccount.swift_code = this.normalizeOptionalString(dto.swift_code);
-    if (dto.mobile_money_provider !== undefined)
-      bankAccount.mobile_money_provider = this.normalizeOptionalString(
-        dto.mobile_money_provider,
-      );
-    if (dto.effective_from !== undefined)
-      bankAccount.effective_from = this.normalizeOptionalString(
-        dto.effective_from,
-      );
-    if (dto.effective_to !== undefined)
-      bankAccount.effective_to = this.normalizeOptionalString(dto.effective_to);
-    if (dto.is_primary !== undefined) bankAccount.is_primary = dto.is_primary;
-
-    const saved = await repository.save(bankAccount);
-    await this.securityEventsService.log({
-      eventType: SecurityEventType.EMPLOYEE_UPDATED,
-      outcome: SecurityEventOutcome.SUCCESS,
-      actor,
-      companyId,
-      targetCompanyUserId: employee.company_user_id,
-      resourceType: 'employee_bank_account',
-      resourceId: saved.id,
-      oldValues: beforeBankAccount,
-      newValues: this.bankAuditSnapshot(saved),
-      context: resolveAuditContext(),
-    });
-    return this.mapBankAccount(saved);
   }
 
   async verifyBankAccount(
@@ -6094,42 +6172,51 @@ export class EmployeesService {
   ) {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-    const repository = this.getEmployeeBankAccountRepository();
-    const account = await repository.findOne({
-      where: { id: bankAccountId, employee_id: employee.id },
-    });
-    if (!account || this.isArchivedBankAccount(account)) {
-      throw new NotFoundException('Employee bank account not found');
-    }
-    if (
-      account.created_by_company_user_id === actor.companyMembershipId &&
-      !hasHrRole(actor)
-    ) {
-      throw new ForbiddenException(
-        'A different user must verify the bank account',
+    return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const repository = this.getEmployeeBankAccountRepository(manager);
+      const account = await repository.findOne({
+        where: { id: bankAccountId, employee_id: employee.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!account || this.isArchivedBankAccount(account)) {
+        throw new NotFoundException('Employee bank account not found');
+      }
+      if (
+        account.created_by_company_user_id === actor.companyMembershipId &&
+        !hasHrRole(actor)
+      ) {
+        throw new ForbiddenException(
+          'A different user must verify the bank account',
+        );
+      }
+      if (account.verification_status !== 'PENDING') {
+        throw new ConflictException(
+          'Only pending bank accounts can be verified',
+        );
+      }
+      const beforeBankAccount = this.bankAuditSnapshot(account);
+      account.verification_status = 'VERIFIED';
+      account.verified_at = new Date();
+      account.verified_by_company_user_id = actor.companyMembershipId ?? null;
+      const saved = await repository.save(account);
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.EMPLOYEE_UPDATED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetCompanyUserId: employee.company_user_id,
+          resourceType: 'employee_bank_account',
+          resourceId: saved.id,
+          oldValues: beforeBankAccount,
+          newValues: this.bankAuditSnapshot(saved),
+          context: resolveAuditContext(),
+        },
+        manager,
       );
-    }
-    if (account.verification_status !== 'PENDING') {
-      throw new ConflictException('Only pending bank accounts can be verified');
-    }
-    const beforeBankAccount = this.bankAuditSnapshot(account);
-    account.verification_status = 'VERIFIED';
-    account.verified_at = new Date();
-    account.verified_by_company_user_id = actor.companyMembershipId ?? null;
-    const saved = await repository.save(account);
-    await this.securityEventsService.log({
-      eventType: SecurityEventType.EMPLOYEE_UPDATED,
-      outcome: SecurityEventOutcome.SUCCESS,
-      actor,
-      companyId,
-      targetCompanyUserId: employee.company_user_id,
-      resourceType: 'employee_bank_account',
-      resourceId: saved.id,
-      oldValues: beforeBankAccount,
-      newValues: this.bankAuditSnapshot(saved),
-      context: resolveAuditContext(),
+      return this.mapBankAccount(saved);
     });
-    return this.mapBankAccount(saved);
   }
 
   async removeBankAccount(
