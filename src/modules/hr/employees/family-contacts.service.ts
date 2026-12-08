@@ -20,6 +20,7 @@ import { hasPermission } from '../../../common/utils/permission.util';
 import { narrowActorToPermissions } from '../../../common/utils/access-grants.util';
 import { Company } from '../../companies/entities/company.entity';
 import { HrAccessService } from '../shared/hr-access.service';
+import { requiresDifferentProfileReviewer } from '../shared/hr.utils';
 import { SelfServiceRequestTransitionedEvent } from '../notifications/events/self-service.events';
 import { EmployeeRelativeInputDto } from './dtos/employee-relative-input.dto';
 import {
@@ -681,7 +682,7 @@ export class FamilyContactsService {
       });
       if (change.status !== 'PENDING_HR')
         throw new ConflictException('This request is no longer pending');
-      if (change.requested_by_user_id === actor.id)
+      if (requiresDifferentProfileReviewer(actor, change.requested_by_user_id))
         throw new ForbiddenException('You cannot review your own request');
       if (!approve && !comment?.trim())
         throw new BadRequestException('A rejection reason is required');

@@ -31,6 +31,7 @@ import { isActiveFamilyContact } from '../employees/family-contact-rules';
 import { Employee } from '../employees/entities/employee.entity';
 import { ProfileImageSourceEnum } from '../employees/enums/profile-image-source.enum';
 import { HrAccessService } from '../shared/hr-access.service';
+import { requiresDifferentProfileReviewer } from '../shared/hr.utils';
 import { CreateProfileChangeRequestDto } from './dtos/create-profile-change-request.dto';
 import { ProfileChangeRequestQueryDto } from './dtos/profile-change-request-query.dto';
 import { RejectProfileChangeRequestDto } from './dtos/reject-profile-change-request.dto';
@@ -860,7 +861,7 @@ export class ProfileChangeRequestsService {
 
     return {
       data: await Promise.all(
-        items.map((request) => this.mapRequestWithPhoto(request, true)),
+        items.map((request) => this.mapRequestForReviewer(actor, request)),
       ),
       meta: this.buildPaginationMeta(page, limit, total),
     };
@@ -870,7 +871,7 @@ export class ProfileChangeRequestsService {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const request = await this.findRequestOrFail(id, companyId);
     await this.assertReviewerCanAccessRequest(actor, request);
-    return this.mapRequestWithPhoto(request, true);
+    return this.mapRequestForReviewer(actor, request);
   }
 
   async getHistoryForEmployee(actor: AuthenticatedUser, id: number) {
@@ -903,7 +904,7 @@ export class ProfileChangeRequestsService {
     const request = await this.findRequestOrFail(id, companyId);
     await this.assertReviewerCanAccessRequest(actor, request);
 
-    if (request.requested_by_user_id === actor.id) {
+    if (requiresDifferentProfileReviewer(actor, request.requested_by_user_id)) {
       throw new ForbiddenException(
         'You cannot review your own profile change request.',
       );
@@ -1005,7 +1006,7 @@ export class ProfileChangeRequestsService {
 
       await this.assertReviewerCanAccessRequest(actor, request);
 
-      if (request.requested_by_user_id === actor.id) {
+      if (requiresDifferentProfileReviewer(actor, request.requested_by_user_id)) {
         throw new ForbiddenException('You cannot approve your own request.');
       }
 
@@ -1204,7 +1205,7 @@ export class ProfileChangeRequestsService {
     const request = await this.findRequestOrFail(id, companyId);
     await this.assertReviewerCanAccessRequest(actor, request);
 
-    if (request.requested_by_user_id === actor.id) {
+    if (requiresDifferentProfileReviewer(actor, request.requested_by_user_id)) {
       throw new ForbiddenException('You cannot reject your own request.');
     }
 
@@ -1272,7 +1273,7 @@ export class ProfileChangeRequestsService {
     const request = await this.findRequestOrFail(id, companyId);
     await this.assertReviewerCanAccessRequest(actor, request);
 
-    if (request.requested_by_user_id === actor.id) {
+    if (requiresDifferentProfileReviewer(actor, request.requested_by_user_id)) {
       throw new ForbiddenException(
         'You cannot request correction on your own request.',
       );
@@ -2779,6 +2780,19 @@ export class ProfileChangeRequestsService {
       return uploaded;
     }
     return fromAvatar ?? uploaded;
+  }
+
+  private async mapRequestForReviewer(
+    actor: AuthenticatedUser,
+    request: ProfileChangeRequest,
+  ) {
+    return {
+      ...(await this.mapRequestWithPhoto(request, true)),
+      requires_different_reviewer: requiresDifferentProfileReviewer(
+        actor,
+        request.requested_by_user_id,
+      ),
+    };
   }
 
   private async mapRequestWithPhoto(

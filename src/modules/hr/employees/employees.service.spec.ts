@@ -596,6 +596,72 @@ describe('EmployeesService.downloadDocument', () => {
   });
 });
 
+describe('EmployeesService.verifyBankAccount', () => {
+  function setup() {
+    const employee = { id: 15, company_user_id: 51 };
+    const account = {
+      id: 4,
+      employee_id: employee.id,
+      created_by_company_user_id: actor.companyMembershipId,
+      verification_status: 'PENDING',
+    };
+    const repository = {
+      findOne: jest.fn().mockResolvedValue(account),
+      save: jest.fn(async (value: unknown) => value),
+    };
+    const service = {
+      findEmployeeByIdOrFail: jest.fn().mockResolvedValue(employee),
+      hrAccessService: { assertCanAccessEmployee: jest.fn() },
+      getEmployeeBankAccountRepository: jest.fn().mockReturnValue(repository),
+      isArchivedBankAccount: EmployeesService.prototype['isArchivedBankAccount'],
+      bankAuditSnapshot: EmployeesService.prototype['bankAuditSnapshot'],
+      maskAuditNumber: EmployeesService.prototype['maskAuditNumber'],
+      mapBankAccount: EmployeesService.prototype['mapBankAccount'],
+      securityEventsService: { log: jest.fn() },
+    };
+    const verify = (reviewer: AuthenticatedUser) =>
+      EmployeesService.prototype.verifyBankAccount.call(
+        service,
+        actor.companyId,
+        employee.id,
+        account.id,
+        reviewer,
+      );
+    return { verify, repository, service };
+  }
+
+  it.each(['HR_ADMIN', 'HR_OFFICER', 'HR_MANAGER'])(
+    'lets %s verify a bank account they created and records the verifier',
+    async (role) => {
+      const { verify, repository, service } = setup();
+
+      await expect(verify({ ...actor, roles: [role] })).resolves.toMatchObject({
+        verification_status: 'VERIFIED',
+        verified_by_company_user_id: actor.companyMembershipId,
+      });
+      expect(repository.save).toHaveBeenCalledWith(
+        expect.objectContaining({ verified_at: expect.any(Date) }),
+      );
+      expect(service.securityEventsService.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          resourceType: 'employee_bank_account',
+          oldValues: expect.objectContaining({ verification_status: 'PENDING' }),
+          newValues: expect.objectContaining({ verification_status: 'VERIFIED' }),
+        }),
+      );
+    },
+  );
+
+  it('requires a different verifier when the creator lacks an HR role', async () => {
+    const { verify, repository } = setup();
+
+    await expect(verify({ ...actor, roles: ['COMPANY_ADMIN'] })).rejects.toThrow(
+      'A different user must verify the bank account',
+    );
+    expect(repository.save).not.toHaveBeenCalled();
+  });
+});
+
 describe('EmployeesService.removeBankAccount', () => {
   it('archives bank accounts instead of deleting them', async () => {
     const employee = { id: 15 };

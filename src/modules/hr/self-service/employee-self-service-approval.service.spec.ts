@@ -11,6 +11,7 @@ import { SelfServiceRequestStatusEnum as Status } from './enums/self-service-req
 const MANAGER_PERMISSIONS = ['self_service_requests:approve'];
 
 const actor = {
+  scope: 'company',
   companyId: 10,
   companyMembershipId: 90,
   id: 9,
@@ -315,15 +316,43 @@ describe('Self-service approval transactions', () => {
     },
   );
 
-  it('rejects a reviewer deciding their own request at either stage', async () => {
+  it('lets HR give final approval to their own profile update', async () => {
+    const h = harness(false, Status.PENDING_HR_APPROVAL);
+    await h.service.approveProfileUpdateRequest(
+      { ...actor, employeeId: 501 },
+      1,
+      {},
+    );
+    expect(h.committed()).toEqual({
+      first_name: 'After',
+      status: Status.APPROVED,
+    });
+  });
+
+  it.each([
+    { roles: ['MANAGER'], permissions: MANAGER_PERMISSIONS },
+    { roles: ['COMPANY_ADMIN'], permissions: actor.permissions },
+    { roles: ['HR_ADMIN'], permissions: MANAGER_PERMISSIONS },
+  ])('blocks self-review of a profile update for %j', async (access) => {
     const h = harness(false, Status.PENDING_HR_APPROVAL);
     await expect(
       h.service.approveProfileUpdateRequest(
-        { ...actor, employeeId: 501 },
+        { ...actor, ...access, employeeId: 501 },
         1,
         {},
       ),
     ).rejects.toThrow('cannot review your own');
+  });
+
+  it('blocks HR from approving their own attendance correction', async () => {
+    const h = harness(false, Status.PENDING_HR_APPROVAL);
+    await expect(
+      h.service.approveAttendanceCorrectionRequest(
+        { ...actor, employeeId: 501 },
+        1,
+        {},
+      ),
+    ).rejects.toThrow('You cannot review your own attendance correction request.');
   });
   it('treats an HR role without the final-approve permission as a manager', async () => {
     const h = harness(false, Status.PENDING_MANAGER_APPROVAL);

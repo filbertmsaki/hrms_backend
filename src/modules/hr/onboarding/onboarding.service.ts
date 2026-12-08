@@ -86,7 +86,11 @@ import { LeaveBalanceService } from '../leave/services/leave-balance.service';
 import { EmployeeDeviceAssignmentsService } from '../../access-control/employee-device-assignments/service/employee-device-assignments.service';
 import { EmployeeDeviceAssignment } from '../../access-control/employee-device-assignments/entity/employee-device-assignment.entity';
 import { HrAccessService } from '../shared/hr-access.service';
-import { buildPaginationMeta, formatDateOnly } from '../shared/hr.utils';
+import {
+  buildPaginationMeta,
+  formatDateOnly,
+  hasHrRole,
+} from '../shared/hr.utils';
 import { CancelOnboardingRequestDto } from './dtos/cancel-onboarding-request.dto';
 import { AcknowledgeOnboardingDto } from './dtos/acknowledge-onboarding.dto';
 import { CloneOnboardingWorkflowDto } from './dtos/clone-onboarding-workflow.dto';
@@ -4297,11 +4301,13 @@ export class OnboardingService {
       onboardingRequestId,
     );
     await this.hrAccessService.assertCanAccessEmployee(actor, request.employee);
-    this.assertNotOwnOnboardingRequest(
-      actor,
-      request,
-      'You cannot review your own employee details',
-    );
+    if (!hasHrRole(actor)) {
+      this.assertNotOwnOnboardingRequest(
+        actor,
+        request,
+        'You cannot review your own employee details',
+      );
+    }
     if (
       [
         OnboardingRequestStatusEnum.CANCELLED,

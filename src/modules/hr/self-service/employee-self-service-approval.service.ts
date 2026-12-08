@@ -24,6 +24,7 @@ import { Department } from '../departments/entities/department.entity';
 import { Employee } from '../employees/entities/employee.entity';
 import { FamilyContactsService } from '../employees/family-contacts.service';
 import { SelfServiceRequestTransitionedEvent } from '../notifications/events/self-service.events';
+import { hasHrRole } from '../shared/hr.utils';
 import { AttendanceCorrectionRequest } from './entities/attendance-correction-request.entity';
 import { EmployeeProfileUpdateRequest } from './entities/employee-profile-update-request.entity';
 import {
@@ -71,6 +72,17 @@ const REQUEST_LABELS: Record<SelfServiceRequestKind, string> = {
   attendance_correction: 'Attendance correction request',
   profile_update: 'Profile update request',
 };
+
+function canReviewOwnRequest(
+  actor: AuthenticatedUser,
+  kind: SelfServiceRequestKind,
+): boolean {
+  return (
+    kind === 'profile_update' &&
+    isHrSelfServiceReviewer(actor) &&
+    hasHrRole(actor)
+  );
+}
 
 const DECISION_ACTIONS: Record<ReviewDecision, SelfServiceApprovalAction> = {
   approve: 'approved',
@@ -653,7 +665,10 @@ export class EmployeeSelfServiceApprovalService {
     kind: SelfServiceRequestKind,
     manager?: EntityManager,
   ) {
-    if (actor.employeeId === requestEmployeeId) {
+    if (
+      actor.employeeId === requestEmployeeId &&
+      !canReviewOwnRequest(actor, kind)
+    ) {
       throw new ForbiddenException(
         `You cannot review your own ${REQUEST_LABELS[kind].toLowerCase()}.`,
       );
@@ -777,6 +792,7 @@ export class EmployeeSelfServiceApprovalService {
         : Promise.resolve(null),
     ]);
     const isHr = isHrSelfServiceReviewer(actor);
+    const canReviewOwn = canReviewOwnRequest(actor, kind);
 
     return (request: ReviewableRequest) => {
       const pending = (
@@ -784,7 +800,7 @@ export class EmployeeSelfServiceApprovalService {
       ).includes(request.status);
       const ownRequest = actor.employeeId === request.employeeId;
       const reviewStage: ReviewStage | null =
-        !pending || ownRequest
+        !pending || (ownRequest && !canReviewOwn)
           ? null
           : isHr
             ? 'hr'

@@ -1,6 +1,23 @@
 import { createHash } from 'crypto';
+import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { isAssignmentActive } from '../../../common/utils/access-grants.util';
+
+export function hasHrRole(actor: AuthenticatedUser): boolean {
+  return (
+    actor.scope === 'company' &&
+    actor.roles.some((role) =>
+      ['HR_ADMIN', 'HR_OFFICER', 'HR_MANAGER'].includes(role),
+    )
+  );
+}
+
+export function requiresDifferentProfileReviewer(
+  actor: AuthenticatedUser,
+  requesterUserId: number | null,
+): boolean {
+  return requesterUserId === actor.id && !hasHrRole(actor);
+}
 
 export function buildPaginationMeta(
   totalItems: number,

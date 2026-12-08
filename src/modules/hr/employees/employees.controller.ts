@@ -1285,7 +1285,7 @@ export class EmployeesController {
   @Post(':employeeId/bank-accounts/:bankAccountId/verify')
   @UseGuards(PermissionsGuard)
   @Permissions('employees:update')
-  @ApiOperationSummary('Independently verify an employee bank account')
+  @ApiOperationSummary('Verify an employee bank account')
   @ApiAuthRequired()
   verifyBankAccount(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },

@@ -1486,6 +1486,47 @@ describe('OnboardingService', () => {
       ).rejects.toThrow('You cannot start your own onboarding request');
       expect(dataSource.transaction).not.toHaveBeenCalled();
     });
+
+    it('lets an HR officer approve a section of their own employee details', async () => {
+      actor.employeeId = 501;
+      actor.companyMembershipId = 77;
+      actor.roles = ['HR_OFFICER'];
+      actor.permissions = ['onboarding_requests:update'];
+      const request = { ...ownRequest(), version: 2 };
+      onboardingRequestRepository.findOne.mockResolvedValue(request);
+      const query = {
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        setParameter: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      onboardingRequestRepository.createQueryBuilder = jest
+        .fn()
+        .mockReturnValue(query);
+      jest
+        .spyOn(service, 'findOneOnboardingRequest')
+        .mockResolvedValue({} as never);
+
+      await service.reviewEmployeeDetails(
+        10,
+        55,
+        { sections: [{ section_key: 'banking', status: 'approved' }] },
+        actor,
+      );
+
+      expect(hrAccessService.assertCanAccessEmployee).toHaveBeenCalledWith(
+        actor,
+        request.employee,
+      );
+      expect(request.metadata).toMatchObject({
+        employee_details_review: {
+          sections: {
+            banking: { status: 'approved', reviewed_by_company_user_id: 77 },
+          },
+        },
+      });
+    });
   });
 
   describe('cancel concurrency', () => {

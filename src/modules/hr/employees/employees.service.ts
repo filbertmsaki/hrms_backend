@@ -60,7 +60,11 @@ import { Position } from '../positions/entities/position.entity';
 import { EmployeeGrade } from '../grades/entities/employee-grade.entity';
 import { HrAccessService } from '../shared/hr-access.service';
 import { PositionAvailabilityService } from '../shared/position-availability.service';
-import { buildPaginationMeta, formatDateOnly } from '../shared/hr.utils';
+import {
+  buildPaginationMeta,
+  formatDateOnly,
+  hasHrRole,
+} from '../shared/hr.utils';
 import { AddEmployeeDocumentDto } from './dtos/add-employee-document.dto';
 import { FamilyContactsService } from './family-contacts.service';
 import { FAMILY_CONTACT_PERMISSIONS } from './family-contact-permissions';
@@ -5927,7 +5931,10 @@ export class EmployeesService {
     if (!account || this.isArchivedBankAccount(account)) {
       throw new NotFoundException('Employee bank account not found');
     }
-    if (account.created_by_company_user_id === actor.companyMembershipId) {
+    if (
+      account.created_by_company_user_id === actor.companyMembershipId &&
+      !hasHrRole(actor)
+    ) {
       throw new ForbiddenException(
         'A different user must verify the bank account',
       );

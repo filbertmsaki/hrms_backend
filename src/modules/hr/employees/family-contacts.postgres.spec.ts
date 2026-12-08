@@ -470,6 +470,65 @@ describePostgres('Family & Contacts in PostgreSQL', () => {
     ]);
   });
 
+  it.each([
+    {
+      type: 'family contact',
+      path: '/me/profile-records/relative',
+      data: {
+        full_name: 'Fixture Sibling',
+        relationship: 'sister',
+        designations: ['relative'],
+      },
+    },
+    {
+      type: 'personal contact',
+      path: '/me/profile-records/contact',
+      data: { contact_type: 'personal', email: 'fixture@example.test' },
+    },
+  ])(
+    'lets HR approve their own $type request',
+    async ({ type, path, data }) => {
+      const key = type.replace(' ', '-');
+      const tenant = await company(key);
+      const reviewer = await actor(key, tenant, all, true);
+      reviewer.roles = ['COMPANY_ADMIN'];
+      const api = request(app.getHttpServer());
+      const { body: pending } = await api
+        .post(path)
+        .set(admin(key))
+        .send({ data })
+        .expect(201);
+      expect(pending.status).toBe('PENDING_HR');
+      const reviewPath = `/hr/profile-record-changes/${pending.id}/approve`;
+      await api.post(reviewPath).set(admin(key)).send({}).expect(403);
+
+      reviewer.roles = ['HR_OFFICER'];
+      await api
+        .get('/hr/profile-record-changes?status=PENDING_HR')
+        .set(admin(key))
+        .expect(200)
+        .expect(({ body }) =>
+          expect(body).toContainEqual(
+            expect.objectContaining({
+              id: pending.id,
+              requires_different_reviewer: false,
+            }),
+          ),
+        );
+      await api
+        .post(reviewPath)
+        .set(admin(key))
+        .send({})
+        .expect(201)
+        .expect(({ body }) =>
+          expect(body).toMatchObject({
+            status: 'APPLIED',
+            reviewed_by_user_id: reviewer.id,
+          }),
+        );
+    },
+  );
+
   it('reuses the HR queue, leaves pending changes separate and supports independent company policies', async () => {
     const api = request(app.getHttpServer());
     const data = {
