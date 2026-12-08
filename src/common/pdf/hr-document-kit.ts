@@ -52,6 +52,10 @@ export type HrDocBranding = {
   phone?: string | null;
   email?: string | null;
   website?: string | null;
+  /** Italic line under the company name (contracts). */
+  tagline?: string | null;
+  /** Legal identifiers, e.g. "Registration No. 123 · TIN 456" (contracts). */
+  identifiers?: string | null;
 };
 
 /** Reads letterhead fields from Company.metadata the same way the leave PDF does. */
@@ -134,10 +138,12 @@ export function createHrA4Document(info: {
   title: string;
   author: string;
   subject: string;
+  /** Overrides, e.g. a deeper bottom margin for a contract initials band. */
+  margins?: Partial<typeof HR_DOC_A4_MARGINS>;
 }): HrDocHandle {
   const doc = new PDFDocument({
     size: 'A4',
-    margins: HR_DOC_A4_MARGINS,
+    margins: { ...HR_DOC_A4_MARGINS, ...info.margins },
     bufferPages: true,
     info: { Title: info.title, Author: info.author, Subject: info.subject },
   });
@@ -205,6 +211,12 @@ export function drawHrLetterhead(
       width: nameW,
       characterSpacing: 0.3,
     });
+  if (brand.tagline?.trim())
+    doc
+      .font('Helvetica-Oblique')
+      .fontSize(8)
+      .fillColor(C.text)
+      .text(brand.tagline.trim(), textX, doc.y + 1, { width: nameW });
   const location = [brand.branchName, brand.address]
     .filter((v) => v && v.trim())
     .join('  ·  ');
@@ -223,6 +235,12 @@ export function drawHrLetterhead(
       .fontSize(7.5)
       .fillColor(C.muted)
       .text(contact, textX, doc.y + 1, { width: nameW });
+  if (brand.identifiers?.trim())
+    doc
+      .font('Helvetica')
+      .fontSize(7.5)
+      .fillColor(C.muted)
+      .text(brand.identifiers.trim(), textX, doc.y + 1, { width: nameW });
   const leftBottom = Math.max(doc.y, logoBottom);
 
   const mx = left + width - metaW;
@@ -285,6 +303,14 @@ export function drawHrFooters(
     referenceLabel: string;
     generatedLabel: string;
     extraPages?: number;
+    /**
+     * Bottom margin the footer is placed against. Defaults to the page's
+     * own; documents with a deeper margin (contract initials band) pass the
+     * standard one so the footer sits where it does on every HR document.
+     */
+    marginBottom?: number;
+    /** Right-hand page label; defaults to "Page i of N". */
+    pageLabel?: (page: number, total: number) => string;
   },
 ): void {
   const C = HR_DOC_TOKENS;
@@ -294,7 +320,8 @@ export function drawHrFooters(
     doc.switchToPage(i);
     const { left, width } = hrDocFrame(doc);
     const savedBottom = doc.page.margins.bottom;
-    const y = doc.page.height - savedBottom + FOOTER_OFFSET;
+    const y =
+      doc.page.height - (opts.marginBottom ?? savedBottom) + FOOTER_OFFSET;
     doc.page.margins.bottom = -doc.page.height;
     doc
       .moveTo(left, y - 5)
@@ -325,7 +352,9 @@ export function drawHrFooters(
         lineBreak: false,
       })
       .text(
-        `Page ${i - range.start + 1} of ${total}`,
+        opts.pageLabel
+          ? opts.pageLabel(i - range.start + 1, total)
+          : `Page ${i - range.start + 1} of ${total}`,
         left + width * 0.4,
         y + 10,
         {

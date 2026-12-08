@@ -1,7 +1,21 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { createHash } from 'crypto';
-import PDFDocument from 'pdfkit';
 import { PDFDocument as PdfLibDocument, rgb, StandardFonts } from 'pdf-lib';
+import {
+  HR_DOC_A4_MARGINS,
+  HR_DOC_GRID,
+  HR_DOC_NOT_RECORDED,
+  HR_DOC_TOKENS,
+  HrGridRow,
+  createHrA4Document,
+  drawHrFooters,
+  drawHrGridSection,
+  drawHrLetterhead,
+  drawHrNote,
+  drawHrSectionHeading,
+  hrDocEnsureSpace,
+  hrDocFrame,
+} from '../../../common/pdf/hr-document-kit';
 import { ContractSection } from './entities/employment-contract.entity';
 import { ContractRenderContext } from './contract-templates.service';
 import { formatLegalDate, titleCaseIfFlat } from './contract-format';
@@ -65,17 +79,56 @@ export type CertificateEntry = {
   documentSha256: string | null;
 };
 
-const A4: [number, number] = [595.28, 841.89];
-/** 25 mm margins; the bottom one also reserves the initials/footer band. */
-const MARGIN = { top: 71, bottom: 92, left: 71, right: 71 };
+/** Points reserved above the standard footer for the initials boxes. */
+const INITIALS_BAND = 26;
 const BOX_HEIGHT = 110;
-/** One dark brand colour, used sparingly for rules and section titles. */
-const BRAND = '#1F2A44';
+const BODY_SIZE = 10;
 const FONT = {
-  regular: 'Times-Roman',
-  bold: 'Times-Bold',
-  italic: 'Times-Italic',
+  regular: 'Helvetica',
+  bold: 'Helvetica-Bold',
+  italic: 'Helvetica-Oblique',
 };
+
+/**
+ * Particulars as label/value grid rows: two short facts share a row (the
+ * leave form's 20/30/20/30 columns); long values take the full width.
+ */
+export function pairParticulars(rows: Array<[string, string]>): HrGridRow[] {
+  const short = ([, value]: [string, string]) => value.trim().length <= 34;
+  const out: HrGridRow[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const [label, value] = rows[i];
+    const next = rows[i + 1];
+    if (short(rows[i]) && next && short(next)) {
+      out.push([
+        { label, value },
+        { label: next[0], value: next[1] },
+      ]);
+      i++;
+    } else out.push([{ label, value }]);
+  }
+  return out;
+}
+
+/** Title and party in small italics above a rule, on continuation pages. */
+function drawRunningHeader(doc: PDFKit.PDFDocument, textValue: string) {
+  const { left, width } = hrDocFrame(doc);
+  doc
+    .font('Helvetica-Oblique')
+    .fontSize(7.5)
+    .fillColor(HR_DOC_TOKENS.muted)
+    .text(textValue, left, 36, {
+      width,
+      align: 'right',
+      lineBreak: false,
+    });
+  doc
+    .moveTo(left, 47)
+    .lineTo(left + width, 47)
+    .lineWidth(0.5)
+    .strokeColor(HR_DOC_TOKENS.border)
+    .stroke();
+}
 
 /**
  * Splits clause text into bold defined terms (“the Employer” in quotes, i.e.
@@ -150,9 +203,10 @@ function eatFull(date: Date): string {
 @Injectable()
 export class ContractDocumentService {
   /**
-   * Renders the contract (preview/draft or the frozen base document) in a
-   * formal legal layout: serif type, numbered clauses with hanging indents,
-   * bordered particulars table, execution page and initialled footer.
+   * Renders the contract (preview/draft or the frozen base document) on the
+   * shared HR document kit: the standard letterhead with the contract title,
+   * parties, particulars grid, numbered clauses with hanging indents, an
+   * execution page, initials on every page and the standard footer.
    *
    * The signature boxes keep the inner geometry that `stampSignature`
    * relies on (label at +6, signing area from +20, name at h-42, title at
@@ -161,44 +215,21 @@ export class ContractDocumentService {
   async renderContract(
     input: ContractPdfInput,
   ): Promise<{ buffer: Buffer; layout: SignatureLayout }> {
-    const pdf = new PDFDocument({
-      size: A4,
-      margins: MARGIN,
-      bufferPages: true,
-      info: {
-        Title: `${input.title} ${input.referenceNo}`,
-        Author: input.context.companyName,
-      },
-    });
-    const chunks: Buffer[] = [];
-    const done = new Promise<Buffer>((resolve, reject) => {
-      pdf.on('data', (chunk: Buffer) => chunks.push(chunk));
-      pdf.on('end', () => resolve(Buffer.concat(chunks)));
-      pdf.on('error', reject);
-    });
-    const left = MARGIN.left;
-    const width = A4[0] - MARGIN.left - MARGIN.right;
-    const right = left + width;
-    const limit = A4[1] - MARGIN.bottom;
+    const C = HR_DOC_TOKENS;
     const { legal } = input.context;
     const employerName = input.context.companyName;
     const employeeName = titleCaseIfFlat(input.context.employeeName);
-    const body = { size: 11, lineGap: 2.4 };
-    const rule = (y: number, weight = 0.5, color = BRAND) =>
-      pdf
-        .save()
-        .moveTo(left, y)
-        .lineTo(right, y)
-        .lineWidth(weight)
-        .strokeColor(color)
-        .stroke()
-        .restore();
-    const ensure = (height: number) => {
-      if (pdf.y + height > limit) {
-        pdf.addPage();
-        pdf.y = MARGIN.top;
-      }
-    };
+    const { doc: pdf, finished } = createHrA4Document({
+      title: `${input.title} ${input.referenceNo}`,
+      author: employerName,
+      subject: `${input.title} – ${employeeName}`,
+      margins: { bottom: HR_DOC_A4_MARGINS.bottom + INITIALS_BAND },
+    });
+    const { left, width } = hrDocFrame(pdf);
+    const right = left + width;
+    const body = { size: BODY_SIZE, lineGap: 2.4 };
+    const ensure = (height: number) => hrDocEnsureSpace(pdf, height);
+
     /** Body text with defined terms in bold and statutes in italics. */
     const rich = (
       textValue: string,
@@ -208,7 +239,7 @@ export class ContractDocumentService {
     ) => {
       const parts = richSegments(textValue);
       const size = options.size ?? body.size;
-      pdf.fontSize(size).fillColor('#000000');
+      pdf.fontSize(size).fillColor(C.ink);
       if (options.align === 'center') {
         // pdfkit cannot centre mixed-font runs; place short lines by hand.
         const widths = parts.map((part) =>
@@ -224,11 +255,14 @@ export class ContractDocumentService {
         pdf.y = y + pdf.currentLineHeight(true) + body.lineGap;
         return;
       }
+      // pdfkit stretches word gaps when a justified line mixes fonts, so
+      // mixed paragraphs are set left-aligned (as in the letters PDF).
+      const align = options.align ?? (parts.length > 1 ? 'left' : 'justify');
       parts.forEach((part, i) => {
         pdf.font(part.font);
         const opts = {
           width: w,
-          align: options.align ?? 'justify',
+          align,
           lineGap: body.lineGap,
           continued: i < parts.length - 1,
         };
@@ -238,171 +272,76 @@ export class ContractDocumentService {
       pdf.x = left;
     };
 
-    // ── Title block ────────────────────────────────────────────────
-    let titleTop = MARGIN.top;
-    if (input.logo) {
-      try {
-        // Centred, at most 160 × 54 pt, aspect ratio kept.
-        const image = (
-          pdf as unknown as {
-            openImage: (src: Buffer) => { width: number; height: number };
-          }
-        ).openImage(input.logo);
-        const scale = Math.min(160 / image.width, 54 / image.height, 1);
-        const w = image.width * scale;
-        const h = image.height * scale;
-        pdf.image(input.logo, left + (width - w) / 2, MARGIN.top - 10, {
-          width: w,
-          height: h,
-        });
-        titleTop = MARGIN.top - 10 + h + 8;
-      } catch {
-        // An unreadable logo never blocks the contract.
-      }
-    }
-    pdf
-      .font(FONT.bold)
-      .fontSize(13)
-      .fillColor('#000000')
-      .text(employerName.toUpperCase(), left, titleTop, {
-        width,
-        align: 'center',
-        characterSpacing: 0.4,
-      });
-    if (input.tagline?.trim())
-      pdf
-        .font(FONT.italic)
-        .fontSize(9.5)
-        .fillColor('#333333')
-        .text(input.tagline.trim(), left, pdf.y + 1, {
-          width,
-          align: 'center',
-        });
-    const identity = [
-      legal.address,
-      [
-        legal.registration_number
-          ? `Registration No. ${legal.registration_number}`
-          : null,
-        legal.tin ? `TIN ${legal.tin}` : null,
-      ]
-        .filter(Boolean)
-        .join('   |   '),
-      [legal.phone ? `Tel. ${legal.phone}` : null, legal.email]
-        .filter(Boolean)
-        .join('   |   '),
-    ].filter((line): line is string => !!line);
-    pdf.moveDown(0.2).font(FONT.regular).fontSize(8.5).fillColor('#222222');
-    for (const line of identity) pdf.text(line, { width, align: 'center' });
-    pdf.moveDown(0.5);
-    rule(pdf.y, 1.2);
-    rule(pdf.y + 2.5, 0.4);
-    pdf.y += 22;
-
-    pdf
-      .font(FONT.bold)
-      .fontSize(17)
-      .fillColor('#000000')
-      .text(input.title.toUpperCase(), left, pdf.y, {
-        width,
-        align: 'center',
-        characterSpacing: 0.8,
-      });
+    // ── Letterhead and title ──────────────────────────────────────
     const issued = formatLegalDate(input.context.values.issue_date);
-    pdf
-      .moveDown(0.3)
-      .font(FONT.regular)
-      .fontSize(9.5)
-      .text(
-        [
-          `Reference No. ${input.referenceNo}`,
-          `Version ${input.version}`,
-          issued ? `Date of Issue: ${issued}` : null,
+    const meta: Array<[string, string]> = [
+      ['Reference', input.referenceNo],
+      ['Version', String(input.version)],
+    ];
+    if (issued) meta.push(['Date of issue', issued]);
+    drawHrLetterhead(
+      pdf,
+      {
+        companyName: employerName,
+        logo: input.logo ?? null,
+        tagline: input.tagline,
+        address: legal.address,
+        phone: legal.phone,
+        email: legal.email,
+        identifiers: [
+          legal.registration_number
+            ? `Registration No. ${legal.registration_number}`
+            : null,
+          legal.tin ? `TIN ${legal.tin}` : null,
         ]
           .filter(Boolean)
-          .join('   |   '),
-        { width, align: 'center' },
-      );
+          .join('  ·  '),
+      },
+      meta,
+      input.title,
+    );
 
-    // Parties ("BETWEEN … AND …").
-    pdf.moveDown(1.6);
-    const centred = (textValue: string, font: string, size = body.size) =>
+    // ── Parties ("BETWEEN … AND …") ───────────────────────────────
+    const centred = (textValue: string, size = body.size) =>
       pdf
-        .font(font)
+        .font(FONT.bold)
         .fontSize(size)
+        .fillColor(C.ink)
         .text(textValue, left, pdf.y, { width, align: 'center' });
-    centred('BETWEEN', FONT.bold);
-    pdf.moveDown(0.6);
-    centred(employerName.toUpperCase(), FONT.bold);
+    pdf.y += 4;
+    centred('BETWEEN', 9);
+    pdf.y += 6;
+    centred(employerName.toUpperCase());
     rich('(hereinafter referred to as “the Employer”)', left, width, {
       align: 'center',
+      size: 9.5,
     });
-    pdf.moveDown(0.6);
-    centred('AND', FONT.bold);
-    pdf.moveDown(0.6);
-    centred(employeeName.toUpperCase(), FONT.bold);
+    pdf.y += 6;
+    centred('AND', 9);
+    pdf.y += 6;
+    centred(employeeName.toUpperCase());
     rich('(hereinafter referred to as “the Employee”)', left, width, {
       align: 'center',
+      size: 9.5,
     });
+    pdf.y += 16;
 
     // ── Particulars of employment ─────────────────────────────────
-    pdf.moveDown(1.6);
     const rows = input.particulars.filter(
       ([, value]) => !!value && value.trim() !== '' && value.trim() !== '-',
     );
-    if (rows.length) {
-      ensure(60);
-      pdf
-        .font(FONT.bold)
-        .fontSize(11.5)
-        .fillColor(BRAND)
-        .text('PARTICULARS OF EMPLOYMENT', left, pdf.y, { width });
-      pdf.fillColor('#000000');
-      pdf.y += 5;
-      const labelWidth = 150;
-      const pad = 5;
-      const tableRow = (label: string, value: string) => {
-        pdf.fontSize(10);
-        const lh = pdf
-          .font(FONT.bold)
-          .heightOfString(label, { width: labelWidth - 2 * pad });
-        const vh = pdf
-          .font(FONT.regular)
-          .heightOfString(value, { width: width - labelWidth - 2 * pad });
-        const h = Math.max(lh, vh, 11) + 2 * pad;
-        if (pdf.y + h > limit) {
-          pdf.addPage();
-          pdf.y = MARGIN.top;
-        }
-        const y = pdf.y;
-        pdf.save().rect(left, y, labelWidth, h).fill('#F2F2F2').restore();
-        pdf
-          .save()
-          .lineWidth(0.5)
-          .strokeColor('#000000')
-          .rect(left, y, width, h)
-          .moveTo(left + labelWidth, y)
-          .lineTo(left + labelWidth, y + h)
-          .stroke()
-          .restore();
-        pdf
-          .font(FONT.bold)
-          .fillColor('#000000')
-          .text(label, left + pad, y + pad, { width: labelWidth - 2 * pad });
-        pdf.font(FONT.regular).text(value, left + labelWidth + pad, y + pad, {
-          width: width - labelWidth - 2 * pad,
-        });
-        pdf.y = y + h;
-      };
-      for (const [label, value] of rows) tableRow(label, value);
-      pdf.x = left;
-    }
+    if (rows.length)
+      drawHrGridSection(
+        pdf,
+        'Particulars of Employment',
+        pairParticulars(rows),
+      );
 
     // ── Clauses: 1. HEADING → 1.1 sub-clause → (a) paragraph ──────
-    pdf.y += 20;
-    const NUM = 30; // clause number column
-    const SUB = 34; // sub-clause number column
-    const ITEM = 26; // (a) paragraph column
+    pdf.y += 8;
+    const NUM = 28; // clause number column
+    const SUB = 32; // sub-clause number column
+    const ITEM = 24; // (a) paragraph column
     const lineHeight =
       pdf.font(FONT.regular).fontSize(body.size).currentLineHeight(true) +
       body.lineGap;
@@ -411,7 +350,7 @@ export class ContractDocumentService {
       const blocks = clauseBlocks(section.body);
       const numbered = blocks.filter((b) => b.kind === 'para').length > 1;
       const heading = section.heading.toUpperCase();
-      // Keep the heading with (at least) the first three lines of text.
+      // Keep the heading with (at least) the first two lines of text.
       pdf.font(FONT.bold).fontSize(body.size);
       const headingHeight = pdf.heightOfString(heading, {
         width: width - NUM,
@@ -431,9 +370,13 @@ export class ContractDocumentService {
       pdf
         .font(FONT.bold)
         .fontSize(body.size)
-        .fillColor('#000000')
+        .fillColor(C.navy)
         .text(`${n}.`, left, top, { width: NUM, lineBreak: false });
-      pdf.text(heading, left + NUM, top, { width: width - NUM });
+      pdf.text(heading, left + NUM, top, {
+        width: width - NUM,
+        characterSpacing: 0.3,
+      });
+      pdf.fillColor(C.ink);
       pdf.y += 4;
       let sub = 0;
       let item = 0;
@@ -447,6 +390,7 @@ export class ContractDocumentService {
             pdf
               .font(FONT.regular)
               .fontSize(body.size)
+              .fillColor(C.ink)
               .text(`${n}.${sub}`, left + NUM, y, {
                 width: SUB,
                 lineBreak: false,
@@ -460,21 +404,22 @@ export class ContractDocumentService {
           pdf
             .font(FONT.regular)
             .fontSize(body.size)
+            .fillColor(C.ink)
             .text(label, indent, y, { width: ITEM, lineBreak: false });
           pdf.y = y;
           rich(block.text, indent + ITEM, right - indent - ITEM);
         }
-        pdf.y += 6; // 6 pt after each paragraph
+        pdf.y += 5; // after each paragraph
       }
-      pdf.y += 6;
+      pdf.y += 7;
     });
 
-    // ── Execution page (never split) ──────────────────────────────
+    // ── Execution (never split) ───────────────────────────────────
     const gap = 24;
     const col = (width - gap) / 2;
     const SEAL = 58;
     const WITNESS = 104;
-    pdf.font(FONT.bold).fontSize(9.5);
+    pdf.font(FONT.bold).fontSize(9);
     const employerLabel = `Signed for and on behalf of ${employerName}`;
     const employeeLabel = 'Signed by the Employee';
     const labelHeight = Math.max(
@@ -482,23 +427,27 @@ export class ContractDocumentService {
       pdf.heightOfString(employeeLabel, { width: col }),
     );
     const executionHeight =
-      24 + 40 + labelHeight + 6 + BOX_HEIGHT + 10 + SEAL + 12 + WITNESS;
-    if (pdf.y + executionHeight > limit) pdf.addPage();
-    else pdf.y += 10;
-    pdf
-      .font(FONT.bold)
-      .fontSize(11.5)
-      .fillColor(BRAND)
-      .text('EXECUTION', left, pdf.y, { width });
-    pdf.fillColor('#000000');
-    rule(pdf.y + 2, 0.5);
-    pdf.y += 10;
+      HR_DOC_GRID.headingHeight +
+      40 +
+      labelHeight +
+      6 +
+      BOX_HEIGHT +
+      10 +
+      SEAL +
+      12 +
+      WITNESS;
+    if (pdf.y + executionHeight > pdf.page.height - pdf.page.margins.bottom)
+      pdf.addPage();
+    else pdf.y += 6;
+    drawHrSectionHeading(pdf, 'Execution', executionHeight);
+    pdf.y += 8;
     rich(
       'IN WITNESS WHEREOF the parties have executed this Contract on the dates indicated below.',
       left,
       width,
+      { align: 'left' },
     );
-    pdf.y += 14;
+    pdf.y += 12;
 
     const columnTop = pdf.y;
     const boxTop = columnTop + labelHeight + 6;
@@ -518,8 +467,8 @@ export class ContractDocumentService {
         .save()
         .moveTo(x, y)
         .lineTo(x + w, y)
-        .lineWidth(0.5)
-        .strokeColor('#000000')
+        .lineWidth(0.6)
+        .strokeColor(C.ink)
         .stroke()
         .restore();
     const block = (
@@ -530,24 +479,24 @@ export class ContractDocumentService {
     ) => {
       pdf
         .font(FONT.bold)
-        .fontSize(9.5)
-        .fillColor('#000000')
+        .fontSize(9)
+        .fillColor(C.navy)
         .text(heading, box.x, columnTop, { width: box.width });
       pdf
         .save()
-        .lineWidth(0.5)
-        .strokeColor('#000000')
+        .lineWidth(0.6)
+        .strokeColor(C.border)
         .rect(box.x, box.y, box.width, box.height)
         .stroke()
         .restore();
       const inner = { x: box.x + 8, width: box.width - 16 };
       pdf
         .font(FONT.italic)
-        .fontSize(8)
-        .fillColor('#444444')
+        .fontSize(7.5)
+        .fillColor(C.muted)
         .text('Signature', inner.x, box.y + 6, inner);
       line(inner.x, box.y + box.height - 46, inner.width);
-      pdf.font(FONT.regular).fontSize(9).fillColor('#000000');
+      pdf.font(FONT.regular).fontSize(8.5).fillColor(C.ink);
       pdf.text(`Name: ${name}`, inner.x, box.y + box.height - 42, inner);
       pdf.text(detail, inner.x, box.y + box.height - 30, inner);
       pdf.text(
@@ -578,17 +527,17 @@ export class ContractDocumentService {
     const sealTop = boxTop + BOX_HEIGHT + 10;
     pdf
       .save()
-      .lineWidth(0.5)
-      .dash(2, { space: 2 })
-      .strokeColor('#666666')
+      .lineWidth(0.6)
+      .dash(3, { space: 2 })
+      .strokeColor(C.border)
       .rect(left, sealTop, col, SEAL)
       .stroke()
       .undash()
       .restore();
     pdf
       .font(FONT.italic)
-      .fontSize(8)
-      .fillColor('#555555')
+      .fontSize(7.5)
+      .fillColor(C.muted)
       .text('Company seal / stamp', left, sealTop + SEAL / 2 - 4, {
         width: col,
         align: 'center',
@@ -599,15 +548,15 @@ export class ContractDocumentService {
     for (const x of [left, left + col + gap]) {
       pdf
         .font(FONT.bold)
-        .fontSize(9)
-        .fillColor('#000000')
+        .fontSize(8.5)
+        .fillColor(C.ink)
         .text('In the presence of (Witness):', x, witnessTop, { width: col });
       const fields = ['Signature', 'Name', 'Address / Occupation', '', 'Date'];
       fields.forEach((label, i) => {
         const y = witnessTop + 18 + i * 17;
         let start = x;
         if (label) {
-          pdf.font(FONT.regular).fontSize(9);
+          pdf.font(FONT.regular).fontSize(8.5).fillColor(C.text);
           pdf.text(`${label}:`, x, y, { width: col, lineBreak: false });
           start = x + pdf.widthOfString(`${label}:`) + 4;
         }
@@ -615,7 +564,7 @@ export class ContractDocumentService {
       });
     }
 
-    // ── Running header, footer, initials and draft mark ──────────
+    // ── Running header, initials and draft mark on every page ─────
     const range = pdf.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       pdf.switchToPage(i);
@@ -623,24 +572,14 @@ export class ContractDocumentService {
       const savedBottom = pdf.page.margins.bottom;
       pdf.page.margins.top = 0;
       pdf.page.margins.bottom = 0;
-      const number = i - range.start + 1;
-      if (number > 1) {
-        pdf
-          .font(FONT.italic)
-          .fontSize(8.5)
-          .fillColor('#555555')
-          .text(`${input.title} – ${employeeName}`, left, 40, {
-            width,
-            align: 'right',
-            lineBreak: false,
-          });
-        rule(52, 0.4, '#888888');
-      }
-      // Initials box for both parties.
-      const initialsY = A4[1] - 82;
+      const pageHeight = pdf.page.height;
+      if (i > range.start)
+        drawRunningHeader(pdf, `${input.title} – ${employeeName}`);
+      // Initials boxes for both parties, right-aligned above the footer.
+      const initialsY = pageHeight - savedBottom + 8;
       const boxW = 46;
       const boxH = 15;
-      pdf.font(FONT.regular).fontSize(8).fillColor('#333333');
+      pdf.font(FONT.regular).fontSize(7.5).fillColor(C.muted);
       const employeeX = right - boxW;
       const employeeLabelX = employeeX - pdf.widthOfString('Employee') - 5;
       const employerX = employeeLabelX - 14 - boxW;
@@ -654,56 +593,40 @@ export class ContractDocumentService {
       pdf.text('Employee', employeeLabelX, initialsY + 4, { lineBreak: false });
       pdf
         .save()
-        .lineWidth(0.5)
-        .strokeColor('#555555')
+        .lineWidth(0.6)
+        .strokeColor(C.border)
         .rect(employerX, initialsY, boxW, boxH)
         .rect(employeeX, initialsY, boxW, boxH)
         .stroke()
         .restore();
-      // Footer line and text.
-      const footerY = A4[1] - 54;
-      rule(footerY, 0.4, '#888888');
-      pdf.font(FONT.regular).fontSize(8).fillColor('#666666');
-      const textY = footerY + 6;
-      pdf.text(
-        `Ref. ${input.referenceNo}  |  Version ${input.version}`,
-        left,
-        textY,
-        { width: width / 3, align: 'left', lineBreak: false },
-      );
-      pdf.text('Confidential', left + width / 3, textY, {
-        width: width / 3,
-        align: 'center',
-        lineBreak: false,
-      });
-      pdf.text(
-        `Page ${number} of ${range.count}`,
-        left + (2 * width) / 3,
-        textY,
-        { width: width / 3, align: 'right', lineBreak: false },
-      );
       if (input.draft) {
         pdf.save();
         pdf
-          .rotate(-35, { origin: [A4[0] / 2, A4[1] / 2] })
+          .rotate(-35, { origin: [pdf.page.width / 2, pageHeight / 2] })
           .font(FONT.bold)
           .fontSize(96)
           .fillColor('#808080')
           .fillOpacity(0.13)
-          .text('DRAFT', 0, A4[1] / 2 - 50, {
-            width: A4[0],
+          .text('DRAFT', 0, pageHeight / 2 - 50, {
+            width: pdf.page.width,
             align: 'center',
             lineBreak: false,
           });
         pdf.restore();
         pdf.fillOpacity(1);
       }
-      pdf.fillColor('#000000');
+      pdf.fillColor(C.ink);
       pdf.page.margins.top = savedTop;
       pdf.page.margins.bottom = savedBottom;
     }
+    drawHrFooters(pdf, {
+      companyName: employerName,
+      referenceLabel: `Ref. ${input.referenceNo}  ·  Version ${input.version}`,
+      generatedLabel: input.draft ? 'Draft – Confidential' : 'Confidential',
+      marginBottom: HR_DOC_A4_MARGINS.bottom,
+    });
     pdf.end();
-    return { buffer: await done, layout };
+    return { buffer: await finished, layout };
   }
 
   /**
@@ -755,7 +678,7 @@ export class ContractDocumentService {
       });
     }
     // Replace the blank "Date: ____" line with the signing date and time.
-    const small = await pdf.embedFont(StandardFonts.TimesRoman);
+    const small = await pdf.embedFont(StandardFonts.Helvetica);
     page.drawRectangle({
       x: box.x + 4,
       y: height - (box.y + box.height - 4),
@@ -764,7 +687,7 @@ export class ContractDocumentService {
       color: rgb(1, 1, 1),
     });
     const dateLine = `Date: ${eatFull(stamp.signedAt)} EAT (signed electronically)`;
-    let dateSize = 9;
+    let dateSize = 8.5;
     while (
       dateSize > 6.5 &&
       small.widthOfTextAtSize(dateLine, dateSize) > area.width
@@ -808,135 +731,129 @@ export class ContractDocumentService {
     pdf: PdfLibDocument,
     details: Parameters<ContractDocumentService['appendCertificate']>[1],
   ): Promise<Buffer> {
-    const page = pdf.addPage(A4);
-    const bold = await pdf.embedFont(StandardFonts.TimesRomanBold);
-    const font = await pdf.embedFont(StandardFonts.TimesRoman);
-    const italic = await pdf.embedFont(StandardFonts.TimesRomanItalic);
-    const width = A4[0] - MARGIN.left - MARGIN.right;
-    const grey = rgb(0.4, 0.4, 0.4);
-    const brand = rgb(0x1f / 255, 0x2a / 255, 0x44 / 255);
-    const employeeName = titleCaseIfFlat(details.employeeName);
-    const hr = (yPdf: number, thickness = 0.4, color = rgb(0.53, 0.53, 0.53)) =>
-      page.drawLine({
-        start: { x: MARGIN.left, y: yPdf },
-        end: { x: A4[0] - MARGIN.right, y: yPdf },
-        thickness,
-        color,
-      });
-
-    // Running header, as on the contract pages.
-    const header = `${details.title} – ${employeeName}`;
-    page.drawText(header, {
-      x: A4[0] - MARGIN.right - italic.widthOfTextAtSize(header, 8.5),
-      y: A4[1] - 46,
-      size: 8.5,
-      font: italic,
-      color: grey,
-    });
-    hr(A4[1] - 52);
-
-    let y = A4[1] - MARGIN.top - 14;
-    const line = (
-      textValue: string,
-      options: { bold?: boolean; size?: number; gap?: number } = {},
-    ) => {
-      const size = options.size ?? 10;
-      const face = options.bold ? bold : font;
-      for (const chunk of this.wrap(textValue, face, size, width)) {
-        page.drawText(chunk, { x: MARGIN.left, y, size, font: face });
-        y -= size + (options.gap ?? 3.5);
-      }
-    };
-    const titleText = 'SIGNATURE CERTIFICATE';
-    page.drawText(titleText, {
-      x: MARGIN.left + (width - bold.widthOfTextAtSize(titleText, 16)) / 2,
-      y,
-      size: 16,
-      font: bold,
-    });
-    y -= 18;
-    const sub = `${details.title} | Reference No. ${details.referenceNo} | Version ${details.version}`;
-    page.drawText(sub, {
-      x: MARGIN.left + (width - font.widthOfTextAtSize(sub, 9.5)) / 2,
-      y,
-      size: 9.5,
-      font,
-    });
-    y -= 12;
-    hr(y, 0.6, brand);
-    y -= 20;
-    line(`Employer: ${details.companyName}`);
-    line(`Employee: ${employeeName}`);
-    if (details.baseSha256)
-      line(`Original document SHA-256: ${details.baseSha256}`, { size: 9 });
-    y -= 10;
-    details.entries.forEach((entry, index) => {
-      line(
-        `${index + 1}.  ${entry.party === 'COMPANY' ? 'EMPLOYER' : 'EMPLOYEE'} — ${entry.name}${entry.title ? `, ${entry.title}` : ''}`,
-        { bold: true },
-      );
-      line(
-        `Method: ${entry.method.replace(/_/g, ' ').toLowerCase()}  |  Verification: ${entry.verification.replace(/_/g, ' ').toLowerCase()}`,
-      );
-      line(
-        `Signed: ${eatFull(entry.signedAt)} EAT${entry.ip ? `  |  IP ${entry.ip}` : ''}`,
-      );
-      if (entry.documentSha256)
-        line(`Document signed (SHA-256): ${entry.documentSha256}`, {
-          size: 9,
-        });
-      y -= 8;
-    });
-    y -= 6;
-    line(
-      'Each signature was applied to the document identified by its SHA-256 fingerprint above. Any change to the signed pages changes the fingerprint and can be detected.',
-      { size: 9 },
+    const source = await PdfLibDocument.load(
+      await this.certificatePdf(details),
     );
-
-    // Footer, as on the contract pages (no initials: nothing to initial).
-    const footerY = 54;
-    hr(footerY);
-    const textY = footerY - 6 - 8;
-    page.drawText(
-      `Ref. ${details.referenceNo}  |  Version ${details.version}`,
-      { x: MARGIN.left, y: textY, size: 8, font, color: grey },
-    );
-    const centre = 'Confidential';
-    page.drawText(centre, {
-      x: MARGIN.left + (width - font.widthOfTextAtSize(centre, 8)) / 2,
-      y: textY,
-      size: 8,
-      font,
-      color: grey,
-    });
-    const rightText = 'Signature certificate';
-    page.drawText(rightText, {
-      x: A4[0] - MARGIN.right - font.widthOfTextAtSize(rightText, 8),
-      y: textY,
-      size: 8,
-      font,
-      color: grey,
-    });
+    const pages = await pdf.copyPages(source, source.getPageIndices());
+    for (const page of pages) pdf.addPage(page);
     return Buffer.from(await pdf.save());
   }
 
-  private wrap(
-    textValue: string,
-    font: { widthOfTextAtSize: (t: string, s: number) => number },
-    size: number,
-    width: number,
-  ): string[] {
-    const words = textValue.split(/\s+/);
-    const lines: string[] = [];
-    let current = '';
-    for (const word of words) {
-      const next = current ? `${current} ${word}` : word;
-      if (font.widthOfTextAtSize(next, size) > width && current) {
-        lines.push(current);
-        current = word;
-      } else current = next;
-    }
-    if (current) lines.push(current);
-    return lines;
+  /**
+   * Signature certificate on the HR document kit: running header, centred
+   * title, document facts and one grid per signing act, standard footer
+   * labelled "Signature certificate".
+   */
+  private async certificatePdf(
+    details: Parameters<ContractDocumentService['appendCertificate']>[1],
+  ): Promise<Buffer> {
+    const C = HR_DOC_TOKENS;
+    const employeeName = titleCaseIfFlat(details.employeeName);
+    const { doc, finished } = createHrA4Document({
+      title: `Signature certificate ${details.referenceNo}`,
+      author: details.companyName,
+      subject: `${details.title} – ${employeeName}`,
+    });
+    const { left, width } = hrDocFrame(doc);
+    const savedTop = doc.page.margins.top;
+    doc.page.margins.top = 0;
+    drawRunningHeader(doc, `${details.title} – ${employeeName}`);
+    doc.page.margins.top = savedTop;
+
+    doc.y = savedTop + 4;
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(13)
+      .fillColor(C.navy)
+      .text('SIGNATURE CERTIFICATE', left, doc.y, {
+        width,
+        align: 'center',
+        characterSpacing: 1.4,
+      });
+    doc
+      .font('Helvetica')
+      .fontSize(8.5)
+      .fillColor(C.text)
+      .text(
+        `${details.title}  ·  Reference No. ${details.referenceNo}  ·  Version ${details.version}`,
+        left,
+        doc.y + 3,
+        { width, align: 'center' },
+      );
+    const ruleY = doc.y + 5;
+    doc
+      .moveTo(left, ruleY)
+      .lineTo(left + width, ruleY)
+      .lineWidth(1.2)
+      .strokeColor(C.navy)
+      .stroke()
+      .moveTo(left, ruleY + 2.5)
+      .lineTo(left + width, ruleY + 2.5)
+      .lineWidth(0.5)
+      .strokeColor(C.navy)
+      .stroke();
+    doc.x = left;
+    doc.y = ruleY + 16;
+
+    const documentRows: HrGridRow[] = [
+      [
+        { label: 'Employer', value: details.companyName },
+        { label: 'Employee', value: employeeName },
+      ],
+    ];
+    if (details.baseSha256)
+      documentRows.push([
+        { label: 'Original document SHA-256', value: details.baseSha256 },
+      ]);
+    drawHrGridSection(doc, 'Document', documentRows);
+
+    const humanize = (value: string) => {
+      const text = value
+        .replace(/_/g, ' ')
+        .toLowerCase()
+        .replace(/\b(otp|sms|pin|ip|id)\b/g, (word) => word.toUpperCase());
+      return text.charAt(0).toUpperCase() + text.slice(1);
+    };
+    details.entries.forEach((entry, index) => {
+      const rows: HrGridRow[] = [
+        [
+          { label: 'Name', value: entry.name, strong: true },
+          { label: 'Title', value: entry.title || HR_DOC_NOT_RECORDED },
+        ],
+        [
+          { label: 'Method', value: humanize(entry.method) },
+          { label: 'Verification', value: humanize(entry.verification) },
+        ],
+        [
+          { label: 'Signed', value: `${eatFull(entry.signedAt)} EAT` },
+          { label: 'IP address', value: entry.ip || HR_DOC_NOT_RECORDED },
+        ],
+      ];
+      if (entry.documentSha256)
+        rows.push([
+          { label: 'Document signed (SHA-256)', value: entry.documentSha256 },
+        ]);
+      drawHrGridSection(
+        doc,
+        `${index + 1}. ${entry.party === 'COMPANY' ? 'Employer' : 'Employee'} signature`,
+        rows,
+      );
+    });
+    drawHrNote(
+      doc,
+      'Each signature was applied to the document identified by its SHA-256 fingerprint above. Any change to the signed pages changes the fingerprint and can be detected.',
+    );
+
+    drawHrFooters(doc, {
+      companyName: details.companyName,
+      referenceLabel: `Ref. ${details.referenceNo}  ·  Version ${details.version}`,
+      generatedLabel: 'Confidential',
+      pageLabel: (page, total) =>
+        total > 1
+          ? `Signature certificate ${page} of ${total}`
+          : 'Signature certificate',
+    });
+    doc.end();
+    return finished;
   }
 }
