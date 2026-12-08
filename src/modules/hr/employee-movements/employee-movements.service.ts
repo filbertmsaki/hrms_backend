@@ -118,6 +118,7 @@ import {
   buildNotificationRecipient,
   findHrAlertRecipients,
 } from '../notifications/notification-recipient.util';
+import { SALARY_PRIMARY_OVERRIDE_PERMISSION } from './employee-movement-permissions';
 
 const MOVEMENT_APPROVAL_STEP_PERMISSIONS: Record<MovementApprovalStep, string> =
   {
@@ -1265,6 +1266,43 @@ export class EmployeeMovementsService {
       : [];
   }
 
+  private async salaryPrimaryOverrideEmployeeIds(actor: AuthenticatedUser) {
+    return actor.companyMembershipId &&
+      hasPermission(actor.permissions, SALARY_PRIMARY_OVERRIDE_PERMISSION)
+      ? this.hrAccessService.getAccessibleEmployeeIds(
+          narrowActorToPermissions(actor, [SALARY_PRIMARY_OVERRIDE_PERMISSION]),
+        )
+      : [];
+  }
+
+  private withSalaryPrimaryOverride(
+    actor: AuthenticatedUser,
+    movement: EmployeeMovement,
+    overrideEmployeeIds: number[] | null,
+  ) {
+    if (
+      movement.status !== EmployeeMovementStatusEnum.PENDING_APPROVAL ||
+      (overrideEmployeeIds !== null &&
+        !overrideEmployeeIds.includes(movement.employeeId)) ||
+      movement.requestedByCompanyUserId === actor.companyMembershipId ||
+      movement.employee?.company_user_id === actor.companyMembershipId
+    ) {
+      return movement;
+    }
+
+    const { steps, completed } = this.getApprovalProgress(movement);
+    const isSalaryApproval = movement.changes
+      ? this.movementHasSalaryChange(movement.changes) &&
+        steps.includes('FINANCE')
+      : steps.includes('FINANCE') ||
+        (!Array.isArray(movement.metadata?.approval_steps) &&
+          this.isSalaryMovement(movement));
+    return isSalaryApproval &&
+      steps.find((step) => !completed.includes(step)) === 'PRIMARY'
+      ? { ...movement, canOverrideSalaryPrimary: true }
+      : movement;
+  }
+
   private redactMovementSalary(movement: EmployeeMovement) {
     const mask = (snapshot: Record<string, unknown> | undefined) =>
       Object.fromEntries(
@@ -1300,10 +1338,15 @@ export class EmployeeMovementsService {
     if (this.managerOnly(actor) && movement.employee)
       return this.teamSummary(movement);
     const scopedSalaryEmployees = await this.salaryEmployeeIds(actor);
-    return scopedSalaryEmployees === null ||
-      scopedSalaryEmployees.includes(movement.employeeId)
-      ? movement
-      : this.redactMovementSalary(movement);
+    if (
+      scopedSalaryEmployees !== null &&
+      !scopedSalaryEmployees.includes(movement.employeeId)
+    ) {
+      return this.redactMovementSalary(movement);
+    }
+    const overrideEmployeeIds =
+      await this.salaryPrimaryOverrideEmployeeIds(actor);
+    return this.withSalaryPrimaryOverride(actor, movement, overrideEmployeeIds);
   }
 
   async findAll(
@@ -1344,14 +1387,16 @@ export class EmployeeMovementsService {
     });
     if (team || this.managerOnly(actor))
       return rows.map((row) => this.teamSummary(row));
-    const scopedSalaryEmployees = await this.salaryEmployeeIds(actor);
-    return scopedSalaryEmployees === null
-      ? rows
-      : rows.map((row) =>
-          scopedSalaryEmployees.includes(row.employeeId)
-            ? row
-            : this.redactMovementSalary(row),
-        );
+    const [scopedSalaryEmployees, overrideEmployeeIds] = await Promise.all([
+      this.salaryEmployeeIds(actor),
+      this.salaryPrimaryOverrideEmployeeIds(actor),
+    ]);
+    return rows.map((row) =>
+      scopedSalaryEmployees === null ||
+      scopedSalaryEmployees.includes(row.employeeId)
+        ? this.withSalaryPrimaryOverride(actor, row, overrideEmployeeIds)
+        : this.redactMovementSalary(row),
+    );
   }
 
   async findOne(
@@ -1761,15 +1806,24 @@ export class EmployeeMovementsService {
     movement: EmployeeMovement,
     step: MovementApprovalStep,
     isLastStep: boolean,
+    overridePrimary = false,
   ) {
-    const primaryPermission = MOVEMENT_APPROVAL_STEP_PERMISSIONS.PRIMARY;
-    const stepPermission = MOVEMENT_APPROVAL_STEP_PERMISSIONS[step];
+    const primaryPermission = overridePrimary
+      ? SALARY_PRIMARY_OVERRIDE_PERMISSION
+      : MOVEMENT_APPROVAL_STEP_PERMISSIONS.PRIMARY;
+    const stepPermission = overridePrimary
+      ? primaryPermission
+      : MOVEMENT_APPROVAL_STEP_PERMISSIONS[step];
     const members =
       await this.companiesService.listActiveMembershipsWithPermission(
         movement.companyId,
         primaryPermission,
       );
-    const approvers: { membershipId: number; name: string }[] = [];
+    const approvers: {
+      membershipId: number;
+      name: string;
+      recipient: NotificationRecipient | null;
+    }[] = [];
 
     for (const member of members) {
       if (!member.permissions.includes(stepPermission)) continue;
@@ -1793,7 +1847,8 @@ export class EmployeeMovementsService {
       try {
         this.assertMakerChecker(movement, actor);
         await this.assertMovementAccess(actor, movement);
-        if (isLastStep) await this.assertSalaryAccess(actor, movement.employee);
+        if (isLastStep || overridePrimary)
+          await this.assertSalaryAccess(actor, movement.employee);
       } catch (error) {
         if (error instanceof ForbiddenException) continue;
         throw error;
@@ -1802,6 +1857,14 @@ export class EmployeeMovementsService {
       approvers.push({
         membershipId: member.membershipId,
         name: `${member.firstName} ${member.lastName}`.trim(),
+        recipient: buildNotificationRecipient(
+          {
+            email: member.email,
+            first_name: member.firstName,
+            last_name: member.lastName,
+          },
+          { companyUserId: member.membershipId },
+        ),
       });
     }
 
@@ -1818,8 +1881,15 @@ export class EmployeeMovementsService {
         ? await this.findSalaryApprovers(movement, step, isLastStep)
         : null;
 
+      const overrideApprovers =
+        approvers?.length === 0 && step === 'PRIMARY'
+          ? await this.findSalaryApprovers(movement, step, isLastStep, true)
+          : [];
+      const overrideRecipients = overrideApprovers.flatMap(({ recipient }) =>
+        recipient ? [recipient] : [],
+      );
       const hrRecipients: NotificationRecipient[] = [];
-      if (approvers?.length === 0) {
+      if (approvers?.length === 0 && overrideRecipients.length === 0) {
         const hrUsers = await findHrAlertRecipients(
           this.dataSource.manager,
           movement.companyId,
@@ -1838,19 +1908,26 @@ export class EmployeeMovementsService {
       }
 
       const escalatedToHr = hrRecipients.length > 0;
-      const manager = escalatedToHr
-        ? null
-        : await this.resolveReportingManagerRecipient(movement);
-      const recipients = manager ? [manager] : hrRecipients;
+      const manager =
+        escalatedToHr || overrideRecipients.length > 0
+          ? null
+          : await this.resolveReportingManagerRecipient(movement);
+      const recipients = manager
+        ? [manager]
+        : [...overrideRecipients, ...hrRecipients];
       if (!recipients.length) return;
 
       const salaryApproval = approvers
         ? {
             step,
-            eligibleApproverNames: approvers.map(({ name }) => name),
-            recipientCanApprove: approvers.some(
-              ({ membershipId }) => membershipId === manager?.companyUserId,
+            eligibleApproverNames: [...approvers, ...overrideApprovers].map(
+              ({ name }) => name,
             ),
+            recipientCanApprove:
+              overrideRecipients.length > 0 ||
+              approvers.some(
+                ({ membershipId }) => membershipId === manager?.companyUserId,
+              ),
             escalatedToHr,
           }
         : undefined;
@@ -2077,12 +2154,26 @@ export class EmployeeMovementsService {
     actor: AuthenticatedUser,
     movementId: number,
     dto: ApproveEmployeeMovementDto,
+    approvalMode?: 'HR_OVERRIDE',
   ): Promise<EmployeeMovement> {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const overridePrimary = approvalMode === 'HR_OVERRIDE';
+    if (
+      overridePrimary &&
+      (!actor.companyMembershipId ||
+        !hasPermission(actor.permissions, SALARY_PRIMARY_OVERRIDE_PERMISSION))
+    ) {
+      throw new ForbiddenException(
+        'You do not have permission to override primary salary approval.',
+      );
+    }
+    const approvalActor = overridePrimary
+      ? narrowActorToPermissions(actor, [SALARY_PRIMARY_OVERRIDE_PERMISSION])
+      : actor;
 
     const result = await this.dataSource.transaction(async (manager) => {
       const movement = await this.lockMovement(companyId, movementId, manager);
-      await this.assertMovementAccess(actor, movement);
+      await this.assertMovementAccess(approvalActor, movement);
       this.assertMakerChecker(movement, actor);
 
       if (movement.status !== EmployeeMovementStatusEnum.PENDING_APPROVAL) {
@@ -2098,7 +2189,21 @@ export class EmployeeMovementsService {
         );
       }
 
-      this.assertStepApproverAuthorized(currentStep, actor);
+      const hasSalaryChange = this.movementHasSalaryChange(movement.changes);
+      if (overridePrimary) {
+        if (
+          !hasSalaryChange ||
+          currentStep !== 'PRIMARY' ||
+          !steps.includes('FINANCE')
+        ) {
+          throw new ConflictException(
+            'Only a pending primary salary approval can be overridden.',
+          );
+        }
+        await this.assertSalaryAccess(actor, movement.employee);
+      } else {
+        this.assertStepApproverAuthorized(currentStep, actor);
+      }
 
       const nextCompleted = [...completed, currentStep];
       const approvalHistory = Array.isArray(
@@ -2116,6 +2221,7 @@ export class EmployeeMovementsService {
           ...approvalHistory,
           {
             step: currentStep,
+            ...(overridePrimary ? { approved_via: approvalMode } : {}),
             approved_by_company_user_id: actor.companyMembershipId ?? null,
             comments: dto.comments ?? null,
             approved_at: new Date().toISOString(),
@@ -2126,7 +2232,7 @@ export class EmployeeMovementsService {
       const isFullyApproved = nextCompleted.length === steps.length;
 
       if (isFullyApproved) {
-        if (this.movementHasSalaryChange(movement.changes)) {
+        if (hasSalaryChange) {
           await this.assertSalaryAccess(actor, movement.employee);
           await lockPayrollLifecycle(manager, companyId);
           await assertSalaryChangeWindow(

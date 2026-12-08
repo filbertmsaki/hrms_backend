@@ -801,6 +801,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'employee_movements:read',
       'employee_movements:create',
       'employee_movements:submit',
+      'employee_movements:salary-primary-override',
       'employee_movements:cancel',
       'employee_movements:apply',
       'employee_movements:generate-letter',
