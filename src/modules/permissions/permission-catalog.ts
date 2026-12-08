@@ -2449,6 +2449,12 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
       'Allow an authorized HR reviewer to complete primary approval on a pending salary adjustment',
   },
   {
+    name: 'employee_movements:salary-approval-override',
+    displayName: 'Override salary adjustment approval',
+    description:
+      'Complete all remaining salary adjustment approvals, including requests submitted for another employee',
+  },
+  {
     name: 'employee_movements:finance-approve',
     displayName: 'Approve salary-related movements',
     description:

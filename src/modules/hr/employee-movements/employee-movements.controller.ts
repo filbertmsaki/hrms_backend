@@ -24,7 +24,10 @@ import {
 } from '../../../common/decorators/permissions.decorator';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { EmployeeMovementsService } from './employee-movements.service';
-import { SALARY_PRIMARY_OVERRIDE_PERMISSION } from './employee-movement-permissions';
+import {
+  SALARY_APPROVAL_OVERRIDE_PERMISSION,
+  SALARY_PRIMARY_OVERRIDE_PERMISSION,
+} from './employee-movement-permissions';
 import { CreateEmployeeMovementDto } from './dtos/create-employee-movement.dto';
 import { UpdateEmployeeMovementDto } from './dtos/update-employee-movement.dto';
 import { MovementPolicyDto } from './dtos/movement-policy.dto';
@@ -261,6 +264,20 @@ export class EmployeeMovementsController {
     return this.service.visibleMovement(
       req.user,
       await this.service.approve(req.user, id, dto, 'HR_OVERRIDE'),
+    );
+  }
+
+  @Post(':id/approve-salary-override')
+  @UseGuards(PermissionsGuard)
+  @Permissions(SALARY_APPROVAL_OVERRIDE_PERMISSION)
+  async approveSalaryOverride(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ApproveEmployeeMovementDto,
+  ) {
+    return this.service.visibleMovement(
+      req.user,
+      await this.service.approve(req.user, id, dto, 'HR_FINAL_OVERRIDE'),
     );
   }
 
