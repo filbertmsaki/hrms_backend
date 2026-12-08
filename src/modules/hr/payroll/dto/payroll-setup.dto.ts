@@ -1,7 +1,6 @@
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
-  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -901,7 +900,6 @@ export class SaveApprovalWorkflowDto extends ExpectedVersionDto {
   is_active: boolean;
 
   @IsArray()
-  @ArrayMinSize(1)
   @ArrayMaxSize(8)
   @ValidateNested({ each: true })
   @Type(() => ApprovalLevelDto)

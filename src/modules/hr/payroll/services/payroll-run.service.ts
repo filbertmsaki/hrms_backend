@@ -13,6 +13,8 @@ import {
   MoreThanOrEqual,
 } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { hasPermission } from '../../../../common/utils/permission.util';
+import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
 import { EmployeeFinanceRepayment } from '../../employee-finance/entities/employee-finance-account.entities';
 import { EmployeeFinanceRepaymentStatusEnum } from '../../employee-finance/employee-finance.enums';
 import {
@@ -25,10 +27,13 @@ import { PayrollPeriodInputDto } from '../dto/payroll-run.dto';
 import { EmployeePayrollEnrollment } from '../entities/employee-payroll-enrollment.entities';
 import { EmployeePayrollProfile } from '../entities/employee-payroll-profile.entity';
 import { PayrollAccountingMapping } from '../entities/payroll-accounting.entities';
+import { PayrollApprovalWorkflow } from '../entities/payroll-approval.entities';
+import { PayrollAuditLog } from '../entities/payroll-audit-log.entity';
 import { PayrollPeriod } from '../entities/payroll-calendar.entities';
 import {
   PayrollPeriodInput,
   PayrollRun,
+  PayrollRunApprovalLevel,
   PayrollRunResult,
 } from '../entities/payroll-run.entity';
 import { PayrollSettings } from '../entities/payroll-settings.entity';
@@ -41,10 +46,12 @@ import {
 import { SalaryComponent } from '../entities/salary-component.entity';
 import {
   EmployeePayrollEnrollmentStatusEnum,
+  PayrollApprovalWorkflowTypeEnum,
   PayrollPeriodStatusEnum,
   PayrollProrationMethodEnum,
   PayrollRecordStatusEnum,
   SalaryComponentCategoryEnum,
+  type PayrollRunStage,
 } from '../payroll.enums';
 import {
   EnrollmentReadinessService,
@@ -52,10 +59,12 @@ import {
   type SetupReadinessCache,
 } from './enrollment-readiness.service';
 import { failedErrors } from './enrollment-validation';
+import { orderedLevels } from './enrollment-approval';
 import { acceptsPeriodInput } from './employee-payroll-components.service';
 import { PayrollAuditService } from './payroll-audit.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
 import { PayrollMoney } from './payroll-money.util';
+import { loadActiveApprovalMembers } from './payroll-setup-status.service';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 import { PublishedPayslipService } from './published-payslip.service';
 
@@ -79,11 +88,59 @@ export class PayrollRunService {
 
   async get(actor: AuthenticatedUser, periodId: number) {
     const companyId = await this.companyRunScope(actor);
-    await this.period(this.dataSource.manager, companyId, periodId);
+    const manager = this.dataSource.manager;
+    const period = await this.period(manager, companyId, periodId);
     const run = await this.dataSource
       .getRepository(PayrollRun)
       .findOneBy({ companyId, periodId });
-    if (!run || run.status !== 'LOCKED') return run;
+    if (!run) return null;
+    const [levels, overrideEvents] = await Promise.all([
+      this.approvalLevels(manager, run),
+      manager.getRepository(PayrollAuditLog).find({
+        where: {
+          companyId,
+          entityType: 'PAYROLL_RUN',
+          entityId: String(run.id),
+          action: 'payroll.internal_run.stage_overridden',
+        },
+        order: { id: 'ASC' },
+      }),
+    ]);
+    const pending = levels.find((level) => !level.decision);
+    const canDecide = pending
+      ? await this.canDecideStage(manager, actor, run, levels, pending)
+      : false;
+    const workflow = {
+      levels,
+      overrides: overrideEvents.flatMap((event) => {
+        const level = event.summary?.level as
+          | PayrollRunApprovalLevel
+          | undefined;
+        return level?.decision?.overrideReason
+          ? [
+              {
+                id: event.id,
+                stage: level.name,
+                reason: level.decision.overrideReason,
+                at: event.createdAt,
+                actorCompanyUserId: event.actorCompanyUserId,
+                version: event.summary?.calculation_version,
+              },
+            ]
+          : [];
+      }),
+      canReview: canDecide && pending?.name === 'Review',
+      canApprove: canDecide && pending?.name === 'Approval',
+      canOverride: Boolean(
+        pending &&
+        hasPermission(actor.permissions, 'payroll:workflow-override'),
+      ),
+      canLock:
+        period.status === PayrollPeriodStatusEnum.PROCESSING &&
+        !pending &&
+        this.canLock(actor, run),
+    };
+    if (run.status !== 'LOCKED') return { ...run, workflow };
     const ids = run.results.flatMap((result) =>
       result.publishedPayslipId ? [result.publishedPayslipId] : [],
     );
@@ -98,6 +155,7 @@ export class PayrollRunService {
     );
     return {
       ...run,
+      workflow,
       results: run.results.map((result) => ({
         ...result,
         paymentStatus: result.publishedPayslipId
@@ -146,6 +204,16 @@ export class PayrollRunService {
         throw new ConflictException(
           'The payroll run changed. Reload before calculating again.',
         );
+      const approvalLevels =
+        existing?.approvalLevels?.map(
+          ({ name, levelOrder, approverType, roleId, companyUserId }) => ({
+            name,
+            levelOrder,
+            approverType,
+            roleId,
+            companyUserId,
+          }),
+        ) ?? (await this.configuredLevels(manager, companyId));
       const { results, fingerprint } = await this.calculateResults(
         manager,
         actor,
@@ -159,6 +227,7 @@ export class PayrollRunService {
           status: 'CALCULATED',
           results,
           fingerprint,
+          approvalLevels,
           preparedBy,
           approvedBy: null,
           lockedBy: null,
@@ -166,16 +235,34 @@ export class PayrollRunService {
       );
       period.status = PayrollPeriodStatusEnum.PROCESSING;
       await manager.getRepository(PayrollPeriod).save(period);
-      await this.auditRun(manager, actor, run, 'calculated');
+      await this.auditRun(manager, actor, run, 'calculated', {
+        approval_levels: approvalLevels,
+        previous_calculation_version: existing?.version ?? null,
+      });
       return run;
     });
   }
 
-  async approve(
+  async decideApproval(
     actor: AuthenticatedUser,
     periodId: number,
     expectedVersion: number,
+    stage: PayrollRunStage,
+    overrideReason?: string,
   ) {
+    const override = overrideReason !== undefined;
+    const reason = overrideReason?.trim();
+    if (
+      override &&
+      !hasPermission(actor.permissions, 'payroll:workflow-override')
+    )
+      throw new ForbiddenException(
+        'Payroll workflow override permission is required.',
+      );
+    if (override && (!reason || reason.length > 2000))
+      throw new BadRequestException(
+        'Enter a reason for the override (up to 2000 characters).',
+      );
     return this.withRun(
       actor,
       periodId,
@@ -185,16 +272,50 @@ export class PayrollRunService {
           period.status !== PayrollPeriodStatusEnum.PROCESSING ||
           run.status !== 'CALCULATED'
         )
-          throw new ConflictException('Calculate payroll before approving it.');
-        if (run.preparedBy === memberId)
+          throw new ConflictException(
+            'Calculate payroll before deciding a workflow stage.',
+          );
+        const levels = await this.approvalLevels(manager, run);
+        const pending = levels.find((level) => !level.decision);
+        if (!pending || pending.name !== stage)
+          throw new ConflictException(
+            'The requested payroll stage is not awaiting a decision.',
+          );
+        if (
+          !override &&
+          !(await this.canDecideStage(manager, actor, run, levels, pending))
+        )
           throw new ForbiddenException(
-            'Payroll needs an approver other than the preparer.',
+            'This stage needs its assigned reviewer or approver, independent of preparation and earlier decisions.',
           );
         await this.assertUnchanged(manager, actor, period, run);
-        run.status = 'APPROVED';
-        run.approvedBy = memberId;
+        const previousVersion = run.version;
+        pending.decision = {
+          companyUserId: memberId,
+          at: new Date().toISOString(),
+          ...(reason && { overrideReason: reason }),
+        };
+        run.approvalLevels = levels;
+        if (pending.name === 'Approval') {
+          run.status = 'APPROVED';
+          run.approvedBy = override ? null : memberId;
+        }
         const saved = await manager.getRepository(PayrollRun).save(run);
-        await this.auditRun(manager, actor, saved, 'approved');
+        await this.auditRun(
+          manager,
+          actor,
+          saved,
+          override
+            ? 'stage_overridden'
+            : pending.name === 'Review'
+              ? 'reviewed'
+              : 'approved',
+          {
+            level: pending,
+            calculation_version: previousVersion,
+            calculation_fingerprint: saved.fingerprint,
+          },
+        );
         return saved;
       },
     );
@@ -210,17 +331,26 @@ export class PayrollRunService {
       periodId,
       expectedVersion,
       async (manager, period, run, memberId) => {
-        if (
-          period.status !== PayrollPeriodStatusEnum.PROCESSING ||
-          run.status !== 'APPROVED'
-        )
+        if (period.status !== PayrollPeriodStatusEnum.PROCESSING)
+          throw new ConflictException('Calculate payroll before locking it.');
+        const levels = await this.approvalLevels(manager, run);
+        if (levels.some((level) => !level.decision))
           throw new ConflictException(
-            'Approve the current calculation before locking payroll.',
+            'Complete the assigned payroll stages before locking.',
           );
-        if (run.preparedBy === memberId)
+        if (!this.canLock(actor, run))
           throw new ForbiddenException(
-            'Payroll must be locked by someone other than its preparer.',
+            'Payroll workflow management or independent approved-run lock permission is required.',
           );
+        const authority = hasPermission(
+          actor.permissions,
+          'payroll:workflow-manage',
+        )
+          ? 'payroll:workflow-manage'
+          : 'payroll:runs-lock';
+        await this.companyRunScope(
+          narrowActorToPermissions(actor, [authority]),
+        );
         if (payrollBusinessDate() < period.cutoffDate)
           throw new ConflictException(
             'This payroll period has not reached its cutoff date.',
@@ -249,11 +379,15 @@ export class PayrollRunService {
           result.publishedPayslipId = published.id;
         }
         run.status = 'LOCKED';
+        run.approvalLevels = levels;
         run.lockedBy = memberId;
         period.status = PayrollPeriodStatusEnum.LOCKED;
         await manager.getRepository(PayrollPeriod).save(period);
         const saved = await manager.getRepository(PayrollRun).save(run);
-        await this.auditRun(manager, actor, saved, 'locked');
+        await this.auditRun(manager, actor, saved, 'locked', {
+          approval_levels: levels,
+          authority,
+        });
         return saved;
       },
     );
@@ -264,6 +398,8 @@ export class PayrollRunService {
     periodId: number,
     expectedVersion: number,
   ) {
+    if (hasPermission(actor.permissions, 'payroll:workflow-manage'))
+      actor = narrowActorToPermissions(actor, ['payroll:workflow-manage']);
     return this.withRun(
       actor,
       periodId,
@@ -549,10 +685,27 @@ export class PayrollRunService {
         this.assertInputWindow(
           await this.period(manager, companyId, row.periodId),
         );
-        if (row.requestedBy === memberId)
+        const hrManaged = hasPermission(
+          actor.permissions,
+          'payroll:workflow-manage',
+        );
+        if (row.requestedBy === memberId && !hrManaged)
           throw new ForbiddenException(
             'The preparer cannot approve this payroll input.',
           );
+        if (hrManaged && row.requestedBy === memberId) {
+          await this.employeeScope(
+            narrowActorToPermissions(actor, ['payroll:workflow-manage']),
+            employeeId,
+          );
+          const employee = await manager
+            .getRepository(Employee)
+            .findOneByOrFail({ company_id: companyId, id: employeeId });
+          if (employee.company_user_id === memberId)
+            throw new ForbiddenException(
+              'You cannot approve a payroll input you prepared for yourself.',
+            );
+        }
         const component = await manager
           .getRepository(SalaryComponent)
           .findOneBy({ companyId, code: row.componentCode });
@@ -787,6 +940,75 @@ export class PayrollRunService {
     });
   }
 
+  private async configuredLevels(
+    manager: EntityManager,
+    companyId: number,
+  ): Promise<PayrollRunApprovalLevel[]> {
+    const workflow = await manager
+      .getRepository(PayrollApprovalWorkflow)
+      .findOne({
+        where: {
+          companyId,
+          workflowType: PayrollApprovalWorkflowTypeEnum.PAYROLL_RUN,
+          isActive: true,
+        },
+        relations: { levels: true },
+      });
+    return orderedLevels(workflow?.levels ?? []).map((level) => ({
+      name: level.name as PayrollRunStage,
+      levelOrder: level.levelOrder,
+      approverType: level.approverType,
+      roleId: level.roleId,
+      companyUserId: level.companyUserId,
+    }));
+  }
+
+  private async approvalLevels(manager: EntityManager, run: PayrollRun) {
+    // Existing undecided runs pick up the current workflow. Finalized runs
+    // keep their original decision and never acquire new stages retroactively.
+    return (
+      run.approvalLevels ??
+      (run.status === 'CALCULATED'
+        ? await this.configuredLevels(manager, run.companyId)
+        : [])
+    );
+  }
+
+  private async canDecideStage(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    run: PayrollRun,
+    levels: PayrollRunApprovalLevel[],
+    level: PayrollRunApprovalLevel,
+  ) {
+    const memberId = actor.companyMembershipId;
+    const permission =
+      level.name === 'Review' ? 'payroll:runs-review' : 'payroll:runs-approve';
+    if (
+      !memberId ||
+      !hasPermission(actor.permissions, permission) ||
+      run.preparedBy === memberId ||
+      levels.some(
+        ({ decision }) =>
+          decision?.companyUserId === memberId && !decision.overrideReason,
+      )
+    )
+      return false;
+    const members = await loadActiveApprovalMembers(manager, run.companyId, [
+      level,
+    ]);
+    return members.get(level)?.has(memberId) ?? false;
+  }
+
+  private canLock(actor: AuthenticatedUser, run: PayrollRun) {
+    return (
+      hasPermission(actor.permissions, 'payroll:workflow-manage') ||
+      (run.status === 'APPROVED' &&
+        run.preparedBy !== actor.companyMembershipId &&
+        hasPermission(actor.permissions, 'payroll:runs-lock'))
+    );
+  }
+
   private async companyRunScope(actor: AuthenticatedUser) {
     const companyId = this.access.ensureActorCompanyId(actor);
     if (!((await this.access.getAccessibleEmployeeIds(actor)) === null))
@@ -832,6 +1054,7 @@ export class PayrollRunService {
     actor: AuthenticatedUser,
     run: PayrollRun,
     action: string,
+    details: Record<string, unknown> = {},
   ) {
     return this.audit.log(
       {
@@ -843,6 +1066,7 @@ export class PayrollRunService {
           period_id: run.periodId,
           employee_count: run.results.length,
           status: run.status,
+          ...details,
         },
       },
       manager,

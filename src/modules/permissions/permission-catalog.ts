@@ -2711,6 +2711,24 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
       'Allow HR, Finance, or management approval of calculated payroll',
   },
   {
+    name: 'payroll:runs-review',
+    displayName: 'Review payroll runs',
+    description:
+      'Review a calculated payroll run when assigned its review stage',
+  },
+  {
+    name: 'payroll:workflow-manage',
+    displayName: 'Manage internal payroll workflow',
+    description:
+      'Configure payroll delegation and complete internal payroll operations after required stages are resolved',
+  },
+  {
+    name: 'payroll:workflow-override',
+    displayName: 'Override a payroll workflow stage',
+    description:
+      'Bypass an assigned payroll review or approval with a recorded reason',
+  },
+  {
     name: 'payroll:runs-lock',
     displayName: 'Lock payroll runs',
     description: 'Allow locking approved payroll runs',

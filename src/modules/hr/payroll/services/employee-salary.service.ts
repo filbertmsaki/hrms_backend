@@ -9,7 +9,11 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, MoreThan, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
-import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
+import {
+  activeRoleAssignmentSql,
+  narrowActorToPermissions,
+} from '../../../../common/utils/access-grants.util';
+import { hasPermission } from '../../../../common/utils/permission.util';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { CompanyUserPermission } from '../../../companies/entities/company-user-permission.entity';
 import { NotificationCategoryEnum } from '../../../notifications/enums/notification-category.enum';
@@ -65,7 +69,10 @@ import {
 } from './salary-structures.service';
 import { StatutoryConfigurationService } from './statutory-configuration.service';
 import { payrollSelfApprovalAllowed } from './payroll-self-approval';
-import { payrollBusinessDate } from './payroll-setup.helpers';
+import {
+  assertExpectedVersion,
+  payrollBusinessDate,
+} from './payroll-setup.helpers';
 import { countPayrollEmployerHeadcount } from './payroll-employer-headcount';
 import {
   assertSalaryChangeWindow,
@@ -646,11 +653,23 @@ export class EmployeeSalaryService {
       throw new BadRequestException('Base salary must be greater than zero.');
     }
     const code = normalizeStructureCode(dto.salary_structure_code);
-    const approver = await this.findEligibleApprover(
-      companyId,
-      dto.assigned_approver_company_user_id,
-    );
-    if (approver.id === actor.companyMembershipId) {
+    const approver = dto.assigned_approver_company_user_id
+      ? await this.findEligibleApprover(
+          companyId,
+          dto.assigned_approver_company_user_id,
+        )
+      : null;
+    if (!approver) {
+      if (!hasPermission(actor.permissions, 'payroll:workflow-manage'))
+        throw new BadRequestException(
+          'Choose an approver for the starting salary.',
+        );
+      this.assertOtherEmployeeSalary(actor, employee);
+      await this.hrAccessService.assertCanAccessEmployee(
+        narrowActorToPermissions(actor, ['payroll:workflow-manage']),
+        employee,
+      );
+    } else if (approver.id === actor.companyMembershipId) {
       const selfApproval = await payrollSelfApprovalAllowed(
         this.compensationRepository.manager,
         companyId,
@@ -663,6 +682,7 @@ export class EmployeeSalaryService {
 
     const saved = await this.compensationRepository.manager.transaction(
       async (manager) => {
+        if (!approver) await lockPayrollLifecycle(manager, companyId);
         await manager.getRepository(Employee).findOneOrFail({
           where: { id: employeeId, company_id: companyId },
           lock: { mode: 'pessimistic_write' },
@@ -742,7 +762,7 @@ export class EmployeeSalaryService {
             justification:
               clean(dto.justification) ?? 'Initial salary structure assignment',
             approvedByCompanyUserId: null,
-            assignedApproverCompanyUserId: approver.id,
+            assignedApproverCompanyUserId: approver?.id ?? null,
             createdByCompanyUserId: actor.companyMembershipId ?? null,
             payrollSyncStatus: 'PENDING_APPROVAL',
           }),
@@ -757,31 +777,34 @@ export class EmployeeSalaryService {
           },
           manager,
         );
-        return version;
+        return approver
+          ? version
+          : this.finalizeInitialSalary(manager, actor, version, 'direct');
       },
     );
-    void this.notificationsService
-      .createAndPush({
-        company_id: companyId,
-        sender_company_user_id: actor.companyMembershipId ?? null,
-        receiver_company_user_id: approver.id,
-        type: NotificationTypeEnum.GENERAL,
-        category: NotificationCategoryEnum.HR,
-        priority: NotificationPriorityEnum.HIGH,
-        title: 'Starting salary approval required',
-        message: `${[employee.first_name, employee.last_name].filter(Boolean).join(' ')}'s starting salary is ready for your approval.`,
-        related_module: 'payroll',
-        entity_type: 'EMPLOYEE_COMPENSATION_VERSION',
-        entity_id: saved.id,
-        action_url: '/dashboard/employees/salary-approvals',
-        dedupe_key: `salary:approval-required:${saved.id}:${approver.id}`,
-        metadata: { employee_id: employee.id },
-      })
-      .catch((error: unknown) =>
-        this.logger.warn(
-          `Salary approval notification failed for compensation ${saved.id}: ${error instanceof Error ? error.message : String(error)}`,
-        ),
-      );
+    if (approver)
+      void this.notificationsService
+        .createAndPush({
+          company_id: companyId,
+          sender_company_user_id: actor.companyMembershipId ?? null,
+          receiver_company_user_id: approver.id,
+          type: NotificationTypeEnum.GENERAL,
+          category: NotificationCategoryEnum.HR,
+          priority: NotificationPriorityEnum.HIGH,
+          title: 'Starting salary approval required',
+          message: `${[employee.first_name, employee.last_name].filter(Boolean).join(' ')}'s starting salary is ready for your approval.`,
+          related_module: 'payroll',
+          entity_type: 'EMPLOYEE_COMPENSATION_VERSION',
+          entity_id: saved.id,
+          action_url: '/dashboard/employees/salary-approvals',
+          dedupe_key: `salary:approval-required:${saved.id}:${approver.id}`,
+          metadata: { employee_id: employee.id },
+        })
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `Salary approval notification failed for compensation ${saved.id}: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
     return { compensation: saved, status: saved.status };
   }
 
@@ -867,10 +890,30 @@ export class EmployeeSalaryService {
       .getOne();
   }
 
-  async approveInitialSalary(actor: AuthenticatedUser, employeeId: number) {
+  async approveInitialSalary(
+    actor: AuthenticatedUser,
+    employeeId: number,
+    override?: {
+      compensationId: number;
+      version: number;
+      reason: string;
+    },
+  ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const employee = await this.findEmployee(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+    const reason = override?.reason.trim();
+    if (override) {
+      if (!hasPermission(actor.permissions, 'payroll:workflow-override'))
+        throw new ForbiddenException(
+          'Payroll workflow override permission is required.',
+        );
+      if (!reason || reason.length > 2000)
+        throw new BadRequestException(
+          'Enter a reason for the override (up to 2000 characters).',
+        );
+      this.assertOtherEmployeeSalary(actor, employee);
+    }
     const saved = await this.compensationRepository.manager.transaction(
       async (manager) => {
         await lockPayrollLifecycle(manager, companyId);
@@ -886,44 +929,26 @@ export class EmployeeSalaryService {
           .getOne();
         if (!pending)
           throw new NotFoundException('Pending starting salary not found.');
-        await this.assertInitialApprover(manager, actor, pending, 'approve');
-        await assertSalaryChangeWindow(
-          manager,
-          companyId,
-          employeeId,
-          pending.effectiveFrom,
-        );
-        pending.salarySnapshot = await this.snapshot(manager, pending);
-        if (!pending.salarySnapshot)
-          throw new ConflictException(
-            'The starting salary structure must be effective before approval.',
+        if (override) {
+          if (pending.id !== override.compensationId)
+            throw new ConflictException(
+              'The starting salary changed. Reload before continuing.',
+            );
+          assertExpectedVersion(
+            pending,
+            override.version,
+            'The starting salary',
           );
-        pending.status =
-          pending.effectiveFrom > payrollBusinessDate()
-            ? EmployeeCompensationVersionStatusEnum.SCHEDULED
-            : EmployeeCompensationVersionStatusEnum.ACTIVE;
-        pending.approvedByCompanyUserId = actor.companyMembershipId ?? null;
-        pending.payrollSyncStatus = 'READY';
-        const usedOwnSalaryException = actor.employeeId === pending.employeeId;
-        pending.uatOwnSalaryApprovalException = false;
-        const version = await repository.save(pending);
-        await this.auditService.log(
-          {
-            actor,
-            action: 'payroll.employee_salary.approved',
-            entityType: 'EMPLOYEE_COMPENSATION_VERSION',
-            entityId: version.id,
-            summary: {
-              employee_id: employeeId,
-              status: version.status,
-              ...(usedOwnSalaryException
-                ? { uat_own_salary_approval_exception_used: true }
-                : {}),
-            },
-          },
+        } else {
+          await this.assertInitialApprover(manager, actor, pending, 'approve');
+        }
+        return this.finalizeInitialSalary(
           manager,
+          actor,
+          pending,
+          override ? 'override' : 'approval',
+          reason,
         );
-        return version;
       },
     );
     if (saved.createdByCompanyUserId) {
@@ -952,6 +977,74 @@ export class EmployeeSalaryService {
         );
     }
     return saved;
+  }
+
+  private assertOtherEmployeeSalary(
+    actor: AuthenticatedUser,
+    employee: Employee,
+  ) {
+    const memberId = this.hrAccessService.ensureActorMembershipId(actor);
+    if (
+      actor.employeeId === employee.id ||
+      employee.company_user_id === memberId
+    )
+      throw new ForbiddenException(
+        'You cannot approve your own starting salary through HR payroll management.',
+      );
+  }
+
+  private async finalizeInitialSalary(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    pending: EmployeeCompensationVersion,
+    mode: 'direct' | 'approval' | 'override',
+    reason?: string,
+  ) {
+    const before = { status: pending.status, version: pending.version };
+    await assertSalaryChangeWindow(
+      manager,
+      pending.companyId,
+      pending.employeeId,
+      pending.effectiveFrom,
+    );
+    pending.salarySnapshot = await this.snapshot(manager, pending);
+    if (!pending.salarySnapshot)
+      throw new ConflictException(
+        'The starting salary structure must be effective before approval.',
+      );
+
+    pending.status =
+      pending.effectiveFrom > payrollBusinessDate()
+        ? EmployeeCompensationVersionStatusEnum.SCHEDULED
+        : EmployeeCompensationVersionStatusEnum.ACTIVE;
+    pending.approvedByCompanyUserId = actor.companyMembershipId ?? null;
+    pending.payrollSyncStatus = 'READY';
+    pending.uatOwnSalaryApprovalException = false;
+    const version = await manager
+      .getRepository(EmployeeCompensationVersion)
+      .save(pending);
+    await this.auditService.log(
+      {
+        actor,
+        entityType: 'EMPLOYEE_COMPENSATION_VERSION',
+        entityId: version.id,
+        action: `payroll.employee_salary.${mode === 'override' ? 'approval_overridden' : 'approved'}`,
+        beforeValues: before,
+        summary: {
+          employee_id: version.employeeId,
+          status: version.status,
+          mode,
+          assigned_approver_company_user_id:
+            version.assignedApproverCompanyUserId,
+          ...(reason && { reason }),
+          ...(actor.employeeId === pending.employeeId && {
+            uat_own_salary_approval_exception_used: true,
+          }),
+        },
+      },
+      manager,
+    );
+    return version;
   }
 
   async rejectInitialSalary(

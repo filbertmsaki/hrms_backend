@@ -49,6 +49,7 @@ import { SalaryComponent } from '../src/modules/hr/payroll/entities/salary-compo
 import { PayrollPolicy } from '../src/modules/hr/payroll/entities/payroll-policy.entity';
 import { PayrollOvertimeRequest } from '../src/modules/hr/payroll/entities/payroll-overtime-request.entity';
 import { PayrollSettings } from '../src/modules/hr/payroll/entities/payroll-settings.entity';
+import { PayrollRun } from '../src/modules/hr/payroll/entities/payroll-run.entity';
 import { PayrollAuditLog } from '../src/modules/hr/payroll/entities/payroll-audit-log.entity';
 import { SalaryGrade } from '../src/modules/hr/payroll/entities/salary-grade.entity';
 import { Position } from '../src/modules/hr/positions/entities/position.entity';
@@ -59,6 +60,7 @@ import {
 } from '../src/modules/hr/payroll/entities/statutory.entities';
 import {
   PayrollApproverTypeEnum,
+  PayrollPeriodStatusEnum,
   SalaryComponentCalculationEnum,
   SalaryComponentCategoryEnum,
   SalaryComponentFrequencyEnum,
@@ -228,6 +230,19 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       ],
       encoded,
     );
+    const operator = await member(
+      'operator',
+      [
+        'payroll:config',
+        'payroll:profiles',
+        'employee_salary:assign',
+        'payroll:workflow-manage',
+        'payroll:workflow-override',
+        'payroll:runs-read',
+        'payroll:runs-process',
+      ],
+      encoded,
+    );
     const finance = await member(
       'finance',
       [
@@ -240,7 +255,11 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       ],
       encoded,
     );
-    const final = await member('final', ['company_dashboard:read'], encoded);
+    const final = await member(
+      'final',
+      ['company_dashboard:read', 'payroll:runs-review'],
+      encoded,
+    );
     const workflow = await db
       .getRepository(PayrollApprovalWorkflow)
       .findOneByOrFail({ companyId });
@@ -964,9 +983,136 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       reason: 'Approved weekend work',
       status: 'APPROVED',
     });
+    const configureRun = async (stages: ('Review' | 'Approval')[]) =>
+      call()
+        .put('/api/payroll/setup/approval-workflows/PAYROLL_RUN')
+        .set('Authorization', operator.authorization)
+        .send({
+          name: 'Internal payroll run',
+          is_active: stages.length > 0,
+          levels: stages.map((name) => ({
+            name,
+            approver_type: 'USER',
+            company_user_id:
+              name === 'Review' ? final.companyUserId : finance.companyUserId,
+          })),
+        })
+        .expect(200);
+    const runAction = (
+      action: string,
+      actor: { authorization: string },
+      version: number,
+      reason?: string,
+    ) =>
+      call()
+        .post(`${runPath}/${action}`)
+        .set('Authorization', actor.authorization)
+        .send({
+          expected_version: version,
+          ...(reason !== undefined && { stage: 'Approval', reason }),
+        });
+    const runView = () =>
+      call()
+        .get(runPath)
+        .set('Authorization', operator.authorization)
+        .expect(200);
+    const resetCalculation = async () => {
+      await db
+        .getRepository(PayrollRun)
+        .delete({ companyId, periodId: periods[0].id });
+      await db
+        .getRepository(PayrollPeriod)
+        .update(periods[0].id, { status: PayrollPeriodStatusEnum.OPEN });
+    };
+    await configureRun(['Review']);
+    const reviewOnly = await runAction('calculate', operator, 0).expect(201);
+    await runAction('approve', finance, reviewOnly.body.version).expect(409);
+    await runAction('review', final, reviewOnly.body.version).expect(201);
+    expect((await runView()).body.workflow).toMatchObject({
+      canLock: true,
+      levels: [
+        { name: 'Review', decision: { companyUserId: final.companyUserId } },
+      ],
+    });
+    await resetCalculation();
+
+    await configureRun(['Approval']);
+    const approvalOnly = await runAction('calculate', operator, 0).expect(201);
+    await runAction(
+      'override',
+      maker,
+      approvalOnly.body.version,
+      'No delegated permission',
+    ).expect(403);
+    await runAction(
+      'override',
+      operator,
+      approvalOnly.body.version,
+      '  ',
+    ).expect(400);
+    await configureRun([]);
+    const recalculated = await runAction(
+      'calculate',
+      operator,
+      approvalOnly.body.version,
+    ).expect(201);
+    await runAction('lock', operator, recalculated.body.version).expect(409);
+    const overridden = await runAction(
+      'override',
+      operator,
+      recalculated.body.version,
+      'Approver is unavailable',
+    ).expect(201);
+    expect(overridden.body.approvedBy).toBeNull();
+    expect(overridden.body.approvalLevels[0].decision).toMatchObject({
+      companyUserId: operator.companyUserId,
+      overrideReason: 'Approver is unavailable',
+    });
+    expect((await runView()).body.workflow.overrides).toMatchObject([
+      {
+        stage: 'Approval',
+        reason: 'Approver is unavailable',
+        actorCompanyUserId: operator.companyUserId,
+      },
+    ]);
+    expect(
+      await db.getRepository(PayrollAuditLog).findOneByOrFail({
+        companyId,
+        action: 'payroll.internal_run.stage_overridden',
+      }),
+    ).toMatchObject({
+      actorCompanyUserId: operator.companyUserId,
+      summary: {
+        level: {
+          name: 'Approval',
+          decision: { overrideReason: 'Approver is unavailable' },
+        },
+      },
+    });
+    await resetCalculation();
+
+    await configureRun(['Review', 'Approval']);
+    const bothStages = await runAction('calculate', operator, 0).expect(201);
+    await runAction('approve', finance, bothStages.body.version).expect(409);
+    await runAction(
+      'override',
+      operator,
+      bothStages.body.version,
+      'Approval cannot be skipped before review',
+    ).expect(409);
+    const reviewed = await runAction(
+      'review',
+      final,
+      bothStages.body.version,
+    ).expect(201);
+    await runAction('approve', finance, reviewed.body.version).expect(201);
+    expect((await runView()).body.workflow).toMatchObject({ canLock: true });
+    await resetCalculation();
+
+    await configureRun([]);
     const calculated = await call()
       .post(`${runPath}/calculate`)
-      .set('Authorization', maker.authorization)
+      .set('Authorization', operator.authorization)
       .send({ expected_version: 0 })
       .expect(201);
     expect(calculated.body.results[0].lines).toContainEqual(
@@ -1014,11 +1160,11 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
           .expect(200)
       ).body.contractWarning,
     ).toBeNull();
-    const approved = await call()
-      .post(`${runPath}/approve`)
-      .set('Authorization', finance.authorization)
-      .send({ expected_version: calculated.body.version })
-      .expect(201);
+    expect((await runView()).body.workflow).toMatchObject({
+      canLock: true,
+      levels: [],
+    });
+    await runAction('lock', operator, calculated.body.version).expect(409);
     const simulatedPayday = jest
       .spyOn(payrollDates, 'payrollBusinessDate')
       .mockReturnValue(`${year}-01-31`);
@@ -1026,8 +1172,8 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     try {
       locked = await call()
         .post(`${runPath}/lock`)
-        .set('Authorization', finance.authorization)
-        .send({ expected_version: approved.body.version })
+        .set('Authorization', operator.authorization)
+        .send({ expected_version: calculated.body.version })
         .expect(201);
     } finally {
       simulatedPayday.mockRestore();
@@ -1037,7 +1183,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     );
     await call()
       .post(`${runPath}/close`)
-      .set('Authorization', finance.authorization)
+      .set('Authorization', operator.authorization)
       .send({ expected_version: locked.body.version })
       .expect(409);
     const confirmPaid = () =>
@@ -1045,7 +1191,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         .patch(
           `/api/payroll/payslips/published/${locked.body.results[0].publishedPayslipId}/payment-status`,
         )
-        .set('Authorization', finance.authorization)
+        .set('Authorization', operator.authorization)
         .send({
           payment_status: 'PAID',
           payment_date: `${year}-01-25`,
@@ -1074,7 +1220,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     ]);
     await call()
       .post(`${runPath}/close`)
-      .set('Authorization', finance.authorization)
+      .set('Authorization', operator.authorization)
       .send({ expected_version: locked.body.version })
       .expect(201);
 
@@ -1347,6 +1493,37 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     await withdrawUpdated().expect(201);
     await submitUpdated().expect(400);
 
+    await db
+      .getRepository(Employee)
+      .update(employeeId, { company_user_id: hr.companyUserId });
+    const pendingOverride = await submitUpdated().expect(201);
+    const enrollmentOverride = await call()
+      .post(`${base}/${updatedId}/override`)
+      .set('Authorization', operator.authorization)
+      .send({
+        expected_version: pendingOverride.body.version,
+        reason: 'Assigned reviewer unavailable',
+      })
+      .expect(201);
+    expect(enrollmentOverride.body.status).toBe('SCHEDULED');
+    expect(enrollmentOverride.body.history).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          decision: 'OVERRIDDEN',
+          note: 'Assigned reviewer unavailable',
+        }),
+      ]),
+    );
+    await withdrawUpdated().expect(201);
+    await workflows.update(workflow.id, { isActive: false });
+    const directEnrollment = await submitUpdated().expect(201);
+    expect(directEnrollment.body.status).toBe('SCHEDULED');
+    expect(directEnrollment.body.history).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ decision: 'AUTO_APPROVED' }),
+      ]),
+    );
+
     const ownSalaryApprover = await member(
       'ownpay',
       ['payroll:salary-approve'],
@@ -1416,6 +1593,53 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     ).toMatchObject({
       actorCompanyUserId: ownSalaryApprover.companyUserId,
       summary: { uat_own_salary_approval_exception_used: true },
+    });
+
+    const startingSalary = (payeeId: number, approverId?: number) =>
+      call()
+        .post(`/api/payroll/employees/${payeeId}/salary`)
+        .set('Authorization', operator.authorization)
+        .send({
+          salary_structure_code: 'STR003',
+          base_salary: '2000000',
+          effective_from: start,
+          ...(approverId && { assigned_approver_company_user_id: approverId }),
+        });
+    const directSalary = await startingSalary(employees[2].id).expect(201);
+    expect(directSalary.body.compensation).toMatchObject({
+      status: 'SCHEDULED',
+      assignedApproverCompanyUserId: null,
+      approvedByCompanyUserId: operator.companyUserId,
+    });
+    const assignedSalary = await startingSalary(
+      employees[3].id,
+      ownSalaryApprover.companyUserId,
+    ).expect(201);
+    expect(assignedSalary.body.status).toBe('PENDING_APPROVAL');
+    const salaryVersion = assignedSalary.body.compensation;
+    const salaryOverride = await call()
+      .post(
+        `/api/payroll/employees/${employees[3].id}/salary/${salaryVersion.id}/override`,
+      )
+      .set('Authorization', operator.authorization)
+      .send({
+        expected_version: salaryVersion.version,
+        reason: 'Starting salary approver is unavailable',
+      })
+      .expect(201);
+    expect(salaryOverride.body.status).toBe('SCHEDULED');
+    expect(
+      await db.getRepository(PayrollAuditLog).findOneByOrFail({
+        companyId,
+        entityId: String(salaryVersion.id),
+        action: 'payroll.employee_salary.approval_overridden',
+      }),
+    ).toMatchObject({
+      actorCompanyUserId: operator.companyUserId,
+      summary: {
+        reason: 'Starting salary approver is unavailable',
+        assigned_approver_company_user_id: ownSalaryApprover.companyUserId,
+      },
     });
   });
 });

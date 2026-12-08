@@ -9,6 +9,13 @@ import {
   VersionColumn,
 } from 'typeorm';
 import type { FinanceSalaryLine } from './published-payslip.entity';
+import type { ApprovalLevelInput } from '../services/enrollment-approval';
+import type { PayrollRunStage } from '../payroll.enums';
+
+export type PayrollRunApprovalLevel = ApprovalLevelInput & {
+  name: PayrollRunStage;
+  decision?: { companyUserId: number; at: string; overrideReason?: string };
+};
 
 export type PayrollRunResult = {
   employeeId: number;
@@ -52,6 +59,10 @@ export class PayrollRun {
 
   @Column({ type: 'varchar', length: 64 })
   fingerprint: string;
+
+  /** Delegation in effect when this calculation was prepared. */
+  @Column({ name: 'approval_levels', type: 'jsonb', nullable: true })
+  approvalLevels: PayrollRunApprovalLevel[] | null;
 
   @Column({ name: 'prepared_by', type: 'int' })
   preparedBy: number;

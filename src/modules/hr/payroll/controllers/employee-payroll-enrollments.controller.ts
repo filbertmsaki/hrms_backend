@@ -32,6 +32,7 @@ import {
   SaveEnrollmentDto,
 } from '../dto/enrollment.dto';
 import { ExpectedVersionDto } from '../dto/payroll-setup.dto';
+import { PayrollWorkflowOverrideDto } from '../dto/payroll-run.dto';
 import { EmployeePayrollEnrollmentService } from '../services/employee-payroll-enrollment.service';
 
 type AuthedRequest = ExpressRequest & { user: AuthenticatedUser };
@@ -196,6 +197,21 @@ export class EmployeePayrollEnrollmentsController {
     @Body() dto: RejectEnrollmentDto,
   ) {
     return this.enrollments.reject(req.user, id, dto.reason);
+  }
+
+  @Post(':id/override')
+  @Permissions('payroll:workflow-override')
+  override(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: PayrollWorkflowOverrideDto,
+  ) {
+    return this.enrollments.approve(
+      req.user,
+      id,
+      dto.reason,
+      dto.expected_version,
+    );
   }
 
   @Post(':id/return')

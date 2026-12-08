@@ -1,4 +1,5 @@
 import {
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -7,6 +8,7 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
+import { PAYROLL_RUN_STAGES, type PayrollRunStage } from '../payroll.enums';
 
 export class PayrollPeriodInputDto {
   @IsInt()
@@ -41,4 +43,16 @@ export class PayrollRunVersionDto {
   @IsInt()
   @Min(0)
   expected_version: number;
+}
+
+export class PayrollWorkflowOverrideDto extends PayrollRunVersionDto {
+  @IsString()
+  @Matches(/\S/, { message: 'Enter a reason for the override.' })
+  @MaxLength(2000)
+  reason: string;
+}
+
+export class PayrollRunOverrideDto extends PayrollWorkflowOverrideDto {
+  @IsIn(PAYROLL_RUN_STAGES)
+  stage: PayrollRunStage;
 }

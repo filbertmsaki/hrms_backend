@@ -12,7 +12,10 @@ import {
 import { AuthGuard } from '@nestjs/passport';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
-import { Permissions } from '../../../../common/decorators/permissions.decorator';
+import {
+  Permissions,
+  PermissionsAny,
+} from '../../../../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
@@ -40,7 +43,7 @@ export class PublishedPayslipsController {
   }
 
   @Patch(':id/payment-status')
-  @Permissions('payroll:payments-confirm')
+  @PermissionsAny('payroll:payments-confirm', 'payroll:workflow-manage')
   @Header('Cache-Control', 'private, no-store')
   updatePayment(
     @Req() req: Request & { user: AuthenticatedUser },

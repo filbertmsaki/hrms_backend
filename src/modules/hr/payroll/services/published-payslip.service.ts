@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -8,6 +9,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
+import { hasPermission } from '../../../../common/utils/permission.util';
 import { Employee } from '../../employees/entities/employee.entity';
 import { HrAccessService } from '../../shared/hr-access.service';
 import {
@@ -152,9 +155,34 @@ export class PublishedPayslipService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!row) throw new NotFoundException('Payslip not found.');
+      const hrOnly =
+        hasPermission(actor.permissions, 'payroll:workflow-manage') &&
+        !hasPermission(actor.permissions, 'payroll:payments-confirm');
+      const runId = /^RUN-(\d+)-\d+$/.exec(row.reference)?.[1];
+      const run = runId
+        ? await manager.getRepository(PayrollRun).findOneBy({
+            id: Number(runId),
+            companyId,
+            status: 'LOCKED',
+          })
+        : null;
+      const result = run?.results.find(
+        (item) =>
+          item.publishedPayslipId === row.id &&
+          item.employeeId === row.employeeId,
+      );
+      if (hrOnly && !result)
+        throw new ForbiddenException(
+          'Payroll workflow management only covers payments from locked internal runs.',
+        );
       await this.assertEmployeeInScope(
         manager,
-        actor,
+        narrowActorToPermissions(
+          actor,
+          result
+            ? ['payroll:payments-confirm', 'payroll:workflow-manage']
+            : ['payroll:payments-confirm'],
+        ),
         companyId,
         row.employeeId,
       );
@@ -172,7 +200,14 @@ export class PublishedPayslipService {
       }
 
       if (dto.payment_status === PublishedPayslipPaymentStatus.PAID && date) {
-        await this.postInternalRunRecoveries(manager, actor, row, date);
+        if (run && result?.recoveries.length)
+          await this.postInternalRunRecoveries(
+            manager,
+            actor,
+            run,
+            result,
+            date,
+          );
       }
       const before = paymentAuditValues(row);
       row.paymentStatus = dto.payment_status;
@@ -199,33 +234,21 @@ export class PublishedPayslipService {
   private async postInternalRunRecoveries(
     manager: EntityManager,
     actor: AuthenticatedUser,
-    payslip: PublishedPayslip,
+    run: PayrollRun,
+    result: PayrollRun['results'][number],
     paymentDate: string,
   ) {
-    const id = /^RUN-(\d+)-\d+$/.exec(payslip.reference)?.[1];
-    if (!id) return;
-    const run = await manager.getRepository(PayrollRun).findOneBy({
-      id: Number(id),
-      companyId: payslip.companyId,
-      status: 'LOCKED',
-    });
-    const result = run?.results.find(
-      (row) =>
-        row.publishedPayslipId === payslip.id &&
-        row.employeeId === payslip.employeeId,
-    );
-    if (!run || !result?.recoveries.length) return;
     const period = await manager.getRepository(PayrollPeriod).findOneByOrFail({
       id: run.periodId,
-      companyId: payslip.companyId,
+      companyId: run.companyId,
     });
     for (const recovery of [...result.recoveries].sort(
       (left, right) => left.accountId - right.accountId,
     )) {
       await this.repayments.recordPayrollRecovery(manager, {
         ...recovery,
-        companyId: payslip.companyId,
-        employeeId: payslip.employeeId,
+        companyId: run.companyId,
+        employeeId: result.employeeId,
         runId: run.id,
         paymentDate,
         scheduledPaymentDate: period.paymentDate,

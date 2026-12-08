@@ -215,6 +215,23 @@ export const PAYROLL_APPROVE_PERMISSIONS = [
   'employee_finance:settlements-approve',
 ];
 
+export const HR_PAYROLL_WORKFLOW_PERMISSIONS = [
+  ...PAYROLL_READ_PERMISSIONS,
+  'payroll:config',
+  'payroll:inputs',
+  'payroll:periods',
+  'payroll:profiles',
+  'payroll:runs-process',
+  'payroll:workflow-manage',
+  'payroll:workflow-override',
+];
+
+export const PAYROLL_REVIEWER_PERMISSIONS = [
+  'payroll:periods-read',
+  'payroll:runs-read',
+  'payroll:runs-review',
+];
+
 /**
  * System roles retired by the RBAC restructure. They are no longer provisioned
  * for new companies; existing companies keep them (without assignments) until
@@ -855,6 +872,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'employee_finance:templates',
       // Payroll → Activation: validate/activate enrollments, open periods.
       'payroll:activate',
+      ...HR_PAYROLL_WORKFLOW_PERMISSIONS,
       // Org structure read
       ...ORG_STRUCTURE_READ_PERMISSIONS,
       // Users (read only — cannot delete/create system users)
@@ -1335,10 +1353,19 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       ...SELF_SERVICE_PERMISSIONS,
       ...PAYROLL_READ_PERMISSIONS,
       ...PAYROLL_APPROVE_PERMISSIONS,
+      'payroll:runs-review',
       'employee_salary:read',
       // Validate and activate enrollments, open periods (also HR_ADMIN).
       'payroll:activate',
     ],
+  },
+
+  {
+    name: 'PAYROLL_REVIEWER',
+    displayName: 'Payroll Reviewer',
+    description: 'Reviews calculated payroll when assigned the review stage.',
+    defaultScope: 'company',
+    permissionNames: PAYROLL_REVIEWER_PERMISSIONS,
   },
 
   {

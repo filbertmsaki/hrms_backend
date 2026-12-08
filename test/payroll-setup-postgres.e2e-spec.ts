@@ -564,7 +564,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     });
   });
 
-  it('blocks the same reviewer at multiple approval levels and can report complete setup', async () => {
+  it('reports enrollment assignment conflicts without blocking unrelated payroll setup', async () => {
     const calendars = await http()
       .get(api('/calendars'))
       .set('Authorization', maker)
@@ -594,7 +594,12 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       { ...level, name: 'HR review' },
       { ...level, name: 'Finance review' },
     ]);
-    expect(step((await status()).body, 'accounting')?.complete).toBe(false);
+    expect(step((await status()).body, 'accounting')).toMatchObject({
+      complete: true,
+      warnings: expect.arrayContaining([
+        'The enrollment approval chain needs a different person for each level.',
+      ]),
+    });
     await workflow([{ ...level, name: 'Final approval' }]);
     const ready = await status();
     expect(ready.body.complete).toBe(true);

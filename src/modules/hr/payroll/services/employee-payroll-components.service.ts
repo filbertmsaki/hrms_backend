@@ -7,6 +7,8 @@ import {
 } from '@nestjs/common';
 import { DataSource, EntityManager, In, LessThanOrEqual } from 'typeorm';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
+import { hasPermission } from '../../../../common/utils/permission.util';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import {
   EmployeeCompensationVersion,
@@ -283,14 +285,28 @@ export class EmployeePayrollComponentsService {
         throw new NotFoundException('Payroll component change not found.');
       if (row.status !== 'DRAFT' || row.version !== version)
         throw new ConflictException('Only the current draft can be reviewed.');
-      if (
-        status === 'CANCELLED'
-          ? row.requestedBy !== memberId
-          : row.requestedBy === memberId
-      )
+      const hrManaged = hasPermission(
+        actor.permissions,
+        'payroll:workflow-manage',
+      );
+      const selfPrepared = row.requestedBy === memberId;
+      if (status === 'CANCELLED' ? !selfPrepared : selfPrepared && !hrManaged)
         throw new ForbiddenException(
           'The preparer may cancel the draft. A separate reviewer must decide it.',
         );
+      if (status !== 'CANCELLED' && selfPrepared) {
+        const employee = await manager
+          .getRepository(Employee)
+          .findOneByOrFail({ company_id: companyId, id: employeeId });
+        await this.access.assertCanAccessEmployee(
+          narrowActorToPermissions(actor, ['payroll:workflow-manage']),
+          employee,
+        );
+        if (employee.company_user_id === memberId)
+          throw new ForbiddenException(
+            'You cannot approve a payroll component change you prepared for yourself.',
+          );
+      }
       if (status === 'REJECTED' && !reason?.trim())
         throw new BadRequestException('Enter a reason for rejection.');
       if (status === 'APPROVED') await this.validate(manager, row);

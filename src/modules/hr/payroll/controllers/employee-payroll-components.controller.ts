@@ -61,7 +61,7 @@ export class EmployeePayrollComponentsController {
   }
 
   @Post(':id/approve')
-  @Permissions('payroll:inputs-approve')
+  @PermissionsAny('payroll:inputs-approve', 'payroll:workflow-manage')
   approve(
     @Req() req: Authed,
     @Param('employeeId', ParseIntPipe) employeeId: number,
@@ -79,7 +79,7 @@ export class EmployeePayrollComponentsController {
   }
 
   @Post(':id/reject')
-  @Permissions('payroll:inputs-approve')
+  @PermissionsAny('payroll:inputs-approve', 'payroll:workflow-manage')
   reject(
     @Req() req: Authed,
     @Param('employeeId', ParseIntPipe) employeeId: number,

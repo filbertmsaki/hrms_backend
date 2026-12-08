@@ -467,21 +467,13 @@ export class PayrollSetupStatusService {
       (item) =>
         item.postingEvent === PayrollPostingEventEnum.NET_SALARY_PAYMENT,
     );
-    const workflowIssues = [
-      ...(!workflow || !levels.length
-        ? ['The enrollment approval workflow has no levels.']
-        : []),
-      ...(workflow && !workflow.isActive
-        ? ['The enrollment approval workflow is not active.']
-        : []),
-      ...(workflow?.isActive && levels.length
+    const workflowIssues =
+      workflow?.isActive && levels.length
         ? approvalProblems(
             await loadActiveApprovalMembers(manager, companyId, levels),
             settings?.allowSelfApproval === true,
           )
-        : []),
-    ];
-    const requiresApproval = settings?.payrollApprovalRequired !== false;
+        : [];
     steps.push(
       step('accounting', 'Accounting & approvals', {
         issues: [
@@ -493,10 +485,8 @@ export class PayrollSetupStatusService {
               ]
             : []),
           ...(!netMapped ? ['The net salary payment is not mapped.'] : []),
-          ...(requiresApproval || workflow?.isActive ? workflowIssues : []),
         ],
-        warnings:
-          !requiresApproval && !workflow?.isActive ? workflowIssues : [],
+        warnings: workflowIssues,
         summary: {
           mapped_components: mappedComponentIds.size,
           unmapped_components: unmapped.length,

@@ -22,6 +22,7 @@ import type { AuthenticatedUser } from '../../../../common/interfaces/authentica
 import {
   PayrollPeriodInputDto,
   PayrollRunVersionDto,
+  PayrollRunOverrideDto,
 } from '../dto/payroll-run.dto';
 import { PayrollRunService } from '../services/payroll-run.service';
 
@@ -55,11 +56,47 @@ export class PayrollRunsController {
     @Param('periodId', ParseIntPipe) periodId: number,
     @Body() dto: PayrollRunVersionDto,
   ) {
-    return this.runs.approve(req.user, periodId, dto.expected_version);
+    return this.runs.decideApproval(
+      req.user,
+      periodId,
+      dto.expected_version,
+      'Approval',
+    );
+  }
+
+  @Post('periods/:periodId/review')
+  @Permissions('payroll:runs-review')
+  review(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: PayrollRunVersionDto,
+  ) {
+    return this.runs.decideApproval(
+      req.user,
+      periodId,
+      dto.expected_version,
+      'Review',
+    );
+  }
+
+  @Post('periods/:periodId/override')
+  @Permissions('payroll:workflow-override')
+  override(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: PayrollRunOverrideDto,
+  ) {
+    return this.runs.decideApproval(
+      req.user,
+      periodId,
+      dto.expected_version,
+      dto.stage,
+      dto.reason,
+    );
   }
 
   @Post('periods/:periodId/lock')
-  @Permissions('payroll:runs-lock')
+  @PermissionsAny('payroll:runs-lock', 'payroll:workflow-manage')
   lock(
     @Req() req: Authed,
     @Param('periodId', ParseIntPipe) periodId: number,
@@ -69,7 +106,7 @@ export class PayrollRunsController {
   }
 
   @Post('periods/:periodId/close')
-  @Permissions('payroll:runs-close')
+  @PermissionsAny('payroll:runs-close', 'payroll:workflow-manage')
   close(
     @Req() req: Authed,
     @Param('periodId', ParseIntPipe) periodId: number,
@@ -120,7 +157,7 @@ export class PayrollRunsController {
   }
 
   @Post('employees/:employeeId/inputs/:inputId/approve')
-  @Permissions('payroll:inputs-approve')
+  @PermissionsAny('payroll:inputs-approve', 'payroll:workflow-manage')
   approveInput(
     @Req() req: Authed,
     @Param('employeeId', ParseIntPipe) employeeId: number,

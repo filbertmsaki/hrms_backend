@@ -179,7 +179,11 @@ export enum PayrollPostingEventEnum {
 
 export enum PayrollApprovalWorkflowTypeEnum {
   EMPLOYEE_ENROLLMENT = 'EMPLOYEE_ENROLLMENT',
+  PAYROLL_RUN = 'PAYROLL_RUN',
 }
+
+export const PAYROLL_RUN_STAGES = ['Review', 'Approval'] as const;
+export type PayrollRunStage = (typeof PAYROLL_RUN_STAGES)[number];
 
 export enum PayrollApproverTypeEnum {
   ROLE = 'ROLE',
@@ -210,6 +214,7 @@ export enum EmployeePayrollEnrollmentStatusEnum {
 
 export enum EnrollmentApprovalDecisionEnum {
   APPROVED = 'APPROVED',
+  OVERRIDDEN = 'OVERRIDDEN',
   REJECTED = 'REJECTED',
   RETURNED = 'RETURNED',
   /** Recorded when no active workflow/levels exist and submit approves directly. */

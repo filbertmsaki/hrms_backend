@@ -111,10 +111,11 @@ export class SalaryProposalDto {
 
 /** Initial salary set-up for an employee who has no active compensation. */
 export class AssignEmployeeSalaryDto extends SalaryProposalDto {
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  assigned_approver_company_user_id: number;
+  assigned_approver_company_user_id?: number;
 
   @IsOptional()
   @IsString()

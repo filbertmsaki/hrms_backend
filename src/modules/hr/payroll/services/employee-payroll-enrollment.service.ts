@@ -777,7 +777,10 @@ export class EmployeePayrollEnrollmentService {
         allowSelfApproval,
       });
       const availability = approvalProblems(candidates, allowSelfApproval);
-      if (availability.length)
+      if (
+        availability.length &&
+        !hasPermission(actor.permissions, 'payroll:workflow-override')
+      )
         throw new BadRequestException(
           `The enrollment needs eligible approvers. ${availability.join(' ')}`,
         );
@@ -786,10 +789,6 @@ export class EmployeePayrollEnrollmentService {
       enrollment.validationSummary = toValidationSummary(validation);
       const repository = manager.getRepository(EmployeePayrollEnrollment);
       if (!levels.length) {
-        if (settings?.payrollApprovalRequired !== false)
-          throw new BadRequestException(
-            'Configure the required enrollment approval workflow.',
-          );
         if (
           beneficiaryCompanyUserId !== null &&
           beneficiaryCompanyUserId === actor.companyMembershipId
@@ -882,8 +881,29 @@ export class EmployeePayrollEnrollmentService {
     return this.buildDetail(actor, id);
   }
 
-  async approve(actor: AuthenticatedUser, id: number, note?: string | null) {
+  async approve(
+    actor: AuthenticatedUser,
+    id: number,
+    note?: string | null,
+    overrideVersion?: number,
+  ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const overriding = overrideVersion !== undefined;
+    if (overriding) {
+      if (!hasPermission(actor.permissions, 'payroll:workflow-override'))
+        throw new ForbiddenException(
+          'Payroll workflow override permission is required.',
+        );
+      if (!note?.trim() || note.trim().length > 2000)
+        throw new BadRequestException(
+          'Enter a reason for the override (up to 2000 characters).',
+        );
+      note = note.trim();
+      await this.assertEnrollmentInScope(actor, companyId, id);
+    }
+    const decision = overriding
+      ? EnrollmentApprovalDecisionEnum.OVERRIDDEN
+      : EnrollmentApprovalDecisionEnum.APPROVED;
     const result = await this.dataSource.transaction(async (manager) => {
       const {
         enrollment,
@@ -892,7 +912,9 @@ export class EmployeePayrollEnrollmentService {
         decisions,
         allowSelfApproval,
         beneficiaryCompanyUserId,
-      } = await this.lockForDecision(manager, companyId, actor, id);
+      } = await this.lockForDecision(manager, companyId, actor, id, decision);
+      if (overriding)
+        assertExpectedVersion(enrollment, overrideVersion, 'The enrollment');
       const { validation, fingerprint, contractWarning, matchesApproval } =
         await this.readiness.evaluate(actor, manager, enrollment);
       if (!validation.ready || !matchesApproval(enrollment.approvalFingerprint))
@@ -918,7 +940,7 @@ export class EmployeePayrollEnrollmentService {
         ]),
       });
       const availability = approvalProblems(candidates, allowSelfApproval);
-      if (availability.length)
+      if (availability.length && !overriding)
         throw new ConflictException(
           `This decision would leave a later stage without an eligible approver. ${availability.join(' ')}`,
         );
@@ -928,7 +950,7 @@ export class EmployeePayrollEnrollmentService {
         actor,
         enrollment,
         level,
-        EnrollmentApprovalDecisionEnum.APPROVED,
+        decision,
         note ?? null,
       );
       const next = nextLevel(levels, level.levelOrder);
@@ -946,16 +968,27 @@ export class EmployeePayrollEnrollmentService {
       const saved = await manager
         .getRepository(EmployeePayrollEnrollment)
         .save(enrollment);
-      await this.audit(manager, actor, saved, 'approved', before, {
-        level_order: level.levelOrder,
-        level_name: level.name,
-        note: note ?? null,
-        final: !next,
-        ...(actor.companyMembershipId === beneficiaryCompanyUserId && {
-          uat_own_enrollment_approval_exception_used: true,
-        }),
-        ...(contractWarning && { contract_warning: contractWarning }),
-      });
+      await this.audit(
+        manager,
+        actor,
+        saved,
+        overriding ? 'stage_overridden' : 'approved',
+        before,
+        {
+          level_order: level.levelOrder,
+          level_name: level.name,
+          note: note ?? null,
+          final: !next,
+          ...(overriding && {
+            assignment: level,
+            submission_fingerprint: fingerprint,
+          }),
+          ...(actor.companyMembershipId === beneficiaryCompanyUserId && {
+            uat_own_enrollment_approval_exception_used: true,
+          }),
+          ...(contractWarning && { contract_warning: contractWarning }),
+        },
+      );
       return {
         saved,
         next,
@@ -1315,6 +1348,13 @@ export class EmployeePayrollEnrollmentService {
         decidedAt: item.decidedAt,
       })),
       canApprove,
+      canOverride: Boolean(
+        enrollment.status === Status.PENDING_APPROVAL &&
+        level &&
+        actor.companyMembershipId &&
+        actor.companyMembershipId !== enrollment.employee.company_user_id &&
+        hasPermission(actor.permissions, 'payroll:workflow-override'),
+      ),
       canReject:
         canApprove &&
         actor.companyMembershipId !== enrollment.employee.company_user_id,
@@ -1759,16 +1799,22 @@ export class EmployeePayrollEnrollmentService {
       this.beneficiaryCompanyUserId(manager, companyId, enrollment.employeeId),
       loadActiveApprovalMembers(manager, companyId, [level]),
     ]);
-    const reason = approvalBlockReason({
-      enrollment,
-      level,
-      decisions,
-      companyUserId: actor.companyMembershipId ?? null,
-      activeApprovers: activeMembers.get(level),
-      allowSelfApproval,
-      beneficiaryCompanyUserId,
-      decision,
-    });
+    const reason =
+      decision === EnrollmentApprovalDecisionEnum.OVERRIDDEN
+        ? !actor.companyMembershipId ||
+          actor.companyMembershipId === beneficiaryCompanyUserId
+          ? 'You cannot override your own payroll enrollment.'
+          : null
+        : approvalBlockReason({
+            enrollment,
+            level,
+            decisions,
+            companyUserId: actor.companyMembershipId ?? null,
+            activeApprovers: activeMembers.get(level),
+            allowSelfApproval,
+            beneficiaryCompanyUserId,
+            decision,
+          });
     if (reason) throw new ForbiddenException(reason);
     return {
       enrollment,

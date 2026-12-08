@@ -29,6 +29,7 @@ import {
   SalaryProposalDto,
   UpsertEmployeePayrollProfileDto,
 } from '../dto/employee-salary.dto';
+import { PayrollWorkflowOverrideDto } from '../dto/payroll-run.dto';
 import {
   EmployeePayrollProfileService,
   EmployeeSalaryService,
@@ -159,6 +160,21 @@ export class EmployeePayrollController {
     @Param('employeeId', ParseIntPipe) employeeId: number,
   ) {
     return this.salaryService.approveInitialSalary(req.user, employeeId);
+  }
+
+  @Post(':employeeId/salary/:compensationId/override')
+  @Permissions('payroll:workflow-override')
+  overrideSalary(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Param('compensationId', ParseIntPipe) compensationId: number,
+    @Body() dto: PayrollWorkflowOverrideDto,
+  ) {
+    return this.salaryService.approveInitialSalary(req.user, employeeId, {
+      compensationId,
+      version: dto.expected_version,
+      reason: dto.reason,
+    });
   }
 
   @Post('profiles')
