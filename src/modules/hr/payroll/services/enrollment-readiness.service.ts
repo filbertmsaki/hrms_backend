@@ -69,6 +69,10 @@ import {
   ValidationCheck,
 } from './enrollment-validation';
 import { PayrollMoney } from './payroll-money.util';
+import type {
+  PayrollPeriodCalculation,
+  PayrollProration,
+} from './payroll-proration';
 import {
   contractCheck,
   loadPayrollContracts,
@@ -174,19 +178,34 @@ export class EnrollmentReadinessService {
     options?: {
       allowHold?: boolean;
       setupCache?: SetupReadinessCache;
-      periodBasicSalary?: string;
-      splitBasic?: boolean;
+      periodCalculation?: PayrollPeriodCalculation;
       periodSalary?: EmployeeCompensationVersion[];
     },
   ) {
     const { companyId, employeeId } = row;
-    const date = targetDate;
+    const compensationRepo = manager.getRepository(EmployeeCompensationVersion);
+    const linkedSalary =
+      !options?.periodCalculation &&
+      row.compensationVersionId &&
+      targetDate.slice(0, 7) === row.effectiveFrom.slice(0, 7)
+        ? (row.compensationVersion ??
+          (await compensationRepo.findOneBy({
+            companyId,
+            employeeId,
+            id: row.compensationVersionId,
+          })))
+        : null;
+    const date =
+      linkedSalary &&
+      linkedSalary.effectiveFrom > targetDate &&
+      linkedSalary.effectiveFrom.slice(0, 7) === targetDate.slice(0, 7)
+        ? linkedSalary.effectiveFrom
+        : targetDate;
     const historical =
-      date !== row.effectiveFrom ||
+      targetDate !== row.effectiveFrom ||
       row.status === Status.ENDED ||
       row.status === Status.ACTIVE;
     const period = manager.getRepository(PayrollPeriod);
-    const compensationRepo = manager.getRepository(EmployeeCompensationVersion);
     const window = {
       startDate: LessThanOrEqual(date),
       endDate: MoreThanOrEqual(date),
@@ -357,6 +376,10 @@ export class EnrollmentReadinessService {
           row,
           baseLines,
           options?.periodSalary ?? (compensation ? [compensation] : []),
+          options?.periodCalculation?.snapshot ??
+            (date > targetDate
+              ? { payableFrom: date, payableTo: firstPeriod.endDate }
+              : undefined),
         )
       : null;
     const individual = await resolveEmployeePayrollComponents(
@@ -364,14 +387,7 @@ export class EnrollmentReadinessService {
       companyId,
       employeeId,
       date,
-      options?.periodBasicSalary && firstPeriod
-        ? {
-            startDate: firstPeriod.startDate,
-            endDate: firstPeriod.endDate,
-            prorationMethod: settings?.prorationMethod,
-            splitBasic: options.splitBasic,
-          }
-        : undefined,
+      options?.periodCalculation,
     );
     const assignmentCodes = new Set(
       individual.lines.map((line) => line.component.code),
@@ -409,6 +425,7 @@ export class EnrollmentReadinessService {
     const input: EnrollmentValidationInput = {
       enrollmentId: row.id,
       effectiveFrom: date,
+      enrollmentStartDate: historical ? undefined : row.effectiveFrom,
       setup: {
         complete: setup.complete,
         incompleteSteps: setup.steps.filter((item) => !item.complete),
@@ -486,7 +503,7 @@ export class EnrollmentReadinessService {
         ...periodComponents,
         ...(overtime?.input ? [overtime.input] : []),
       ],
-      periodBasicSalary: options?.periodBasicSalary,
+      periodCalculation: options?.periodCalculation,
       negativeNetSalaryPolicy: settings?.negativeNetSalaryPolicy ?? null,
       additionalLines: adjustments.lines.map(
         ({ code, name, amount, category }) => ({
@@ -967,13 +984,17 @@ export class EnrollmentReadinessService {
     enrollment: EmployeePayrollEnrollment,
     lines: StructureLineWithComponent[],
     salary: EmployeeCompensationVersion[],
+    proration?: Pick<PayrollProration, 'payableFrom' | 'payableTo'>,
   ) {
     const { companyId, employeeId } = enrollment;
     const rows = await manager.getRepository(PayrollOvertimeRequest).find({
       where: {
         companyId,
         employeeId,
-        workDate: Between(period.startDate, period.endDate),
+        workDate: Between(
+          proration?.payableFrom ?? period.startDate,
+          proration?.payableTo ?? period.endDate,
+        ),
         status: 'APPROVED',
       },
       order: { id: 'ASC' },

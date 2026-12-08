@@ -10,6 +10,7 @@ import {
 } from 'typeorm';
 import type { FinanceSalaryLine } from './published-payslip.entity';
 import type { ApprovalLevelInput } from '../services/enrollment-approval';
+import type { PayrollProration } from '../services/payroll-proration';
 import type { PayrollRunStage } from '../payroll.enums';
 
 export type PayrollRunApprovalLevel = ApprovalLevelInput & {
@@ -24,6 +25,7 @@ export type PayrollRunResult = {
   compensationVersionIds: number[];
   currency: string;
   basicSalary: string;
+  proration?: PayrollProration;
   grossSalary: string;
   totalDeductions: string;
   netSalary: string;

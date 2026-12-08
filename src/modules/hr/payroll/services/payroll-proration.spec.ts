@@ -1,0 +1,286 @@
+import type { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
+import type { SalaryComponent } from '../entities/salary-component.entity';
+import {
+  PayrollProrationMethodEnum as Method,
+  SalaryComponentBaseEnum as Base,
+  SalaryComponentCalculationEnum as Calculation,
+  SalaryComponentCategoryEnum as Category,
+  StructureLineApplicabilityEnum,
+} from '../payroll.enums';
+import {
+  calculatePayrollProration,
+  periodPayableDates,
+} from './payroll-proration';
+import {
+  buildSalaryBreakdown,
+  type StructureLineWithComponent,
+} from './salary-breakdown';
+
+const november = { startDate: '2026-11-01', endDate: '2026-11-30' };
+const salary = (
+  effectiveFrom: string,
+  baseSalary = '1500000',
+  effectiveTo: string | null = null,
+) =>
+  ({ effectiveFrom, effectiveTo, baseSalary }) as EmployeeCompensationVersion;
+
+describe('payroll proration', () => {
+  it.each([
+    ['2026-02', '28', 25, '1339285.71'],
+    ['2028-02', '29', 26, '1344827.59'],
+    ['2026-11', '30', 27, '1350000.00'],
+    ['2026-12', '31', 28, '1354838.71'],
+  ])(
+    'counts inclusive calendar days in %s',
+    (month, lastDay, eligibleDays, basicSalary) => {
+      const period = {
+        startDate: `${month}-01`,
+        endDate: `${month}-${lastDay}`,
+      };
+      const hireDate = `${month}-04`;
+      const window = periodPayableDates(period, hireDate, hireDate, null, null);
+      const result = calculatePayrollProration(
+        period,
+        window,
+        hireDate,
+        [salary(hireDate)],
+        Method.CALENDAR_DAYS,
+      );
+      expect(result.basicSalary).toBe(basicSalary);
+      expect(result.snapshot).toMatchObject({
+        periodDays: Number(lastDay),
+        eligibleDays,
+        monthlyBasicSalary: '1500000.00',
+      });
+    },
+  );
+
+  it('starts on the latest of the hire, enrollment, and salary effective dates', () => {
+    const hireDate = '2026-11-04';
+    const window = periodPayableDates(
+      november,
+      hireDate,
+      '2026-11-02',
+      '2026-11-28',
+      null,
+    );
+    const result = calculatePayrollProration(
+      november,
+      window,
+      hireDate,
+      [salary('2026-11-08')],
+      Method.CALENDAR_DAYS,
+    );
+    expect(result.snapshot).toMatchObject({
+      hireDate,
+      payableFrom: '2026-11-08',
+      payableTo: '2026-11-28',
+      eligibleDays: 21,
+      percentage: '70.00',
+    });
+    expect(result.basicSalary).toBe('1050000.00');
+  });
+
+  it('excludes weekends and company holidays under the working-days policy', () => {
+    const hireDate = '2026-11-04';
+    const window = periodPayableDates(november, hireDate, hireDate, null, null);
+    const result = calculatePayrollProration(
+      november,
+      window,
+      hireDate,
+      [salary(hireDate)],
+      Method.WORKING_DAYS,
+      (date) => (date === '2026-11-05' ? 'Company holiday' : null),
+    );
+    expect(result.snapshot).toMatchObject({
+      periodDays: 30,
+      divisor: 20,
+      eligibleDays: 18,
+      percentage: '90.00',
+    });
+    expect(result.basicSalary).toBe('1350000.00');
+  });
+
+  it('uses a fixed divisor for partial periods and pays a complete short month in full', () => {
+    const february = { startDate: '2028-02-01', endDate: '2028-02-29' };
+    const hireDate = '2028-02-04';
+    const partial = periodPayableDates(
+      february,
+      hireDate,
+      hireDate,
+      null,
+      null,
+    );
+    const result = calculatePayrollProration(
+      february,
+      partial,
+      hireDate,
+      [salary(hireDate)],
+      Method.FIXED_30_DAYS,
+    );
+    expect(result.snapshot).toMatchObject({
+      divisor: 30,
+      eligibleDays: 26,
+      percentage: '86.67',
+    });
+    expect(result.basicSalary).toBe('1300000.00');
+    const full = periodPayableDates(
+      february,
+      null,
+      february.startDate,
+      null,
+      null,
+    );
+    expect(
+      calculatePayrollProration(
+        february,
+        full,
+        null,
+        [salary(february.startDate)],
+        Method.FIXED_30_DAYS,
+      ).basicSalary,
+    ).toBe('1500000.00');
+  });
+
+  it('weights approved salary changes and preserves the review control for a gap', () => {
+    const window = periodPayableDates(november, null, '2026-11-04', null, null);
+    const versions = [
+      salary('2026-11-04', '1500000', '2026-11-15'),
+      salary('2026-11-16', '1800000'),
+    ];
+    expect(
+      calculatePayrollProration(
+        november,
+        window,
+        null,
+        versions,
+        Method.CALENDAR_DAYS,
+      ).basicSalary,
+    ).toBe('1500000.00');
+    expect(() =>
+      calculatePayrollProration(
+        november,
+        window,
+        null,
+        [versions[0], salary('2026-11-17')],
+        Method.CALENDAR_DAYS,
+      ),
+    ).toThrow('gap or overlap');
+  });
+
+  it('calculates monthly components once on eligible pay and preserves configured fixed amounts', () => {
+    const hireDate = '2026-11-04';
+    const window = periodPayableDates(november, hireDate, hireDate, null, null);
+    const period = calculatePayrollProration(
+      november,
+      window,
+      hireDate,
+      [salary(hireDate)],
+      Method.CALENDAR_DAYS,
+    );
+    const line = (
+      code: string,
+      category: Category,
+      method: Calculation,
+      amount: string,
+      prorate: boolean,
+      calculationBase = Base.BASIC,
+    ): StructureLineWithComponent => ({
+      component: {
+        code,
+        name: code,
+        category,
+        prorate,
+        calculationBase,
+        displayOrder: 1,
+        includeInGross: category === Category.EARNING && code !== 'BENEFIT',
+        includeInPaye: category === Category.EARNING,
+        showOnPayslip: true,
+      } as SalaryComponent,
+      calculationMethod: method,
+      amount: method === Calculation.FIXED_AMOUNT ? amount : null,
+      percentage: method === Calculation.PERCENTAGE ? amount : null,
+      calculationBase,
+      applicability: StructureLineApplicabilityEnum.ALWAYS,
+      displayOrder: 1,
+    });
+    const result = buildSalaryBreakdown({
+      baseSalary: period.basicSalary,
+      periodCalculation: period,
+      overrides: null,
+      statutorySchemes: [],
+      statutoryContext: { memberships: [], loanBeneficiary: false },
+      lines: [
+        line(
+          'BASIC',
+          Category.EARNING,
+          Calculation.EMPLOYEE_SPECIFIC,
+          '0',
+          true,
+        ),
+        line(
+          'TRANSPORT',
+          Category.EARNING,
+          Calculation.FIXED_AMOUNT,
+          '100000',
+          true,
+        ),
+        line(
+          'BENEFIT',
+          Category.EARNING,
+          Calculation.FIXED_AMOUNT,
+          '10000',
+          true,
+        ),
+        line('HOUSING', Category.EARNING, Calculation.PERCENTAGE, '10', true),
+        line(
+          'FULL_ALLOWANCE',
+          Category.EARNING,
+          Calculation.PERCENTAGE,
+          '4',
+          false,
+        ),
+        line(
+          'FIXED',
+          Category.DEDUCTION,
+          Calculation.FIXED_AMOUNT,
+          '5000',
+          false,
+        ),
+        line(
+          'RECURRING',
+          Category.DEDUCTION,
+          Calculation.FIXED_AMOUNT,
+          '10000',
+          true,
+        ),
+        line(
+          'GROSS_BASED',
+          Category.DEDUCTION,
+          Calculation.PERCENTAGE,
+          '10',
+          true,
+          Base.GROSS,
+        ),
+      ],
+    });
+    const amounts = Object.fromEntries(
+      [...result.earnings, ...result.deductions].map((row) => [
+        row.component_code,
+        row.amount,
+      ]),
+    );
+    expect(amounts).toEqual({
+      BASIC: '1350000.00',
+      TRANSPORT: '90000.00',
+      BENEFIT: '9000.00',
+      HOUSING: '135000.00',
+      FULL_ALLOWANCE: '60000.00',
+      FIXED: '5000.00',
+      RECURRING: '9000.00',
+      GROSS_BASED: '163500.00',
+    });
+    expect(result.gross_pay).toBe('1635000.00');
+    expect(result.net_pay).toBe('1457500.00');
+  });
+});

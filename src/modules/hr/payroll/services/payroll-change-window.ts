@@ -18,7 +18,21 @@ export const STARTED_PAYROLL_PERIODS = [
 export async function lockPayrollLifecycle(
   manager: EntityManager,
   companyId: number,
+  wait = true,
 ) {
+  if (!wait) {
+    // A repeatable-read transaction takes its snapshot before waiting on a
+    // lock. Retry instead of calculating or finalizing against that snapshot.
+    const [{ acquired }] = await manager.query<{ acquired: boolean }[]>(
+      'SELECT pg_try_advisory_xact_lock(hashtext($1), $2::int) AS acquired',
+      ['payroll-enrollment-lifecycle', companyId],
+    );
+    if (!acquired)
+      throw new ConflictException(
+        'Payroll is being updated. Retry this action.',
+      );
+    return;
+  }
   await manager.query('SELECT pg_advisory_xact_lock(hashtext($1), $2::int)', [
     'payroll-enrollment-lifecycle',
     companyId,

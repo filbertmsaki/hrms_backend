@@ -12,6 +12,7 @@ import {
 import { Company } from '../../../companies/entities/company.entity';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { Employee } from '../../employees/entities/employee.entity';
+import type { PayrollProration } from '../services/payroll-proration';
 
 export const PublishedPayslipLineCategory = {
   BASIC: 'BASIC',
@@ -95,6 +96,9 @@ export class PublishedPayslip {
 
   @Column({ name: 'basic_salary', type: 'numeric', precision: 18, scale: 2 })
   basicSalary: string;
+
+  @Column({ type: 'jsonb', nullable: true })
+  proration: PayrollProration | null;
 
   @Column({ name: 'gross_salary', type: 'numeric', precision: 18, scale: 2 })
   grossSalary: string;

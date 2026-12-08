@@ -103,8 +103,43 @@ export class MyPayslipPdfService {
         )
         .moveDown();
 
+      const proration = payslip.proration;
+      if (proration) {
+        document
+          .font('Helvetica-Bold')
+          .fontSize(12)
+          .fillColor(INK)
+          .text('Salary proration')
+          .moveDown(0.4)
+          .font('Helvetica')
+          .fontSize(10)
+          .text(
+            `Payroll period: ${proration.periodStart} to ${proration.periodEnd}`,
+          )
+          .text(`Hire date: ${proration.hireDate ?? 'Unavailable'}`)
+          .text(
+            `Eligible dates: ${proration.payableFrom} to ${proration.payableTo}`,
+          )
+          .text(`Total payroll period days: ${proration.periodDays}`)
+          .text(`Eligible payable days: ${proration.eligibleDays}`)
+          .text(
+            `Proration: ${proration.percentage}% (${categoryText(proration.method)}, divisor ${proration.divisor})`,
+          )
+          .moveDown();
+      }
       amountRows(document, 'Pay summary', payslip.currency, [
-        { label: 'Basic salary', amount: payslip.basicSalary },
+        ...(proration
+          ? [
+              {
+                label: 'Full monthly basic salary',
+                amount: proration.monthlyBasicSalary,
+              },
+            ]
+          : []),
+        {
+          label: proration ? 'Prorated basic salary' : 'Basic salary',
+          amount: payslip.basicSalary,
+        },
         { label: 'Gross salary', amount: payslip.grossSalary },
         { label: 'Total deductions', amount: payslip.totalDeductions },
         {

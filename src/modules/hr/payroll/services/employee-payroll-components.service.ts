@@ -20,6 +20,7 @@ import { PayrollEnrollmentInputs } from '../entities/payroll-enrollment-inputs.e
 import { PayrollSettings } from '../entities/payroll-settings.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import { HrAccessService } from '../../shared/hr-access.service';
+import { addDaysToDateOnly } from '../../shared/hr.utils';
 import { EmployeePayrollComponentDto } from '../dto/employee-payroll-component.dto';
 import {
   EmployeePayrollComponentChange,
@@ -27,7 +28,6 @@ import {
 } from '../entities/employee-payroll-component.entity';
 import { SalaryComponent } from '../entities/salary-component.entity';
 import {
-  PayrollProrationMethodEnum,
   EmployeePayrollEnrollmentStatusEnum,
   PayrollRecordStatusEnum,
   SalaryComponentBaseEnum,
@@ -42,6 +42,7 @@ import {
   lockPayrollLifecycle,
 } from './payroll-change-window';
 import { PayrollMoney } from './payroll-money.util';
+import type { PayrollPeriodCalculation } from './payroll-proration';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 import type { StructureLineWithComponent } from './salary-breakdown';
 import { SalaryStructureResolver } from './salary-structures.service';
@@ -500,14 +501,9 @@ export async function resolveEmployeePayrollComponents(
   companyId: number,
   employeeId: number,
   date: string,
-  period?: {
-    startDate: string;
-    endDate: string;
-    prorationMethod?: PayrollProrationMethodEnum;
-    splitBasic?: boolean;
-  },
+  period?: PayrollPeriodCalculation,
 ) {
-  const end = period?.endDate ?? date;
+  const end = period?.snapshot.payableTo ?? date;
   const rows = await manager
     .getRepository(EmployeePayrollComponentChange)
     .find({
@@ -533,22 +529,22 @@ export async function resolveEmployeePayrollComponents(
   const lines: StructureLineWithComponent[] = [];
   const problems: string[] = [];
   const revisions: number[] = [];
-  const day = (value: string) => Date.parse(value) / 86_400_000;
   for (const [code, changes] of byCode) {
     const component = components.find((entry) => entry.code === code);
-    const prorated = Boolean(period && component?.prorate);
-    const startDay = day(prorated ? period!.startDate : end);
-    const endDay = day(end);
-    const totalDays = endDay - startDay + 1;
+    const proration = component?.prorate ? period : undefined;
+    const start = proration?.snapshot.payableFrom ?? end;
+    const datedLines: StructureLineWithComponent[] = [];
     for (const [index, row] of changes.entries()) {
       const next = changes[index + 1];
-      const from = Math.max(startDay, day(row.effectiveFrom));
-      const to = Math.min(
-        endDay,
-        row.effectiveTo ? day(row.effectiveTo) : endDay,
-        next ? day(next.effectiveFrom) - 1 : endDay,
-      );
+      const from = row.effectiveFrom > start ? row.effectiveFrom : start;
+      const to = [
+        end,
+        row.effectiveTo ?? end,
+        next ? addDaysToDateOnly(next.effectiveFrom, -1) : end,
+      ].sort()[0];
       if (row.stopped || from > to) continue;
+      const days = proration?.count(from, to) ?? 0;
+      if (proration && days === 0) continue;
       if (
         !component ||
         !componentSections(component).includes(row.section) ||
@@ -560,17 +556,7 @@ export async function resolveEmployeePayrollComponents(
         );
         continue;
       }
-      const days = to - from + 1;
-      const partial = days !== totalDays;
-      if (
-        partial &&
-        (period?.prorationMethod !== PayrollProrationMethodEnum.CALENDAR_DAYS ||
-          (period?.splitBasic && row.rate !== null))
-      ) {
-        problems.push(`${code} requires reviewed proration for this period.`);
-        continue;
-      }
-      lines.push({
+      datedLines.push({
         component,
         amount: row.amount,
         percentage: row.rate,
@@ -580,9 +566,19 @@ export async function resolveEmployeePayrollComponents(
         applicability: StructureLineApplicabilityEnum.ALWAYS,
         displayOrder: component.displayOrder,
         employeeAssignment: true,
-        proration: partial ? { days, totalDays } : undefined,
+        payableDates: proration ? { from, to, days } : undefined,
       });
       revisions.push(row.id);
+    }
+    const assignedDays = datedLines.reduce(
+      (total, line) => total + (line.payableDates?.days ?? 0),
+      0,
+    );
+    const totalDays = proration?.componentDivisor(assignedDays);
+    for (const line of datedLines) {
+      if (line.payableDates && totalDays !== undefined)
+        line.payableDates.totalDays = totalDays;
+      lines.push(line);
     }
   }
   return { lines, problems, revisions };

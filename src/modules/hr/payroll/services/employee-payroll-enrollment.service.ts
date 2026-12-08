@@ -324,27 +324,23 @@ export class EmployeePayrollEnrollmentService {
     if (!employee) throw new NotFoundException('Employee not found.');
     return {
       employee: toEnrollmentEmployee(employee),
-      compensationOptions: salaries
-        .filter((item) =>
-          coversDate(item.effectiveFrom, item.effectiveTo, date),
-        )
-        .map(
-          ({
-            id,
-            baseSalary,
-            currency,
-            effectiveFrom,
-            effectiveTo,
-            salaryStructureCode,
-          }) => ({
-            id,
-            baseSalary,
-            currency,
-            effectiveFrom,
-            effectiveTo,
-            salaryStructureCode,
-          }),
-        ),
+      compensationOptions: enrollmentSalaryOptions(salaries, date).map(
+        ({
+          id,
+          baseSalary,
+          currency,
+          effectiveFrom,
+          effectiveTo,
+          salaryStructureCode,
+        }) => ({
+          id,
+          baseSalary,
+          currency,
+          effectiveFrom,
+          effectiveTo,
+          salaryStructureCode,
+        }),
+      ),
       bankAccounts: banks
         .filter(
           (item) =>
@@ -1464,15 +1460,37 @@ export class EmployeePayrollEnrollmentService {
         );
       if (
         !APPROVED_COMPENSATION.includes(compensation.status) ||
-        !coversDate(
-          compensation.effectiveFrom,
-          compensation.effectiveTo,
-          effectiveFrom,
+        !(
+          coversDate(
+            compensation.effectiveFrom,
+            compensation.effectiveTo,
+            effectiveFrom,
+          ) ||
+          (compensation.effectiveFrom > effectiveFrom &&
+            compensation.effectiveFrom.slice(0, 7) ===
+              effectiveFrom.slice(0, 7))
         )
       )
         throw new BadRequestException(
-          'Choose an approved salary that covers the payroll start date.',
+          'Choose an approved salary effective on the payroll start date or later in the same period.',
         );
+      if (compensation.effectiveFrom > effectiveFrom) {
+        const approvedOptions = enrollmentSalaryOptions(
+          await manager.getRepository(EmployeeCompensationVersion).find({
+            where: {
+              companyId,
+              employeeId: employee.id,
+              status: In(APPROVED_COMPENSATION),
+            },
+            order: { effectiveFrom: 'DESC', id: 'DESC' },
+          }),
+          effectiveFrom,
+        );
+        if (!approvedOptions.some((option) => option.id === compensation?.id))
+          throw new BadRequestException(
+            'Choose the first approved salary applicable to the payroll period.',
+          );
+      }
     } else if (dto.compensation_version_id === null) {
       compensation = null;
     } else if (
@@ -1488,7 +1506,7 @@ export class EmployeePayrollEnrollmentService {
           })
         : null;
     } else {
-      compensation = pickCompensation(
+      const options = enrollmentSalaryOptions(
         await manager.getRepository(EmployeeCompensationVersion).find({
           where: {
             companyId,
@@ -1499,6 +1517,7 @@ export class EmployeePayrollEnrollmentService {
         }),
         effectiveFrom,
       );
+      compensation = options[0] ?? null;
     }
 
     const approvedStructureCode = compensation?.salaryStructureCode
@@ -2401,6 +2420,24 @@ function pickCompensation(
         (!item.effectiveTo || item.effectiveTo >= onDate),
     ) ?? null
   );
+}
+
+function enrollmentSalaryOptions(
+  rows: EmployeeCompensationVersion[],
+  date: string,
+) {
+  const current = rows.filter((item) =>
+    coversDate(item.effectiveFrom, item.effectiveTo, date),
+  );
+  if (current.length) return current;
+  const later = rows.filter(
+    (item) =>
+      item.effectiveFrom > date &&
+      item.effectiveFrom.slice(0, 7) === date.slice(0, 7),
+  );
+  // Salary lists are ordered by effective date descending, then by id descending.
+  const firstDate = later.at(-1)?.effectiveFrom;
+  return later.filter((item) => item.effectiveFrom === firstDate);
 }
 
 function applyEmployeeSearch<T extends object>(

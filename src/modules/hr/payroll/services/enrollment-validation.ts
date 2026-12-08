@@ -14,6 +14,7 @@ import {
   StatutorySchemeTypeEnum,
 } from '../payroll.enums';
 import { PayrollMoney } from './payroll-money.util';
+import type { PayrollPeriodCalculation } from './payroll-proration';
 import {
   buildSalaryBreakdown,
   StructureLineWithComponent,
@@ -78,10 +79,11 @@ export type EnrollmentSchemeInput = StatutorySchemeInput & {
 
 /** Everything validation reads, loaded by the activation service. */
 export type EnrollmentValidationInput = {
+  enrollmentStartDate?: string;
   periodComponents?: Parameters<
     typeof buildSalaryBreakdown
   >[0]['periodComponents'];
-  periodBasicSalary?: string;
+  periodCalculation?: PayrollPeriodCalculation;
   enrollmentId: number;
   effectiveFrom: string;
   /** Defaults to now. */
@@ -212,7 +214,7 @@ export function enrollmentSalaryBreakdown(input: EnrollmentValidationInput) {
   if (!input.structure?.lines.length || !input.compensation) return null;
   try {
     const basicSalary =
-      input.periodBasicSalary ?? input.compensation.baseSalary;
+      input.periodCalculation?.basicSalary ?? input.compensation.baseSalary;
     return {
       basic_salary: PayrollMoney.add(basicSalary),
       as_of: input.effectiveFrom,
@@ -223,6 +225,7 @@ export function enrollmentSalaryBreakdown(input: EnrollmentValidationInput) {
         statutorySchemes: input.statutorySchemes,
         statutoryContext: enrollmentStatutoryContext(input),
         periodComponents: input.periodComponents,
+        periodCalculation: input.periodCalculation,
       }),
     };
   } catch {
@@ -331,9 +334,14 @@ export function validateEnrollment(
   // EFFECTIVE_DATE
   const dateProblems: string[] = [];
   let dateFix = toEnrollment;
-  if (input.employee.hireDate && date < input.employee.hireDate)
+  const enrollmentStart = input.enrollmentStartDate ?? date;
+  if (
+    input.employee.hireDate &&
+    enrollmentStart < input.employee.hireDate &&
+    !input.periodCalculation
+  )
     dateProblems.push(
-      `The enrollment starts on ${date}, before the hire date ${input.employee.hireDate}.`,
+      `The enrollment starts on ${enrollmentStart}, before the hire date ${input.employee.hireDate}.`,
     );
   if (!input.calendar) {
     dateProblems.push('The enrollment has no payroll calendar.');

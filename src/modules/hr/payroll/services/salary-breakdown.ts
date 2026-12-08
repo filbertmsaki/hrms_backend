@@ -8,6 +8,7 @@ import {
   SalaryComponentCategoryEnum,
 } from '../payroll.enums';
 import { PayrollMoney } from './payroll-money.util';
+import type { PayrollPeriodCalculation } from './payroll-proration';
 import {
   calculateStatutoryObligations,
   StatutoryEmployeeContext,
@@ -138,7 +139,7 @@ export type StructureLineWithComponent = Pick<
 > & {
   component: SalaryComponent;
   employeeAssignment?: boolean;
-  proration?: { days: number; totalDays: number };
+  payableDates?: { from: string; to: string; days: number; totalDays?: number };
 };
 
 /**
@@ -153,7 +154,13 @@ export function buildSalaryBreakdown(args: {
   statutorySchemes: StatutorySchemeInput[];
   statutoryContext: StatutoryEmployeeContext;
   periodComponents?: Array<{ component: SalaryComponent; amount: string }>;
+  periodCalculation?: PayrollPeriodCalculation;
 }) {
+  const period = args.periodCalculation;
+  const monthlyBasic =
+    period && !period.fullMonth
+      ? period.snapshot.monthlyBasicSalary
+      : args.baseSalary;
   const ordered = [...args.lines].sort(
     (a, b) =>
       a.displayOrder - b.displayOrder ||
@@ -185,13 +192,6 @@ export function buildSalaryBreakdown(args: {
     calculation: string,
     structureLine?: StructureLineWithComponent,
   ) => {
-    const proration = structureLine?.proration;
-    if (proration)
-      amount = PayrollMoney.multiplyRatio(
-        amount,
-        proration.days,
-        proration.totalDays,
-      );
     const row: BreakdownLine = {
       component_code: component.code,
       component_name: component.name,
@@ -272,19 +272,33 @@ export function buildSalaryBreakdown(args: {
       }
       const rate =
         override?.rate ?? line.percentage ?? component.defaultPercentage ?? '0';
+      const dates = line.payableDates;
+      const basic =
+        period && component.prorate
+          ? dates
+            ? period.basicForDates(dates.from, dates.to)
+            : args.baseSalary
+          : monthlyBasic;
       push(
         component,
-        PayrollMoney.multiplyPercent(args.baseSalary, rate),
+        PayrollMoney.multiplyPercent(basic, rate),
         `${Number(rate)}% of basic`,
         line,
       );
       continue;
     }
-    const amount =
-      override?.amount ?? line.amount ?? component.defaultAmount ?? '0';
+    let amount = PayrollMoney.add(
+      override?.amount ?? line.amount ?? component.defaultAmount ?? '0',
+    );
+    if (period && component.prorate) {
+      const days = line.payableDates?.days ?? period.snapshot.eligibleDays;
+      const totalDays =
+        line.payableDates?.totalDays ?? period.componentDivisor(days);
+      amount = PayrollMoney.multiplyRatio(amount, days, totalDays);
+    }
     push(
       component,
-      PayrollMoney.add(amount),
+      amount,
       override?.amount ? 'Employee override' : 'Fixed',
       line,
     );
@@ -309,9 +323,17 @@ export function buildSalaryBreakdown(args: {
       );
       continue;
     }
+    const gross =
+      period && line.payableDates
+        ? PayrollMoney.multiplyRatio(
+            bases.gross,
+            line.payableDates.days,
+            period.snapshot.eligibleDays,
+          )
+        : bases.gross;
     push(
       line.component,
-      PayrollMoney.multiplyPercent(bases.gross, rate),
+      PayrollMoney.multiplyPercent(gross, rate),
       `${Number(rate)}% of gross`,
       line,
     );

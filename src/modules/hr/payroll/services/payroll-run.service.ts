@@ -30,6 +30,7 @@ import { PayrollAccountingMapping } from '../entities/payroll-accounting.entitie
 import { PayrollApprovalWorkflow } from '../entities/payroll-approval.entities';
 import { PayrollAuditLog } from '../entities/payroll-audit-log.entity';
 import { PayrollPeriod } from '../entities/payroll-calendar.entities';
+import { PayrollPolicy } from '../entities/payroll-policy.entity';
 import {
   PayrollPeriodInput,
   PayrollRun,
@@ -64,6 +65,11 @@ import { acceptsPeriodInput } from './employee-payroll-components.service';
 import { PayrollAuditService } from './payroll-audit.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
 import { PayrollMoney } from './payroll-money.util';
+import { loadPayrollHolidayLookup } from './payroll-non-working-days';
+import {
+  calculatePayrollProration,
+  periodPayableDates,
+} from './payroll-proration';
 import { loadActiveApprovalMembers } from './payroll-setup-status.service';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 import { PublishedPayslipService } from './published-payslip.service';
@@ -73,8 +79,6 @@ const PAYABLE = [
   EmployeeCompensationVersionStatusEnum.SCHEDULED,
   EmployeeCompensationVersionStatusEnum.SUPERSEDED,
 ];
-
-const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / 86_400_000;
 
 @Injectable()
 export class PayrollRunService {
@@ -173,7 +177,7 @@ export class PayrollRunService {
     const companyId = await this.companyRunScope(actor);
     const preparedBy = this.access.ensureActorMembershipId(actor);
     return this.dataSource.transaction('REPEATABLE READ', async (manager) => {
-      await lockPayrollLifecycle(manager, companyId);
+      await lockPayrollLifecycle(manager, companyId, false);
       const period = await this.period(manager, companyId, periodId);
       if (
         ![
@@ -375,6 +379,7 @@ export class PayrollRunService {
               payment_status: PublishedPayslipPaymentStatus.PENDING,
             },
             manager,
+            result.proration,
           );
           result.publishedPayslipId = published.id;
         }
@@ -740,6 +745,7 @@ export class PayrollRunService {
     const rows = await manager
       .getRepository(EmployeePayrollEnrollment)
       .createQueryBuilder('enrollment')
+      .innerJoinAndSelect('enrollment.employee', 'employee')
       .where({
         companyId,
         calendarId: period.calendarId,
@@ -755,24 +761,31 @@ export class PayrollRunService {
       .orderBy('enrollment.employeeId', 'ASC')
       .addOrderBy('enrollment.id', 'ASC')
       .getMany();
-    const [settings, mappings, profiles, inputs] = await Promise.all([
-      manager.getRepository(PayrollSettings).findOneByOrFail({ companyId }),
-      manager.getRepository(PayrollAccountingMapping).find({
-        where: { companyId },
-        relations: { component: true },
-        order: { id: 'ASC' },
-      }),
-      manager.getRepository(EmployeePayrollProfile).findBy({
-        companyId,
-        employeeId: In(rows.map((row) => row.employeeId)),
-        payrollHold: true,
-      }),
-      manager.getRepository(PayrollPeriodInput).findBy({
-        companyId,
-        periodId: period.id,
-        status: In(['DRAFT', 'APPROVED']),
-      }),
-    ]);
+    const [settings, mappings, profiles, inputs, newEmployeePolicy] =
+      await Promise.all([
+        manager.getRepository(PayrollSettings).findOneByOrFail({ companyId }),
+        manager.getRepository(PayrollAccountingMapping).find({
+          where: { companyId },
+          relations: { component: true },
+          order: { id: 'ASC' },
+        }),
+        manager.getRepository(EmployeePayrollProfile).findBy({
+          companyId,
+          employeeId: In(rows.map((row) => row.employeeId)),
+          payrollHold: true,
+        }),
+        manager.getRepository(PayrollPeriodInput).findBy({
+          companyId,
+          periodId: period.id,
+          status: In(['DRAFT', 'APPROVED']),
+        }),
+        manager.getRepository(PayrollPolicy).findOneBy({
+          companyId,
+          policyKey: 'NEW_EMPLOYEE_PRORATION',
+          isActive: true,
+          treatment: 'NEXT_PERIOD',
+        }),
+      ]);
     if (inputs.some((input) => input.status === 'DRAFT'))
       throw new ConflictException(
         'Approve or cancel outstanding period inputs before calculating payroll.',
@@ -785,38 +798,90 @@ export class PayrollRunService {
     const fingerprints: string[] = [];
     const legacyFingerprints: string[] = [];
     const setupCache: SetupReadinessCache = new Map();
+    const isHoliday =
+      settings.prorationMethod === PayrollProrationMethodEnum.WORKING_DAYS
+        ? await loadPayrollHolidayLookup(manager, companyId)
+        : undefined;
+    const paidEmployees = new Set<number>();
     for (const row of payableRows) {
+      const hireDate = row.employee.hire_date;
       if (
-        row.effectiveFrom > period.startDate ||
-        (row.effectiveTo && row.effectiveTo < period.endDate)
+        newEmployeePolicy &&
+        hireDate &&
+        hireDate > period.startDate &&
+        hireDate <= period.endDate &&
+        newEmployeePolicy.effectiveFrom <= hireDate
       )
-        throw new ConflictException(
-          `Employee #${row.employeeId} has a partial-period enrollment. Resolve its proration before processing.`,
-        );
+        continue;
+      const window = periodPayableDates(
+        period,
+        hireDate,
+        row.effectiveFrom,
+        row.effectiveTo,
+        row.employee.exit_date,
+      );
+      if (window.from > window.to) continue;
       const versions = await manager
         .getRepository(EmployeeCompensationVersion)
         .createQueryBuilder('salary')
         .where({ companyId, employeeId: row.employeeId, status: In(PAYABLE) })
         .andWhere(
           'salary.effectiveFrom <= :end AND (salary.effectiveTo IS NULL OR salary.effectiveTo >= :start)',
-          { start: period.startDate, end: period.endDate },
+          { start: window.from, end: window.to },
         )
         .orderBy('salary.effectiveFrom', 'ASC')
         .addOrderBy('salary.id', 'ASC')
         .getMany();
-      const basicSalary = calculatePeriodBasic(
-        period,
-        row,
-        versions,
-        settings.prorationMethod,
-      );
+      const last = versions.at(-1);
+      if (!last)
+        throw new ConflictException(
+          `Employee #${row.employeeId} has no approved salary in the payable period.`,
+        );
+      if (
+        versions.some(
+          (version) =>
+            version.currency !== last.currency ||
+            version.salaryStructureCode !== row.salaryStructureCode ||
+            enrollmentFingerprint(version.componentOverrides) !==
+              enrollmentFingerprint(last.componentOverrides),
+        )
+      )
+        throw new ConflictException(
+          `Employee #${row.employeeId} has a mid-period structure, currency or component change requiring a reviewed payroll correction.`,
+        );
+      let calculation: ReturnType<typeof calculatePayrollProration>;
+      try {
+        calculation = calculatePayrollProration(
+          period,
+          window,
+          hireDate,
+          versions,
+          settings.prorationMethod,
+          isHoliday,
+        );
+      } catch (error) {
+        if (!(error instanceof ConflictException)) throw error;
+        throw new ConflictException(
+          `Employee #${row.employeeId}: ${error.message}`,
+        );
+      }
+      if (!calculation.snapshot.eligibleDays) continue;
+      if (paidEmployees.has(row.employeeId))
+        throw new ConflictException(
+          `Employee #${row.employeeId} has multiple payable enrollments in this period. Review the enrollment change before calculating payroll.`,
+        );
       const { validation, fingerprint, legacyFingerprint } =
-        await this.readiness.evaluate(actor, manager, row, period.endDate, {
-          setupCache,
-          periodBasicSalary: basicSalary,
-          splitBasic: versions.length > 1,
-          periodSalary: versions,
-        });
+        await this.readiness.evaluate(
+          actor,
+          manager,
+          row,
+          calculation.snapshot.payableTo,
+          {
+            setupCache,
+            periodCalculation: calculation,
+            periodSalary: versions,
+          },
+        );
       if (
         !validation.compensationVersionId ||
         !validation.preview ||
@@ -852,8 +917,9 @@ export class PayrollRunService {
         enrollmentId: row.id,
         compensationVersionId: validation.compensationVersionId,
         compensationVersionIds: versions.map((version) => version.id),
-        currency: versions.at(-1)!.currency,
-        basicSalary,
+        currency: last.currency,
+        basicSalary: calculation.basicSalary,
+        proration: calculation.snapshot,
         grossSalary: validation.preview.grossPay,
         totalDeductions: validation.preview.totalDeductions,
         netSalary: validation.preview.netPay,
@@ -868,25 +934,30 @@ export class PayrollRunService {
       });
       fingerprints.push(fingerprint);
       legacyFingerprints.push(legacyFingerprint);
+      paidEmployees.add(row.employeeId);
     }
-    if (
-      inputs.some(
-        (input) =>
-          !results.some((result) => result.employeeId === input.employeeId),
-      )
-    )
+    if (inputs.some((input) => !paidEmployees.has(input.employeeId)))
       throw new ConflictException(
         'An approved period input belongs to an employee omitted from this run.',
+      );
+    if (!results.length)
+      throw new ConflictException(
+        'No enrollment has payable days for this period.',
       );
     const source = {
       results,
       inputs: inputs.map((item) => item.id).sort((a, b) => a - b),
     };
+    const priorSource = {
+      ...source,
+      results: results.map((result) => ({ ...result, proration: undefined })),
+    };
     return {
       results,
       fingerprint: enrollmentFingerprint({ ...source, fingerprints }),
+      priorFingerprint: enrollmentFingerprint({ ...priorSource, fingerprints }),
       legacyFingerprint: enrollmentFingerprint({
-        ...source,
+        ...priorSource,
         fingerprints: legacyFingerprints,
       }),
     };
@@ -898,19 +969,22 @@ export class PayrollRunService {
     period: PayrollPeriod,
     run: PayrollRun,
   ) {
-    const { fingerprint, legacyFingerprint } = await this.calculateResults(
-      manager,
-      actor,
-      period,
-    );
+    const { results, fingerprint, priorFingerprint, legacyFingerprint } =
+      await this.calculateResults(manager, actor, period);
     if (
       fingerprint !== run.fingerprint &&
-      legacyFingerprint !== run.fingerprint
+      (run.results.some((result) => result.proration) ||
+        ![priorFingerprint, legacyFingerprint].includes(run.fingerprint))
     )
       throw new ConflictException(
         'Payroll source data changed after calculation. Recalculate and approve the new results.',
       );
     run.fingerprint = fingerprint;
+    // Add the snapshot when a pre-existing, unlocked calculation is unchanged.
+    // The already approved financial amounts are identical.
+    if (!run.results.some((result) => result.proration)) {
+      run.results = results;
+    }
   }
 
   private async withRun(
@@ -927,7 +1001,7 @@ export class PayrollRunService {
     const companyId = await this.companyRunScope(actor);
     const memberId = this.access.ensureActorMembershipId(actor);
     return this.dataSource.transaction('REPEATABLE READ', async (manager) => {
-      await lockPayrollLifecycle(manager, companyId);
+      await lockPayrollLifecycle(manager, companyId, false);
       const period = await this.period(manager, companyId, periodId);
       const run = await manager
         .getRepository(PayrollRun)
@@ -1094,57 +1168,6 @@ export class PayrollRunService {
       manager,
     );
   }
-}
-
-function calculatePeriodBasic(
-  period: PayrollPeriod,
-  row: EmployeePayrollEnrollment,
-  versions: EmployeeCompensationVersion[],
-  method: PayrollProrationMethodEnum,
-) {
-  const start = dayNumber(period.startDate);
-  const end = dayNumber(period.endDate);
-  let coveredUntil = start - 1;
-  let total = 0n;
-  const last = versions.at(-1);
-  if (
-    versions.length > 1 &&
-    method !== PayrollProrationMethodEnum.CALENDAR_DAYS
-  )
-    throw new ConflictException(
-      `Employee #${row.employeeId} needs the configured proration method applied before payroll.`,
-    );
-  for (const version of versions) {
-    const from = Math.max(start, dayNumber(version.effectiveFrom));
-    const to = Math.min(
-      end,
-      version.effectiveTo ? dayNumber(version.effectiveTo) : end,
-    );
-    if (from !== coveredUntil + 1 || to < from)
-      throw new ConflictException(
-        `Employee #${row.employeeId} has a salary gap or overlap during this period.`,
-      );
-    if (
-      version.currency !== last?.currency ||
-      version.salaryStructureCode !== row.salaryStructureCode ||
-      enrollmentFingerprint(version.componentOverrides) !==
-        enrollmentFingerprint(last?.componentOverrides)
-    )
-      throw new ConflictException(
-        `Employee #${row.employeeId} has a mid-period structure, currency or component change requiring a reviewed payroll correction.`,
-      );
-    total += PayrollMoney.toCents(version.baseSalary) * BigInt(to - from + 1);
-    coveredUntil = to;
-  }
-  if (coveredUntil !== end)
-    throw new ConflictException(
-      `Employee #${row.employeeId} has no approved salary covering the full period.`,
-    );
-  return PayrollMoney.multiplyRatio(
-    PayrollMoney.fromCents(total),
-    1,
-    end - start + 1,
-  );
 }
 
 function toPayslipLine(item: {

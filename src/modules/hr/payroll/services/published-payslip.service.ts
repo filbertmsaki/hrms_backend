@@ -29,6 +29,8 @@ import { EmployeeFinanceRepaymentService } from '../../employee-finance/services
 import { PayrollRun } from '../entities/payroll-run.entity';
 import { PayrollPeriod } from '../entities/payroll-calendar.entities';
 import { PayrollMoney } from './payroll-money.util';
+import type { PayrollProration } from './payroll-proration';
+import { stableStringify } from '../../shared/hr.utils';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 
 export type { FinanceSalaryLine } from '../entities/published-payslip.entity';
@@ -39,6 +41,7 @@ export type FinancePayslip = {
   period: string;
   currency: string;
   basicSalary: string;
+  proration?: PayrollProration;
   grossSalary: string;
   netSalary: string;
   totalDeductions: string;
@@ -65,6 +68,7 @@ type PublishedValues = Pick<
   | 'period'
   | 'currency'
   | 'basicSalary'
+  | 'proration'
   | 'grossSalary'
   | 'netSalary'
   | 'totalDeductions'
@@ -90,12 +94,13 @@ export class PublishedPayslipService {
     actor: AuthenticatedUser,
     dto: PublishPayslipDto,
     transaction?: EntityManager,
+    proration?: PayrollProration,
   ): Promise<FinancePayslip> {
     const companyId = this.hrAccess.ensureActorCompanyId(actor);
     const publishedByCompanyUserId =
       this.hrAccess.ensureActorMembershipId(actor);
     const employeeId = dto.employee_id;
-    const values = finalizedValues(dto);
+    const values = finalizedValues(dto, proration ?? null);
     const publish = async (manager: EntityManager) => {
       await this.assertEmployeeInScope(manager, actor, companyId, employeeId);
       const repository = manager.getRepository(PublishedPayslip);
@@ -367,7 +372,10 @@ export class PublishedPayslipService {
   }
 }
 
-function finalizedValues(dto: PublishPayslipDto): PublishedValues {
+function finalizedValues(
+  dto: PublishPayslipDto,
+  proration: PayrollProration | null,
+): PublishedValues {
   if (dto.confirmed_approved !== true) {
     throw new BadRequestException(
       'Confirm that the external payroll was approved.',
@@ -379,6 +387,7 @@ function finalizedValues(dto: PublishPayslipDto): PublishedValues {
     period: dto.period,
     currency: dto.currency,
     basicSalary: PayrollMoney.add(dto.basic_salary),
+    proration,
     grossSalary: PayrollMoney.add(dto.gross_salary),
     netSalary: PayrollMoney.add(dto.net_salary),
     totalDeductions: PayrollMoney.add(dto.total_deductions),
@@ -439,10 +448,11 @@ function finalizedValues(dto: PublishPayslipDto): PublishedValues {
 
 function finalizedSignature(values: PublishedValues) {
   // A publication retry must never roll back a later payment status update.
-  return JSON.stringify([
+  return stableStringify([
     values.reference,
     values.currency,
     values.basicSalary,
+    values.proration,
     values.grossSalary,
     values.netSalary,
     values.totalDeductions,
@@ -499,6 +509,7 @@ function financePayslip(row: PublishedPayslip): FinancePayslip {
     period: row.period,
     currency: row.currency,
     basicSalary: row.basicSalary,
+    ...(row.proration ? { proration: row.proration } : {}),
     grossSalary: row.grossSalary,
     netSalary: row.netSalary,
     totalDeductions: row.totalDeductions,

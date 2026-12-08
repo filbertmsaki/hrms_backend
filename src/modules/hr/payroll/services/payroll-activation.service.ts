@@ -57,6 +57,7 @@ import {
   toEnrollmentEmployee,
 } from './employee-payroll-enrollment.service';
 import { PayrollAuditService } from './payroll-audit.service';
+import { periodPayableDates } from './payroll-proration';
 import {
   lockPayrollLifecycle,
   STARTED_PAYROLL_PERIODS,
@@ -390,10 +391,12 @@ export class PayrollActivationService {
             ]),
           ],
           enrollment.effectiveFrom,
+          Boolean(previous),
         )
       )
-        reason =
-          'This start date affects a payroll period that has already opened.';
+        reason = previous
+          ? 'This replacement affects a payroll period that has already opened.'
+          : 'This start date affects a locked or closed payroll period.';
       if (reason) {
         await this.storeValidation(manager, id, validation, {
           at: now,
@@ -900,9 +903,14 @@ export class PayrollActivationService {
         `${earlierScheduled.name} is still scheduled; periods open in order.`,
       );
     if (otherOpen) blockingIssues.push(`${otherOpen.name} is already open.`);
-    if (awaiting.length)
+    const awaitingAtOpen = awaiting.filter(
+      ({ row }) =>
+        row.effectiveFrom <= period.startDate ||
+        row.effectiveFrom <= payrollBusinessDate(),
+    );
+    if (awaitingAtOpen.length)
       blockingIssues.push(
-        `${awaiting.length} approved enrollment(s) covering this period still await activation.`,
+        `${awaitingAtOpen.length} approved enrollment(s) covering this period still await activation.`,
       );
     if (!active.length)
       blockingIssues.push(
@@ -1036,11 +1044,16 @@ export class PayrollActivationService {
     companyId: number,
     calendarIds: number[],
     firstAffectedDate: string,
+    includeOpen = true,
   ) {
     return manager.getRepository(PayrollPeriod).existsBy({
       companyId,
       calendarId: In(calendarIds),
-      status: In(STARTED_PAYROLL_PERIODS),
+      status: In(
+        includeOpen
+          ? STARTED_PAYROLL_PERIODS
+          : [PayrollPeriodStatusEnum.LOCKED, PayrollPeriodStatusEnum.CLOSED],
+      ),
       endDate: MoreThanOrEqual(firstAffectedDate),
     });
   }
@@ -1067,14 +1080,17 @@ export class PayrollActivationService {
     const results: Validated[] = [];
     const setupCache: SetupReadinessCache = new Map();
     for (const row of rows) {
-      const start =
-        period && period.startDate > row.effectiveFrom
-          ? period.startDate
-          : row.effectiveFrom;
-      const end =
-        period && row.effectiveTo && row.effectiveTo < period.endDate
-          ? row.effectiveTo
-          : period?.endDate;
+      const window = period
+        ? periodPayableDates(
+            period,
+            row.employee.hire_date,
+            row.effectiveFrom,
+            row.effectiveTo,
+            row.employee.exit_date,
+          )
+        : null;
+      const start = window?.from ?? row.effectiveFrom;
+      const end = window?.to;
       const { validation } = await this.enrollmentReadiness.evaluate(
         actor,
         manager,

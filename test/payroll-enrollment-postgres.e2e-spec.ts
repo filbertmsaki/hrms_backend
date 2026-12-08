@@ -30,6 +30,7 @@ import {
 } from '../src/modules/hr/employee-movements/entities/employee-compensation-version.entity';
 import { EmployeeBankAccount } from '../src/modules/hr/employees/entities/employee-bank-account.entity';
 import { EmployeeIdentification } from '../src/modules/hr/employees/entities/employee-identification.entity';
+import { EmployeeTaxDetails } from '../src/modules/hr/employees/entities/employee-tax-details.entity';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../src/modules/hr/employees/enums/employment-status.enum';
 import { IdentificationTypeEnum } from '../src/modules/hr/employees/enums/identification-type.enum';
@@ -43,13 +44,17 @@ import {
 } from '../src/modules/hr/payroll/entities/payroll-calendar.entities';
 import { EmployeePayrollProfile } from '../src/modules/hr/payroll/entities/employee-payroll-profile.entity';
 import { PayrollEnrollmentInputs } from '../src/modules/hr/payroll/entities/payroll-enrollment-inputs.entity';
-import { EmployeePayrollEnrollment } from '../src/modules/hr/payroll/entities/employee-payroll-enrollment.entities';
+import {
+  EmployeePayrollEnrollment,
+  EmployeeStatutoryMembership,
+} from '../src/modules/hr/payroll/entities/employee-payroll-enrollment.entities';
 import { PayrollAccountingMapping } from '../src/modules/hr/payroll/entities/payroll-accounting.entities';
 import { SalaryComponent } from '../src/modules/hr/payroll/entities/salary-component.entity';
 import { PayrollPolicy } from '../src/modules/hr/payroll/entities/payroll-policy.entity';
 import { PayrollOvertimeRequest } from '../src/modules/hr/payroll/entities/payroll-overtime-request.entity';
 import { PayrollSettings } from '../src/modules/hr/payroll/entities/payroll-settings.entity';
 import { PayrollRun } from '../src/modules/hr/payroll/entities/payroll-run.entity';
+import { PublishedPayslip } from '../src/modules/hr/payroll/entities/published-payslip.entity';
 import { PayrollAuditLog } from '../src/modules/hr/payroll/entities/payroll-audit-log.entity';
 import { SalaryGrade } from '../src/modules/hr/payroll/entities/salary-grade.entity';
 import { Position } from '../src/modules/hr/positions/entities/position.entity';
@@ -1110,7 +1115,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     await resetCalculation();
 
     await configureRun([]);
-    const calculated = await call()
+    let calculated = await call()
       .post(`${runPath}/calculate`)
       .set('Authorization', operator.authorization)
       .send({ expected_version: 0 })
@@ -1138,6 +1143,144 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       ]),
     );
     expect(calculated.body.results[0].basicSalary).toBe('2051612.90');
+
+    // A new hire can complete enrollment after the period has entered processing.
+    const hire = employees[9];
+    const hireDate = `${year}-01-04`;
+    const salaryStart = `${year}-01-05`;
+    await db.getRepository(Employee).update(hire.id, { hire_date: hireDate });
+    await Promise.all([
+      db.getRepository(EmployeeBankAccount).save({
+        employee_id: hire.id,
+        bank_name: 'Fixture Bank',
+        account_name: 'New hire',
+        account_number: '000000004522',
+        is_primary: true,
+        verification_status: 'VERIFIED',
+      }),
+      db.getRepository(EmployeeIdentification).save({
+        employee_id: hire.id,
+        identification_type: IdentificationTypeEnum.TAX_ID,
+        identification_number: '123456790',
+        is_verified: true,
+        verified_at: new Date(),
+      }),
+      db.getRepository(EmployeeTaxDetails).save({
+        companyId,
+        employeeId: hire.id,
+        taxResidencyCode: taxDetails.tax_residency_code,
+        employmentTaxCategory: taxDetails.employment_tax_category,
+        effectiveFrom: hireDate,
+      }),
+      db.getRepository(EmployeeStatutoryMembership).save({
+        companyId,
+        employeeId: hire.id,
+        schemeCode: 'NSSF',
+        membershipNumber: 'FIXTURE-NSSF-134',
+        verificationReference: 'Verified for enrollment',
+        verifiedAt: new Date(),
+        effectiveFrom: hireDate,
+      }),
+      db.getRepository(PayrollOvertimeRequest).save({
+        companyId,
+        employeeId: hire.id,
+        workDate: hireDate,
+        requestedMinutes: 60,
+        reason: 'Time recorded before salary takes effect',
+        status: 'APPROVED',
+      }),
+      db.getRepository(EmploymentContract).save({
+        companyId,
+        employeeId: hire.id,
+        version: 1,
+        contractType: EmploymentContractType.FIXED_TERM,
+        startDate: hireDate,
+        endDate: end,
+        particulars: {},
+        issuedByCompanyUserId: hr.companyUserId,
+        status: EmploymentContractStatus.SIGNED,
+      }),
+    ]);
+    const newSalary = await db.getRepository(EmployeeCompensationVersion).save({
+      companyId,
+      employeeId: hire.id,
+      baseSalary: '1500000',
+      currency: 'TZS',
+      salaryStructureCode: 'STR003',
+      effectiveFrom: salaryStart,
+      status: EmployeeCompensationVersionStatusEnum.SCHEDULED,
+      approvedByCompanyUserId: hr.companyUserId,
+    });
+    const { body: newEnrollment } = await call()
+      .post(base)
+      .set('Authorization', maker.authorization)
+      .send({
+        employee_id: hire.id,
+        effective_from: hireDate,
+        compensation_version_id: newSalary.id,
+      })
+      .expect(201);
+    await call()
+      .post(`${base}/${newEnrollment.id}/submit`)
+      .set('Authorization', maker.authorization)
+      .expect(201);
+    for (const reviewer of [hr, finance, final])
+      await call()
+        .post(`${base}/${newEnrollment.id}/approve`)
+        .set('Authorization', reviewer.authorization)
+        .expect(201);
+    await transitions(`${year}-01-04T08:00:00Z`);
+    expect(
+      await db
+        .getRepository(EmployeePayrollEnrollment)
+        .findOneByOrFail({ id: newEnrollment.id }),
+    ).toMatchObject({ effectiveFrom: hireDate, status: 'ACTIVE' });
+    const recalculateClock = jest
+      .spyOn(payrollDates, 'payrollBusinessDate')
+      .mockReturnValue(`${year}-01-31`);
+    try {
+      const stale = await runAction(
+        'lock',
+        operator,
+        calculated.body.version,
+      ).expect(409);
+      expect(stale.body.message).toContain('Payroll source data changed');
+      calculated = await runAction(
+        'calculate',
+        operator,
+        calculated.body.version,
+      ).expect(201);
+    } finally {
+      recalculateClock.mockRestore();
+    }
+    expect(calculated.body.results).toHaveLength(2);
+    const newResult = calculated.body.results.find(
+      ({ employeeId: resultId }) => resultId === hire.id,
+    );
+    expect(newResult).toMatchObject({
+      basicSalary: '1306451.61',
+      proration: {
+        hireDate,
+        payableFrom: salaryStart,
+        payableTo: `${year}-01-31`,
+        monthlyBasicSalary: '1500000.00',
+        periodDays: 31,
+        eligibleDays: 27,
+        percentage: '87.10',
+      },
+      lines: expect.arrayContaining([
+        expect.objectContaining({ code: 'TRANSPORT', amount: '130645.16' }),
+        expect.objectContaining({ code: 'HOUSE', amount: '261290.32' }),
+        expect.objectContaining({ code: 'NSSF_EE', category: 'PENSION' }),
+        expect.objectContaining({
+          code: 'NSSF_ER',
+          category: 'EMPLOYER_CONTRIBUTION',
+        }),
+      ]),
+    });
+    expect(newResult.lines).not.toContainEqual(
+      expect.objectContaining({ code: 'OVERTIME' }),
+    );
     await db
       .getRepository(EmploymentContract)
       .update(contract.id, { status: EmploymentContractStatus.SUPERSEDED });
@@ -1181,16 +1324,24 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     expect(locked.body.results[0].publishedPayslipId).toEqual(
       expect.any(Number),
     );
+    const newPayslip = await db
+      .getRepository(PublishedPayslip)
+      .findOneByOrFail({ companyId, employeeId: hire.id });
+    expect(newPayslip).toMatchObject({
+      basicSalary: newResult.basicSalary,
+      proration: newResult.proration,
+    });
+    await runAction('calculate', operator, locked.body.version).expect(409);
     await call()
       .post(`${runPath}/close`)
       .set('Authorization', operator.authorization)
       .send({ expected_version: locked.body.version })
       .expect(409);
-    const confirmPaid = () =>
+    const confirmPaid = (
+      payslipId = locked.body.results[0].publishedPayslipId,
+    ) =>
       call()
-        .patch(
-          `/api/payroll/payslips/published/${locked.body.results[0].publishedPayslipId}/payment-status`,
-        )
+        .patch(`/api/payroll/payslips/published/${payslipId}/payment-status`)
         .set('Authorization', operator.authorization)
         .send({
           payment_status: 'PAID',
@@ -1203,6 +1354,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     try {
       await confirmPaid().expect(200);
       await confirmPaid().expect(200);
+      await confirmPaid(newPayslip.id).expect(200);
     } finally {
       paymentClock.mockRestore();
     }
