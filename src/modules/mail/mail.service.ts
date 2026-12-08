@@ -284,10 +284,17 @@ export class MailService {
     approverName: string,
     event: EmployeeMovementApprovalRequiredEvent,
   ): Promise<MailSendResult> {
+    const step = event.salaryApproval?.step.toLowerCase();
+    let subject = `Action Required: Movement Approval for ${event.employeeName}`;
+    if (event.salaryApproval?.escalatedToHr) {
+      subject = `Blocked ${step} salary approval for ${event.employeeName} needs HR action`;
+    } else if (step) {
+      subject = `Salary adjustment awaiting ${step} approval for ${event.employeeName}`;
+    }
     return this.sendMail(
       {
         to,
-        subject: `Action Required: Movement Approval for ${event.employeeName}`,
+        subject,
         template: 'hr-employee-movement-approval-required',
         context: { ...this.baseCtx(), approverName, ...event },
       },

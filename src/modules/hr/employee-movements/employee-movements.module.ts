@@ -17,6 +17,7 @@ import { HrSharedModule } from '../shared/hr-shared.module';
 import { HrDocumentsModule } from '../documents/hr-documents.module';
 import { PayrollModule } from '../payroll/payroll.module';
 import { FilesModule } from '../../files/files.module';
+import { CompaniesModule } from '../../companies/companies.module';
 import { EmploymentHistoryModule } from '../employment-history/employment-history.module';
 import { MovementPolicy } from './entities/movement-policy.entity';
 import { ActionInboxModule } from '../action-inbox/action-inbox.module';
@@ -63,6 +64,7 @@ import { EmployeeMovementSchedulerService } from './services/employee-movement-s
     PayrollModule,
     EmploymentHistoryModule,
     FilesModule,
+    CompaniesModule,
     ActionInboxModule,
   ],
   controllers: [EmployeeMovementsController],

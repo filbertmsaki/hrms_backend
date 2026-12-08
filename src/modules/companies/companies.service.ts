@@ -925,6 +925,8 @@ export class CompaniesService {
               ...context,
               userId: membership.user_id,
               email: membership.user.email,
+              firstName: membership.user.first_name,
+              lastName: membership.user.last_name,
             },
           ]
         : [];

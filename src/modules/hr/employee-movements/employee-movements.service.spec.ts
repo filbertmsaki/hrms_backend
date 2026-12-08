@@ -3,8 +3,10 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Logger,
 } from '@nestjs/common';
 import { EmployeeMovementsService } from './employee-movements.service';
+import { EmployeeMovementApprovalRequiredEvent } from '../notifications/events';
 import { AttendanceRecalculationJob } from '../attendance/processing/entities/attendance-recalculation-job.entity';
 import { CompanyUserBranchAccess } from '../branches/entities/company-user-branch-access.entity';
 import { EmployeeMovement } from './entities/employee-movement.entity';
@@ -64,7 +66,10 @@ const createRepositoryMock = (): MockRepo => ({
 
 describe('EmployeeMovementsService', () => {
   let service: EmployeeMovementsService;
-  let dataSource: { transaction: jest.Mock };
+  let dataSource: {
+    transaction: jest.Mock;
+    manager: { getRepository: jest.Mock; query: jest.Mock };
+  };
   let configService: { get: jest.Mock };
   let hrAccessService: {
     ensureActorCompanyId: jest.Mock;
@@ -78,6 +83,7 @@ describe('EmployeeMovementsService', () => {
   let movementRepository: MockRepo;
   let eventEmitter: { emit: jest.Mock };
   let letterService: { generateAndStore: jest.Mock };
+  let companiesService: { listActiveMembershipsWithPermission: jest.Mock };
 
   const actor: AuthenticatedUser = {
     id: 1,
@@ -114,13 +120,20 @@ describe('EmployeeMovementsService', () => {
     }) as Employee;
 
   beforeEach(() => {
-    dataSource = { transaction: jest.fn() };
+    dataSource = {
+      transaction: jest.fn(),
+      manager: {
+        getRepository: jest.fn(),
+        query: jest.fn().mockResolvedValue([]),
+      },
+    };
     configService = {
       get: jest.fn((key: string) => {
         const defaults: Record<string, unknown> = {
           MOVEMENT_ALLOW_BACKDATED_APPLICATION: false,
           MOVEMENT_MAX_BACKDATE_DAYS: 30,
           MOVEMENT_REQUIRE_MANAGEMENT_APPROVAL_FOR_PROMOTION: true,
+          APP_FRONTEND_URL: 'https://hrms.example.test/',
         };
         return defaults[key];
       }),
@@ -139,6 +152,9 @@ describe('EmployeeMovementsService', () => {
     letterService = {
       generateAndStore: jest.fn().mockResolvedValue({ id: 501 }),
     };
+    companiesService = {
+      listActiveMembershipsWithPermission: jest.fn().mockResolvedValue([]),
+    };
 
     service = new EmployeeMovementsService(
       dataSource as never,
@@ -152,6 +168,7 @@ describe('EmployeeMovementsService', () => {
       { record: jest.fn() } as never,
       { snapshot: jest.fn().mockResolvedValue(null) } as never,
       {} as never,
+      companiesService as never,
     );
   });
 
@@ -599,7 +616,7 @@ describe('EmployeeMovementsService', () => {
       );
     };
 
-    it('leaves a salary-change movement PENDING_APPROVAL after only the PRIMARY step', async () => {
+    it('keeps Finance approval pending when no eligible approver or HR recipient exists', async () => {
       const movement = buildMovement();
       const movementRepo = createRepositoryMock();
       movementRepo.createQueryBuilder.mockReturnValue(
@@ -609,13 +626,177 @@ describe('EmployeeMovementsService', () => {
       );
       mockTransactionOnMovementRepo(movementRepo);
 
-      const result = await service.approve(actor, 1, {});
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      try {
+        const result = await service.approve(actor, 1, {});
+
+        expect(result.status).toBe(EmployeeMovementStatusEnum.PENDING_APPROVAL);
+        expect(result.metadata?.completed_approval_steps).toEqual(['PRIMARY']);
+        expect(eventEmitter.emit).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('No HR alert recipient'),
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it.each([
+      {
+        step: 'PRIMARY',
+        names: [
+          'Finance Reviewer',
+          'Primary Reviewer',
+          'Reviewer Without Salary Access',
+        ],
+      },
+      { step: 'FINANCE', names: ['Finance Reviewer'] },
+    ])(
+      'shows eligible names in the $step salary notice',
+      async ({ step, names }) => {
+        const movement = buildMovement({
+          status:
+            step === 'PRIMARY'
+              ? EmployeeMovementStatusEnum.DRAFT
+              : EmployeeMovementStatusEnum.PENDING_APPROVAL,
+          employee: buildEmployee({ reports_to: 3 }),
+        });
+        const movementRepo = createRepositoryMock();
+        movementRepo.createQueryBuilder.mockReturnValue(
+          createQueryBuilderMock({
+            getOne: jest.fn().mockResolvedValue(movement),
+          }),
+        );
+        mockTransactionOnMovementRepo(movementRepo);
+        dataSource.manager.getRepository.mockReturnValue({
+          findOne: jest.fn().mockResolvedValue({
+            id: 3,
+            company_user_id: 30,
+            company_user: {
+              user: {
+                first_name: 'Reporting',
+                last_name: 'Manager',
+                email: 'manager@example.com',
+              },
+            },
+          }),
+        });
+
+        const primary = 'employee_movements:approve';
+        const finance = 'employee_movements:finance-approve';
+        const salary = 'employee_salary:read';
+        const member = (
+          membershipId: number,
+          firstName: string,
+          lastName: string,
+          permissions: string[],
+        ) => ({
+          membershipId,
+          userId: membershipId,
+          firstName,
+          lastName,
+          permissions,
+          email: 'reviewer@example.com',
+          roles: [],
+          grants: [],
+        });
+        companiesService.listActiveMembershipsWithPermission.mockResolvedValue([
+          member(40, 'Primary', 'Reviewer', [primary]),
+          member(50, 'Finance', 'Reviewer', [primary, finance, salary]),
+          member(60, 'Reviewer', 'Without Salary Access', [primary, finance]),
+          member(70, 'Out of Scope', 'Reviewer', [primary, finance, salary]),
+          member(999, 'Movement', 'Creator', [primary, finance, salary]),
+          member(20, 'Salary', 'Employee', [primary, finance, salary]),
+        ]);
+        hrAccessService.assertCanAccessEmployee.mockImplementation(
+          (reviewer: AuthenticatedUser) => {
+            if (reviewer.companyMembershipId === 70)
+              throw new ForbiddenException();
+          },
+        );
+
+        if (step === 'PRIMARY') await service.submit(actor, movement.id);
+        else await service.approve(actor, movement.id, {});
+
+        expect(
+          companiesService.listActiveMembershipsWithPermission,
+        ).toHaveBeenCalledWith(10, primary);
+        expect(eventEmitter.emit).toHaveBeenCalledTimes(1);
+        expect(eventEmitter.emit).toHaveBeenCalledWith(
+          EmployeeMovementApprovalRequiredEvent.EVENT,
+          expect.objectContaining({
+            approvers: [
+              expect.objectContaining({ email: 'manager@example.com' }),
+            ],
+            salaryApproval: {
+              step,
+              eligibleApproverNames: names,
+              recipientCanApprove: false,
+              escalatedToHr: false,
+            },
+          }),
+        );
+        expect(dataSource.manager.query).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { step: 'PRIMARY', reportsTo: null },
+      { step: 'FINANCE', reportsTo: 3 },
+    ])('routes blocked $step approval to HR', async ({ step, reportsTo }) => {
+      const movement = buildMovement({
+        status:
+          step === 'PRIMARY'
+            ? EmployeeMovementStatusEnum.DRAFT
+            : EmployeeMovementStatusEnum.PENDING_APPROVAL,
+        employee: buildEmployee({ reports_to: reportsTo }),
+      });
+      const movementRepo = createRepositoryMock();
+      movementRepo.createQueryBuilder.mockReturnValue(
+        createQueryBuilderMock({
+          getOne: jest.fn().mockResolvedValue(movement),
+        }),
+      );
+      mockTransactionOnMovementRepo(movementRepo);
+      dataSource.manager.query.mockResolvedValue([
+        {
+          id: 55,
+          first_name: 'HR',
+          last_name: 'Officer',
+          email: 'hr@example.com',
+        },
+        { id: 56, first_name: 'HR', last_name: 'Backup', email: ' ' },
+      ]);
+
+      const result =
+        step === 'PRIMARY'
+          ? await service.submit(actor, movement.id)
+          : await service.approve(actor, movement.id, {});
 
       expect(result.status).toBe(EmployeeMovementStatusEnum.PENDING_APPROVAL);
-      expect(
-        (result.metadata as { completed_approval_steps: string[] })
-          .completed_approval_steps,
-      ).toEqual(['PRIMARY']);
+      expect(dataSource.manager.query).toHaveBeenCalledWith(
+        expect.any(String),
+        [10, 'hr_notifications:receive'],
+      );
+      expect(dataSource.manager.getRepository).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).toHaveBeenCalledTimes(1);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        EmployeeMovementApprovalRequiredEvent.EVENT,
+        expect.objectContaining({
+          approvers: [
+            expect.objectContaining({
+              companyUserId: 55,
+              email: 'hr@example.com',
+            }),
+          ],
+          salaryApproval: {
+            step,
+            eligibleApproverNames: [],
+            recipientCanApprove: false,
+            escalatedToHr: true,
+          },
+        }),
+      );
     });
 
     it('requires the finance-approve permission for the second step', async () => {

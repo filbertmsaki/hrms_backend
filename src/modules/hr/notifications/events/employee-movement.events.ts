@@ -1,5 +1,7 @@
 import type { NotificationRecipient } from './leave.events';
 
+export type MovementApprovalStep = 'PRIMARY' | 'FINANCE' | 'MANAGEMENT';
+
 export class EmployeeMovementApprovalRequiredEvent {
   static readonly EVENT = 'hr.employee_movement.approval_required';
   constructor(
@@ -11,6 +13,12 @@ export class EmployeeMovementApprovalRequiredEvent {
     public readonly effectiveDate: string,
     public readonly reviewUrl: string,
     public readonly approvers: NotificationRecipient[],
+    public readonly salaryApproval?: {
+      step: MovementApprovalStep;
+      eligibleApproverNames: string[];
+      recipientCanApprove: boolean;
+      escalatedToHr?: boolean;
+    },
   ) {}
 }
 

@@ -4,12 +4,14 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { createHash } from 'crypto';
+import { CompaniesService } from '../../companies/companies.service';
 import {
   DataSource,
   EntityManager,
@@ -109,10 +111,13 @@ import {
   EmployeeMovementApprovedEvent,
   EmployeeMovementRejectedEvent,
   EmployeeMovementAppliedEvent,
+  type MovementApprovalStep,
+  type NotificationRecipient,
 } from '../notifications/events';
-import { buildNotificationRecipient } from '../notifications/notification-recipient.util';
-
-type MovementApprovalStep = 'PRIMARY' | 'FINANCE' | 'MANAGEMENT';
+import {
+  buildNotificationRecipient,
+  findHrAlertRecipients,
+} from '../notifications/notification-recipient.util';
 
 const MOVEMENT_APPROVAL_STEP_PERMISSIONS: Record<MovementApprovalStep, string> =
   {
@@ -144,6 +149,8 @@ function stableStringify(value: unknown): string {
 
 @Injectable()
 export class EmployeeMovementsService {
+  private readonly logger = new Logger(EmployeeMovementsService.name);
+
   constructor(
     private readonly dataSource: DataSource,
     private readonly configService: ConfigService,
@@ -158,6 +165,7 @@ export class EmployeeMovementsService {
     private readonly employmentHistory: EmploymentHistoryService,
     private readonly salaryService: EmployeeSalaryService,
     private readonly hrDocuments: HrDocumentsService,
+    private readonly companiesService: CompaniesService,
   ) {}
 
   // ---------------------------------------------------------------------
@@ -1749,34 +1757,143 @@ export class EmployeeMovementsService {
     );
   }
 
-  private async resolveManagerRecipient(
+  private async findSalaryApprovers(
     movement: EmployeeMovement,
-    manager: EntityManager,
+    step: MovementApprovalStep,
+    isLastStep: boolean,
   ) {
-    const employee = await manager.getRepository(Employee).findOne({
-      where: { id: movement.employeeId },
-    });
+    const primaryPermission = MOVEMENT_APPROVAL_STEP_PERMISSIONS.PRIMARY;
+    const stepPermission = MOVEMENT_APPROVAL_STEP_PERMISSIONS[step];
+    const members =
+      await this.companiesService.listActiveMembershipsWithPermission(
+        movement.companyId,
+        primaryPermission,
+      );
+    const approvers: { membershipId: number; name: string }[] = [];
 
-    if (!employee?.reports_to) {
-      return null;
+    for (const member of members) {
+      if (!member.permissions.includes(stepPermission)) continue;
+
+      const actor = narrowActorToPermissions(
+        {
+          id: member.userId,
+          email: member.email,
+          scope: 'company',
+          userType: 'COMPANY_USER',
+          companyId: movement.companyId,
+          companyMembershipId: member.membershipId,
+          employeeId: member.employeeId ?? undefined,
+          permissions: member.permissions,
+          roles: member.roles,
+          grants: member.grants,
+        },
+        [primaryPermission],
+      );
+
+      try {
+        this.assertMakerChecker(movement, actor);
+        await this.assertMovementAccess(actor, movement);
+        if (isLastStep) await this.assertSalaryAccess(actor, movement.employee);
+      } catch (error) {
+        if (error instanceof ForbiddenException) continue;
+        throw error;
+      }
+
+      approvers.push({
+        membershipId: member.membershipId,
+        name: `${member.firstName} ${member.lastName}`.trim(),
+      });
     }
 
-    const managerEmployee = await manager.getRepository(Employee).findOne({
-      where: { id: employee.reports_to },
-      relations: { company_user: { user: true } },
-    });
+    return approvers.sort((a, b) => a.name.localeCompare(b.name));
+  }
 
-    return buildNotificationRecipient(
-      (managerEmployee?.company_user as unknown as { user?: unknown })?.user as
-        | {
-            first_name?: string | null;
-            last_name?: string | null;
-            email?: string | null;
+  private async notifyApprovalRequired(
+    movement: EmployeeMovement,
+    step: MovementApprovalStep,
+    isLastStep = false,
+  ) {
+    try {
+      const approvers = this.movementHasSalaryChange(movement.changes)
+        ? await this.findSalaryApprovers(movement, step, isLastStep)
+        : null;
+
+      const hrRecipients: NotificationRecipient[] = [];
+      if (approvers?.length === 0) {
+        const hrUsers = await findHrAlertRecipients(
+          this.dataSource.manager,
+          movement.companyId,
+        );
+        for (const user of hrUsers) {
+          const recipient = buildNotificationRecipient(user, {
+            companyUserId: user.id,
+          });
+          if (recipient) hrRecipients.push(recipient);
+        }
+        if (hrRecipients.length === 0) {
+          this.logger.warn(
+            `No HR alert recipient could be reached for movement ${movement.id} at the ${step} approval step`,
+          );
+        }
+      }
+
+      const escalatedToHr = hrRecipients.length > 0;
+      const manager = escalatedToHr
+        ? null
+        : await this.resolveReportingManagerRecipient(movement);
+      const recipients = manager ? [manager] : hrRecipients;
+      if (!recipients.length) return;
+
+      const salaryApproval = approvers
+        ? {
+            step,
+            eligibleApproverNames: approvers.map(({ name }) => name),
+            recipientCanApprove: approvers.some(
+              ({ membershipId }) => membershipId === manager?.companyUserId,
+            ),
+            escalatedToHr,
           }
-        | null
-        | undefined,
-      { employeeId: managerEmployee?.id ?? null },
-    );
+        : undefined;
+      const reviewUrl = salaryApproval
+        ? `${this.configService.get<string>('APP_FRONTEND_URL')!.replace(/\/$/, '')}/dashboard/movements/cases`
+        : this.buildMovementDashboardUrl(movement);
+
+      this.eventEmitter.emit(
+        EmployeeMovementApprovalRequiredEvent.EVENT,
+        new EmployeeMovementApprovalRequiredEvent(
+          movement.companyId,
+          movement.id,
+          movement.movementNo,
+          movement.movementType,
+          `${movement.employee.first_name} ${movement.employee.last_name}`,
+          movement.effectiveDate,
+          reviewUrl,
+          recipients,
+          salaryApproval,
+        ),
+      );
+    } catch (error) {
+      this.logger.error(
+        `Could not prepare the ${step} approval notification for movement ${movement.id}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+    }
+  }
+
+  private async resolveReportingManagerRecipient(movement: EmployeeMovement) {
+    const managerId = movement.employee.reports_to;
+    if (!managerId) return null;
+
+    const manager = await this.dataSource.manager
+      .getRepository(Employee)
+      .findOne({
+        where: { id: managerId, company_id: movement.companyId },
+        relations: { company_user: { user: true } },
+      });
+    return buildNotificationRecipient(manager?.company_user?.user, {
+      employeeId: manager?.id,
+      companyUserId: manager?.company_user_id,
+    });
   }
 
   private buildMovementDashboardUrl(movement: EmployeeMovement): string {
@@ -1821,30 +1938,10 @@ export class EmployeeMovementsService {
 
       await manager.getRepository(EmployeeMovement).save(movement);
 
-      const managerRecipient = await this.resolveManagerRecipient(
-        movement,
-        manager,
-      );
-
-      if (managerRecipient) {
-        this.eventEmitter.emit(
-          EmployeeMovementApprovalRequiredEvent.EVENT,
-          new EmployeeMovementApprovalRequiredEvent(
-            movement.companyId,
-            movement.id,
-            movement.movementNo,
-            movement.movementType,
-            `${movement.employee.first_name} ${movement.employee.last_name}`,
-            movement.effectiveDate,
-            this.buildMovementDashboardUrl(movement),
-            [managerRecipient],
-          ),
-        );
-      }
-
       return movement;
     });
 
+    await this.notifyApprovalRequired(movement, 'PRIMARY');
     return movement;
   }
 
@@ -1983,7 +2080,7 @@ export class EmployeeMovementsService {
   ): Promise<EmployeeMovement> {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
 
-    const movement = await this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const movement = await this.lockMovement(companyId, movementId, manager);
       await this.assertMovementAccess(actor, movement);
       this.assertMakerChecker(movement, actor);
@@ -2074,9 +2171,17 @@ export class EmployeeMovementsService {
         }
       }
 
-      return movement;
+      return {
+        movement,
+        nextStep: steps.find((step) => !nextCompleted.includes(step)),
+        isLastStep: nextCompleted.length === steps.length - 1,
+      };
     });
 
+    const { movement, nextStep, isLastStep } = result;
+    if (nextStep && this.movementHasSalaryChange(movement.changes)) {
+      await this.notifyApprovalRequired(movement, nextStep, isLastStep);
+    }
     return movement;
   }
 
