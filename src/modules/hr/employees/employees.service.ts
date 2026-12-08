@@ -5626,7 +5626,8 @@ export class EmployeesService {
         identification.is_primary = dto.is_primary;
       if (
         (beforeIdentification.type === IdentificationTypeEnum.TAX_ID ||
-          identification.identification_type === IdentificationTypeEnum.TAX_ID) &&
+          identification.identification_type ===
+            IdentificationTypeEnum.TAX_ID) &&
         verificationFields.some(
           (field, index) =>
             identification[field] !== beforeVerificationFields[index],
