@@ -262,21 +262,33 @@ describe('AttendanceMobilePunchesService', () => {
       retentionLock as never,
     );
     // The default fixture represents a phone already approved for EMP-039.
-    (service as unknown as { deviceRegistrationRepository: unknown }).deviceRegistrationRepository = {
+    (
+      service as unknown as { deviceRegistrationRepository: unknown }
+    ).deviceRegistrationRepository = {
       findOne: jest.fn().mockResolvedValue({
-        id: 1, companyId: 1, employeeId: 39,
-        deviceIdentifier: 'android:device-1', status: 'ACTIVE',
+        id: 1,
+        companyId: 1,
+        employeeId: 39,
+        deviceIdentifier: 'android:device-1',
+        status: 'ACTIVE',
       }),
       save: jest.fn(async (value) => value),
-      manager: { transaction: jest.fn(async (callback) => callback({
-        getRepository: jest.fn(() => ({
-          findOne: jest.fn().mockResolvedValue({
-            id: 1, companyId: 1, employeeId: 39,
-            deviceIdentifier: 'android:device-1', status: 'ACTIVE',
+      manager: {
+        transaction: jest.fn(async (callback) =>
+          callback({
+            getRepository: jest.fn(() => ({
+              findOne: jest.fn().mockResolvedValue({
+                id: 1,
+                companyId: 1,
+                employeeId: 39,
+                deviceIdentifier: 'android:device-1',
+                status: 'ACTIVE',
+              }),
+              save: jest.fn(async (value) => value),
+            })),
           }),
-          save: jest.fn(async (value) => value),
-        })),
-      })) },
+        ),
+      },
     };
 
     employeeQueryBuilder.getOne.mockResolvedValue({
@@ -388,64 +400,126 @@ describe('AttendanceMobilePunchesService', () => {
 
   it('keeps a new personal phone pending until an administrator approves it', async () => {
     const registrationRepository = {
-      findOne: jest.fn()
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce({ id: 8, companyId: 1, employeeId: 39, deviceIdentifier: 'android:new', status: 'PENDING', lastEmployeeId: null }),
+      findOne: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({
+        id: 8,
+        companyId: 1,
+        employeeId: 39,
+        deviceIdentifier: 'android:new',
+        status: 'PENDING',
+        lastEmployeeId: null,
+      }),
       create: jest.fn((value) => ({ id: 8, ...value })),
       save: jest.fn(async (value) => value),
     };
-    const auditRepository = { create: jest.fn((value) => value), save: jest.fn(async (value) => value) };
+    const auditRepository = {
+      create: jest.fn((value) => value),
+      save: jest.fn(async (value) => value),
+    };
     const manager = {
-      getRepository: jest.fn((entity) => entity === AttendanceMobileDeviceRegistration ? registrationRepository : auditRepository),
+      getRepository: jest.fn((entity) =>
+        entity === AttendanceMobileDeviceRegistration
+          ? registrationRepository
+          : auditRepository,
+      ),
       query: jest.fn().mockResolvedValue(undefined),
     };
-    (service as unknown as { deviceRegistrationRepository: unknown }).deviceRegistrationRepository = {
+    (
+      service as unknown as { deviceRegistrationRepository: unknown }
+    ).deviceRegistrationRepository = {
       manager: { transaction: jest.fn((callback) => callback(manager)) },
     };
 
-    await expect(service.requestMobileDeviceRegistration({
-      companyId: 1, employeeId: 39,
-      dto: { deviceIdentifier: 'android:new', deviceInfo: { platform: 'android' } },
-    })).resolves.toMatchObject({ status: 'PENDING', employee_id: 39 });
-    expect(auditRepository.save).toHaveBeenCalledWith(expect.objectContaining({ action: 'REQUESTED' }));
+    await expect(
+      service.requestMobileDeviceRegistration({
+        companyId: 1,
+        employeeId: 39,
+        dto: {
+          deviceIdentifier: 'android:new',
+          deviceInfo: { platform: 'android' },
+        },
+      }),
+    ).resolves.toMatchObject({ status: 'PENDING', employee_id: 39 });
+    expect(auditRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'REQUESTED' }),
+    );
 
-    await expect(service.approveMobileDeviceRegistration({ companyId: 1, id: 8, actorId: 55 }))
-      .resolves.toMatchObject({ status: 'ACTIVE', employee_id: 39 });
-    expect(manager.query).toHaveBeenCalledWith('SELECT pg_advisory_xact_lock($1, $2)', [1, 39]);
-    expect(auditRepository.save).toHaveBeenCalledWith(expect.objectContaining({ action: 'APPROVED', actorCompanyUserId: 55 }));
+    await expect(
+      service.approveMobileDeviceRegistration({
+        companyId: 1,
+        id: 8,
+        actorId: 55,
+      }),
+    ).resolves.toMatchObject({ status: 'ACTIVE', employee_id: 39 });
+    expect(manager.query).toHaveBeenCalledWith(
+      'SELECT pg_advisory_xact_lock($1, $2)',
+      [1, 39],
+    );
+    expect(auditRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'APPROVED', actorCompanyUserId: 55 }),
+    );
   });
 
   it('requires release of the old phone before approving a replacement', async () => {
-    const pending = { id: 9, companyId: 1, employeeId: 39, deviceIdentifier: 'android:replacement', status: 'PENDING' };
+    const pending = {
+      id: 9,
+      companyId: 1,
+      employeeId: 39,
+      deviceIdentifier: 'android:replacement',
+      status: 'PENDING',
+    };
     const registrations = {
       findOne: jest.fn().mockResolvedValueOnce(pending).mockResolvedValueOnce({
-        id: 4, companyId: 1, employeeId: 39, deviceIdentifier: 'android:old', status: 'ACTIVE',
+        id: 4,
+        companyId: 1,
+        employeeId: 39,
+        deviceIdentifier: 'android:old',
+        status: 'ACTIVE',
       }),
       save: jest.fn(),
     };
-    (service as unknown as { deviceRegistrationRepository: unknown }).deviceRegistrationRepository = {
-      manager: { transaction: jest.fn((callback) => callback({
-        getRepository: jest.fn(() => registrations),
-        query: jest.fn().mockResolvedValue(undefined),
-      })) },
+    (
+      service as unknown as { deviceRegistrationRepository: unknown }
+    ).deviceRegistrationRepository = {
+      manager: {
+        transaction: jest.fn((callback) =>
+          callback({
+            getRepository: jest.fn(() => registrations),
+            query: jest.fn().mockResolvedValue(undefined),
+          }),
+        ),
+      },
     };
-    await expect(service.approveMobileDeviceRegistration({ companyId: 1, id: 9, actorId: 55 }))
-      .rejects.toThrow('Release the employee’s current device');
+    await expect(
+      service.approveMobileDeviceRegistration({
+        companyId: 1,
+        id: 9,
+        actorId: 55,
+      }),
+    ).rejects.toThrow('Release the employee’s current device');
     expect(registrations.save).not.toHaveBeenCalled();
   });
 
   it('rejects mobile punching from a phone without approval', async () => {
-    (service as unknown as { deviceRegistrationRepository: { findOne: jest.Mock } }).deviceRegistrationRepository.findOne.mockResolvedValue(null);
+    (
+      service as unknown as {
+        deviceRegistrationRepository: { findOne: jest.Mock };
+      }
+    ).deviceRegistrationRepository.findOne.mockResolvedValue(null);
     checkpointRepository.find.mockResolvedValue([]);
     wifiRepo.findActiveForBranch.mockResolvedValue([]);
-    await expect(service.checkIn({
-      companyId: 1, authenticatedEmployeeId: 39, employeeId: 39,
-      dto: {
-        clientRequestId: '00000000-0000-4000-8000-000000000099',
-        latitude: -6.792354, longitude: 39.208328,
-        deviceIdentifier: 'android:unapproved',
-      },
-    })).rejects.toThrow('administrator approval');
+    await expect(
+      service.checkIn({
+        companyId: 1,
+        authenticatedEmployeeId: 39,
+        employeeId: 39,
+        dto: {
+          clientRequestId: '00000000-0000-4000-8000-000000000099',
+          latitude: -6.792354,
+          longitude: 39.208328,
+          deviceIdentifier: 'android:unapproved',
+        },
+      }),
+    ).rejects.toThrow('administrator approval');
   });
 
   it('rejects remote attendance when the resolved shift does not allow it', async () => {

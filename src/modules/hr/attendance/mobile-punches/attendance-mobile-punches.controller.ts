@@ -170,9 +170,12 @@ export class AttendanceMobilePunchesController {
     @Body() dto: RequestAttendanceMobileDeviceDto,
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
   ) {
-    if (!req.user.employeeId) throw new ForbiddenException('A linked employee account is required.');
+    if (!req.user.employeeId)
+      throw new ForbiddenException('A linked employee account is required.');
     return this.mobilePunchesService.requestMobileDeviceRegistration({
-      companyId: req.user.companyId!, employeeId: req.user.employeeId, dto,
+      companyId: req.user.companyId!,
+      employeeId: req.user.employeeId,
+      dto,
     });
   }
 
@@ -184,7 +187,8 @@ export class AttendanceMobilePunchesController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
   ) {
     return this.mobilePunchesService.approveMobileDeviceRegistration({
-      companyId: req.user.companyId!, id,
+      companyId: req.user.companyId!,
+      id,
       actorId: req.user.companyMembershipId ?? req.user.id,
     });
   }
