@@ -24,6 +24,7 @@ import {
 } from './employee-profile-records.controller';
 import { EmployeeProfileRecordsService } from './employee-profile-records.service';
 import { EmployeesService } from './employees.service';
+import { EmployeeContact } from './entities/employee-contact.entity';
 import { EmployeeProfileRecordChange } from './entities/employee-profile-record-change.entity';
 import { EmployeeRelative } from './entities/employee-relative.entity';
 import { Employee } from './entities/employee.entity';
@@ -133,11 +134,17 @@ describePostgres('Family & Contacts in PostgreSQL', () => {
       database.getRepository(Employee),
     );
     service = new FamilyContactsService(database, access, new EventEmitter2());
+    const contacts = database.getRepository(EmployeeContact);
     const profile = new EmployeeProfileRecordsService(
       database.getRepository(EmployeeProfileRecordChange),
       database.getRepository(Employee),
       database,
-      {} as EmployeesService,
+      {
+        addContact: async (_companyId, targetEmployeeId, dto) =>
+          contacts.save(
+            contacts.create({ ...dto, employee_id: targetEmployeeId }),
+          ),
+      } as EmployeesService,
       service,
       access,
     );
@@ -390,6 +397,77 @@ describePostgres('Family & Contacts in PostgreSQL', () => {
     await api.get(hr()).set(admin('manager')).expect(403);
     await api.get(hr()).set(admin('scoped')).expect(403);
     await api.get(hr()).set(admin('other-reviewer')).expect(404);
+  });
+
+  it('queues a contact for an in-scope HR reviewer before applying it', async () => {
+    const owner = await actor(
+      'owner',
+      companyId,
+      ['data_scope:self', 'self_service_requests:final_approve'],
+      true,
+    );
+    await actor('limited', companyId, [
+      'data_scope:self',
+      'self_service_requests:final_approve',
+    ]);
+    const contacts = database.getRepository(EmployeeContact);
+    const payload = {
+      contact_type: 'personal',
+      email: 'new-contact@example.test',
+    };
+    await request(app.getHttpServer())
+      .post('/me/profile-records/contact')
+      .set(admin('owner'))
+      .send({ data: { ...payload, is_verified: true } })
+      .expect(400);
+    const submitted = await request(app.getHttpServer())
+      .post('/me/profile-records/contact')
+      .set(admin('owner'))
+      .send({ data: payload })
+      .expect(201);
+    expect(submitted.body.status).toBe('PENDING_HR');
+    expect(await contacts.countBy({ employee_id: owner.employeeId })).toBe(0);
+
+    const queue = '/hr/profile-record-changes';
+    const list = await request(app.getHttpServer())
+      .get(queue)
+      .query({ employee_id: owner.employeeId, status: 'PENDING_HR' })
+      .set(admin('reviewer'))
+      .expect(200);
+    expect(list.body.map((row: { id: number }) => row.id)).toEqual([
+      submitted.body.id,
+    ]);
+    await request(app.getHttpServer())
+      .get(queue)
+      .query({ employee_id: employeeId, status: 'PENDING_HR' })
+      .set(admin('reviewer'))
+      .expect(200, []);
+
+    const decision = `${queue}/${submitted.body.id}`;
+    await request(app.getHttpServer())
+      .post(`${decision}/approve`)
+      .set(admin('owner'))
+      .expect(403);
+    await request(app.getHttpServer())
+      .post(`${decision}/approve`)
+      .set(admin('limited'))
+      .expect(404);
+    await request(app.getHttpServer())
+      .post(`${decision}/reject`)
+      .set(admin('limited'))
+      .send({ comment: 'Out of scope' })
+      .expect(404);
+    await request(app.getHttpServer())
+      .post(`${decision}/approve`)
+      .set(admin('reviewer'))
+      .expect(201);
+    await request(app.getHttpServer())
+      .post(`${decision}/approve`)
+      .set(admin('reviewer'))
+      .expect(409);
+    expect(await contacts.findBy({ employee_id: owner.employeeId })).toEqual([
+      expect.objectContaining({ email: payload.email, is_verified: false }),
+    ]);
   });
 
   it('reuses the HR queue, leaves pending changes separate and supports independent company policies', async () => {

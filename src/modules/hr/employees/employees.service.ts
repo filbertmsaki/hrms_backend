@@ -5181,6 +5181,8 @@ export class EmployeesService {
       throw new NotFoundException('Employee contact has been archived');
     }
 
+    const previousPhone = contact.phone_number;
+    const previousEmail = contact.email;
     if (dto.contact_type !== undefined) contact.contact_type = dto.contact_type;
     if (dto.phone_number !== undefined)
       contact.phone_number = this.normalizeOptionalString(dto.phone_number);
@@ -5188,7 +5190,14 @@ export class EmployeesService {
       contact.email =
         this.normalizeOptionalString(dto.email)?.toLowerCase() ?? null;
     if (dto.is_primary !== undefined) contact.is_primary = dto.is_primary;
-    if (dto.is_verified !== undefined) contact.is_verified = dto.is_verified;
+    if (dto.is_verified !== undefined) {
+      contact.is_verified = dto.is_verified;
+    } else if (
+      contact.phone_number !== previousPhone ||
+      contact.email !== previousEmail
+    ) {
+      contact.is_verified = false;
+    }
     if (dto.notes !== undefined)
       contact.notes = this.normalizeOptionalString(dto.notes);
 

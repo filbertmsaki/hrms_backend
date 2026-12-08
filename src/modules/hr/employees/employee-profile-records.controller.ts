@@ -25,7 +25,7 @@ type ChangeBody = { data?: Record<string, unknown>; reason?: string };
 
 /**
  * Employee self-service create / edit / delete of own profile records.
- * Sensitive records (IDs, bank accounts, next of kin) wait for HR approval;
+ * Sensitive records (contacts, IDs, bank accounts, next of kin) wait for HR approval;
  * every change is kept in the audit log and can be rolled back (via HR).
  */
 @ApiTags('Employee Self-Service Profile Records')
@@ -109,11 +109,12 @@ export class HrProfileRecordChangesController {
   list(
     @Req() req: Req,
     @Query('status') status?: string,
-    @Query('employee_id') employeeId?: string,
+    @Query('employee_id', new ParseIntPipe({ optional: true }))
+    employeeId?: number,
   ) {
     return this.service.listForHr(req.user, {
       status,
-      employee_id: employeeId ? Number(employeeId) : undefined,
+      employee_id: employeeId,
     });
   }
 

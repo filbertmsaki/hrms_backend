@@ -227,6 +227,7 @@ export class EmployeeProfileRecordsService {
       this.handlers[recordType].createDto,
       body,
     );
+    this.assertSelfEditableFields(recordType, dto);
     const sensitive = this.isSensitive(recordType);
     const change = this.changes.create({
       company_id: employee.company_id,
@@ -268,6 +269,7 @@ export class EmployeeProfileRecordsService {
       this.handlers[recordType].updateDto,
       body,
     );
+    this.assertSelfEditableFields(recordType, dto);
     if (!Object.keys(dto).length) {
       throw new BadRequestException('Nothing to change');
     }
@@ -400,12 +402,12 @@ export class EmployeeProfileRecordsService {
     if (query.status) where.status = query.status;
     const employeeIds = await this.access.getAccessibleEmployeeIds(actor);
     if (
-      query.employee_id &&
+      query.employee_id !== undefined &&
       employeeIds &&
       !employeeIds.includes(query.employee_id)
     )
       return [];
-    if (query.employee_id) where.employee_id = query.employee_id;
+    if (query.employee_id !== undefined) where.employee_id = query.employee_id;
     else if (employeeIds) where.employee_id = In(employeeIds);
     if (!this.familyContacts.can(actor, FAMILY_CONTACT_PERMISSIONS.read)) {
       where.record_type = In(
@@ -489,6 +491,9 @@ export class EmployeeProfileRecordsService {
     const change = await this.findPendingForHr(actor, changeId);
     if (change.record_type === 'relative')
       return this.familyContacts.review(actor, changeId, false, comment);
+    if (change.requested_by_user_id === actor.id) {
+      throw new ForbiddenException('You cannot reject your own request');
+    }
     if (!comment?.trim()) {
       throw new BadRequestException('A rejection reason is required');
     }
@@ -679,6 +684,12 @@ export class EmployeeProfileRecordsService {
     if (!change) throw new NotFoundException('Request not found');
     if (change.record_type === 'relative')
       await this.familyContacts.findEmployee(actor, change.employee_id);
+    else {
+      const employeeIds = await this.access.getAccessibleEmployeeIds(actor);
+      if (employeeIds && !employeeIds.includes(change.employee_id)) {
+        throw new NotFoundException('Request not found');
+      }
+    }
     if (change.status !== 'PENDING_HR') {
       throw new ConflictException('This request is no longer pending');
     }
@@ -722,6 +733,12 @@ export class EmployeeProfileRecordsService {
 
   private isSensitive(type: ProfileRecordType) {
     return SENSITIVE_PROFILE_RECORD_TYPES.includes(type);
+  }
+
+  private assertSelfEditableFields(type: ProfileRecordType, dto: Dto) {
+    if (type === 'contact' && 'is_verified' in dto) {
+      throw new BadRequestException('Contact verification must be done by HR');
+    }
   }
 
   private async validateDto(cls: new () => object, body: Dto): Promise<Dto> {
