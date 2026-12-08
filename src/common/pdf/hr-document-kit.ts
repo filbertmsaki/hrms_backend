@@ -19,6 +19,8 @@ export const HR_DOC_TOKENS = {
   text: '#333333',
   muted: '#666666',
   navy: '#1d385f',
+  navySoft: '#e8eef5',
+  labelBg: '#f0f3f7',
   border: '#c1cddd',
   white: '#FFFFFF',
 } as const;
@@ -84,6 +86,48 @@ export type HrDocHandle = {
   /** Resolves with the PDF bytes after `doc.end()`. */
   finished: Promise<Buffer>;
 };
+
+const logoCache = new Map<string, { at: number; data: Buffer | null }>();
+
+/**
+ * Reads a company logo through `read` (FilesService.readManagedFile) and
+ * keeps it for ten minutes; a failed read is cached as "no logo" so one bad
+ * path does not slow every document.
+ */
+export async function loadHrDocLogo(
+  url: string | null | undefined,
+  read: ((url: string) => Promise<Buffer | null>) | null | undefined,
+): Promise<Buffer | null> {
+  if (!url || !read) return null;
+  const hit = logoCache.get(url);
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.data;
+  let data: Buffer | null = null;
+  try {
+    data = await read(url);
+  } catch {
+    data = null;
+  }
+  if (logoCache.size > 200) logoCache.clear();
+  logoCache.set(url, { at: Date.now(), data });
+  return data;
+}
+
+/** "8 Dec 2026, 14:05" in the timezone (ISO fallback for a bad zone). */
+export function formatHrGeneratedAt(date: Date, timezone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: timezone,
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
 
 /** A4 document with the standard margins and buffered pages (for footers). */
 export function createHrA4Document(info: {
@@ -292,6 +336,186 @@ export function drawHrFooters(
       );
     doc.page.margins.bottom = savedBottom;
   }
+}
+
+/** Grid and table geometry, the same as the leave application form. */
+export const HR_DOC_GRID = {
+  labelSize: 7.5,
+  valueSize: 8.5,
+  cellPad: 5,
+  rowMin: 18,
+  headingHeight: 16,
+  sectionGap: 8,
+  /** Label column share of the full width in a label/value grid. */
+  labelShare: 0.2,
+} as const;
+
+export const HR_DOC_NOT_RECORDED = 'Not recorded';
+
+/**
+ * Navy section band with the title in white capitals. Moves to the next page
+ * with `keepWith` points (its first row) when both do not fit here.
+ */
+export function drawHrSectionHeading(
+  doc: PDFKit.PDFDocument,
+  title: string,
+  keepWith: number,
+): void {
+  const C = HR_DOC_TOKENS;
+  const G = HR_DOC_GRID;
+  hrDocEnsureSpace(
+    doc,
+    G.headingHeight +
+      Math.min(keepWith, hrDocUsableHeight(doc) - G.headingHeight),
+  );
+  const { left, width } = hrDocFrame(doc);
+  const y = doc.y;
+  doc.rect(left, y, width, G.headingHeight).fill(C.navy);
+  doc
+    .font('Helvetica-Bold')
+    .fontSize(G.valueSize)
+    .fillColor(C.white)
+    .text(title.toUpperCase(), left + 7, y + 4.5, {
+      width: width - 14,
+      characterSpacing: 0.6,
+      lineBreak: false,
+    });
+  doc.x = left;
+  doc.y = y + G.headingHeight;
+}
+
+/** Thin border box in the document's border colour. */
+export function hrDocBox(
+  doc: PDFKit.PDFDocument,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  doc
+    .rect(x, y, w, h)
+    .lineWidth(0.5)
+    .strokeColor(HR_DOC_TOKENS.border)
+    .stroke();
+}
+
+/** Vertical rule in the border colour. */
+export function hrDocVline(
+  doc: PDFKit.PDFDocument,
+  x: number,
+  y: number,
+  h: number,
+): void {
+  doc
+    .moveTo(x, y)
+    .lineTo(x, y + h)
+    .lineWidth(0.5)
+    .strokeColor(HR_DOC_TOKENS.border)
+    .stroke();
+}
+
+export type HrGridCell = { label: string; value: string; strong?: boolean };
+export type HrGridRow = HrGridCell[];
+
+function hrGridRowHeight(
+  doc: PDFKit.PDFDocument,
+  row: HrGridRow,
+  width: number,
+): number {
+  const G = HR_DOC_GRID;
+  const labelW = width * G.labelShare;
+  const cellW = row.length === 1 ? width : width / 2;
+  return Math.max(
+    G.rowMin,
+    ...row.map((cell) => {
+      doc.font('Helvetica-Bold').fontSize(G.labelSize);
+      const lh = doc.heightOfString(cell.label, {
+        width: labelW - 2 * G.cellPad,
+      });
+      doc
+        .font(cell.strong ? 'Helvetica-Bold' : 'Helvetica')
+        .fontSize(cell.strong ? 9 : G.valueSize);
+      const vh = doc.heightOfString(cell.value || ' ', {
+        width: cellW - labelW - 2 * G.cellPad,
+      });
+      return Math.max(lh, vh) + 2 * G.cellPad;
+    }),
+  );
+}
+
+/**
+ * Bordered label/value grid (the leave form's "Employee Information"). Two
+ * cells per row use 20/30/20/30 columns; one cell spans the row with the
+ * same 20% label column. Rows never split across pages. `HR_DOC_NOT_RECORDED`
+ * values are set in muted italics.
+ */
+export function drawHrGrid(doc: PDFKit.PDFDocument, rows: HrGridRow[]): void {
+  const C = HR_DOC_TOKENS;
+  const G = HR_DOC_GRID;
+  const { left, width } = hrDocFrame(doc);
+  const labelW = width * G.labelShare;
+  const half = width / 2;
+  for (const row of rows) {
+    const h = hrGridRowHeight(doc, row, width);
+    hrDocEnsureSpace(doc, h);
+    const y = doc.y;
+    const cellW = row.length === 1 ? width : half;
+    row.forEach((cell, i) => {
+      const x = left + i * half;
+      doc.rect(x, y, labelW, h).fill(C.labelBg);
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(G.labelSize)
+        .fillColor(C.text)
+        .text(cell.label, x + G.cellPad, y + G.cellPad, {
+          width: labelW - 2 * G.cellPad,
+        });
+      const muted = cell.value === HR_DOC_NOT_RECORDED;
+      doc
+        .font(
+          cell.strong
+            ? 'Helvetica-Bold'
+            : muted
+              ? 'Helvetica-Oblique'
+              : 'Helvetica',
+        )
+        .fontSize(cell.strong ? 9 : G.valueSize)
+        .fillColor(muted ? C.muted : C.ink)
+        .text(cell.value, x + labelW + G.cellPad, y + G.cellPad, {
+          width: cellW - labelW - 2 * G.cellPad,
+        });
+      hrDocBox(doc, x, y, cellW, h);
+      hrDocVline(doc, x + labelW, y, h);
+    });
+    doc.x = left;
+    doc.y = y + h;
+  }
+  doc.y += G.sectionGap;
+}
+
+/** Section band followed by its grid, kept with the first row. */
+export function drawHrGridSection(
+  doc: PDFKit.PDFDocument,
+  title: string,
+  rows: HrGridRow[],
+): void {
+  const { width } = hrDocFrame(doc);
+  drawHrSectionHeading(
+    doc,
+    title,
+    rows.length ? hrGridRowHeight(doc, rows[0], width) : 0,
+  );
+  drawHrGrid(doc, rows);
+}
+
+/** Small muted italic note under a section. */
+export function drawHrNote(doc: PDFKit.PDFDocument, text: string): void {
+  const { left, width } = hrDocFrame(doc);
+  doc.font('Helvetica-Oblique').fontSize(7);
+  hrDocEnsureSpace(doc, doc.heightOfString(text, { width }) + 4);
+  doc.fillColor(HR_DOC_TOKENS.muted).text(text, left, doc.y, { width });
+  doc.x = left;
+  doc.y += HR_DOC_GRID.sectionGap;
 }
 
 /** Verification QR as PNG bytes, same settings as the leave PDF. */

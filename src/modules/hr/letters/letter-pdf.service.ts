@@ -8,8 +8,10 @@ import {
   drawHrFooters,
   drawHrLetterhead,
   drawHrRichTextFlow,
+  formatHrGeneratedAt,
   hrDocEnsureSpace,
   hrDocFrame,
+  loadHrDocLogo,
 } from '../../../common/pdf/hr-document-kit';
 
 export type LetterPdfInput = {
@@ -53,11 +55,6 @@ const SIGNATURE_LINE = 160;
  */
 @Injectable()
 export class LetterPdfService {
-  private static logoCache = new Map<
-    string,
-    { at: number; data: Buffer | null }
-  >();
-
   constructor(@Optional() private readonly filesService?: FilesService) {}
 
   async render(input: LetterPdfInput): Promise<Buffer> {
@@ -66,9 +63,11 @@ export class LetterPdfService {
     const logo =
       input.logo !== undefined
         ? input.logo
-        : input.logoUrl
-          ? await this.readLogo(input.logoUrl)
-          : null;
+        : await loadHrDocLogo(input.logoUrl, (url) =>
+            this.filesService
+              ? this.filesService.readManagedFile(url)
+              : Promise.resolve(null),
+          );
     const { doc, finished } = createHrA4Document({
       title: `${input.letterTypeLabel} – ${input.referenceNo}`,
       author: input.branding.companyName,
@@ -274,45 +273,13 @@ export class LetterPdfService {
       referenceLabel: issued
         ? `Letter reference: ${input.referenceNo}`
         : 'Letter reference: Draft',
-      generatedLabel: `Generated ${formatGenerated(input.generatedAt, input.timezone)}`,
+      generatedLabel: `Generated ${formatHrGeneratedAt(input.generatedAt, input.timezone)}`,
     });
     doc.end();
     return finished;
-  }
-
-  private async readLogo(url: string): Promise<Buffer | null> {
-    if (!this.filesService) return null;
-    const hit = LetterPdfService.logoCache.get(url);
-    if (hit && Date.now() - hit.at < 10 * 60_000) return hit.data;
-    let data: Buffer | null = null;
-    try {
-      data = await this.filesService.readManagedFile(url);
-    } catch {
-      data = null;
-    }
-    if (LetterPdfService.logoCache.size > 200)
-      LetterPdfService.logoCache.clear();
-    LetterPdfService.logoCache.set(url, { at: Date.now(), data });
-    return data;
   }
 }
 
 function label(value: string | null | undefined) {
   return !!value && value.trim().length > 0;
-}
-
-function formatGenerated(date: Date, timezone: string): string {
-  try {
-    return new Intl.DateTimeFormat('en-GB', {
-      timeZone: timezone,
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(date);
-  } catch {
-    return date.toISOString().slice(0, 16).replace('T', ' ');
-  }
 }

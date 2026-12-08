@@ -1,166 +1,612 @@
-import { Injectable } from '@nestjs/common';
-import PDFDocument from 'pdfkit';
+import { Injectable, Optional } from '@nestjs/common';
+import { DataSource, In, LessThanOrEqual } from 'typeorm';
+import {
+  HR_DOC_GRID,
+  HR_DOC_NOT_RECORDED,
+  HR_DOC_TOKENS,
+  HrDocBranding,
+  HrGridRow,
+  brandingFromCompanyMetadata,
+  createHrA4Document,
+  drawHrFooters,
+  drawHrGridSection,
+  drawHrLetterhead,
+  drawHrNote,
+  drawHrSectionHeading,
+  formatHrGeneratedAt,
+  hrDocBox,
+  hrDocEnsureSpace,
+  hrDocFrame,
+  hrDocUsableHeight,
+  hrDocVline,
+  loadHrDocLogo,
+} from '../../../../common/pdf/hr-document-kit';
+import { Company } from '../../../companies/entities/company.entity';
+import { FilesService } from '../../../files/files.service';
+import { amountWordsWithCurrency } from '../../contracts/contract-format';
+import { readLogo as readContractLogo } from '../../contracts/contract-settings.service';
+import { Employee } from '../../employees/entities/employee.entity';
+import { IdentificationTypeEnum } from '../../employees/enums/identification-type.enum';
+import {
+  EmployeePayrollEnrollment,
+  EmployeeStatutoryMembership,
+} from '../entities/employee-payroll-enrollment.entities';
+import {
+  PublishedPayslipLineCategory as LineCategory,
+  PublishedPayslipPaymentStatus,
+} from '../entities/published-payslip.entity';
+import { StatutoryScheme } from '../entities/statutory.entities';
+import {
+  EmployeePayrollEnrollmentStatusEnum,
+  StatutorySchemeTypeEnum,
+} from '../payroll.enums';
 import type { FinancePayslip } from './published-payslip.service';
 
-type PayslipIdentity = {
-  companyName: string;
-  employeeName: string;
-  employeeNumber: string | null;
+const DEFAULT_TIMEZONE = 'Africa/Dar_es_Salaam';
+
+/** Everything printed on a payslip besides the published amounts. */
+export type PayslipPdfContext = {
+  branding: Omit<HrDocBranding, 'logo'>;
+  /** Logo bytes, already loaded (null when the company has none). */
+  logo: Buffer | null;
+  timezone: string;
+  employee: {
+    name: string;
+    employeeNo: string | null;
+    position: string | null;
+    department: string | null;
+    branch: string | null;
+    hireDate: string | null;
+    taxId: string | null;
+    /** "NSSF · 1234567" */
+    pension: string | null;
+    paymentMethod: string | null;
+    /** "CRDB Bank · **** 4321" */
+    bankAccount: string | null;
+  };
+  generatedAt: Date;
 };
 
-type AmountRow = { label: string; amount: string; bold?: boolean };
+type AmountRow = { label: string; amount: string | null; muted?: boolean };
+type AmountColumn = { title: string; rows: AmountRow[]; total: AmountRow };
 
-const INK = '#17233C';
-const MUTED = '#455571';
+const EARNING_CATEGORIES = new Set<string>([
+  LineCategory.BASIC,
+  LineCategory.ALLOWANCE,
+  LineCategory.BONUS,
+  LineCategory.OVERTIME,
+  LineCategory.ARREARS,
+  LineCategory.ADJUSTMENT,
+  LineCategory.OTHER_EARNING,
+]);
+const DEDUCTION_CATEGORIES = new Set<string>([
+  LineCategory.PAYE,
+  LineCategory.PENSION,
+  LineCategory.HEALTH_INSURANCE,
+  LineCategory.OTHER_STATUTORY,
+  LineCategory.LOAN,
+  LineCategory.SALARY_ADVANCE,
+  LineCategory.OTHER_DEDUCTION,
+]);
 
-function amountText(amount: string, currency: string) {
-  const [whole, decimal = '00'] = amount.split('.');
+const ROW_H = 16;
+const AMOUNT_W = 84;
+
+/** "1234567.5" → "1,234,567.50" (exact string arithmetic, no float). */
+export function payslipAmount(amount: string): string {
+  const negative = amount.trim().startsWith('-');
+  const [whole, decimal = '00'] = amount.trim().replace(/^-/, '').split('.');
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return `${currency} ${grouped}.${decimal.padEnd(2, '0')}`;
+  return `${negative ? '-' : ''}${grouped}.${decimal.padEnd(2, '0').slice(0, 2)}`;
 }
 
-function categoryText(category: string) {
-  const label = category.toLowerCase().replace(/_/g, ' ');
-  return label.charAt(0).toUpperCase() + label.slice(1);
+/** "2026-11" → "November 2026". */
+export function payslipPeriodLabel(period: string): string {
+  const [y, m] = period.split('-').map(Number);
+  if (!y || !m) return period;
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'UTC',
+    month: 'long',
+    year: 'numeric',
+  }).format(new Date(Date.UTC(y, m - 1, 1)));
 }
 
-function amountRows(
-  doc: PDFKit.PDFDocument,
-  heading: string,
-  currency: string,
-  rows: AmountRow[],
-) {
-  function sectionTitle() {
-    doc.font('Helvetica-Bold').fontSize(12).fillColor(INK).text(heading);
-    doc.moveDown(0.4);
-  }
-
-  sectionTitle();
-  for (const row of rows) {
-    const left = doc.page.margins.left;
-    const width = doc.page.width - left - doc.page.margins.right;
-    const amountWidth = 150;
-    const labelWidth = width - amountWidth - 18;
-    const text = amountText(row.amount, currency);
-    const font = row.bold ? 'Helvetica-Bold' : 'Helvetica';
-    doc.font(font).fontSize(10).fillColor(INK);
-    const height = Math.max(
-      doc.heightOfString(row.label, { width: labelWidth }),
-      doc.heightOfString(text, { width: amountWidth }),
-    );
-    if (doc.y + height + 10 > doc.page.height - doc.page.margins.bottom) {
-      doc.addPage();
-      sectionTitle();
-      doc.font(font).fontSize(10).fillColor(INK);
-    }
-    const y = doc.y;
-    doc.text(row.label, left, y, { width: labelWidth });
-    doc.text(text, left + width - amountWidth, y, {
-      width: amountWidth,
-      align: 'right',
-    });
-    doc.x = left;
-    doc.y = y + height + 8;
-  }
+function shortDate(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const [y, m, d] = value.slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return value;
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'UTC',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date(Date.UTC(y, m - 1, d)));
 }
 
-/** Builds a private PDF from the published amounts without storing a copy. */
+function humanize(value: string): string {
+  const text = value.replace(/[_-]+/g, ' ').toLowerCase().trim();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function paymentStatusLabel(status: PublishedPayslipPaymentStatus): string {
+  if (status === 'PAID') return 'Paid';
+  if (status === 'FAILED') return 'Payment failed';
+  return 'Payment pending';
+}
+
+function orNot(value: string | null | undefined): string {
+  return value && value.trim() ? value.trim() : HR_DOC_NOT_RECORDED;
+}
+
+function maskAccount(number: string | null | undefined): string | null {
+  const digits = (number ?? '').replace(/\s+/g, '');
+  if (!digits) return null;
+  return digits.length <= 4 ? digits : `**** ${digits.slice(-4)}`;
+}
+
+function monthBounds(period: string) {
+  const [y, m] = period.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const mm = String(m).padStart(2, '0');
+  return { start: `${y}-${mm}-01`, end: `${y}-${mm}-${last}` };
+}
+
+/**
+ * Employee payslip PDF on the shared HR document kit (the same letterhead,
+ * section bands, grids and footer as letters, contracts and the leave form).
+ * Built on request from the published amounts; no copy is stored.
+ */
 @Injectable()
 export class MyPayslipPdfService {
-  render(payslip: FinancePayslip, identity: PayslipIdentity): Promise<Buffer> {
-    return new Promise<Buffer>((resolve, reject) => {
-      const document = new PDFDocument({
-        size: 'A4',
-        margin: 48,
-        info: { Title: `Payslip ${payslip.period}` },
+  constructor(
+    private readonly dataSource: DataSource,
+    @Optional() private readonly filesService?: FilesService,
+  ) {}
+
+  /** Letterhead, employee and payment facts for one payslip. */
+  async context(
+    companyId: number,
+    employeeId: number,
+    period: string,
+    now = new Date(),
+  ): Promise<PayslipPdfContext> {
+    const manager = this.dataSource.manager;
+    const { start, end } = monthBounds(period);
+    const [company, employee, enrollments, memberships] = await Promise.all([
+      manager.getRepository(Company).findOneBy({ id: companyId }),
+      manager.getRepository(Employee).findOne({
+        where: { id: employeeId, company_id: companyId },
+        relations: {
+          primary_position: true,
+          primary_department: true,
+          primary_branch: true,
+          identifications: true,
+        },
+      }),
+      manager.getRepository(EmployeePayrollEnrollment).find({
+        where: {
+          companyId,
+          employeeId,
+          status: In([
+            EmployeePayrollEnrollmentStatusEnum.ACTIVE,
+            EmployeePayrollEnrollmentStatusEnum.ENDED,
+          ]),
+          effectiveFrom: LessThanOrEqual(end),
+        },
+        relations: { bankAccount: true },
+        order: { effectiveFrom: 'DESC' },
+      }),
+      manager.getRepository(EmployeeStatutoryMembership).find({
+        where: { companyId, employeeId, effectiveFrom: LessThanOrEqual(end) },
+        order: { effectiveFrom: 'DESC' },
+      }),
+    ]);
+
+    const brand = brandingFromCompanyMetadata(
+      company?.name ?? 'Employer',
+      company?.metadata,
+    );
+    const logo =
+      (await loadHrDocLogo(brand.logoUrl, (url) =>
+        this.filesService
+          ? this.filesService.readManagedFile(url)
+          : Promise.resolve(null),
+      )) ?? (company ? readContractLogo(company.metadata) : null);
+
+    const enrollment =
+      enrollments.find((e) => !e.effectiveTo || e.effectiveTo >= start) ?? null;
+    const bank = enrollment?.bankAccount ?? null;
+    const bankAccount = bank
+      ? [
+          bank.bank_name ?? bank.mobile_money_provider,
+          maskAccount(bank.account_number),
+        ]
+          .filter(Boolean)
+          .join(' · ') || null
+      : null;
+
+    const current = memberships.filter(
+      (m) => !m.effectiveTo || m.effectiveTo >= start,
+    );
+    let pension: string | null = null;
+    if (current.length) {
+      const schemes = await manager.getRepository(StatutoryScheme).find({
+        where: {
+          companyId,
+          code: In(current.map((m) => m.schemeCode)),
+          schemeType: StatutorySchemeTypeEnum.PENSION,
+        },
       });
-      const chunks: Buffer[] = [];
-      document.on('data', (chunk: Buffer) => chunks.push(chunk));
-      document.on('error', reject);
-      document.on('end', () => resolve(Buffer.concat(chunks)));
+      const pensionCodes = new Set(schemes.map((s) => s.code));
+      const member = current.find(
+        (m) => pensionCodes.has(m.schemeCode) && m.membershipNumber,
+      );
+      if (member) pension = `${member.schemeCode} · ${member.membershipNumber}`;
+    }
 
-      document
-        .font('Helvetica-Bold')
-        .fontSize(22)
-        .fillColor(INK)
-        .text('Payslip');
-      document
-        .fontSize(13)
-        .text(identity.companyName)
-        .moveDown(0.6)
-        .font('Helvetica')
-        .fontSize(10)
-        .fillColor(MUTED)
-        .text(
-          identity.employeeNumber
-            ? `${identity.employeeName} · ${identity.employeeNumber}`
-            : identity.employeeName,
-        )
-        .text(`Pay period: ${payslip.period}`)
-        .text(`Reference: ${payslip.reference}`)
-        .text(
-          `Payment: ${categoryText(payslip.paymentStatus)}${payslip.paymentDate ? ` · ${payslip.paymentDate}` : ''}`,
-        )
-        .moveDown();
+    const tin = employee?.identifications?.find(
+      (i) => i.identification_type === IdentificationTypeEnum.TAX_ID,
+    );
 
-      const proration = payslip.proration;
-      if (proration) {
-        document
-          .font('Helvetica-Bold')
-          .fontSize(12)
-          .fillColor(INK)
-          .text('Salary proration')
-          .moveDown(0.4)
-          .font('Helvetica')
-          .fontSize(10)
-          .text(
-            `Payroll period: ${proration.periodStart} to ${proration.periodEnd}`,
-          )
-          .text(`Hire date: ${proration.hireDate ?? 'Unavailable'}`)
-          .text(
-            `Eligible dates: ${proration.payableFrom} to ${proration.payableTo}`,
-          )
-          .text(`Total payroll period days: ${proration.periodDays}`)
-          .text(`Eligible payable days: ${proration.eligibleDays}`)
-          .text(
-            `Proration: ${proration.percentage}% (${categoryText(proration.method)}, divisor ${proration.divisor})`,
-          )
-          .moveDown();
-      }
-      amountRows(document, 'Pay summary', payslip.currency, [
-        ...(proration
-          ? [
-              {
-                label: 'Full monthly basic salary',
-                amount: proration.monthlyBasicSalary,
-              },
-            ]
-          : []),
-        {
-          label: proration ? 'Prorated basic salary' : 'Basic salary',
-          amount: payslip.basicSalary,
-        },
-        { label: 'Gross salary', amount: payslip.grossSalary },
-        { label: 'Total deductions', amount: payslip.totalDeductions },
-        {
-          label: 'Employer contributions',
-          amount: payslip.employerContributions,
-        },
-        { label: 'Net salary', amount: payslip.netSalary, bold: true },
-      ]);
-      if (payslip.lines.length) {
-        document.moveDown();
-        amountRows(
-          document,
-          'Pay details',
-          payslip.currency,
-          payslip.lines.map((line) => ({
-            label: `${categoryText(line.category)} · ${line.label}`,
-            amount: line.amount,
-          })),
-        );
-      }
-      document.end();
+    return {
+      branding: {
+        companyName: brand.companyName,
+        address: brand.address,
+        phone: brand.phone,
+        email: brand.email,
+        website: brand.website,
+      },
+      logo,
+      timezone: brand.timezone || DEFAULT_TIMEZONE,
+      employee: {
+        name: employee
+          ? [employee.first_name, employee.middle_name, employee.last_name]
+              .filter((part) => part && part.trim())
+              .join(' ')
+          : 'Employee',
+        employeeNo: employee?.employee_no ?? null,
+        position: employee?.primary_position?.name ?? null,
+        department: employee?.primary_department?.name ?? null,
+        branch: employee?.primary_branch?.name ?? null,
+        hireDate: employee?.hire_date ?? null,
+        taxId: tin?.identification_number ?? null,
+        pension,
+        paymentMethod: enrollment ? humanize(enrollment.paymentMethod) : null,
+        bankAccount,
+      },
+      generatedAt: now,
+    };
+  }
+
+  async render(
+    payslip: FinancePayslip,
+    context: PayslipPdfContext,
+  ): Promise<Buffer> {
+    const periodLabel = payslipPeriodLabel(payslip.period);
+    const { doc, finished } = createHrA4Document({
+      title: `Payslip ${periodLabel} – ${payslip.reference}`,
+      author: context.branding.companyName,
+      subject: `Payslip for ${context.employee.name}, ${periodLabel}`,
     });
+
+    const meta: Array<[string, string]> = [
+      ['Reference', payslip.reference],
+      ['Pay period', periodLabel],
+      ['Status', paymentStatusLabel(payslip.paymentStatus)],
+    ];
+    if (payslip.paymentDate)
+      meta.push(['Pay date', shortDate(payslip.paymentDate) ?? '']);
+    drawHrLetterhead(
+      doc,
+      { ...context.branding, logo: context.logo },
+      meta,
+      'Payslip',
+    );
+
+    let section = 0;
+    const next = (title: string) =>
+      `${String.fromCharCode(65 + section++)}. ${title}`;
+
+    const e = context.employee;
+    const employeeRows: HrGridRow[] = [
+      [
+        { label: 'Employee name', value: e.name, strong: true },
+        { label: 'Employee number', value: orNot(e.employeeNo), strong: true },
+      ],
+      [
+        { label: 'Position', value: orNot(e.position) },
+        { label: 'Department', value: orNot(e.department) },
+      ],
+      [
+        { label: 'Branch / office', value: orNot(e.branch) },
+        { label: 'Date of joining', value: orNot(shortDate(e.hireDate)) },
+      ],
+      [
+        { label: 'TIN', value: orNot(e.taxId) },
+        { label: 'Pension no.', value: orNot(e.pension) },
+      ],
+      [
+        { label: 'Payment method', value: orNot(e.paymentMethod) },
+        { label: 'Bank account', value: orNot(e.bankAccount) },
+      ],
+    ];
+    drawHrGridSection(doc, next('Employee Information'), employeeRows);
+
+    const p = payslip.proration;
+    if (p) {
+      const money = (v: string) => `${payslip.currency} ${payslipAmount(v)}`;
+      drawHrGridSection(doc, next('Salary Proration'), [
+        [
+          {
+            label: 'Payroll period',
+            value: `${shortDate(p.periodStart)} – ${shortDate(p.periodEnd)}`,
+          },
+          {
+            label: 'Payable dates',
+            value: `${shortDate(p.payableFrom)} – ${shortDate(p.payableTo)}`,
+          },
+        ],
+        [
+          {
+            label: 'Days payable',
+            value: `${p.eligibleDays} of ${p.periodDays} days`,
+          },
+          {
+            label: 'Proration',
+            value: `${p.percentage}% (${humanize(p.method)}, divisor ${p.divisor})`,
+          },
+        ],
+        [
+          { label: 'Full monthly basic', value: money(p.monthlyBasicSalary) },
+          {
+            label: 'Prorated basic',
+            value: money(payslip.basicSalary),
+            strong: true,
+          },
+        ],
+      ]);
+    }
+
+    const earnings = payslip.lines
+      .filter((l) => EARNING_CATEGORIES.has(l.category))
+      .map((l) => ({ label: l.label, amount: l.amount }));
+    const deductions = payslip.lines
+      .filter((l) => DEDUCTION_CATEGORIES.has(l.category))
+      .map((l) => ({ label: l.label, amount: l.amount }));
+    this.amountTable(
+      doc,
+      next(`Earnings and Deductions (${payslip.currency})`),
+      [
+        {
+          title: 'Earnings',
+          rows: earnings.length
+            ? earnings
+            : [{ label: 'No earnings', amount: null, muted: true }],
+          total: { label: 'Gross earnings', amount: payslip.grossSalary },
+        },
+        {
+          title: 'Deductions',
+          rows: deductions.length
+            ? deductions
+            : [{ label: 'No deductions', amount: null, muted: true }],
+          total: { label: 'Total deductions', amount: payslip.totalDeductions },
+        },
+      ],
+    );
+
+    this.netPay(doc, payslip.netSalary, payslip.currency);
+
+    const employer = payslip.lines.filter(
+      (l) =>
+        l.category === LineCategory.EMPLOYER_CONTRIBUTION ||
+        l.category === LineCategory.NON_CASH_BENEFIT,
+    );
+    const employerTotal = Number(payslip.employerContributions) || 0;
+    if (employer.length || employerTotal > 0) {
+      this.amountTable(
+        doc,
+        next(`Employer Contributions and Benefits (${payslip.currency})`),
+        [
+          {
+            title: 'Description',
+            rows: employer.length
+              ? employer.map((l) => ({
+                  label:
+                    l.category === LineCategory.NON_CASH_BENEFIT
+                      ? `${l.label} (non-cash benefit)`
+                      : l.label,
+                  amount: l.amount,
+                }))
+              : [
+                  {
+                    label: 'Employer statutory contributions',
+                    amount: payslip.employerContributions,
+                  },
+                ],
+            total: {
+              label: 'Total employer contributions',
+              amount: payslip.employerContributions,
+            },
+          },
+        ],
+      );
+      drawHrNote(
+        doc,
+        'Paid by the employer on your behalf and not deducted from your salary. Non-cash benefits are taxable values, not cash paid to you.',
+      );
+    }
+
+    drawHrNote(
+      doc,
+      'This payslip is computer-generated from the approved payroll and is valid without a signature. It is confidential to the employee named above; report any discrepancy to Human Resources.',
+    );
+
+    drawHrFooters(doc, {
+      companyName: context.branding.companyName,
+      referenceLabel: `Payslip reference: ${payslip.reference}`,
+      generatedLabel: `Generated ${formatHrGeneratedAt(context.generatedAt, context.timezone)}`,
+    });
+    doc.end();
+    return finished;
+  }
+
+  /**
+   * One or two side-by-side "Description | Amount" columns with a navy-soft
+   * header row and a shaded total row at the bottom of each column. Rows
+   * never split; the header row repeats after a page break.
+   */
+  private amountTable(
+    doc: PDFKit.PDFDocument,
+    title: string,
+    columns: AmountColumn[],
+  ): void {
+    const C = HR_DOC_TOKENS;
+    const G = HR_DOC_GRID;
+    const { left, width } = hrDocFrame(doc);
+    const colW = width / columns.length;
+    const labelW = colW - AMOUNT_W - 2 * G.cellPad;
+    const count = Math.max(...columns.map((c) => c.rows.length));
+
+    const rowHeight = (cells: Array<AmountRow | undefined>, bold = false) =>
+      Math.max(
+        ROW_H,
+        ...cells.map((cell) => {
+          if (!cell) return 0;
+          doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.3);
+          return doc.heightOfString(cell.label, { width: labelW }) + 9;
+        }),
+      );
+    const header = () => {
+      const y = doc.y;
+      columns.forEach((column, i) => {
+        const x = left + i * colW;
+        doc.rect(x, y, colW, ROW_H).fill(C.navySoft);
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(7)
+          .fillColor(C.navy)
+          .text(column.title.toUpperCase(), x + G.cellPad, y + 5.5, {
+            width: labelW,
+            lineBreak: false,
+            characterSpacing: 0.4,
+          })
+          .text('AMOUNT', x + colW - AMOUNT_W, y + 5.5, {
+            width: AMOUNT_W - G.cellPad,
+            align: 'right',
+            lineBreak: false,
+            characterSpacing: 0.4,
+          });
+        hrDocBox(doc, x, y, colW, ROW_H);
+        hrDocVline(doc, x + colW - AMOUNT_W, y, ROW_H);
+      });
+      doc.y = y + ROW_H;
+    };
+    const row = (cells: Array<AmountRow | undefined>, total = false) => {
+      const h = rowHeight(cells, total);
+      if (doc.y + h > doc.page.height - doc.page.margins.bottom) {
+        doc.addPage();
+        header();
+      }
+      const y = doc.y;
+      cells.forEach((cell, i) => {
+        const x = left + i * colW;
+        if (total) doc.rect(x, y, colW, h).fill(C.labelBg);
+        if (cell) {
+          doc
+            .font(
+              total
+                ? 'Helvetica-Bold'
+                : cell.muted
+                  ? 'Helvetica-Oblique'
+                  : 'Helvetica',
+            )
+            .fontSize(8.3)
+            .fillColor(cell.muted ? C.muted : C.ink)
+            .text(cell.label, x + G.cellPad, y + 4.6, { width: labelW });
+          if (cell.amount !== null)
+            doc
+              .font(total ? 'Helvetica-Bold' : 'Helvetica')
+              .fontSize(8.3)
+              .fillColor(C.ink)
+              .text(payslipAmount(cell.amount), x + colW - AMOUNT_W, y + 4.6, {
+                width: AMOUNT_W - G.cellPad,
+                align: 'right',
+                lineBreak: false,
+              });
+        }
+        hrDocBox(doc, x, y, colW, h);
+        hrDocVline(doc, x + colW - AMOUNT_W, y, h);
+      });
+      doc.x = left;
+      doc.y = y + h;
+    };
+
+    // A table that fits on one page is kept together with its heading;
+    // longer ones keep the column header and first two rows with it.
+    const bodyRows = Array.from({ length: count }, (_, i) =>
+      rowHeight(columns.map((c) => c.rows[i])),
+    );
+    const whole =
+      ROW_H +
+      bodyRows.reduce((s, h) => s + h, 0) +
+      rowHeight(
+        columns.map((c) => c.total),
+        true,
+      );
+    const keepWith =
+      whole + HR_DOC_GRID.headingHeight <= hrDocUsableHeight(doc)
+        ? whole
+        : ROW_H + bodyRows.slice(0, 2).reduce((s, h) => s + h, 0);
+    drawHrSectionHeading(doc, title, keepWith);
+    header();
+    for (let i = 0; i < count; i++) row(columns.map((c) => c.rows[i]));
+    row(
+      columns.map((c) => c.total),
+      true,
+    );
+    doc.y += G.sectionGap;
+  }
+
+  /** Net pay band: label and amount in words left, figure right. */
+  private netPay(doc: PDFKit.PDFDocument, net: string, currency: string): void {
+    const C = HR_DOC_TOKENS;
+    const { left, width } = hrDocFrame(doc);
+    const figure = `${currency} ${payslipAmount(net)}`;
+    const words = amountWordsWithCurrency(Number(net), currency);
+    const figureW = 190;
+    const wordsW = width - figureW - 24;
+    doc.font('Helvetica-Oblique').fontSize(7.5);
+    const wordsH = doc.heightOfString(words, { width: wordsW });
+    const h = Math.max(44, 24 + wordsH + 10);
+    if (h <= hrDocUsableHeight(doc)) hrDocEnsureSpace(doc, h);
+    const y = doc.y;
+    doc.rect(left, y, width, h).fill(C.navySoft);
+    doc.rect(left, y, 4, h).fill(C.navy);
+    doc.rect(left, y, width, h).lineWidth(0.8).strokeColor(C.navy).stroke();
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(9.5)
+      .fillColor(C.navy)
+      .text('NET PAY', left + 14, y + 10, {
+        width: wordsW,
+        characterSpacing: 1,
+        lineBreak: false,
+      });
+    doc
+      .font('Helvetica-Oblique')
+      .fontSize(7.5)
+      .fillColor(C.text)
+      .text(words, left + 14, y + 24, { width: wordsW });
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(15)
+      .fillColor(C.ink)
+      .text(figure, left + width - figureW - 12, y + h / 2 - 8, {
+        width: figureW,
+        align: 'right',
+        lineBreak: false,
+      });
+    doc.x = left;
+    doc.y = y + h + HR_DOC_GRID.sectionGap + 2;
   }
 }

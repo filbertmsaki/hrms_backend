@@ -12,15 +12,12 @@ import {
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { InjectRepository } from '@nestjs/typeorm';
 import { IsOptional, Matches } from 'class-validator';
 import type { Request } from 'express';
-import { Repository } from 'typeorm';
 import { Permissions } from '../../../../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
-import { Employee } from '../../employees/entities/employee.entity';
 import { HrAccessService } from '../../shared/hr-access.service';
 import { PayslipQueryDto } from '../dto/published-payslip.dto';
 import { MyFinanceOverviewService } from '../services/my-finance-overview.service';
@@ -47,8 +44,6 @@ export class MyFinancePayrollController {
     private readonly payslips: PublishedPayslipService,
     private readonly pdf: MyPayslipPdfService,
     private readonly overviewService: MyFinanceOverviewService,
-    @InjectRepository(Employee)
-    private readonly employees: Repository<Employee>,
   ) {}
 
   @Get('payslips')
@@ -77,19 +72,10 @@ export class MyFinancePayrollController {
       employeeId,
       id,
     );
-    const employee = await this.employees.findOne({
-      where: { id: employeeId, company_id: companyId },
-      select: { first_name: true, last_name: true, employee_no: true },
-    });
-    if (!employee)
-      throw new ForbiddenException('Employee profile is required.');
-    const pdf = await this.pdf.render(payslip, {
-      companyName: req.user.companyName ?? 'Employer',
-      employeeName: [employee.first_name, employee.last_name]
-        .filter(Boolean)
-        .join(' '),
-      employeeNumber: employee.employee_no,
-    });
+    const pdf = await this.pdf.render(
+      payslip,
+      await this.pdf.context(companyId, employeeId, payslip.period),
+    );
     return new StreamableFile(pdf, {
       type: 'application/pdf',
       disposition: `attachment; filename="payslip-${payslip.period}-${payslip.id}.pdf"`,

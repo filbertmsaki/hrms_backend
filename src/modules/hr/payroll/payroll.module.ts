@@ -70,6 +70,7 @@ import { EmployeePayrollEnrollmentService } from './services/employee-payroll-en
 import { EmployeePayrollComponentsService } from './services/employee-payroll-components.service';
 import { EnrollmentReadinessService } from './services/enrollment-readiness.service';
 import { MyFinanceOverviewService } from './services/my-finance-overview.service';
+import { FilesModule } from '../../files/files.module';
 import { MyPayslipPdfService } from './services/my-payslip-pdf.service';
 import { PayrollAccountingService } from './services/payroll-accounting.service';
 import { PayrollActivationService } from './services/payroll-activation.service';
@@ -134,6 +135,7 @@ export const PAYROLL_ENTITIES = [
     NotificationsModule,
     DefaultAvatarsModule,
     EmployeeFinanceModule,
+    FilesModule,
   ],
   controllers: [
     PayrollSetupController,

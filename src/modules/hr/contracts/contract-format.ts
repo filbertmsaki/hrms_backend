@@ -125,13 +125,20 @@ export function formatAmountWithWords(
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+  return `${figures} (${amountWordsWithCurrency(amount, currency)})`;
+}
+
+/** 1250000.5 + "TZS" → "Tanzanian Shillings One Million … and Fifty Cents Only". */
+export function amountWordsWithCurrency(
+  amount: number,
+  currency: string | null | undefined,
+): string {
   const code = (currency ?? '').trim().toUpperCase();
   const [major, minor] = CURRENCY_NAMES[code] ?? [code || 'Currency', 'Cents'];
   const cents = Math.round((Math.abs(amount) % 1) * 100);
-  const words = `${major} ${numberToWords(amount)}${
+  return `${major} ${numberToWords(amount)}${
     cents ? ` and ${numberToWords(cents)} ${minor}` : ''
   } Only`;
-  return `${figures} (${words})`;
 }
 
 /**
