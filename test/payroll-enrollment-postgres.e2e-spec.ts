@@ -1279,6 +1279,74 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       (await approveUpdated(maker.authorization).expect(201)).body.status,
     ).toBe('SCHEDULED');
 
+    await withdrawUpdated().expect(201);
+    await approvalLevels.delete({ workflowId: workflow.id, levelOrder: 2 });
+    await db
+      .getRepository(Employee)
+      .update(employeeId, { company_user_id: maker.companyUserId });
+    const previousEnrollmentEnvironment = process.env.APP_ENV;
+    try {
+      process.env.APP_ENV = 'uat';
+      await submitUpdated().expect(400);
+      await enrollments.update(updatedId, {
+        uatOwnApprovalCompanyUserId: hr.companyUserId,
+      });
+      await submitUpdated().expect(400);
+      await enrollments.update(updatedId, {
+        uatOwnApprovalCompanyUserId: maker.companyUserId,
+      });
+      process.env.APP_ENV = 'test';
+      await submitUpdated().expect(400);
+      process.env.APP_ENV = 'uat';
+      await settings.update({ companyId }, { allowSelfApproval: false });
+      await submitUpdated().expect(400);
+      await settings.update({ companyId }, { allowSelfApproval: true });
+      expect((await submitUpdated().expect(201)).body).toMatchObject({
+        status: 'PENDING_APPROVAL',
+        canApprove: true,
+        canReject: false,
+      });
+      expect(
+        (
+          await call()
+            .get(`${base}/approvals/mine`)
+            .set('Authorization', maker.authorization)
+            .expect(200)
+        ).body,
+      ).toEqual([expect.objectContaining({ id: updatedId })]);
+      for (const decision of ['reject', 'return'])
+        await call()
+          .post(`${base}/${updatedId}/${decision}`)
+          .set('Authorization', maker.authorization)
+          .send({ reason: 'Only approval was authorized' })
+          .expect(403);
+      expect(
+        (await approveUpdated(maker.authorization).expect(201)).body.status,
+      ).toBe('SCHEDULED');
+    } finally {
+      if (previousEnrollmentEnvironment === undefined)
+        delete process.env.APP_ENV;
+      else process.env.APP_ENV = previousEnrollmentEnvironment;
+    }
+    expect(await enrollments.findOneByOrFail({ id: updatedId })).toMatchObject({
+      uatOwnApprovalCompanyUserId: null,
+    });
+    expect(
+      await db.getRepository(PayrollAuditLog).findOneOrFail({
+        where: {
+          companyId,
+          entityId: String(updatedId),
+          action: 'payroll.enrollment.approved',
+        },
+        order: { id: 'DESC' },
+      }),
+    ).toMatchObject({
+      actorCompanyUserId: maker.companyUserId,
+      summary: { uat_own_enrollment_approval_exception_used: true },
+    });
+    await withdrawUpdated().expect(201);
+    await submitUpdated().expect(400);
+
     const ownSalaryApprover = await member(
       'ownpay',
       ['payroll:salary-approve'],

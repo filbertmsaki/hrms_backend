@@ -32,6 +32,7 @@ export type ApprovalEnrollmentInput = {
   createdByCompanyUserId: number | null;
   submittedByCompanyUserId: number | null;
   submittedAt: Date | null;
+  uatOwnApprovalCompanyUserId?: number | null;
 };
 
 export const OWN_ENROLLMENT_APPROVAL_REASON =
@@ -83,6 +84,7 @@ export function approvalBlockReason(
     decisions: ApprovalDecisionInput[];
     companyUserId: number | null;
     activeApprovers: ReadonlySet<number> | undefined;
+    decision?: EnrollmentApprovalDecisionEnum;
   },
 ): string | null {
   const { enrollment, level, decisions, companyUserId, activeApprovers } = args;
@@ -104,10 +106,31 @@ export function approvalBlockReason(
       )
       .map((item) => item.decidedByCompanyUserId),
   );
-  return enrollmentApprovalRestriction(level, activeApprovers, companyUserId, {
-    ...args,
-    previousApprovers,
-  });
+  return enrollmentApprovalRestriction(
+    level,
+    activeApprovers,
+    companyUserId,
+    {
+      ...args,
+      previousApprovers,
+    },
+    args.decision,
+  );
+}
+
+export function allowsOwnEnrollmentApproval(
+  level: ApprovalLevelInput,
+  companyUserId: number,
+  context: EnrollmentApprovalContext,
+): boolean {
+  return (
+    context.allowSelfApproval &&
+    process.env.APP_ENV === 'uat' &&
+    context.beneficiaryCompanyUserId === companyUserId &&
+    context.enrollment.uatOwnApprovalCompanyUserId === companyUserId &&
+    level.approverType === PayrollApproverTypeEnum.USER &&
+    level.companyUserId === companyUserId
+  );
 }
 
 function enrollmentApprovalRestriction(
@@ -115,6 +138,7 @@ function enrollmentApprovalRestriction(
   activeApprovers: ReadonlySet<number>,
   companyUserId: number,
   context: EnrollmentApprovalContext,
+  decision = EnrollmentApprovalDecisionEnum.APPROVED,
 ): string | null {
   const {
     enrollment,
@@ -122,8 +146,12 @@ function enrollmentApprovalRestriction(
     allowSelfApproval,
     previousApprovers,
   } = context;
-  if (companyUserId === beneficiaryCompanyUserId)
-    return OWN_ENROLLMENT_APPROVAL_REASON;
+  if (companyUserId === beneficiaryCompanyUserId) {
+    return decision === EnrollmentApprovalDecisionEnum.APPROVED &&
+      allowsOwnEnrollmentApproval(level, companyUserId, context)
+      ? null
+      : OWN_ENROLLMENT_APPROVAL_REASON;
+  }
   if (allowSelfApproval) return null;
   // Workflow levels are identified by their configured names.
   const soleHrApprover =

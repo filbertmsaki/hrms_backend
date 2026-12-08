@@ -12,6 +12,7 @@ import {
   VersionColumn,
 } from 'typeorm';
 import { encryptedColumnTransformer } from '../../../../common/crypto/field-encryption';
+import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import { EmployeeBankAccount } from '../../employees/entities/employee-bank-account.entity';
 import { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
@@ -141,6 +142,20 @@ export class EmployeePayrollEnrollment {
 
   @Column({ name: 'approval_levels', type: 'jsonb', nullable: true })
   approvalLevels: (ApprovalLevelInput & { approverLabel: string })[] | null;
+
+  @Column({
+    name: 'uat_own_approval_company_user_id',
+    type: 'int',
+    nullable: true,
+  })
+  uatOwnApprovalCompanyUserId: number | null;
+
+  @ManyToOne(() => CompanyUser, { onDelete: 'SET NULL' })
+  @JoinColumn({
+    name: 'uat_own_approval_company_user_id',
+    foreignKeyConstraintName: 'FK_enrollment_uat_own_approval_company_user',
+  })
+  uatOwnApprover: CompanyUser | null;
 
   @Column({ name: 'approved_at', type: 'timestamptz', nullable: true })
   approvedAt: Date | null;

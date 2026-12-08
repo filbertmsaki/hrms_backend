@@ -77,6 +77,7 @@ import {
 import {
   approvalBlockReason,
   approvalProblems,
+  allowsOwnEnrollmentApproval,
   buildApprovalSteps,
   currentRoundDecisions,
   eligibleEnrollmentApprovers,
@@ -797,6 +798,7 @@ export class EmployeePayrollEnrollmentService {
             'A different person must submit your payroll enrollment when submission automatically approves it.',
           );
         enrollment.status = this.approvedStatus(enrollment.effectiveFrom);
+        enrollment.uatOwnApprovalCompanyUserId = null;
         enrollment.approvedAt = enrollment.submittedAt;
         enrollment.currentLevelOrder = null;
         const saved = await repository.save(enrollment);
@@ -934,6 +936,7 @@ export class EmployeePayrollEnrollmentService {
         enrollment.currentLevelOrder = next.levelOrder;
       } else {
         enrollment.status = this.approvedStatus(enrollment.effectiveFrom);
+        enrollment.uatOwnApprovalCompanyUserId = null;
         enrollment.currentLevelOrder = null;
         enrollment.approvedAt = new Date();
       }
@@ -948,6 +951,9 @@ export class EmployeePayrollEnrollmentService {
         level_name: level.name,
         note: note ?? null,
         final: !next,
+        ...(actor.companyMembershipId === beneficiaryCompanyUserId && {
+          uat_own_enrollment_approval_exception_used: true,
+        }),
         ...(contractWarning && { contract_warning: contractWarning }),
       });
       return {
@@ -985,12 +991,16 @@ export class EmployeePayrollEnrollmentService {
     const cleanReason = reason?.trim();
     if (!cleanReason)
       throw new BadRequestException('A reason is required to reject.');
+    const decision = returned
+      ? EnrollmentApprovalDecisionEnum.RETURNED
+      : EnrollmentApprovalDecisionEnum.REJECTED;
     const saved = await this.dataSource.transaction(async (manager) => {
       const { enrollment, level } = await this.lockForDecision(
         manager,
         companyId,
         actor,
         id,
+        decision,
       );
       const before = { ...enrollment };
       await this.recordDecision(
@@ -998,9 +1008,7 @@ export class EmployeePayrollEnrollmentService {
         actor,
         enrollment,
         level,
-        returned
-          ? EnrollmentApprovalDecisionEnum.RETURNED
-          : EnrollmentApprovalDecisionEnum.REJECTED,
+        decision,
         cleanReason,
       );
       enrollment.status = returned ? Status.RETURNED : Status.REJECTED;
@@ -1049,6 +1057,7 @@ export class EmployeePayrollEnrollmentService {
         );
       const before = { ...row };
       row.status = Status.CANCELLED;
+      row.uatOwnApprovalCompanyUserId = null;
       row.currentLevelOrder = null;
       row.endReason = reason;
       row.updatedByCompanyUserId = actor.companyMembershipId ?? null;
@@ -1306,6 +1315,9 @@ export class EmployeePayrollEnrollmentService {
         decidedAt: item.decidedAt,
       })),
       canApprove,
+      canReject:
+        canApprove &&
+        actor.companyMembershipId !== enrollment.employee.company_user_id,
       canEdit:
         EDITABLE.includes(enrollment.status) &&
         hasPermission(actor.permissions, WRITE),
@@ -1718,6 +1730,7 @@ export class EmployeePayrollEnrollmentService {
     companyId: number,
     actor: AuthenticatedUser,
     id: number,
+    decision = EnrollmentApprovalDecisionEnum.APPROVED,
   ) {
     const enrollment = await this.lock(manager, companyId, id);
     if (enrollment.status !== Status.PENDING_APPROVAL)
@@ -1754,6 +1767,7 @@ export class EmployeePayrollEnrollmentService {
       activeApprovers: activeMembers.get(level),
       allowSelfApproval,
       beneficiaryCompanyUserId,
+      decision,
     });
     if (reason) throw new ForbiddenException(reason);
     return {
@@ -1837,11 +1851,13 @@ export class EmployeePayrollEnrollmentService {
         status: true,
         currentLevelOrder: true,
         approvalLevels: true,
+        uatOwnApprovalCompanyUserId: true,
         employee: { id: true, company_user_id: true },
       },
     });
-    if (!row || row.employee.company_user_id === companyUserId) return false;
-    if (row?.status === Status.PENDING_APPROVAL) {
+    if (!row) return false;
+    const beneficiaryCompanyUserId = row.employee.company_user_id;
+    if (row.status === Status.PENDING_APPROVAL) {
       const levels =
         row.approvalLevels ?? (await this.loadLevels(manager, companyId));
       const level = levels.find(
@@ -1853,9 +1869,22 @@ export class EmployeePayrollEnrollmentService {
           companyId,
           [level],
         );
-        if (activeMembers.get(level)?.has(companyUserId)) return true;
+        if (activeMembers.get(level)?.has(companyUserId)) {
+          return (
+            beneficiaryCompanyUserId !== companyUserId ||
+            allowsOwnEnrollmentApproval(level, companyUserId, {
+              enrollment: row,
+              beneficiaryCompanyUserId,
+              allowSelfApproval: await payrollSelfApprovalAllowed(
+                manager,
+                companyId,
+              ),
+            })
+          );
+        }
       }
     }
+    if (beneficiaryCompanyUserId === companyUserId) return false;
     return manager.getRepository(EmployeePayrollEnrollmentApproval).existsBy({
       companyId,
       enrollmentId,
