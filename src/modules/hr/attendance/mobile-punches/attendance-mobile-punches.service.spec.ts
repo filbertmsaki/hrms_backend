@@ -473,6 +473,7 @@ describe('AttendanceMobilePunchesService', () => {
         .fn()
         .mockResolvedValueOnce(null)
         .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null)
         .mockResolvedValueOnce(primary),
       create: jest.fn((value) => ({ id: 12, ...value })),
       save: jest.fn(async (value) => value),

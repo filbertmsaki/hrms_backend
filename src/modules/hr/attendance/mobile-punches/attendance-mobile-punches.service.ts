@@ -1007,13 +1007,19 @@ export class AttendanceMobilePunchesService {
       throw new BadRequestException('Device identifier is required.');
     const repository = this.requireDeviceRegistrationRepository();
     return repository.manager.transaction(async (manager) => {
+      const registrations = manager.getRepository(
+        AttendanceMobileDeviceRegistration,
+      );
+      // Lock the device row before the employee advisory lock, matching the
+      // administrator approval path and avoiding an opposing lock order.
+      const existing = await registrations.findOne({
+        where: { companyId: params.companyId, deviceIdentifier: identifier },
+        lock: { mode: 'pessimistic_write' },
+      });
       await manager.query('SELECT pg_advisory_xact_lock($1, $2)', [
         params.companyId,
         params.employeeId,
       ]);
-      const registrations = manager.getRepository(
-        AttendanceMobileDeviceRegistration,
-      );
       const primary = await registrations.findOne({
         where: {
           companyId: params.companyId,
@@ -1028,10 +1034,6 @@ export class AttendanceMobilePunchesService {
           'Another phone is already your primary attendance device. Ask an administrator to release it before changing phones.',
         );
       }
-      const existing = await registrations.findOne({
-        where: { companyId: params.companyId, deviceIdentifier: identifier },
-        lock: { mode: 'pessimistic_write' },
-      });
       if (existing?.employeeId && existing.employeeId !== params.employeeId) {
         throw new ConflictException(
           'This phone is assigned to another employee. An administrator must release it first.',
