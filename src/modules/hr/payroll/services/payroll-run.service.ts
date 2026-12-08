@@ -15,6 +15,7 @@ import {
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
+import { User } from '../../../users/entities/user.entity';
 import { EmployeeFinanceRepayment } from '../../employee-finance/entities/employee-finance-account.entities';
 import { EmployeeFinanceRepaymentStatusEnum } from '../../employee-finance/employee-finance.enums';
 import {
@@ -45,6 +46,7 @@ import {
   PublishedPayslipPaymentStatus,
 } from '../entities/published-payslip.entity';
 import { SalaryComponent } from '../entities/salary-component.entity';
+import { StatutoryScheme } from '../entities/statutory.entities';
 import {
   EmployeePayrollEnrollmentStatusEnum,
   PayrollApprovalWorkflowTypeEnum,
@@ -52,6 +54,7 @@ import {
   PayrollProrationMethodEnum,
   PayrollRecordStatusEnum,
   SalaryComponentCategoryEnum,
+  StatutorySchemeTypeEnum,
   type PayrollRunStage,
 } from '../payroll.enums';
 import {
@@ -102,20 +105,38 @@ export class PayrollRunService {
       throw new NotFoundException(
         'Calculate payroll for this period before downloading the report.',
       );
-    const employees = await manager.getRepository(Employee).find({
-      where: {
-        company_id: companyId,
-        id: In(run.results.map((row) => row.employeeId)),
-      },
-      select: {
-        id: true,
-        employee_no: true,
-        first_name: true,
-        last_name: true,
-      },
-    });
+    const [employees, user, loanSchemes] = await Promise.all([
+      manager.getRepository(Employee).find({
+        where: {
+          company_id: companyId,
+          id: In(run.results.map((row) => row.employeeId)),
+        },
+        select: {
+          id: true,
+          employee_no: true,
+          first_name: true,
+          middle_name: true,
+          last_name: true,
+        },
+      }),
+      manager.getRepository(User).findOneOrFail({
+        where: { id: actor.id },
+        select: { first_name: true, last_name: true },
+      }),
+      manager.getRepository(StatutoryScheme).find({
+        where: { companyId, schemeType: StatutorySchemeTypeEnum.STUDENT_LOAN },
+        select: { code: true, employeeComponentCode: true },
+      }),
+    ]);
     return {
-      buffer: await buildPayrollRunReport(period, run, employees),
+      buffer: await buildPayrollRunReport(period, run, employees, {
+        printedBy: `${user.first_name.trim()} ${user.last_name.trim()}`.trim(),
+        statutoryLoanCodes: new Set(
+          loanSchemes.map(
+            (scheme) => scheme.employeeComponentCode ?? scheme.code,
+          ),
+        ),
+      }),
       filename: `payroll-${period.startDate}-period-${period.id}.xlsx`,
     };
   }

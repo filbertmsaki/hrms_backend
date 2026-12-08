@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { INestApplication } from '@nestjs/common';
+import ExcelJS from 'exceljs';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { DataSource, In } from 'typeorm';
@@ -1289,9 +1290,16 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .get(`/api/payroll/runs/periods/${periods[1].id}/report.xlsx`)
       .set('Authorization', operator.authorization)
       .expect(404);
-    await call()
+    const download = await call()
       .get(`${runPath}/report.xlsx`)
       .set('Authorization', operator.authorization)
+      .buffer(true)
+      .parse((response, callback) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('end', () => callback(null, Buffer.concat(chunks)));
+        response.on('error', callback);
+      })
       .expect(
         'Content-Type',
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -1302,6 +1310,35 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       )
       .expect('Cache-Control', 'private, no-store')
       .expect(200);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(download.body as ExcelJS.Buffer);
+    const [payrollReport, componentsReport] = workbook.worksheets;
+    expect(payrollReport.name).toBe('Payroll Report');
+    expect(componentsReport.name).toBe('Payroll components');
+    expect(payrollReport.getCell('B1').value).toBe('Payroll operator');
+    expect(payrollReport.getCell('B2').value).toBeInstanceOf(Date);
+    expect(payrollReport.getCell('B3').value).toEqual(new Date(start));
+    expect(payrollReport.getCell('A8').value).toBe('GRAND TOTAL');
+    const reportColumns = new Map<string, number>();
+    payrollReport.getRow(5).eachCell((cell, column) => {
+      reportColumns.set(cell.text, column);
+    });
+    const hireReportRow = [
+      payrollReport.getRow(6),
+      payrollReport.getRow(7),
+    ].find((row) => row.getCell(2).value === hire.employee_no);
+    expect(hireReportRow).toBeDefined();
+    for (const [label, value] of [
+      ['Basic Salary', newResult.basicSalary],
+      ['Gross Pay', newResult.grossSalary],
+      ['Total Deduction', newResult.totalDeductions],
+      ['Net Pay', newResult.netSalary],
+      ['Total Net Pay', newResult.netSalary],
+    ]) {
+      expect(hireReportRow?.getCell(reportColumns.get(label)!).value).toBe(
+        Number(value),
+      );
+    }
     await db
       .getRepository(EmploymentContract)
       .update(contract.id, { status: EmploymentContractStatus.SUPERSEDED });
