@@ -459,6 +459,66 @@ describe('AttendanceMobilePunchesService', () => {
     );
   });
 
+  it('binds the chosen primary phone immediately and rejects a second phone', async () => {
+    const primary = {
+      id: 12,
+      companyId: 1,
+      employeeId: 39,
+      deviceIdentifier: 'android:chosen',
+      status: 'ACTIVE',
+      lastEmployeeId: null,
+    };
+    const registrations = {
+      findOne: jest
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(primary),
+      create: jest.fn((value) => ({ id: 12, ...value })),
+      save: jest.fn(async (value) => value),
+    };
+    const audits = {
+      create: jest.fn((value) => value),
+      save: jest.fn(async (value) => value),
+    };
+    const manager = {
+      query: jest.fn().mockResolvedValue(undefined),
+      getRepository: jest.fn((entity) =>
+        entity === AttendanceMobileDeviceRegistration ? registrations : audits,
+      ),
+    };
+    (
+      service as unknown as { deviceRegistrationRepository: unknown }
+    ).deviceRegistrationRepository = {
+      manager: { transaction: jest.fn((callback) => callback(manager)) },
+    };
+
+    await expect(
+      service.setPrimaryDevice({
+        companyId: 1,
+        employeeId: 39,
+        dto: {
+          deviceIdentifier: 'android:chosen',
+          deviceInfo: { platform: 'android' },
+        },
+      }),
+    ).resolves.toMatchObject({ status: 'ACTIVE', employee_id: 39 });
+    expect(audits.save).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ENROLLED' }),
+    );
+    await expect(
+      service.setPrimaryDevice({
+        companyId: 1,
+        employeeId: 39,
+        dto: {
+          deviceIdentifier: 'android:other',
+          deviceInfo: { platform: 'android' },
+        },
+      }),
+    ).rejects.toThrow('Another phone is already your primary');
+    expect(registrations.save).toHaveBeenCalledTimes(1);
+  });
+
   it('requires release of the old phone before approving a replacement', async () => {
     const pending = {
       id: 9,

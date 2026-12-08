@@ -969,6 +969,106 @@ export class AttendanceMobilePunchesService {
     }));
   }
 
+  async getMyPrimaryDevice(params: {
+    companyId: number;
+    employeeId: number;
+    deviceIdentifier: string;
+  }) {
+    const identifier = this.normalizeOptionalString(params.deviceIdentifier);
+    if (!identifier)
+      throw new BadRequestException('Device identifier is required.');
+    const primary = await this.requireDeviceRegistrationRepository().findOne({
+      where: {
+        companyId: params.companyId,
+        employeeId: params.employeeId,
+        status: 'ACTIVE',
+      },
+    });
+    return {
+      status: !primary
+        ? 'NONE'
+        : primary.deviceIdentifier === identifier
+          ? 'CURRENT_PRIMARY'
+          : 'OTHER_PRIMARY',
+      can_check_in: primary?.deviceIdentifier === identifier,
+      primary_device: primary ? this.mapDeviceRegistration(primary) : null,
+    };
+  }
+
+  async setPrimaryDevice(params: {
+    companyId: number;
+    employeeId: number;
+    dto: RequestAttendanceMobileDeviceDto;
+  }) {
+    const identifier = this.normalizeOptionalString(
+      params.dto.deviceIdentifier,
+    );
+    if (!identifier)
+      throw new BadRequestException('Device identifier is required.');
+    const repository = this.requireDeviceRegistrationRepository();
+    return repository.manager.transaction(async (manager) => {
+      await manager.query('SELECT pg_advisory_xact_lock($1, $2)', [
+        params.companyId,
+        params.employeeId,
+      ]);
+      const registrations = manager.getRepository(
+        AttendanceMobileDeviceRegistration,
+      );
+      const primary = await registrations.findOne({
+        where: {
+          companyId: params.companyId,
+          employeeId: params.employeeId,
+          status: 'ACTIVE',
+        },
+      });
+      if (primary) {
+        if (primary.deviceIdentifier === identifier)
+          return this.mapDeviceRegistration(primary);
+        throw new ConflictException(
+          'Another phone is already your primary attendance device. Ask an administrator to release it before changing phones.',
+        );
+      }
+      const existing = await registrations.findOne({
+        where: { companyId: params.companyId, deviceIdentifier: identifier },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (existing?.employeeId && existing.employeeId !== params.employeeId) {
+        throw new ConflictException(
+          'This phone is assigned to another employee. An administrator must release it first.',
+        );
+      }
+      const registration =
+        existing ??
+        registrations.create({
+          companyId: params.companyId,
+          deviceIdentifier: identifier,
+          firstSeenAt: new Date(),
+        });
+      registration.employeeId = params.employeeId;
+      registration.status = 'ACTIVE';
+      registration.deviceInfo = params.dto.deviceInfo ?? null;
+      registration.lastSeenAt = new Date();
+      await registrations.save(registration);
+      const audits = manager.getRepository(
+        AttendanceMobileDeviceRegistrationAudit,
+      );
+      await audits.save(
+        audits.create({
+          companyId: params.companyId,
+          registrationId: registration.id,
+          deviceIdentifier: identifier,
+          action: 'ENROLLED',
+          previousEmployeeId: registration.lastEmployeeId ?? null,
+          employeeId: params.employeeId,
+          actorCompanyUserId: null,
+          reason: 'Employee selected this phone as primary attendance device.',
+          deviceInfo: registration.deviceInfo,
+        }),
+      );
+      return this.mapDeviceRegistration(registration);
+    });
+  }
+
   async requestMobileDeviceRegistration(params: {
     companyId: number;
     employeeId: number;

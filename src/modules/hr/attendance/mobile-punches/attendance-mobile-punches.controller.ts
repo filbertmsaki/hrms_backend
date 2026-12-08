@@ -165,6 +165,34 @@ export class AttendanceMobilePunchesController {
     );
   }
 
+  @Get('devices/my')
+  myDevice(
+    @Query('deviceIdentifier') deviceIdentifier: string,
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+  ) {
+    if (!req.user.employeeId)
+      throw new ForbiddenException('A linked employee account is required.');
+    return this.mobilePunchesService.getMyPrimaryDevice({
+      companyId: req.user.companyId!,
+      employeeId: req.user.employeeId,
+      deviceIdentifier,
+    });
+  }
+
+  @Post('devices/primary')
+  setPrimaryDevice(
+    @Body() dto: RequestAttendanceMobileDeviceDto,
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+  ) {
+    if (!req.user.employeeId)
+      throw new ForbiddenException('A linked employee account is required.');
+    return this.mobilePunchesService.setPrimaryDevice({
+      companyId: req.user.companyId!,
+      employeeId: req.user.employeeId,
+      dto,
+    });
+  }
+
   @Post('devices/request')
   requestDevice(
     @Body() dto: RequestAttendanceMobileDeviceDto,
