@@ -39,6 +39,11 @@ export type LetterPdfInput = {
   includeAcknowledgement: boolean;
   /** Set only for issued letters: draws the QR code. */
   verificationUrl?: string | null;
+  /**
+   * Issued without online verification (system-generated movement, exit
+   * and legacy letters): printed as final, with no QR and no draft marks.
+   */
+  final?: boolean;
   /** Note shown in place of the QR on drafts / previews. */
   draftNote?: string;
   generatedAt: Date;
@@ -59,7 +64,7 @@ export class LetterPdfService {
 
   async render(input: LetterPdfInput): Promise<Buffer> {
     const C = HR_DOC_TOKENS;
-    const issued = !!input.verificationUrl;
+    const issued = !!input.verificationUrl || !!input.final;
     const logo =
       input.logo !== undefined
         ? input.logo

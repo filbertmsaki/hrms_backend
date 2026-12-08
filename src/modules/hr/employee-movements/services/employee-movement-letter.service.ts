@@ -1,13 +1,25 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import PDFDocument from 'pdfkit';
-import { EntityManager, Repository } from 'typeorm';
+import { EntityManager, In, Repository } from 'typeorm';
 import { FilesService } from '../../../files/files.service';
 import { HR_PRIVATE_DOCUMENT_MIME_TYPES } from '../../../files/file-policy';
 import { Document } from '../../documents/entities/document.entity';
 import { DocumentEntityTypeEnum } from '../../documents/enums/document-entity-type.enum';
 import { DocumentModuleEnum } from '../../documents/enums/document-module.enum';
+import { Branch } from '../../branches/entities/branch.entity';
+import { CostCenter } from '../../cost-centers/entities/cost-center.entity';
+import { Department } from '../../departments/entities/department.entity';
+import { Employee } from '../../employees/entities/employee.entity';
+import { EmployeeGrade } from '../../grades/entities/employee-grade.entity';
+import { humanizeEnum } from '../../letters/letter-rules';
+import {
+  renderSystemLetterPdf,
+  systemLetterDate,
+} from '../../letters/system-letter-pdf';
+import { Position } from '../../positions/entities/position.entity';
+import { EmployeeMovementChange } from '../entities/employee-movement-change.entity';
 import { EmployeeMovement } from '../entities/employee-movement.entity';
+import { EmployeeMovementFieldEnum } from '../enums/employee-movement-field.enum';
 import { EmployeeMovementLetterTypeEnum } from '../enums/employee-movement-letter-type.enum';
 
 const LETTER_DOCUMENT_TYPES: Record<EmployeeMovementLetterTypeEnum, string> = {
@@ -21,6 +33,26 @@ const LETTER_DOCUMENT_TYPES: Record<EmployeeMovementLetterTypeEnum, string> = {
   [EmployeeMovementLetterTypeEnum.GENERIC]: 'MOVEMENT_GENERIC_LETTER',
 };
 
+const LETTER_SUBJECTS: Record<EmployeeMovementLetterTypeEnum, string> = {
+  [EmployeeMovementLetterTypeEnum.TRANSFER]: 'Notice of transfer',
+  [EmployeeMovementLetterTypeEnum.PROMOTION]: 'Promotion',
+  [EmployeeMovementLetterTypeEnum.DEMOTION]: 'Change of role',
+  [EmployeeMovementLetterTypeEnum.POSITION_CHANGE]: 'Change of position',
+  [EmployeeMovementLetterTypeEnum.SALARY_REVISION]: 'Revision of remuneration',
+  [EmployeeMovementLetterTypeEnum.GENERIC]: 'Change to your employment',
+};
+
+const FIELD_LABELS: Record<EmployeeMovementFieldEnum, string> = {
+  [EmployeeMovementFieldEnum.BRANCH]: 'Branch',
+  [EmployeeMovementFieldEnum.DEPARTMENT]: 'Department',
+  [EmployeeMovementFieldEnum.POSITION]: 'Position',
+  [EmployeeMovementFieldEnum.GRADE]: 'Grade',
+  [EmployeeMovementFieldEnum.COST_CENTER]: 'Cost centre',
+  [EmployeeMovementFieldEnum.REPORTING_MANAGER]: 'Reporting manager',
+  [EmployeeMovementFieldEnum.EMPLOYMENT_TYPE]: 'Employment type',
+  [EmployeeMovementFieldEnum.BASE_SALARY]: 'Basic salary',
+};
+
 const LETTER_TITLES: Record<EmployeeMovementLetterTypeEnum, string> = {
   [EmployeeMovementLetterTypeEnum.TRANSFER]: 'Transfer Letter',
   [EmployeeMovementLetterTypeEnum.PROMOTION]: 'Promotion Letter',
@@ -29,6 +61,10 @@ const LETTER_TITLES: Record<EmployeeMovementLetterTypeEnum, string> = {
   [EmployeeMovementLetterTypeEnum.SALARY_REVISION]: 'Salary Revision Letter',
   [EmployeeMovementLetterTypeEnum.GENERIC]: 'Movement Notification Letter',
 };
+
+function textValue(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
 
 @Injectable()
 export class EmployeeMovementLetterService {
@@ -50,59 +86,142 @@ export class EmployeeMovementLetterService {
     return manager?.getRepository(Document) ?? this.documentRepository;
   }
 
-  private renderPdf(input: {
-    companyName: string;
+  /**
+   * "From → to" lines for the letter. Salary changes are left out: these
+   * PDFs are stored as movement documents that people without salary
+   * access may open.
+   */
+  private async describeChanges(
+    manager: EntityManager,
+    companyId: number,
+    changes: EmployeeMovementChange[],
+  ): Promise<string[]> {
+    const ids = (field: EmployeeMovementFieldEnum) =>
+      changes
+        .filter((c) => c.field === field)
+        .flatMap((c) => [c.oldReferenceId, c.newReferenceId])
+        .filter((id): id is number => typeof id === 'number');
+    const named = async <T extends { id: number }>(
+      entity: new () => T,
+      field: EmployeeMovementFieldEnum,
+      label: (row: T) => string,
+      companyColumn: string,
+    ) => {
+      const wanted = ids(field);
+      if (!wanted.length) return new Map<number, string>();
+      const rows = await manager.getRepository(entity).find({
+        where: { id: In(wanted), [companyColumn]: companyId } as never,
+      });
+      return new Map(rows.map((row) => [row.id, label(row)]));
+    };
+    const [branches, departments, positions, grades, costCenters, managers] =
+      await Promise.all([
+        named(
+          Branch,
+          EmployeeMovementFieldEnum.BRANCH,
+          (r) => r.name,
+          'company_id',
+        ),
+        named(
+          Department,
+          EmployeeMovementFieldEnum.DEPARTMENT,
+          (r) => r.name,
+          'company_id',
+        ),
+        named(
+          Position,
+          EmployeeMovementFieldEnum.POSITION,
+          (r) => r.name,
+          'company_id',
+        ),
+        named(
+          EmployeeGrade,
+          EmployeeMovementFieldEnum.GRADE,
+          (r) => `${r.code} – ${r.name}`,
+          'company_id',
+        ),
+        named(
+          CostCenter,
+          EmployeeMovementFieldEnum.COST_CENTER,
+          (r) => `${r.code} – ${r.name}`,
+          'company_id',
+        ),
+        named(
+          Employee,
+          EmployeeMovementFieldEnum.REPORTING_MANAGER,
+          (r) => [r.first_name, r.last_name].filter(Boolean).join(' '),
+          'company_id',
+        ),
+      ]);
+    const maps: Partial<
+      Record<EmployeeMovementFieldEnum, Map<number, string>>
+    > = {
+      [EmployeeMovementFieldEnum.BRANCH]: branches,
+      [EmployeeMovementFieldEnum.DEPARTMENT]: departments,
+      [EmployeeMovementFieldEnum.POSITION]: positions,
+      [EmployeeMovementFieldEnum.GRADE]: grades,
+      [EmployeeMovementFieldEnum.COST_CENTER]: costCenters,
+      [EmployeeMovementFieldEnum.REPORTING_MANAGER]: managers,
+    };
+    const lines: string[] = [];
+    for (const change of changes) {
+      if (change.field === EmployeeMovementFieldEnum.BASE_SALARY) continue;
+      let from: string | null;
+      let to: string | null;
+      if (change.field === EmployeeMovementFieldEnum.EMPLOYMENT_TYPE) {
+        from = humanizeEnum(textValue(change.oldValue?.value)) || null;
+        to = humanizeEnum(textValue(change.newValue?.value)) || null;
+      } else {
+        const map = maps[change.field];
+        from =
+          change.oldReferenceId != null
+            ? (map?.get(change.oldReferenceId) ?? null)
+            : null;
+        to =
+          change.newReferenceId != null
+            ? (map?.get(change.newReferenceId) ?? null)
+            : null;
+      }
+      if (!to) continue;
+      const label = FIELD_LABELS[change.field];
+      lines.push(
+        from
+          ? `- **${label}:** from ${from} to ${to}`
+          : `- **${label}:** ${to}`,
+      );
+    }
+    return lines;
+  }
+
+  private letterBody(input: {
     letterType: EmployeeMovementLetterTypeEnum;
-    employeeName: string;
-    employeeNumber: string;
+    movementNo: string;
     movementTitle: string;
     movementType: string;
     reason: string;
     effectiveDate: string;
-    issueDate: string;
-  }): Promise<Buffer> {
-    const document = new PDFDocument({ margin: 50 });
-    const chunks: Buffer[] = [];
-    document.on('data', (chunk: Buffer) => chunks.push(chunk));
-    const finished = new Promise<Buffer>((resolve) => {
-      document.on('end', () => resolve(Buffer.concat(chunks)));
-    });
-
-    document.fontSize(16).font('Helvetica-Bold').text(input.companyName);
-    document
-      .fontSize(12)
-      .font('Helvetica')
-      .text(LETTER_TITLES[input.letterType]);
-    document.moveDown(1);
-    document.fontSize(10).text(`Date: ${input.issueDate}`);
-    document.moveDown(1);
-
-    let body: string;
-    if (input.letterType === EmployeeMovementLetterTypeEnum.TRANSFER) {
-      body = `This letter confirms that ${input.employeeName} (Employee No: ${input.employeeNumber}) has been transferred as part of "${input.movementTitle}", effective ${input.effectiveDate}. Reason: ${input.reason}`;
-    } else if (input.letterType === EmployeeMovementLetterTypeEnum.PROMOTION) {
-      body = `We are pleased to inform ${input.employeeName} (Employee No: ${input.employeeNumber}) of their promotion, effective ${input.effectiveDate}, as part of "${input.movementTitle}". Reason: ${input.reason}`;
-    } else if (input.letterType === EmployeeMovementLetterTypeEnum.DEMOTION) {
-      body = `This letter notifies ${input.employeeName} (Employee No: ${input.employeeNumber}) of a change in role effective ${input.effectiveDate}, as part of "${input.movementTitle}". Reason: ${input.reason}`;
-    } else if (
-      input.letterType === EmployeeMovementLetterTypeEnum.POSITION_CHANGE
-    ) {
-      body = `This letter confirms a change of position for ${input.employeeName} (Employee No: ${input.employeeNumber}), effective ${input.effectiveDate}, as part of "${input.movementTitle}". Reason: ${input.reason}`;
-    } else if (
-      input.letterType === EmployeeMovementLetterTypeEnum.SALARY_REVISION
-    ) {
-      body = `This letter confirms a revision to the compensation of ${input.employeeName} (Employee No: ${input.employeeNumber}), effective ${input.effectiveDate}, as part of "${input.movementTitle}". Reason: ${input.reason}`;
-    } else {
-      body = `This letter confirms an organizational movement (${input.movementType}) for ${input.employeeName} (Employee No: ${input.employeeNumber}), effective ${input.effectiveDate}, titled "${input.movementTitle}". Reason: ${input.reason}`;
-    }
-
-    document.fontSize(11).text(body, { align: 'left' });
-    document.moveDown(2);
-    document.text('Authorized Signatory');
-    document.text(input.companyName);
-
-    document.end();
-    return finished;
+    changes: string[];
+  }): string {
+    const when = `effective **${input.effectiveDate}**`;
+    const ref = `(movement ${input.movementNo}, “${input.movementTitle}”)`;
+    const opening: Record<EmployeeMovementLetterTypeEnum, string> = {
+      [EmployeeMovementLetterTypeEnum.TRANSFER]: `We write to confirm your transfer, ${when}, as approved by the Company ${ref}.`,
+      [EmployeeMovementLetterTypeEnum.PROMOTION]: `We are pleased to inform you of your promotion, ${when}, as approved by the Company ${ref}. Congratulations on this well-deserved recognition.`,
+      [EmployeeMovementLetterTypeEnum.DEMOTION]: `This letter notifies you of a change in your role, ${when}, as approved by the Company ${ref}.`,
+      [EmployeeMovementLetterTypeEnum.POSITION_CHANGE]: `This letter confirms a change of your position, ${when}, as approved by the Company ${ref}.`,
+      [EmployeeMovementLetterTypeEnum.SALARY_REVISION]: `This letter confirms a revision of your remuneration, ${when}, as approved by the Company ${ref}. The revised amount is held in your compensation record and will be reflected in payroll from that date.`,
+      [EmployeeMovementLetterTypeEnum.GENERIC]: `This letter confirms a change to your employment (${humanizeEnum(input.movementType).toLowerCase()}), ${when}, as approved by the Company ${ref}.`,
+    };
+    const parts = [opening[input.letterType]];
+    if (input.changes.length)
+      parts.push(
+        `The following changes apply from that date:\n${input.changes.join('\n')}`,
+      );
+    if (input.reason.trim()) parts.push(`Reason: ${input.reason.trim()}`);
+    parts.push(
+      'All other terms and conditions of your employment remain unchanged. Please contact Human Resources if you have any questions about this letter.',
+    );
+    return parts.join('\n\n');
   }
 
   async isLetterGenerated(
@@ -130,11 +249,8 @@ export class EmployeeMovementLetterService {
     const movement = await this.getMovementRepository(manager).findOne({
       where: { id: movementId, companyId },
       relations: {
-        employee: {
-          primary_department: true,
-          primary_position: true,
-          company: true,
-        },
+        employee: { company: true },
+        changes: true,
       },
     });
 
@@ -143,20 +259,41 @@ export class EmployeeMovementLetterService {
     }
 
     const employee = movement.employee;
-    const employeeName = `${employee.first_name} ${employee.last_name}`.trim();
-    const companyName = employee.company?.name ?? 'the company';
+    const employeeName = [employee.first_name, employee.last_name]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+    const company = employee.company ?? null;
+    const changes = await this.describeChanges(
+      manager ?? this.movementRepository.manager,
+      companyId,
+      movement.changes ?? [],
+    );
 
-    const pdfBuffer = await this.renderPdf({
-      companyName,
-      letterType,
-      employeeName,
-      employeeNumber: employee.employee_no,
-      movementTitle: movement.title,
-      movementType: movement.movementType,
-      reason: movement.reason,
-      effectiveDate: movement.effectiveDate,
-      issueDate: new Date().toISOString().slice(0, 10),
-    });
+    const pdfBuffer = await renderSystemLetterPdf(
+      {
+        company,
+        referenceNo: movement.movementNo,
+        letterTypeLabel: LETTER_TITLES[letterType],
+        recipient: {
+          name: employeeName,
+          employeeNo: employee.employee_no,
+        },
+        salutation: `Dear ${employee.first_name?.trim() || employeeName},`,
+        subject: LETTER_SUBJECTS[letterType],
+        body: this.letterBody({
+          letterType,
+          movementNo: movement.movementNo,
+          movementTitle: movement.title,
+          movementType: movement.movementType,
+          reason: movement.reason ?? '',
+          effectiveDate: systemLetterDate(movement.effectiveDate),
+          changes,
+        }),
+        includeAcknowledgement: movement.employeeAcknowledgementRequired,
+      },
+      this.filesService,
+    );
 
     const storedFile = await this.filesService.savePrivateBufferFile({
       buffer: pdfBuffer,

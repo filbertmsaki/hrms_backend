@@ -1,12 +1,15 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import PDFDocument from 'pdfkit';
 import { EntityManager, Repository } from 'typeorm';
 import { FilesService } from '../../../files/files.service';
 import { HR_PRIVATE_DOCUMENT_MIME_TYPES } from '../../../files/file-policy';
 import { Document } from '../../documents/entities/document.entity';
 import { DocumentEntityTypeEnum } from '../../documents/enums/document-entity-type.enum';
 import { DocumentModuleEnum } from '../../documents/enums/document-module.enum';
+import {
+  renderSystemLetterPdf,
+  systemLetterDate,
+} from '../../letters/system-letter-pdf';
 import { OffboardingRequest } from '../entities/offboarding-request.entity';
 import { OffboardingLetterTypeEnum } from '../enums/offboarding-letter-type.enum';
 
@@ -41,44 +44,53 @@ export class OffboardingLetterService {
   }
 
   private renderPdf(input: {
+    company: { name: string; metadata?: unknown } | null;
     companyName: string;
     letterType: OffboardingLetterTypeEnum;
+    referenceNo: string;
+    firstName: string;
     employeeName: string;
     employeeNumber: string;
-    position: string;
-    department: string;
-    hireDate: string;
+    position: string | null;
+    department: string | null;
+    hireDate: string | null;
     lastWorkingDate: string;
-    issueDate: string;
   }): Promise<Buffer> {
-    const document = new PDFDocument({ margin: 50 });
-    const chunks: Buffer[] = [];
-    document.on('data', (chunk: Buffer) => chunks.push(chunk));
-    const finished = new Promise<Buffer>((resolve) => {
-      document.on('end', () => resolve(Buffer.concat(chunks)));
-    });
-
-    document.fontSize(16).font('Helvetica-Bold').text(input.companyName);
-    document
-      .fontSize(12)
-      .font('Helvetica')
-      .text(LETTER_TITLES[input.letterType]);
-    document.moveDown(1);
-    document.fontSize(10).text(`Date: ${input.issueDate}`);
-    document.moveDown(1);
-
-    const body =
-      input.letterType === OffboardingLetterTypeEnum.RELIEVING
-        ? `This is to confirm that ${input.employeeName} (Employee No: ${input.employeeNumber}), who worked as ${input.position} in the ${input.department} department, has been relieved of their duties effective ${input.lastWorkingDate}. All handover formalities have been completed as part of the offboarding process.`
-        : `This is to certify that ${input.employeeName} (Employee No: ${input.employeeNumber}) was employed with ${input.companyName} from ${input.hireDate} to ${input.lastWorkingDate}, serving as ${input.position} in the ${input.department} department.`;
-
-    document.fontSize(11).text(body, { align: 'left' });
-    document.moveDown(2);
-    document.text('Authorized Signatory');
-    document.text(input.companyName);
-
-    document.end();
-    return finished;
+    const role = [
+      input.position ? `as ${input.position}` : null,
+      input.department ? `in the ${input.department} department` : null,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const last = `**${systemLetterDate(input.lastWorkingDate)}**`;
+    const relieving = input.letterType === OffboardingLetterTypeEnum.RELIEVING;
+    const body = relieving
+      ? [
+          `This is to confirm that you have been relieved of your duties${role ? ` ${role}` : ''} with effect from the close of business on ${last}. All handover formalities have been completed as part of the offboarding process (${input.referenceNo}).`,
+          `We thank you for your contribution to ${input.companyName} and wish you every success in the future.`,
+        ]
+      : [
+          `This is to certify that **${input.employeeName}** (Employee No. ${input.employeeNumber}) was employed by ${input.companyName}${input.hireDate ? ` from **${systemLetterDate(input.hireDate)}**` : ''} to ${last}${role ? `, serving ${role}` : ''}.`,
+          'This certificate is issued for whatever lawful purpose it may serve.',
+        ];
+    return renderSystemLetterPdf(
+      {
+        company: input.company,
+        referenceNo: input.referenceNo,
+        letterTypeLabel: LETTER_TITLES[input.letterType],
+        recipient: {
+          name: input.employeeName,
+          employeeNo: input.employeeNumber,
+        },
+        salutation: relieving
+          ? `Dear ${input.firstName || input.employeeName},`
+          : 'To whom it may concern,',
+        subject: relieving ? 'Relieving letter' : 'Certificate of service',
+        body: body.join('\n\n'),
+        closing: relieving ? 'Yours sincerely,' : 'Yours faithfully,',
+      },
+      this.filesService,
+    );
   }
 
   async isLetterGenerated(
@@ -122,15 +134,17 @@ export class OffboardingLetterService {
     const companyName = request.company?.name ?? 'the company';
 
     const pdfBuffer = await this.renderPdf({
+      company: request.company ?? null,
       companyName,
       letterType,
+      referenceNo: request.offboarding_code,
+      firstName: employee.first_name?.trim() ?? '',
       employeeName,
       employeeNumber: employee.employee_no,
-      position: employee.primary_position?.name ?? 'N/A',
-      department: employee.primary_department?.name ?? 'N/A',
-      hireDate: employee.hire_date ?? 'N/A',
+      position: employee.primary_position?.name ?? null,
+      department: employee.primary_department?.name ?? null,
+      hireDate: employee.hire_date ?? null,
       lastWorkingDate: request.last_working_date,
-      issueDate: new Date().toISOString().slice(0, 10),
     });
 
     const storedFile = await this.filesService.savePrivateBufferFile({
