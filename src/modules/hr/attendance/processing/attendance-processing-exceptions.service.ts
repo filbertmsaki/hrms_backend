@@ -4,6 +4,7 @@ import { In, Repository, SelectQueryBuilder } from 'typeorm';
 import { SortDirection } from '../../../../common/dto/pagination.dto';
 import { EmployeeDeviceAssignment } from '../../../access-control/employee-device-assignments/entity/employee-device-assignment.entity';
 import { buildPaginationMeta } from '../../shared/hr.utils';
+import { formatEmployeeDisplayName } from '../../employees/employee-name.util';
 import { QueryAttendanceExceptionsDto } from './dtos/query-attendance-exceptions.dto';
 import { UpdateAttendanceExceptionStatusDto } from './dtos/update-attendance-exception-status.dto';
 import { AttendanceProcessingException } from './entities/attendance-processing-exception.entity';
@@ -295,13 +296,7 @@ export class AttendanceProcessingExceptionsService {
       data: rows.map(({ employee, device, rawLog, ...row }) => ({
         ...row,
         employeeName: employee
-          ? [
-              employee.preferred_name || employee.first_name,
-              employee.middle_name,
-              employee.last_name,
-            ]
-              .filter(Boolean)
-              .join(' ')
+          ? formatEmployeeDisplayName(employee)
           : (assignmentNames.get(`${row.deviceId}:${row.employeeNo}`) ??
             rawLog?.employeeName ??
             null),

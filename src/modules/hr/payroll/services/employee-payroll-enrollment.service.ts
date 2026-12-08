@@ -21,7 +21,6 @@ import {
   maskAccountNumber,
 } from '../../../../common/crypto/field-encryption';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
-import { taxIdentificationDigits } from '../../../../common/utils/tax-identification.util';
 import {
   activeRoleAssignmentSql,
   narrowActorToPermissions,
@@ -40,10 +39,9 @@ import {
   EmployeeCompensationVersionStatusEnum,
 } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { EmployeeBankAccount } from '../../employees/entities/employee-bank-account.entity';
-import { EmployeeIdentification } from '../../employees/entities/employee-identification.entity';
 import { Employee } from '../../employees/entities/employee.entity';
+import { findVerifiedEmployeeTaxId } from '../../employees/employee-tax-identification';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
-import { IdentificationTypeEnum } from '../../employees/enums/identification-type.enum';
 import { Position } from '../../positions/entities/position.entity';
 import { HrAccessService } from '../../shared/hr-access.service';
 import {
@@ -738,32 +736,14 @@ export class EmployeePayrollEnrollmentService {
         });
         await this.stageInputs(manager, companyId, employee, enrollment, {});
       }
-      const {
-        validation,
-        fingerprint,
-        contractWarning,
-        inputsWithVerifiedTin,
-      } = await this.readiness.evaluate(actor, manager, enrollment);
+      const { validation, fingerprint, contractWarning } =
+        await this.readiness.evaluate(actor, manager, enrollment);
       if (!validation.ready)
         throw new BadRequestException({
           message:
             'Resolve the blocking payroll readiness checks before submitting.',
           validation,
         });
-      if (inputsWithVerifiedTin) {
-        await this.checkedTin(
-          manager,
-          companyId,
-          enrollment.employeeId,
-          inputsWithVerifiedTin.profile.taxpayerIdentificationNumber,
-        );
-        await manager
-          .getRepository(PayrollEnrollmentInputs)
-          .update(
-            { enrollmentId: enrollment.id },
-            { payload: inputsWithVerifiedTin },
-          );
-      }
       const before = { ...enrollment };
       // Database time, so decisions of this submission (stamped by the
       // database) are never older than the submission itself.
@@ -1161,7 +1141,7 @@ export class EmployeePayrollEnrollmentService {
         this.companyCurrency(companyId),
         enrollmentContractWarnings(manager, companyId, [enrollment]),
       ]);
-    const [bankAccount, liveProfile, liveMemberships, staged] =
+    const [bankAccount, liveProfile, liveMemberships, staged, taxId] =
       await Promise.all([
         enrollment.bankAccountId
           ? manager.getRepository(EmployeeBankAccount).findOneBy({
@@ -1190,6 +1170,11 @@ export class EmployeePayrollEnrollmentService {
         manager
           .getRepository(PayrollEnrollmentInputs)
           .findOneBy({ enrollmentId: enrollment.id }),
+        findVerifiedEmployeeTaxId(
+          manager,
+          enrollment.employeeId,
+          enrollment.effectiveFrom,
+        ),
       ]);
     const profile = staged
       ? {
@@ -1285,7 +1270,7 @@ export class EmployeePayrollEnrollmentService {
             id: profile.id,
             payrollNumber: profile.payrollNumber,
             taxpayerIdentificationNumber: maskAccountNumber(
-              profile.taxpayerIdentificationNumber,
+              taxId?.identification_number,
             ),
             taxResidencyCode: profile.taxResidencyCode,
             employmentTaxCategory: profile.employmentTaxCategory,
@@ -1656,10 +1641,6 @@ export class EmployeePayrollEnrollmentService {
           prior?.profile.payrollNumber ??
           live?.payrollNumber ??
           employee.employee_no,
-        taxpayerIdentificationNumber:
-          staged && prior
-            ? prior.profile.taxpayerIdentificationNumber
-            : (live?.taxpayerIdentificationNumber ?? null),
         taxResidencyCode:
           dto.profile?.tax_residency_code ??
           prior?.profile.taxResidencyCode ??
@@ -1701,34 +1682,6 @@ export class EmployeePayrollEnrollmentService {
       expenseAllocations: prior?.expenseAllocations ?? [],
       deductions: prior?.deductions ?? [],
     };
-    const candidateTin = dto.profile?.taxpayer_identification_number;
-    if (candidateTin !== undefined && !looksMasked(candidateTin))
-      inputs.profile.taxpayerIdentificationNumber = await this.checkedTin(
-        manager,
-        companyId,
-        employee.id,
-        candidateTin,
-      );
-    else if (!staged && !inputs.profile.taxpayerIdentificationNumber) {
-      const ids = await manager.getRepository(EmployeeIdentification).find({
-        where: {
-          employee_id: employee.id,
-          identification_type: IdentificationTypeEnum.TAX_ID,
-          is_verified: true,
-        },
-        order: { is_primary: 'DESC', id: 'DESC' },
-      });
-      inputs.profile.taxpayerIdentificationNumber =
-        ids.find(
-          (item) =>
-            taxIdentificationDigits(item.identification_number) &&
-            coversDate(
-              item.issue_date,
-              item.expiry_date,
-              enrollment.effectiveFrom,
-            ),
-        )?.identification_number ?? null;
-    }
     if (dto.memberships) {
       const codes = dto.memberships.map((item) => item.scheme_code);
       if (new Set(codes).size !== codes.length)
@@ -1872,7 +1825,6 @@ export class EmployeePayrollEnrollmentService {
     const { profile, memberships } = staged.payload;
     await this.saveProfile(manager, actor, companyId, employee, enrollment, {
       payroll_number: profile.payrollNumber,
-      taxpayer_identification_number: profile.taxpayerIdentificationNumber,
       tax_residency_code: profile.taxResidencyCode,
       employment_tax_category: profile.employmentTaxCategory,
     });
@@ -1912,7 +1864,6 @@ export class EmployeePayrollEnrollmentService {
         companyId,
         employeeId: employee.id,
         payrollNumber: employee.employee_no,
-        taxpayerIdentificationNumber: null,
         taxResidencyCode: 'RESIDENT',
         employmentTaxCategory: 'PRIMARY_EMPLOYMENT',
         paymentMethod: enrollment.paymentMethod,
@@ -1931,16 +1882,6 @@ export class EmployeePayrollEnrollmentService {
     if (!profile.payrollNumber?.trim())
       profile.payrollNumber = employee.employee_no;
     profile.payrollNumber = profile.payrollNumber.trim();
-    if (
-      input?.taxpayer_identification_number !== undefined &&
-      !looksMasked(input.taxpayer_identification_number)
-    )
-      profile.taxpayerIdentificationNumber = await this.checkedTin(
-        manager,
-        companyId,
-        employee.id,
-        input.taxpayer_identification_number,
-      );
     if (input?.tax_residency_code)
       profile.taxResidencyCode = input.tax_residency_code;
     if (input?.employment_tax_category)
@@ -1982,57 +1923,6 @@ export class EmployeePayrollEnrollmentService {
       manager,
     );
     return existing ? 'updated' : 'created';
-  }
-
-  /** TIN rules of the payroll profile: 9 digits, unique in the company. */
-  private async checkedTin(
-    manager: EntityManager,
-    companyId: number,
-    employeeId: number,
-    value: string | null | undefined,
-  ) {
-    const tin = value?.trim();
-    if (!tin) return null;
-    const digits = taxIdentificationDigits(tin);
-    if (!digits) throw new BadRequestException('TIN must contain 9 digits.');
-    const onProfile = await manager
-      .getRepository(EmployeePayrollProfile)
-      .createQueryBuilder('profile')
-      .where('profile.companyId = :companyId', { companyId })
-      .andWhere('profile.employeeId <> :employeeId', { employeeId })
-      .andWhere(
-        "regexp_replace(profile.taxpayerIdentificationNumber, '[^0-9]', '', 'g') = :tin",
-        { tin: digits },
-      )
-      .getExists();
-    const onIdentification =
-      !onProfile &&
-      (await manager
-        .getRepository(EmployeeIdentification)
-        .createQueryBuilder('identification')
-        .innerJoin(
-          Employee,
-          'employee',
-          'employee.id = identification.employee_id',
-        )
-        .where('employee.company_id = :companyId', { companyId })
-        .andWhere('identification.employee_id <> :employeeId', { employeeId })
-        .andWhere('identification.identification_type = :type', {
-          type: IdentificationTypeEnum.TAX_ID,
-        })
-        .andWhere(
-          "identification.identification_number NOT LIKE '[ARCHIVED_IDENTIFICATION]%'",
-        )
-        .andWhere(
-          "regexp_replace(identification.identification_number, '[^0-9]', '', 'g') = :tin",
-          { tin: digits },
-        )
-        .getExists());
-    if (onProfile || onIdentification)
-      throw new ConflictException(
-        'TIN belongs to another employee in this company.',
-      );
-    return tin;
   }
 
   /** Publish membership changes on their effective dates, retaining ended rows. */
@@ -2826,9 +2716,6 @@ function profileAuditValues(profile: EmployeePayrollProfile) {
     id: profile.id,
     employee_id: profile.employeeId,
     payroll_number: profile.payrollNumber,
-    taxpayer_identification_number: maskAccountNumber(
-      profile.taxpayerIdentificationNumber,
-    ),
     tax_residency_code: profile.taxResidencyCode,
     employment_tax_category: profile.employmentTaxCategory,
     payroll_enabled: profile.payrollEnabled,

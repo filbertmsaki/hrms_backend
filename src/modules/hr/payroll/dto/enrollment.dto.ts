@@ -51,12 +51,6 @@ export class EnrollmentProfileDto {
   payroll_number?: string;
 
   @IsOptional()
-  @Transform(toNullableText)
-  @IsString()
-  @MaxLength(100)
-  taxpayer_identification_number?: string | null;
-
-  @IsOptional()
   @Transform(toCode)
   @IsString()
   @MaxLength(40)

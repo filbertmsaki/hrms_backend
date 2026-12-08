@@ -44,10 +44,6 @@ export class UpsertEmployeePayrollProfileDto {
 
   @IsOptional()
   @IsString()
-  taxpayer_identification_number?: string;
-
-  @IsOptional()
-  @IsString()
   social_security_scheme_code?: string;
 
   @IsOptional()

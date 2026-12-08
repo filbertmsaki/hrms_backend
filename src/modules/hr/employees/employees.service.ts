@@ -119,6 +119,8 @@ import { UpdateEmployeeProfessionalQualificationDto } from './dtos/update-employ
 import { UpdateEmployeeRelativeDto } from './dtos/update-employee-relative.dto';
 import { ContactTypeEnum } from './enums/contact-type.enum';
 import { EmployeeConfirmationStatusEnum } from './enums/employee-confirmation-status.enum';
+import { formatEmployeeLegalName } from './employee-name.util';
+import { ProbationService } from '../probation/probation.service';
 import { EmployeePositionAssignmentTypeEnum } from './enums/employee-position-assignment-type.enum';
 import { EmployeePositionStatusEnum } from './enums/employee-position-status.enum';
 import { EmploymentStatusEnum } from './enums/employment-status.enum';
@@ -127,7 +129,6 @@ import { IdentificationTypeEnum } from './enums/identification-type.enum';
 import { EmployeeAddress } from './entities/employee-address.entity';
 import { EmployeeBankAccount } from './entities/employee-bank-account.entity';
 import { CompanyBank } from './entities/company-bank.entity';
-import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
 import { EmployeeContact } from './entities/employee-contact.entity';
 import { EmployeeDepartment } from './entities/employee-department.entity';
 import { EmployeeDocument } from './entities/employee-document.entity';
@@ -233,6 +234,7 @@ export class EmployeesService {
     private readonly employeeLifecycleService: EmployeeLifecycleService,
     private readonly identitySyncService: IdentitySyncService,
     private readonly familyContacts: FamilyContactsService,
+    private readonly probationService: ProbationService,
     @Optional()
     private readonly contractExitService?: ContractExitService,
   ) {}
@@ -1167,6 +1169,7 @@ export class EmployeesService {
       employment_status: employee.employment_status,
       employment_type: employee.employment_type,
       hire_date: employee.hire_date,
+      probation_required: employee.probation_required,
       probation_start_date: employee.probation_start_date,
       probation_end_date: employee.probation_end_date,
       confirmation_due_date: employee.confirmation_due_date,
@@ -2356,22 +2359,6 @@ export class EmployeesService {
       throw new ConflictException(
         'This identifier belongs to another employee in the company',
       );
-    if (type === IdentificationTypeEnum.TAX_ID) {
-      const payrollDuplicate = await (manager ?? this.dataSource.manager)
-        .getRepository(EmployeePayrollProfile)
-        .createQueryBuilder('profile')
-        .where('profile.companyId = :companyId', { companyId })
-        .andWhere('profile.employeeId <> :employeeId', { employeeId })
-        .andWhere(
-          "regexp_replace(profile.taxpayerIdentificationNumber, '[^0-9]', '', 'g') = :number",
-          { number },
-        )
-        .getOne();
-      if (payrollDuplicate)
-        throw new ConflictException(
-          'This TIN belongs to another employee in the company',
-        );
-    }
   }
 
   private buildEmployeeEntityPayload(
@@ -2399,6 +2386,7 @@ export class EmployeesService {
       'employment_status',
       'employment_type',
       'hire_date',
+      'probation_required',
       'probation_start_date',
       'probation_end_date',
       'confirmation_due_date',
@@ -3337,6 +3325,39 @@ export class EmployeesService {
     actor: AuthenticatedUser,
     context: AuditRequestContext = EMPTY_AUDIT_CONTEXT,
   ) {
+    if (createEmployeeDto.employment_type === EmploymentTypeEnum.PROBATION) {
+      throw new BadRequestException(
+        'Select an employment type and set probation separately.',
+      );
+    }
+
+    createEmployeeDto = {
+      ...createEmployeeDto,
+      preferred_name: formatEmployeeLegalName(createEmployeeDto),
+    };
+
+    if (createEmployeeDto.probation_required === true) {
+      const { probation_start_date: start, probation_end_date: end } =
+        createEmployeeDto;
+      if (!start || !end) {
+        throw new BadRequestException(
+          'Probation requires a start and end date.',
+        );
+      }
+      this.probationService.assertWithinTotalProbationLimit(start, end);
+      createEmployeeDto.confirmation_due_date = end;
+      createEmployeeDto.confirmation_date = undefined;
+      createEmployeeDto.confirmation_status =
+        EmployeeConfirmationStatusEnum.PROBATION;
+    } else if (createEmployeeDto.probation_required === false) {
+      createEmployeeDto.probation_start_date = undefined;
+      createEmployeeDto.probation_end_date = undefined;
+      createEmployeeDto.confirmation_due_date = undefined;
+      createEmployeeDto.confirmation_date = undefined;
+      createEmployeeDto.confirmation_status =
+        EmployeeConfirmationStatusEnum.NOT_APPLICABLE;
+    }
+
     const creation = await this.dataSource.transaction(async (manager) => {
       // Roles HR ticked are normally applied by onboarding. When the employee
       // is registered without onboarding (e.g. straight to active), grant
@@ -3691,6 +3712,18 @@ export class EmployeesService {
       actor,
       manager,
     );
+
+    if (
+      savedEmployee.employment_status === EmploymentStatusEnum.ACTIVE &&
+      savedEmployee.probation_required === true
+    ) {
+      await this.probationService.ensureCaseForEmployee(
+        companyId,
+        savedEmployee,
+        actor,
+        manager,
+      );
+    }
 
     await this.initializeCurrentYearLeaveBalances(
       companyId,

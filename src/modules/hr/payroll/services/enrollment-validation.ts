@@ -91,10 +91,12 @@ export type EnrollmentValidationInput = {
   };
   employee: {
     id: number;
+    employeeNumber: string;
     employmentStatus: string;
     hireDate: string | null;
     employmentType?: string | null;
   };
+  hasVerifiedTaxId: boolean;
   calendar: {
     id: number;
     name: string;
@@ -105,7 +107,6 @@ export type EnrollmentValidationInput = {
     payrollNumber: string | null;
     /** Another profile of the company uses the same payroll number. */
     payrollNumberDuplicated: boolean;
-    taxpayerIdentificationNumber: string | null;
     taxResidencyCode: string | null;
     payrollHold: boolean;
     payrollHoldReason: string | null;
@@ -380,24 +381,23 @@ export function validateEnrollment(
   );
 
   // TIN
-  const paye = input.statutorySchemes.filter(
+  const paye = input.statutorySchemes.some(
     (scheme) =>
       scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
       !statutorySkipReason(scheme, context),
   );
-  const tin = input.profile?.taxpayerIdentificationNumber?.trim() || null;
   add(
     'TIN',
     'ERROR',
-    !paye.length || Boolean(tin),
-    !paye.length
+    !paye || input.hasVerifiedTaxId,
+    !paye
       ? 'No income tax scheme applies, so a TIN is not required.'
-      : tin
-        ? 'A TIN is on file.'
-        : `A TIN is required because ${paye.map((scheme) => scheme.schemeCode).join(', ')} applies.`,
+      : input.hasVerifiedTaxId
+        ? 'A verified TIN is on file in the employee profile.'
+        : `Add or verify an employee tax ID in Employee Management that is valid on ${date}.`,
     {
-      hint: "Enter the employee's taxpayer identification number.",
-      href: toEnrollment,
+      hint: 'Open the employee’s Identifications section.',
+      href: `/dashboard/employees/profile/${encodeURIComponent(input.employee.employeeNumber)}?missing=identifications`,
     },
   );
 

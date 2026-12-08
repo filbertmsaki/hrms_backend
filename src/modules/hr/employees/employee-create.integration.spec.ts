@@ -16,6 +16,8 @@ import { EmployeeAssignmentService } from './employee-assignment.service';
 import { EmployeeImportService } from './import/employee-import.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
 import { Employee } from './entities/employee.entity';
+import { EmployeeConfirmationStatusEnum } from './enums/employee-confirmation-status.enum';
+import { ProbationService } from '../probation/probation.service';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { User } from '../../users/entities/user.entity';
 import { OnboardingController } from '../onboarding/onboarding.controller';
@@ -42,6 +44,7 @@ describe('Employee and onboarding creation HTTP contract', () => {
   let committedEmployee: boolean;
   let eligible: jest.Mock;
   let persistEmployee: jest.Mock;
+  let ensureProbationCase: jest.Mock;
   let approvalsSave: jest.Mock;
   let auditLog: jest.Mock;
   const step = {
@@ -181,13 +184,30 @@ describe('Employee and onboarding creation HTTP contract', () => {
       },
       emitOnboardingSubmitted: jest.fn(async () => undefined),
     });
-    persistEmployee = jest.fn(async (_companyId, value) => {
-      employee = { ...value, id: 123 };
+    persistEmployee = jest.fn(async (_companyId, value, dto) => {
+      employee = {
+        ...value,
+        id: 123,
+        preferred_name: dto.preferred_name,
+        probation_required: dto.probation_required ?? null,
+        probation_start_date: dto.probation_start_date ?? null,
+        probation_end_date: dto.probation_end_date ?? null,
+        confirmation_due_date: dto.confirmation_due_date ?? null,
+        confirmation_status: dto.confirmation_status,
+      };
       return employee;
     });
+    ensureProbationCase = jest.fn();
     employees = Object.assign(Object.create(EmployeesService.prototype), {
       dataSource,
       onboardingService: onboarding,
+      probationService: Object.assign(
+        Object.create(ProbationService.prototype),
+        {
+          configService: { get: jest.fn() },
+          ensureCaseForEmployee: ensureProbationCase,
+        },
+      ),
       logger: { warn: jest.fn() },
       employeeNumberService: {
         allocateNext: jest.fn(async () => 'EMP-000123'),
@@ -240,6 +260,76 @@ describe('Employee and onboarding creation HTTP contract', () => {
   afterEach(async () => {
     await app?.close();
   });
+
+  it('derives the preferred name and opens the selected probation range for an active hire', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/api/employees')
+      .send({
+        ...body,
+        middle_name: ' Ann ',
+        preferred_name: 'Nickname',
+        employment_status: 'active',
+        employment_type: 'contract',
+        probation_required: true,
+        probation_start_date: '2026-01-31',
+        probation_end_date: '2026-04-30',
+      })
+      .expect(201);
+
+    const expected = {
+      preferred_name: 'Jane Ann Doe',
+      employment_type: 'contract',
+      probation_required: true,
+      probation_start_date: '2026-01-31',
+      probation_end_date: '2026-04-30',
+      confirmation_due_date: '2026-04-30',
+      confirmation_status: EmployeeConfirmationStatusEnum.PROBATION,
+    };
+    expect(response.body).toMatchObject(expected);
+    expect(ensureProbationCase).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining(expected),
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it('records no probation and no dates for an exempt employee', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/api/employees')
+      .send({
+        ...body,
+        probation_required: false,
+        probation_end_date: '2026-04-30',
+      })
+      .expect(201);
+
+    expect(response.body).toMatchObject({
+      preferred_name: 'Jane Doe',
+      probation_required: false,
+      probation_start_date: null,
+      probation_end_date: null,
+      confirmation_due_date: null,
+      confirmation_status: EmployeeConfirmationStatusEnum.NOT_APPLICABLE,
+    });
+    expect(ensureProbationCase).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, '2026-01-30', '2026-02-31'])(
+    'rejects the probation end date %s before creating an employee',
+    async (endDate) => {
+      await request(app.getHttpServer())
+        .post('/api/employees')
+        .send({
+          ...body,
+          probation_required: true,
+          probation_start_date: '2026-01-31',
+          probation_end_date: endDate,
+        })
+        .expect(400);
+      expect(persistEmployee).not.toHaveBeenCalled();
+    },
+  );
 
   it('returns 201 employee plus draft and assignment warning when a required step has no approver', async () => {
     const response = await request(app.getHttpServer())

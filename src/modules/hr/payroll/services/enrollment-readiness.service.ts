@@ -10,7 +10,6 @@ import {
 } from 'typeorm';
 import Decimal from 'decimal.js';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
-import { taxIdentificationDigits } from '../../../../common/utils/tax-identification.util';
 import { EmploymentContractStatus } from '../../contracts/entities/employment-contract.entity';
 import { CostCenter } from '../../cost-centers/entities/cost-center.entity';
 import {
@@ -27,9 +26,8 @@ import {
   EmployeeCompensationVersionStatusEnum,
 } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { EmployeeBankAccount } from '../../employees/entities/employee-bank-account.entity';
-import { EmployeeIdentification } from '../../employees/entities/employee-identification.entity';
 import { Employee } from '../../employees/entities/employee.entity';
-import { IdentificationTypeEnum } from '../../employees/enums/identification-type.enum';
+import { findVerifiedEmployeeTaxId } from '../../employees/employee-tax-identification';
 import { Position } from '../../positions/entities/position.entity';
 import {
   EmployeePayrollEnrollment,
@@ -62,7 +60,6 @@ import {
   StatutorySchemeTypeEnum,
 } from '../payroll.enums';
 import {
-  enrollmentHref,
   enrollmentStatutoryContext,
   EnrollmentValidationInput,
   setupHref,
@@ -195,7 +192,7 @@ export class EnrollmentReadinessService {
       staged,
       bank,
       contracts,
-      taxIds,
+      taxId,
       resolved,
       rawSchemes,
       gradeList,
@@ -243,11 +240,7 @@ export class EnrollmentReadinessService {
             .findOneBy({ employee_id: employeeId, id: row.bankAccountId })
         : Promise.resolve(null),
       loadPayrollContracts(manager, companyId, [employeeId]),
-      manager.getRepository(EmployeeIdentification).findBy({
-        employee_id: employeeId,
-        identification_type: IdentificationTypeEnum.TAX_ID,
-        is_verified: true,
-      }),
+      findVerifiedEmployeeTaxId(manager, employeeId, date),
       row.salaryStructureCode
         ? this.resolver.resolve(
             companyId,
@@ -283,38 +276,7 @@ export class EnrollmentReadinessService {
     const onDate = memberships.filter((item) =>
       coversDate(item.effectiveFrom, item.effectiveTo, date),
     );
-    const verifiedTins = taxIds.filter(
-      (item) =>
-        taxIdentificationDigits(item.identification_number) &&
-        coversDate(item.issue_date, item.expiry_date, date),
-    );
-    const inferredTin =
-      inputs &&
-      !inputs.profile.taxpayerIdentificationNumber?.trim() &&
-      [Status.DRAFT, Status.RETURNED, Status.REJECTED].includes(row.status)
-        ? [...verifiedTins].sort(
-            (a, b) =>
-              Number(b.is_primary) - Number(a.is_primary) || b.id - a.id,
-          )[0]?.identification_number
-        : undefined;
-    const inputsWithVerifiedTin =
-      inferredTin && inputs
-        ? {
-            ...inputs,
-            profile: {
-              ...inputs.profile,
-              taxpayerIdentificationNumber: inferredTin,
-            },
-          }
-        : null;
-    const tax = (inputsWithVerifiedTin ?? inputs)?.profile ?? profile;
-    const normalizedTin = taxIdentificationDigits(
-      tax?.taxpayerIdentificationNumber,
-    );
-    const taxId = verifiedTins.find(
-      (item) =>
-        taxIdentificationDigits(item.identification_number) === normalizedTin,
-    );
+    const tax = inputs?.profile ?? profile;
     const duplicatePayrollNumber = tax?.payrollNumber
       ? await manager
           .getRepository(EmployeePayrollProfile)
@@ -466,10 +428,12 @@ export class EnrollmentReadinessService {
       },
       employee: {
         id: employeeId,
+        employeeNumber: employee.employee_no,
         employmentStatus: employee.employment_status,
         hireDate: employee.hire_date,
         employmentType: employee.employment_type,
       },
+      hasVerifiedTaxId: Boolean(taxId),
       calendar: calendar
         ? {
             id: calendar.id,
@@ -480,8 +444,9 @@ export class EnrollmentReadinessService {
         : null,
       profile: tax
         ? {
-            ...tax,
+            payrollNumber: tax.payrollNumber,
             payrollNumberDuplicated: duplicatePayrollNumber,
+            taxResidencyCode: tax.taxResidencyCode,
             payrollHold: profile?.payrollHold ?? false,
             payrollHoldReason: profile?.payrollHoldReason ?? null,
           }
@@ -646,21 +611,6 @@ export class EnrollmentReadinessService {
         scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
         !statutorySkipReason(scheme, statutoryContext),
     );
-    const tinCheck = checks.find((item) => item.code === 'TIN');
-    if (paye && tinCheck) {
-      tinCheck.passed = Boolean(taxId);
-      if (taxId) {
-        tinCheck.message = 'The TIN matches a verified employee tax ID.';
-      } else if (verifiedTins.length) {
-        tinCheck.message = `Enter the TIN from a verified employee tax ID that is valid on ${date}.`;
-        tinCheck.fixHint = 'Open the enrollment to edit the payroll profile.';
-        tinCheck.fixHref = enrollmentHref(row.id);
-      } else {
-        tinCheck.message = `Add or verify an employee tax ID in Employee Management that is valid on ${date}.`;
-        tinCheck.fixHint = 'Open the employee’s Identifications section.';
-        tinCheck.fixHref = `${employeeHref}?missing=identifications`;
-      }
-    }
     add(
       'INCOME_TAX_RULE',
       paye,
@@ -918,7 +868,6 @@ export class EnrollmentReadinessService {
         compensationVersionId: compensation?.id ?? null,
       },
       contractWarning,
-      inputsWithVerifiedTin,
       fingerprint,
       legacyFingerprint: legacyFingerprint(legacyContract?.id),
       matchesApproval: (stored: string | null) =>

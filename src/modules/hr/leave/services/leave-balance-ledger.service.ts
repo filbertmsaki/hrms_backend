@@ -8,6 +8,7 @@ import { LeaveBalanceAdjustment } from '../entities/leave-balance-adjustment.ent
 import { LeaveBalance } from '../entities/leave-balance.entity';
 import { LeaveBalanceTransaction } from '../entities/leave-balance-transaction.entity';
 import { calculateAvailableLeaveDays } from '../utils/leave-balance-rules.util';
+import { formatEmployeeDisplayName } from '../../employees/employee-name.util';
 import {
   openingPreviewFingerprint,
   previewLegacyOpeningBalance,
@@ -251,12 +252,7 @@ export class LeaveBalanceLedgerService {
       return {
         balance_id: balance.id,
         employee_id: balance.employee_id,
-        employee_name: [
-          balance.employee?.preferred_name || balance.employee?.first_name,
-          balance.employee?.last_name,
-        ]
-          .filter(Boolean)
-          .join(' '),
+        employee_name: formatEmployeeDisplayName(balance.employee ?? {}, false),
         employee_no: balance.employee?.employee_no ?? null,
         leave_type_id: balance.leave_type_id,
         leave_type: balance.leave_type?.name ?? null,

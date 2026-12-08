@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, TransformFnParams, Type } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
   IsDateString,
   IsEnum,
   IsIn,
@@ -157,6 +158,13 @@ export class CreateEmployeeDto {
   @IsDateString()
   @IsOptional()
   hire_date?: string;
+
+  @ApiPropertyOptional({
+    description: 'Whether the employee has a probation period.',
+  })
+  @IsBoolean()
+  @IsOptional()
+  probation_required?: boolean;
 
   @IsDateString()
   @IsOptional()

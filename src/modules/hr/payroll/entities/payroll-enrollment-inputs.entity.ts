@@ -4,7 +4,6 @@ import { EmployeePayrollEnrollment } from './employee-payroll-enrollment.entitie
 
 export type EnrollmentInputProfile = {
   payrollNumber: string;
-  taxpayerIdentificationNumber: string | null;
   taxResidencyCode: string;
   employmentTaxCategory: string;
 };

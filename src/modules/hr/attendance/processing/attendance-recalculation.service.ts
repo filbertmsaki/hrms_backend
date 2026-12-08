@@ -4,6 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { SortDirection } from '../../../../common/dto/pagination.dto';
 import { buildPaginationMeta } from '../../shared/hr.utils';
+import { formatEmployeeDisplayName } from '../../employees/employee-name.util';
 import { AttendanceDevice } from '../../../access-control/attendance-devices/entities/attendance-device.entity';
 import { AttendanceDeviceStatusEnum } from '../../../access-control/attendance-devices/enums/attendance-device-status.enum';
 import { AttendanceDeviceSyncModeEnum } from '../../../access-control/attendance-devices/enums/attendance-device-sync-mode.enum';
@@ -424,13 +425,7 @@ export class AttendanceRecalculationService {
         ...row,
         companyName: company.name,
         employeeName: employee
-          ? [
-              employee.preferred_name || employee.first_name,
-              employee.middle_name,
-              employee.last_name,
-            ]
-              .filter(Boolean)
-              .join(' ')
+          ? formatEmployeeDisplayName(employee)
           : 'All employees',
       })),
       meta: buildPaginationMeta(total, rows.length, limit, page),

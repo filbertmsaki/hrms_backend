@@ -73,7 +73,7 @@ export class Employee {
   @Column({ length: 100 })
   last_name: string;
 
-  @Column({ type: 'varchar', length: 100, nullable: true })
+  @Column({ type: 'varchar', length: 302, nullable: true })
   preferred_name: string | null;
 
   @Column({ type: 'varchar', length: 20 })
@@ -132,6 +132,10 @@ export class Employee {
 
   @Column({ type: 'date', nullable: true })
   hire_date: string | null;
+
+  // Null keeps policy-based probation for employees without a registration choice.
+  @Column({ type: 'boolean', nullable: true })
+  probation_required: boolean | null;
 
   @Column({ type: 'date', nullable: true })
   probation_start_date: string | null;

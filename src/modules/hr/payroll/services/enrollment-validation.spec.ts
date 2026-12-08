@@ -161,10 +161,12 @@ const base = (): EnrollmentValidationInput => ({
   setup: { complete: true, incompleteSteps: [] },
   employee: {
     id: 11,
+    employeeNumber: 'EMP-011',
     employmentStatus: 'active',
     hireDate: '2026-06-01',
     employmentType: 'full_time',
   },
+  hasVerifiedTaxId: true,
   calendar: {
     id: 1,
     name: 'Monthly 2027',
@@ -177,7 +179,6 @@ const base = (): EnrollmentValidationInput => ({
   profile: {
     payrollNumber: 'EMP-011',
     payrollNumberDuplicated: false,
-    taxpayerIdentificationNumber: '123-456-789',
     taxResidencyCode: 'RESIDENT',
     payrollHold: false,
     payrollHoldReason: null,
@@ -435,15 +436,19 @@ describe('validateEnrollment', () => {
     expect(
       check(
         run((input) => {
-          input.profile!.taxpayerIdentificationNumber = null;
+          input.hasVerifiedTaxId = false;
         }),
         'TIN',
       ),
-    ).toMatchObject({ passed: false, severity: 'ERROR' });
+    ).toMatchObject({
+      passed: false,
+      severity: 'ERROR',
+      fixHref: '/dashboard/employees/profile/EMP-011?missing=identifications',
+    });
     expect(
       check(
         run((input) => {
-          input.profile!.taxpayerIdentificationNumber = null;
+          input.hasVerifiedTaxId = false;
           input.statutorySchemes = SCHEMES.filter(
             (item) => item.schemeCode !== 'PAYE',
           );

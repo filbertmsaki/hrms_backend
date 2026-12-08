@@ -43,6 +43,7 @@ import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { Role } from '../../roles/entities/role.entity';
 import { HrAccessService } from '../shared/hr-access.service';
 import { buildPaginationMeta, normalizeDateInput } from '../shared/hr.utils';
+import { formatEmployeeDisplayName } from '../employees/employee-name.util';
 import { PositionAvailabilityService } from '../shared/position-availability.service';
 import { AddLeaveDocumentDto } from './dtos/add-leave-document.dto';
 import { AdjustLeaveBalanceDto } from './dtos/adjust-leave-balance.dto';
@@ -7802,6 +7803,7 @@ export class LeaveService {
       .select('leaveRequest.id', 'request_id')
       .addSelect('leaveRequest.employee_id', 'employee_id')
       .addSelect('employee.first_name', 'first_name')
+      .addSelect('employee.middle_name', 'middle_name')
       .addSelect('employee.preferred_name', 'preferred_name')
       .addSelect('employee.last_name', 'last_name')
       .addSelect('leaveType.name', 'leave_type_name')
@@ -7834,6 +7836,7 @@ export class LeaveService {
         request_id: number;
         employee_id: number;
         first_name: string;
+        middle_name: string | null;
         preferred_name: string | null;
         last_name: string;
         leave_type_name: string;
@@ -7848,9 +7851,7 @@ export class LeaveService {
       data: rows.map((row) => ({
         request_id: Number(row.request_id),
         employee_id: Number(row.employee_id),
-        employee_name: [row.preferred_name || row.first_name, row.last_name]
-          .filter(Boolean)
-          .join(' '),
+        employee_name: formatEmployeeDisplayName(row, false),
         leave_type: row.leave_type_name,
         start_date: row.start_date,
         end_date: row.end_date,

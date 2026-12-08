@@ -10,6 +10,8 @@ import { User } from '../src/modules/users/entities/user.entity';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { EmployeeRelative } from '../src/modules/hr/employees/entities/employee-relative.entity';
 import { EmployeeBankAccount } from '../src/modules/hr/employees/entities/employee-bank-account.entity';
+import { EmployeeIdentification } from '../src/modules/hr/employees/entities/employee-identification.entity';
+import { IdentificationTypeEnum } from '../src/modules/hr/employees/enums/identification-type.enum';
 import { Position } from '../src/modules/hr/positions/entities/position.entity';
 import { EmployeePayrollProfile } from '../src/modules/hr/payroll/entities/employee-payroll-profile.entity';
 import {
@@ -154,12 +156,17 @@ describe('Onboarding readiness and activation (real PostgreSQL)', () => {
       account_number: 'TEST-ACCOUNT',
       verification_status: 'PENDING',
     });
+    await source.getRepository(EmployeeIdentification).save({
+      employee_id: employee.id,
+      identification_type: IdentificationTypeEnum.TAX_ID,
+      identification_number: '123456789',
+      is_verified: true,
+    });
     await source.getRepository(EmployeePayrollProfile).save({
       companyId,
       employeeId: employee.id,
       payrollNumber: 'TEST-PAYROLL',
       effectiveFrom: '2026-01-01',
-      taxpayerIdentificationNumber: '123456789',
       socialSecuritySchemeCode: 'NSSF',
       socialSecurityNumber: 'TEST-PENSION',
       healthInsuranceSchemeCode: 'NHIF',

@@ -67,6 +67,7 @@ import {
   isActiveFamilyContact,
 } from '../employees/family-contact-rules';
 import { EmployeeBankAccount } from '../employees/entities/employee-bank-account.entity';
+import { findVerifiedEmployeeTaxId } from '../employees/employee-tax-identification';
 import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
 import {
   EmployeeCompensationVersion,
@@ -5203,7 +5204,9 @@ export class OnboardingService {
     const employee = await manager.getRepository(Employee).findOneOrFail({
       where: { id: employeeId, company_id: companyId },
     });
-    const [profile, salary, contract] = await Promise.all([
+    const effectiveDate =
+      employee.hire_date ?? new Date().toISOString().slice(0, 10);
+    const [profile, salary, contract, taxId] = await Promise.all([
       manager.getRepository(EmployeePayrollProfile).findOne({
         where: {
           companyId,
@@ -5228,12 +5231,13 @@ export class OnboardingService {
         },
         order: { version: 'DESC' },
       }),
+      findVerifiedEmployeeTaxId(manager, employeeId, effectiveDate),
     ]);
     const missing: string[] = [];
     if (!employee.primary_position_id) missing.push('position');
     if (!employee.reports_to) missing.push('reporting manager');
     if (!profile) missing.push('payroll profile');
-    if (!profile?.taxpayerIdentificationNumber) missing.push('TIN');
+    if (!taxId) missing.push('TIN');
     if (!profile?.socialSecuritySchemeCode || !profile.socialSecurityNumber)
       missing.push('pension enrollment');
     if (!profile?.healthInsuranceSchemeCode || !profile.healthInsuranceNumber)
@@ -5255,8 +5259,6 @@ export class OnboardingService {
         if (!verifiedBank) missing.push('verified bank account');
       }
     }
-    const effectiveDate =
-      employee.hire_date ?? new Date().toISOString().slice(0, 10);
     if (
       !salary ||
       !salary.approvedByCompanyUserId ||

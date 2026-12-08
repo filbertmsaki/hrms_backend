@@ -22,6 +22,7 @@ import { OnboardingNumberSequence } from './entities/onboarding-number-sequence.
 import { Document } from '../documents/entities/document.entity';
 import { Employee } from '../employees/entities/employee.entity';
 import { EmployeeBankAccount } from '../employees/entities/employee-bank-account.entity';
+import { EmployeeIdentification } from '../employees/entities/employee-identification.entity';
 import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
 import {
   EmployeeCompensationVersion,
@@ -1706,7 +1707,6 @@ describe('OnboardingService', () => {
         findOne: jest.fn().mockResolvedValue({
           payrollEnabled: true,
           payrollHold: false,
-          taxpayerIdentificationNumber: '123456789',
           socialSecuritySchemeCode: 'NSSF',
           socialSecurityNumber: 'NSSF-123',
           healthInsuranceSchemeCode: 'NHIF',
@@ -1757,6 +1757,12 @@ describe('OnboardingService', () => {
           if (entity === Employee) return employeeRepo;
           if (entity === LeaveType) return leaveTypeRepo;
           if (entity === EmployeePayrollProfile) return payrollProfileRepo;
+          if (entity === EmployeeIdentification)
+            return {
+              find: jest
+                .fn()
+                .mockResolvedValue([{ identification_number: '123456789' }]),
+            };
           if (entity === EmployeeCompensationVersion) return salaryRepo;
           if (entity === EmploymentContract) return contractRepo;
           if (entity === EmployeeBankAccount) return bankRepo;
@@ -1828,7 +1834,11 @@ describe('OnboardingService', () => {
     const manager = {
       getRepository: jest.fn((entity: unknown) => {
         if (entity === OnboardingRequest) return requestRepo;
-        if (entity === OnboardingTask || entity === OnboardingApproval)
+        if (
+          entity === OnboardingTask ||
+          entity === OnboardingApproval ||
+          entity === EmployeeIdentification
+        )
           return { find: jest.fn().mockResolvedValue([]) };
         if (entity === Employee) return employeeRepo;
         return missingRepo;
@@ -2105,6 +2115,7 @@ describe('OnboardingService', () => {
           hire_date: '2026-02-01',
         }),
         findOne: jest.fn().mockResolvedValue(contract),
+        find: jest.fn().mockResolvedValue([]),
       })),
     } as unknown as EntityManager;
 

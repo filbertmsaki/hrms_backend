@@ -25,7 +25,7 @@ const payrollRequirements = [
   ['position', 'Position assigned', 'HR', 'details'],
   ['reporting manager', 'Reporting manager assigned', 'HR', 'details'],
   ['payroll profile', 'Payroll enabled and not on hold', 'Payroll', 'payroll'],
-  ['TIN', 'Tax identification number', 'Payroll', 'payroll'],
+  ['TIN', 'Verified tax identification number', 'HR', 'details'],
   ['pension enrollment', 'Pension enrollment', 'Payroll', 'payroll'],
   ['health enrollment', 'Health insurance enrollment', 'Payroll', 'payroll'],
   ['bank account', 'Verified bank account', 'Payroll', 'payroll'],

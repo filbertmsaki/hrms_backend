@@ -16,6 +16,7 @@ import {
   normalizeDateInput,
   zonedDayBounds,
 } from '../../shared/hr.utils';
+import { formatEmployeeDisplayName } from '../../employees/employee-name.util';
 import { LeaveStatusEnum } from '../../leave/enums/leave-status.enum';
 import { LeaveRequest } from '../../leave/entities/leave-request.entity';
 import { LeaveType } from '../../leave/entities/leave-type.entity';
@@ -1656,13 +1657,7 @@ export class AttendanceDailySummaryService {
     const employeeNameByNumber = new Map(
       identityEmployees.map((employee) => [
         employee.employee_no,
-        [
-          employee.preferred_name || employee.first_name,
-          employee.middle_name,
-          employee.last_name,
-        ]
-          .filter(Boolean)
-          .join(' '),
+        formatEmployeeDisplayName(employee),
       ]),
     );
 

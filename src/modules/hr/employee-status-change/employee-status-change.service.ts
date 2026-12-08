@@ -302,9 +302,11 @@ export class EmployeeStatusChangeService {
           label: 'Probation end date',
           required: false,
           state: 'optional',
-          description: probation
-            ? 'Calculated from the hire date and the matching probation policy; a probation case is opened on activation.'
-            : 'Probation does not apply to this employment type.',
+          description: !probation
+            ? 'Probation does not apply to this employee.'
+            : employee.probation_required === true
+              ? 'Set during employee registration. A probation case opens on activation.'
+              : 'Calculated from the hire date and the matching probation policy. A probation case opens on activation.',
           current: employee.probation_end_date,
           default: probation?.end_date ?? null,
         });

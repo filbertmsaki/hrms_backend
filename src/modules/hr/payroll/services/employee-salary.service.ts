@@ -24,10 +24,8 @@ import {
   SalaryComponentOverride,
 } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { EmployeeBankAccount } from '../../employees/entities/employee-bank-account.entity';
-import { EmployeeIdentification } from '../../employees/entities/employee-identification.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
-import { IdentificationTypeEnum } from '../../employees/enums/identification-type.enum';
 import { HrAccessService } from '../../shared/hr-access.service';
 import {
   AssignEmployeeSalaryDto,
@@ -182,10 +180,6 @@ export class EmployeePayrollProfileService {
     if (dto.preserve_existing_identifiers && existing)
       dto = {
         ...dto,
-        taxpayer_identification_number:
-          dto.taxpayer_identification_number ??
-          existing.taxpayerIdentificationNumber ??
-          undefined,
         social_security_number:
           dto.social_security_number ??
           existing.socialSecurityNumber ??
@@ -195,56 +189,6 @@ export class EmployeePayrollProfileService {
           existing.healthInsuranceNumber ??
           undefined,
       };
-
-    const tin = clean(dto.taxpayer_identification_number);
-    if (tin) {
-      const normalizedTin = tin.replace(/[^0-9]/g, '');
-      if (normalizedTin.length !== 9 || !/^[0-9\s-]+$/.test(tin)) {
-        throw new BadRequestException('TIN must contain 9 digits');
-      }
-      const duplicateProfile = await this.repository
-        .createQueryBuilder('profile')
-        .where('profile.companyId = :companyId', { companyId })
-        .andWhere('profile.employeeId <> :employeeId', {
-          employeeId: employee.id,
-        })
-        .andWhere(
-          "regexp_replace(profile.taxpayerIdentificationNumber, '[^0-9]', '', 'g') = :tin",
-          { tin: normalizedTin },
-        )
-        .getOne();
-      if (duplicateProfile)
-        throw new ConflictException(
-          'TIN belongs to another employee in this company',
-        );
-      const duplicateId = await this.repository.manager
-        .getRepository(EmployeeIdentification)
-        .createQueryBuilder('identification')
-        .innerJoin(
-          Employee,
-          'employee',
-          'employee.id = identification.employee_id',
-        )
-        .where('employee.company_id = :companyId', { companyId })
-        .andWhere('identification.employee_id <> :employeeId', {
-          employeeId: employee.id,
-        })
-        .andWhere('identification.identification_type = :type', {
-          type: IdentificationTypeEnum.TAX_ID,
-        })
-        .andWhere(
-          "identification.identification_number NOT LIKE '[ARCHIVED_IDENTIFICATION]%' ",
-        )
-        .andWhere(
-          "regexp_replace(identification.identification_number, '[^0-9]', '', 'g') = :tin",
-          { tin: normalizedTin },
-        )
-        .getOne();
-      if (duplicateId)
-        throw new ConflictException(
-          'TIN belongs to another employee in this company',
-        );
-    }
 
     if (dto.primary_bank_account_id) {
       const bank = await this.bankRepository.findOne({
@@ -267,9 +211,6 @@ export class EmployeePayrollProfileService {
       });
 
     profile.payrollNumber = dto.payroll_number.trim();
-    profile.taxpayerIdentificationNumber = clean(
-      dto.taxpayer_identification_number,
-    );
     profile.socialSecuritySchemeCode = clean(dto.social_security_scheme_code);
     profile.socialSecurityNumber = clean(dto.social_security_number);
     profile.healthInsuranceSchemeCode = clean(dto.health_insurance_scheme_code);
@@ -369,9 +310,6 @@ export class EmployeePayrollProfileService {
         : null;
     return {
       ...profile,
-      taxpayerIdentificationNumber: maskValue(
-        profile.taxpayerIdentificationNumber,
-      ),
       socialSecurityNumber: maskValue(profile.socialSecurityNumber),
       healthInsuranceNumber: maskValue(profile.healthInsuranceNumber),
     };

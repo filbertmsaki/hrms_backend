@@ -42,6 +42,7 @@ import {
   PayrollPeriod,
 } from '../src/modules/hr/payroll/entities/payroll-calendar.entities';
 import { EmployeePayrollProfile } from '../src/modules/hr/payroll/entities/employee-payroll-profile.entity';
+import { PayrollEnrollmentInputs } from '../src/modules/hr/payroll/entities/payroll-enrollment-inputs.entity';
 import { EmployeePayrollEnrollment } from '../src/modules/hr/payroll/entities/employee-payroll-enrollment.entities';
 import { PayrollAccountingMapping } from '../src/modules/hr/payroll/entities/payroll-accounting.entities';
 import { SalaryComponent } from '../src/modules/hr/payroll/entities/salary-component.entity';
@@ -428,6 +429,19 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     expect(draft.body.status).toBe('DRAFT');
     expect(draft.body.gradeCode).toBe('G04');
     expect(draft.body.profile.taxpayerIdentificationNumber).toBeNull();
+    const stagedInputs = db.getRepository(PayrollEnrollmentInputs);
+    const { payload } = await stagedInputs.findOneByOrFail({
+      enrollmentId: id,
+    });
+    expect(payload.profile).not.toHaveProperty('taxpayerIdentificationNumber');
+    const legacyProfile = {
+      ...payload.profile,
+      taxpayerIdentificationNumber: '987654321',
+    };
+    await stagedInputs.update(
+      { enrollmentId: id },
+      { payload: { ...payload, profile: legacyProfile } },
+    );
     if (process.env.FIELD_ENCRYPTION_ENABLED === 'true') {
       const [encryption] = await db.query<{ staged: boolean; bank: boolean }[]>(
         `SELECT
@@ -492,6 +506,13 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     });
     await verifyTin(hr.authorization, verified.body.updated_at).expect(409);
     await verifyTin(hr.authorization, editedTin.body.updated_at).expect(201);
+    const updatedDraft = await call()
+      .get(`${base}/${id}`)
+      .set('Authorization', maker.authorization)
+      .expect(200);
+    expect(updatedDraft.body.profile.taxpayerIdentificationNumber).toBe(
+      '\u2022'.repeat(5) + '6789',
+    );
     await db.getRepository(EmployeeBankAccount).update(bank.id, {
       verification_status: 'VERIFIED',
       verified_at: new Date(),
@@ -502,6 +523,9 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .set('Authorization', maker.authorization)
       .expect(201);
     expect(summary.body.ready).toBe(true);
+    expect(summary.body.checks).toContainEqual(
+      expect.objectContaining({ code: 'TIN', passed: true }),
+    );
     expect(summary.body.checks).toContainEqual(
       expect.objectContaining({
         code: 'EMPLOYMENT_CONTRACT',
