@@ -613,7 +613,8 @@ describe('EmployeesService.verifyBankAccount', () => {
       findEmployeeByIdOrFail: jest.fn().mockResolvedValue(employee),
       hrAccessService: { assertCanAccessEmployee: jest.fn() },
       getEmployeeBankAccountRepository: jest.fn().mockReturnValue(repository),
-      isArchivedBankAccount: EmployeesService.prototype['isArchivedBankAccount'],
+      isArchivedBankAccount:
+        EmployeesService.prototype['isArchivedBankAccount'],
       bankAuditSnapshot: EmployeesService.prototype['bankAuditSnapshot'],
       maskAuditNumber: EmployeesService.prototype['maskAuditNumber'],
       mapBankAccount: EmployeesService.prototype['mapBankAccount'],
@@ -645,8 +646,12 @@ describe('EmployeesService.verifyBankAccount', () => {
       expect(service.securityEventsService.log).toHaveBeenCalledWith(
         expect.objectContaining({
           resourceType: 'employee_bank_account',
-          oldValues: expect.objectContaining({ verification_status: 'PENDING' }),
-          newValues: expect.objectContaining({ verification_status: 'VERIFIED' }),
+          oldValues: expect.objectContaining({
+            verification_status: 'PENDING',
+          }),
+          newValues: expect.objectContaining({
+            verification_status: 'VERIFIED',
+          }),
         }),
       );
     },
@@ -655,9 +660,9 @@ describe('EmployeesService.verifyBankAccount', () => {
   it('requires a different verifier when the creator lacks an HR role', async () => {
     const { verify, repository } = setup();
 
-    await expect(verify({ ...actor, roles: ['COMPANY_ADMIN'] })).rejects.toThrow(
-      'A different user must verify the bank account',
-    );
+    await expect(
+      verify({ ...actor, roles: ['COMPANY_ADMIN'] }),
+    ).rejects.toThrow('A different user must verify the bank account');
     expect(repository.save).not.toHaveBeenCalled();
   });
 });

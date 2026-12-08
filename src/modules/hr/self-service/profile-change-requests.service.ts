@@ -1006,7 +1006,9 @@ export class ProfileChangeRequestsService {
 
       await this.assertReviewerCanAccessRequest(actor, request);
 
-      if (requiresDifferentProfileReviewer(actor, request.requested_by_user_id)) {
+      if (
+        requiresDifferentProfileReviewer(actor, request.requested_by_user_id)
+      ) {
         throw new ForbiddenException('You cannot approve your own request.');
       }
 

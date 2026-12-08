@@ -352,7 +352,9 @@ describe('Self-service approval transactions', () => {
         1,
         {},
       ),
-    ).rejects.toThrow('You cannot review your own attendance correction request.');
+    ).rejects.toThrow(
+      'You cannot review your own attendance correction request.',
+    );
   });
   it('treats an HR role without the final-approve permission as a manager', async () => {
     const h = harness(false, Status.PENDING_MANAGER_APPROVAL);
