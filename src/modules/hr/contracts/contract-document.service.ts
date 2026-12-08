@@ -5,6 +5,7 @@ import {
   HR_DOC_A4_MARGINS,
   HR_DOC_GRID,
   HR_DOC_NOT_RECORDED,
+  HR_DOC_PAGE_INSET,
   HR_DOC_TOKENS,
   HrGridRow,
   createHrA4Document,
@@ -81,6 +82,13 @@ export type CertificateEntry = {
 
 /** Points reserved above the standard footer for the initials boxes. */
 const INITIALS_BAND = 26;
+/** Running header (title – employee) at the top of the frame, pages 2+. */
+const RUNNING_HEADER_BAND = 22;
+/** Body margins: the kit frame plus the running header and initials bands. */
+const CONTRACT_MARGINS = {
+  top: HR_DOC_A4_MARGINS.top + RUNNING_HEADER_BAND,
+  bottom: HR_DOC_A4_MARGINS.bottom + INITIALS_BAND,
+};
 const BOX_HEIGHT = 110;
 const BODY_SIZE = 10;
 const FONT = {
@@ -113,18 +121,19 @@ export function pairParticulars(rows: Array<[string, string]>): HrGridRow[] {
 /** Title and party in small italics above a rule, on continuation pages. */
 function drawRunningHeader(doc: PDFKit.PDFDocument, textValue: string) {
   const { left, width } = hrDocFrame(doc);
+  const top = HR_DOC_PAGE_INSET;
   doc
     .font('Helvetica-Oblique')
     .fontSize(7.5)
     .fillColor(HR_DOC_TOKENS.muted)
-    .text(textValue, left, 36, {
+    .text(textValue, left, top, {
       width,
       align: 'right',
       lineBreak: false,
     });
   doc
-    .moveTo(left, 47)
-    .lineTo(left + width, 47)
+    .moveTo(left, top + 11)
+    .lineTo(left + width, top + 11)
     .lineWidth(0.5)
     .strokeColor(HR_DOC_TOKENS.border)
     .stroke();
@@ -223,7 +232,7 @@ export class ContractDocumentService {
       title: `${input.title} ${input.referenceNo}`,
       author: employerName,
       subject: `${input.title} – ${employeeName}`,
-      margins: { bottom: HR_DOC_A4_MARGINS.bottom + INITIALS_BAND },
+      margins: CONTRACT_MARGINS,
     });
     const { left, width } = hrDocFrame(pdf);
     const right = left + width;
@@ -623,7 +632,6 @@ export class ContractDocumentService {
       companyName: employerName,
       referenceLabel: `Ref. ${input.referenceNo}  ·  Version ${input.version}`,
       generatedLabel: input.draft ? 'Draft – Confidential' : 'Confidential',
-      marginBottom: HR_DOC_A4_MARGINS.bottom,
     });
     pdf.end();
     return { buffer: await finished, layout };
@@ -753,6 +761,7 @@ export class ContractDocumentService {
       title: `Signature certificate ${details.referenceNo}`,
       author: details.companyName,
       subject: `${details.title} – ${employeeName}`,
+      margins: { top: CONTRACT_MARGINS.top },
     });
     const { left, width } = hrDocFrame(doc);
     const savedTop = doc.page.margins.top;

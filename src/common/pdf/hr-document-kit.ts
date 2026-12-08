@@ -25,13 +25,29 @@ export const HR_DOC_TOKENS = {
   white: '#FFFFFF',
 } as const;
 
-const CM = 72 / 2.54;
-/** A4 margins: 2 cm top/right/bottom, 2.5 cm binding edge on the left. */
+/**
+ * Company PDF standard: a 1 inch (25.4 mm) margin on every side of every
+ * page, for every PDF the system produces. Letterheads, running headers,
+ * body text and footers all stay inside this frame.
+ */
+export const PDF_PAGE_MARGIN = 72;
+/** pdfkit `margins` for a document that needs no header/footer bands. */
+export const PDF_STANDARD_MARGINS = {
+  top: PDF_PAGE_MARGIN,
+  bottom: PDF_PAGE_MARGIN,
+  left: PDF_PAGE_MARGIN,
+  right: PDF_PAGE_MARGIN,
+} as const;
+/** The HR documents' frame is the company standard. */
+export const HR_DOC_PAGE_INSET = PDF_PAGE_MARGIN;
+/** Height kept free above the bottom inset for the footer (rule + 2 lines). */
+export const HR_DOC_FOOTER_BAND = 34;
+/** pdfkit margins of the body text area inside the frame. */
 export const HR_DOC_A4_MARGINS = {
-  top: 2 * CM,
-  bottom: 2 * CM,
-  right: 2 * CM,
-  left: 2.5 * CM,
+  top: HR_DOC_PAGE_INSET,
+  bottom: HR_DOC_PAGE_INSET + HR_DOC_FOOTER_BAND,
+  right: HR_DOC_PAGE_INSET,
+  left: HR_DOC_PAGE_INSET,
 };
 
 /** Authorization facts 80% | QR 20%. */
@@ -40,8 +56,8 @@ export const HR_DOC_AUTH_INFO_SHARE = 0.8;
 export const HR_DOC_QR_MIN = 66;
 const QR_PAD = 6;
 const QR_CAPTION = 14;
-/** Footer band below the bottom margin edge. */
-const FOOTER_OFFSET = 10;
+/** Footer: rule, then two 10 pt lines ending on the bottom inset. */
+const FOOTER_TEXT_TOP = 18;
 
 export type HrDocBranding = {
   companyName: string;
@@ -186,7 +202,7 @@ export function drawHrLetterhead(
 ): void {
   const C = HR_DOC_TOKENS;
   const { left, width } = hrDocFrame(doc);
-  const top = 30;
+  const top = HR_DOC_PAGE_INSET;
   doc.rect(0, 0, doc.page.width, 6).fill(C.navy);
 
   let textX = left;
@@ -293,8 +309,9 @@ export function drawHrLetterhead(
 }
 
 /**
- * Footer on every buffered page: company name and reference on the left,
- * generated time and "Page i of N" on the right. Call after all content.
+ * Footer on every buffered page, inside the bottom of the 1 inch frame:
+ * company name and reference on the left, generated time and "Page i of N"
+ * on the right. Call after all content.
  */
 export function drawHrFooters(
   doc: PDFKit.PDFDocument,
@@ -303,12 +320,6 @@ export function drawHrFooters(
     referenceLabel: string;
     generatedLabel: string;
     extraPages?: number;
-    /**
-     * Bottom margin the footer is placed against. Defaults to the page's
-     * own; documents with a deeper margin (contract initials band) pass the
-     * standard one so the footer sits where it does on every HR document.
-     */
-    marginBottom?: number;
     /** Right-hand page label; defaults to "Page i of N". */
     pageLabel?: (page: number, total: number) => string;
   },
@@ -320,8 +331,9 @@ export function drawHrFooters(
     doc.switchToPage(i);
     const { left, width } = hrDocFrame(doc);
     const savedBottom = doc.page.margins.bottom;
-    const y =
-      doc.page.height - (opts.marginBottom ?? savedBottom) + FOOTER_OFFSET;
+    // Anchored to the page frame, not the body margin, so documents with a
+    // deeper body margin (contract initials) keep the same footer position.
+    const y = doc.page.height - HR_DOC_PAGE_INSET - FOOTER_TEXT_TOP;
     doc.page.margins.bottom = -doc.page.height;
     doc
       .moveTo(left, y - 5)

@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { PDFDocument as PdfLibDocument } from 'pdf-lib';
+import { HR_DOC_A4_MARGINS } from '../../../common/pdf/hr-document-kit';
 import { inflateSync } from 'zlib';
 import {
   ContractDocumentService,
@@ -114,7 +115,7 @@ describe('ContractDocumentService on the HR document kit', () => {
     expect(layout.employer.height).toBe(110);
     // Boxes stay inside the content area of their page.
     expect(layout.employer.y + layout.employer.height).toBeLessThan(
-      841.89 - 56.7 - 26,
+      841.89 - (HR_DOC_A4_MARGINS.bottom + 26),
     );
 
     const signedAt = new Date('2026-12-01T08:15:00Z');
