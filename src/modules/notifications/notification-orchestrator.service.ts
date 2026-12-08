@@ -1,6 +1,6 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { EntityManager, IsNull, Repository } from 'typeorm';
 import { CompanyUser } from '../companies/entities/company-user.entity';
 import { normalizeTanzaniaPhone } from '../../common/utils/tanzania-phone.util';
 import { NotificationCategoryEnum } from './enums/notification-category.enum';
@@ -69,8 +69,16 @@ export class NotificationOrchestratorService {
     private readonly notificationConfigurationService: NotificationConfigurationService,
   ) {}
 
-  async create(input: CreateNotificationInput) {
-    const receiver = await this.companyUserRepository.findOne({
+  async create(input: CreateNotificationInput, manager?: EntityManager) {
+    const notifications =
+      manager?.getRepository(AppNotification) ?? this.notificationRepository;
+    const memberships =
+      manager?.getRepository(CompanyUser) ?? this.companyUserRepository;
+    const deliveries =
+      manager?.getRepository(NotificationDelivery) ?? this.deliveryRepository;
+    const outbox =
+      manager?.getRepository(NotificationOutboxEvent) ?? this.outboxRepository;
+    const receiver = await memberships.findOne({
       where: {
         id: input.receiver_company_user_id,
         company_id: input.company_id,
@@ -87,7 +95,7 @@ export class NotificationOrchestratorService {
     const dedupeKey = input.dedupe_key?.trim() || null;
 
     if (dedupeKey) {
-      const existing = await this.notificationRepository.findOne({
+      const existing = await notifications.findOne({
         where: {
           company_id: input.company_id,
           receiver_company_user_id: input.receiver_company_user_id,
@@ -178,8 +186,8 @@ export class NotificationOrchestratorService {
     let created: AppNotification;
 
     try {
-      created = await this.notificationRepository.save(
-        this.notificationRepository.create({
+      created = await notifications.save(
+        notifications.create({
           company_id: input.company_id,
           sender_company_user_id: input.sender_company_user_id ?? null,
           receiver_company_user_id: input.receiver_company_user_id,
@@ -226,8 +234,8 @@ export class NotificationOrchestratorService {
         }),
       );
     } catch (error) {
-      if (dedupeKey && this.isUniqueViolation(error)) {
-        const existing = await this.notificationRepository.findOneOrFail({
+      if (!manager && dedupeKey && this.isUniqueViolation(error)) {
+        const existing = await notifications.findOneOrFail({
           where: {
             company_id: input.company_id,
             receiver_company_user_id: input.receiver_company_user_id,
@@ -243,11 +251,16 @@ export class NotificationOrchestratorService {
       throw error;
     }
 
-    await this.createDeliveryRows(created.id, allowedChannels, receiver);
+    await this.createDeliveryRows(
+      created.id,
+      allowedChannels,
+      receiver,
+      deliveries,
+    );
 
     for (const { channel, reason } of systemDisabledChannels) {
-      await this.deliveryRepository.save(
-        this.deliveryRepository.create({
+      await deliveries.save(
+        deliveries.create({
           notificationId: created.id,
           channel,
           recipientAddress: this.resolveRecipientAddress(channel, receiver),
@@ -260,8 +273,8 @@ export class NotificationOrchestratorService {
     for (const channel of systemEnabledChannels.filter(
       (c) => !allowedChannels.includes(c),
     )) {
-      await this.deliveryRepository.save(
-        this.deliveryRepository.create({
+      await deliveries.save(
+        deliveries.create({
           notificationId: created.id,
           channel,
           recipientAddress: this.resolveRecipientAddress(channel, receiver),
@@ -272,8 +285,8 @@ export class NotificationOrchestratorService {
     }
 
     for (const channel of unsupported) {
-      await this.deliveryRepository.save(
-        this.deliveryRepository.create({
+      await deliveries.save(
+        deliveries.create({
           notificationId: created.id,
           channel,
           recipientAddress: this.resolveRecipientAddress(channel, receiver),
@@ -283,12 +296,20 @@ export class NotificationOrchestratorService {
       );
     }
 
-    const outboxEvent = await this.outboxRepository.save(
-      this.outboxRepository.create({ notificationId: created.id }),
+    const outboxEvent = await outbox.save(
+      outbox.create({ notificationId: created.id }),
     );
-    void this.notificationQueueService.enqueueOutboxEvent(outboxEvent.id);
+    // The outbox sweep will pick up transactional events after commit.
+    if (!manager)
+      void this.notificationQueueService.enqueueOutboxEvent(outboxEvent.id);
 
-    const notification = await this.findOneForResponse(created.id);
+    const notification = await notifications.findOneOrFail({
+      where: { id: created.id },
+      relations: {
+        sender_company_user: { user: true },
+        receiver_company_user: { user: true },
+      },
+    });
     return this.mapNotification(
       notification,
       allowedChannels.map((channel) => ({
@@ -302,10 +323,11 @@ export class NotificationOrchestratorService {
     notificationId: number,
     channels: NotificationChannelEnum[],
     receiver: CompanyUser,
+    deliveries: Repository<NotificationDelivery>,
   ) {
     for (const channel of channels) {
-      await this.deliveryRepository.save(
-        this.deliveryRepository.create({
+      await deliveries.save(
+        deliveries.create({
           notificationId,
           channel,
           recipientAddress: this.resolveRecipientAddress(channel, receiver),
@@ -345,16 +367,6 @@ export class NotificationOrchestratorService {
       error !== null &&
       (error as { code?: string }).code === '23505'
     );
-  }
-
-  private async findOneForResponse(id: number): Promise<AppNotification> {
-    return this.notificationRepository.findOneOrFail({
-      where: { id },
-      relations: {
-        sender_company_user: { user: true },
-        receiver_company_user: { user: true },
-      },
-    });
   }
 
   mapNotification(

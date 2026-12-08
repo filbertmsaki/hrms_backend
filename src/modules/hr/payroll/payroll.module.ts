@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { FieldEncryptionStartupCheck } from '../../../common/crypto/field-encryption-startup.service';
+import { CompaniesModule } from '../../companies/companies.module';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { CompanyUserPermission } from '../../companies/entities/company-user-permission.entity';
 import { NotificationsModule } from '../../notifications/notifications.module';
@@ -127,6 +128,7 @@ export const PAYROLL_ENTITIES = [
       Role,
     ]),
     HrSharedModule,
+    CompaniesModule,
     NotificationsModule,
     DefaultAvatarsModule,
     EmployeeFinanceModule,

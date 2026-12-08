@@ -7,12 +7,14 @@ import { PostgresAdvisoryLockService } from '../../common/database/postgres-advi
 import { MailService } from '../mail/mail.service';
 import { SmsService } from '../sms/sms.service';
 import { normalizeTanzaniaPhone } from '../../common/utils/tanzania-phone.util';
+import { payrollContractNotificationVisibilitySql } from '../hr/payroll/services/payroll-contract-warning';
 import { NotificationsGateway } from './notifications.gateway';
 import { AppNotification } from './entities/app-notification.entity';
 import { NotificationDelivery } from './entities/notification-delivery.entity';
 import { NotificationOutboxEvent } from './entities/notification-outbox-event.entity';
 import { NotificationChannelEnum } from './enums/notification-channel.enum';
 import { NotificationDeliveryStatusEnum } from './enums/notification-delivery-status.enum';
+import { NotificationTypeEnum } from './enums/notification-type.enum';
 import { unsupportedNotificationChannelMessage } from './notification-channel-policy';
 import { NotificationChannelManagementService } from './notification-channel-management.service';
 import { PushNotificationService } from './push-notification.service';
@@ -152,6 +154,22 @@ export class NotificationDeliveryDispatcherService {
     delivery.recipientAddress = this.resolveRecipientAddress(delivery);
 
     if (
+      delivery.notification?.type ===
+        NotificationTypeEnum.PAYROLL_CONTRACT_WARNING &&
+      !(await this.notificationRepository
+        .createQueryBuilder('notification')
+        .where('notification.id = :id', { id: delivery.notificationId })
+        .andWhere(payrollContractNotificationVisibilitySql())
+        .getExists())
+    ) {
+      await this.skipDelivery(
+        delivery,
+        'Employment contract now covers the payroll dates',
+      );
+      return;
+    }
+
+    if (
       delivery.channel === NotificationChannelEnum.EMAIL ||
       delivery.channel === NotificationChannelEnum.IN_APP ||
       delivery.channel === NotificationChannelEnum.PUSH ||
@@ -173,19 +191,10 @@ export class NotificationDeliveryDispatcherService {
         );
 
       if (!verdict.enabled) {
-        delivery.status = NotificationDeliveryStatusEnum.SKIPPED;
-        delivery.lastError =
-          verdict.reason ?? 'Notification channel is disabled';
-        delivery.nextRetryAt = null;
-        await this.deliveryRepository.save(delivery);
-        if (
-          delivery.notification &&
-          delivery.channel === delivery.notification.delivery_channel
-        ) {
-          await this.notificationRepository.update(delivery.notificationId, {
-            delivery_status: delivery.status,
-          });
-        }
+        await this.skipDelivery(
+          delivery,
+          verdict.reason ?? 'Notification channel is disabled',
+        );
         return;
       }
     }
@@ -324,14 +333,16 @@ export class NotificationDeliveryDispatcherService {
             updated_at: delivery.notification.updated_at,
           },
         );
-        const unreadCount = await this.notificationRepository.count({
-          where: {
+        const unreadCount = await this.notificationRepository
+          .createQueryBuilder('notification')
+          .where({
             company_id: delivery.notification.company_id,
             receiver_company_user_id:
               delivery.notification.receiver_company_user_id,
-            status: 'UNREAD' as never,
-          },
-        });
+            status: 'UNREAD',
+          })
+          .andWhere(payrollContractNotificationVisibilitySql())
+          .getCount();
         this.gateway.emitUnreadCount(
           delivery.notification.receiver_company_user_id,
           unreadCount,
@@ -361,6 +372,21 @@ export class NotificationDeliveryDispatcherService {
 
     await this.deliveryRepository.save(delivery);
 
+    if (
+      delivery.notification &&
+      delivery.channel === delivery.notification.delivery_channel
+    ) {
+      await this.notificationRepository.update(delivery.notificationId, {
+        delivery_status: delivery.status,
+      });
+    }
+  }
+
+  private async skipDelivery(delivery: NotificationDelivery, reason: string) {
+    delivery.status = NotificationDeliveryStatusEnum.SKIPPED;
+    delivery.lastError = reason;
+    delivery.nextRetryAt = null;
+    await this.deliveryRepository.save(delivery);
     if (
       delivery.notification &&
       delivery.channel === delivery.notification.delivery_channel

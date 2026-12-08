@@ -630,6 +630,7 @@ export class PayrollRunService {
       throw new ConflictException('No enrollment is payable for this period.');
     const results: PayrollRunResult[] = [];
     const fingerprints: string[] = [];
+    const legacyFingerprints: string[] = [];
     const setupCache: SetupReadinessCache = new Map();
     for (const row of payableRows) {
       if (
@@ -656,18 +657,13 @@ export class PayrollRunService {
         versions,
         settings.prorationMethod,
       );
-      const { validation, fingerprint } = await this.readiness.evaluate(
-        actor,
-        manager,
-        row,
-        period.endDate,
-        {
+      const { validation, fingerprint, legacyFingerprint } =
+        await this.readiness.evaluate(actor, manager, row, period.endDate, {
           setupCache,
           periodBasicSalary: basicSalary,
           splitBasic: versions.length > 1,
           periodSalary: versions,
-        },
-      );
+        });
       if (
         !validation.compensationVersionId ||
         !validation.preview ||
@@ -718,6 +714,7 @@ export class PayrollRunService {
         recoveries,
       });
       fingerprints.push(fingerprint);
+      legacyFingerprints.push(legacyFingerprint);
     }
     if (
       inputs.some(
@@ -728,12 +725,16 @@ export class PayrollRunService {
       throw new ConflictException(
         'An approved period input belongs to an employee omitted from this run.',
       );
+    const source = {
+      results,
+      inputs: inputs.map((item) => item.id).sort((a, b) => a - b),
+    };
     return {
       results,
-      fingerprint: enrollmentFingerprint({
-        results,
-        fingerprints,
-        inputs: inputs.map((item) => item.id).sort((a, b) => a - b),
+      fingerprint: enrollmentFingerprint({ ...source, fingerprints }),
+      legacyFingerprint: enrollmentFingerprint({
+        ...source,
+        fingerprints: legacyFingerprints,
       }),
     };
   }
@@ -744,11 +745,19 @@ export class PayrollRunService {
     period: PayrollPeriod,
     run: PayrollRun,
   ) {
-    const { fingerprint } = await this.calculateResults(manager, actor, period);
-    if (fingerprint !== run.fingerprint)
+    const { fingerprint, legacyFingerprint } = await this.calculateResults(
+      manager,
+      actor,
+      period,
+    );
+    if (
+      fingerprint !== run.fingerprint &&
+      legacyFingerprint !== run.fingerprint
+    )
       throw new ConflictException(
         'Payroll source data changed after calculation. Recalculate and approve the new results.',
       );
+    run.fingerprint = fingerprint;
   }
 
   private async withRun(

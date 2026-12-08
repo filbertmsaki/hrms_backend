@@ -20,6 +20,7 @@ import {
 } from '../payroll.enums';
 import { PayrollCalendar } from './payroll-calendar.entities';
 import type { ApprovalLevelInput } from '../services/enrollment-approval';
+import type { PayrollContractWarning } from '../services/payroll-contract-warning';
 
 /** Result of the phase 3 validation, stored on the enrollment. */
 export type EnrollmentValidationCheck = {
@@ -27,6 +28,8 @@ export type EnrollmentValidationCheck = {
   severity: 'ERROR' | 'WARNING';
   passed: boolean;
   message: string;
+  fixHref?: string;
+  contractWarning?: PayrollContractWarning;
 };
 
 export type EnrollmentValidationSummary = {

@@ -45,3 +45,8 @@ export class UpdateEmployeeIdentificationDto {
   @IsOptional()
   is_primary?: boolean;
 }
+
+export class VerifyEmployeeTaxIdentificationDto {
+  @IsDateString()
+  expected_updated_at: string;
+}

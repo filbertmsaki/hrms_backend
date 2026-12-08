@@ -68,6 +68,8 @@ import { PayrollActivationService } from '../src/modules/hr/payroll/services/pay
 import { generateMonthlyPeriods } from '../src/modules/hr/payroll/services/payroll-period-generator';
 import { payrollBusinessDate } from '../src/modules/hr/payroll/services/payroll-setup.helpers';
 import * as payrollDates from '../src/modules/hr/payroll/services/payroll-setup.helpers';
+import { AppNotification } from '../src/modules/notifications/entities/app-notification.entity';
+import { NotificationTypeEnum } from '../src/modules/notifications/enums/notification-type.enum';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
 import { Role } from '../src/modules/roles/entities/role.entity';
 import { User } from '../src/modules/users/entities/user.entity';
@@ -215,7 +217,16 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       ],
       encoded,
     );
-    const hr = await member('hr', ['company_dashboard:read'], encoded);
+    const hr = await member(
+      'hr',
+      [
+        'company_dashboard:read',
+        'employees:update',
+        'employees:read',
+        'employment_contracts:manage',
+      ],
+      encoded,
+    );
     const finance = await member(
       'finance',
       [
@@ -322,22 +333,11 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       account_number: '000000004521',
       is_primary: true,
     });
-    await db.getRepository(EmployeeIdentification).save({
+    const tin = await db.getRepository(EmployeeIdentification).save({
       employee_id: employeeId,
       identification_type: IdentificationTypeEnum.TAX_ID,
       identification_number: '123456789',
-      is_verified: true,
-      verified_by_company_user_id: hr.companyUserId,
-    });
-    await db.getRepository(EmploymentContract).save({
-      companyId,
-      employeeId,
-      version: 1,
-      contractType: EmploymentContractType.UNSPECIFIED,
-      startDate: start,
-      particulars: {},
-      issuedByCompanyUserId: hr.companyUserId,
-      status: EmploymentContractStatus.SIGNED,
+      is_verified: false,
     });
     const salary = await db.getRepository(EmployeeCompensationVersion).save({
       companyId,
@@ -427,9 +427,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     const id = draft.body.id as number;
     expect(draft.body.status).toBe('DRAFT');
     expect(draft.body.gradeCode).toBe('G04');
-    expect(draft.body.profile.taxpayerIdentificationNumber).not.toBe(
-      '123456789',
-    );
+    expect(draft.body.profile.taxpayerIdentificationNumber).toBeNull();
     if (process.env.FIELD_ENCRYPTION_ENABLED === 'true') {
       const [encryption] = await db.query<{ staged: boolean; bank: boolean }[]>(
         `SELECT
@@ -458,6 +456,42 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     expect(returned.body.validation.checks).toContainEqual(
       expect.objectContaining({ code: 'BANK_VERIFIED', passed: false }),
     );
+    expect(returned.body.validation.checks).toContainEqual(
+      expect.objectContaining({
+        code: 'TIN',
+        passed: false,
+        fixHref:
+          '/dashboard/employees/profile/AICL%2F125?missing=identifications',
+      }),
+    );
+    const identificationPath = `/api/employees/${employeeId}/identifications/${tin.id}`;
+    const verifyTin = (authorization: string, expectedUpdatedAt: string) =>
+      call()
+        .post(`${identificationPath}/verify`)
+        .set('Authorization', authorization)
+        .send({ expected_updated_at: expectedUpdatedAt });
+    await verifyTin(maker.authorization, tin.updated_at.toISOString()).expect(
+      403,
+    );
+    const verified = await verifyTin(
+      hr.authorization,
+      tin.updated_at.toISOString(),
+    ).expect(201);
+    expect(verified.body).toMatchObject({
+      is_verified: true,
+      verified_by_company_user_id: hr.companyUserId,
+    });
+    const editedTin = await call()
+      .patch(identificationPath)
+      .set('Authorization', hr.authorization)
+      .send({ issuing_authority: 'Fixture tax authority' })
+      .expect(200);
+    expect(editedTin.body).toMatchObject({
+      is_verified: false,
+      verified_at: null,
+    });
+    await verifyTin(hr.authorization, verified.body.updated_at).expect(409);
+    await verifyTin(hr.authorization, editedTin.body.updated_at).expect(201);
     await db.getRepository(EmployeeBankAccount).update(bank.id, {
       verification_status: 'VERIFIED',
       verified_at: new Date(),
@@ -468,6 +502,14 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .set('Authorization', maker.authorization)
       .expect(201);
     expect(summary.body.ready).toBe(true);
+    expect(summary.body.checks).toContainEqual(
+      expect.objectContaining({
+        code: 'EMPLOYMENT_CONTRACT',
+        severity: 'WARNING',
+        passed: false,
+        contractWarning: expect.objectContaining({ status: 'MISSING' }),
+      }),
+    );
     expect(summary.body.firstPeriod.id).toBe(periods[0].id);
     expect(summary.body.preview).toMatchObject({
       grossPay: '2800000.00',
@@ -485,7 +527,11 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       paidAmount: '0.00',
       payrollPeriodId: null,
     });
-    await submit().expect(201);
+    const submitted = await submit().expect(201);
+    expect(submitted.body.contractWarning).toMatchObject({ status: 'MISSING' });
+    expect(submitted.body.profile.taxpayerIdentificationNumber).toMatch(
+      /^•+6789$/,
+    );
     await approve(maker.authorization).expect(403);
     const approvals = await call()
       .get(`${base}/approvals/mine`)
@@ -521,6 +567,17 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       })
       .expect(200);
     await submit().expect(201);
+    const contract = await db.getRepository(EmploymentContract).save({
+      companyId,
+      employeeId,
+      version: 1,
+      contractType: EmploymentContractType.FIXED_TERM,
+      startDate: start,
+      endDate: `${year}-01-15`,
+      particulars: {},
+      issuedByCompanyUserId: hr.companyUserId,
+      status: EmploymentContractStatus.SIGNED,
+    });
     await approve(hr.authorization).expect(201);
     await approve(finance.authorization).expect(201);
     expect((await approve(final.authorization).expect(201)).body.status).toBe(
@@ -542,6 +599,41 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .findOneByOrFail({ id });
     expect(activated.status).toBe('ACTIVE');
     await transitions(`${year - 1}-12-31T21:01:00Z`);
+    const notices = await db.getRepository(AppNotification).findBy({
+      company_id: companyId,
+      type: NotificationTypeEnum.PAYROLL_CONTRACT_WARNING,
+    });
+    expect(notices).toMatchObject([
+      {
+        receiver_company_user_id: hr.companyUserId,
+        entity_id: String(id),
+        metadata: {
+          employee_id: employeeId,
+          contract_status: 'COVERAGE',
+          period_start: start,
+          period_end: `${year}-01-31`,
+        },
+        action_url: `/dashboard/employees/profile/${encodeURIComponent(employee.employee_no)}?missing=contracts`,
+      },
+    ]);
+    const hrAlerts = () =>
+      call()
+        .get('/api/notifications?type=PAYROLL_CONTRACT_WARNING')
+        .set('Authorization', hr.authorization);
+    expect((await hrAlerts().expect(200)).body.data).toHaveLength(1);
+    const activationAudit = await db
+      .getRepository(PayrollAuditLog)
+      .findOneByOrFail({
+        companyId,
+        entityId: String(id),
+        action: 'payroll.activation.activated',
+      });
+    expect(activationAudit.summary).toMatchObject({
+      source: 'SCHEDULED',
+      submitted_by_company_user_id: maker.companyUserId,
+      activated_at: activated.activatedAt?.toISOString(),
+      contract_warning: { status: 'COVERAGE', contractStatus: 'SIGNED' },
+    });
     expect(
       await db.getRepository(EmployeePayrollEnrollment).findOneByOrFail({ id }),
     ).toMatchObject({ status: 'ACTIVE', activatedAt: activated.activatedAt });
@@ -665,6 +757,13 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
 
     const opened = await openJanuary().expect(201);
     expect(opened.body).toMatchObject({ status: 'OPEN', ready: true });
+    expect(opened.body.employees).toContainEqual(
+      expect.objectContaining({
+        enrollmentId: id,
+        ready: true,
+        contractWarning: expect.objectContaining({ status: 'COVERAGE' }),
+      }),
+    );
     await makeAssignment({
       ...housing,
       stopped: true,
@@ -756,6 +855,28 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       ]),
     );
     expect(calculated.body.results[0].basicSalary).toBe('2051612.90');
+    await db
+      .getRepository(EmploymentContract)
+      .update(contract.id, { status: EmploymentContractStatus.SUPERSEDED });
+    await db.getRepository(EmploymentContract).save({
+      companyId,
+      employeeId,
+      version: 2,
+      contractType: EmploymentContractType.UNSPECIFIED,
+      startDate: start,
+      particulars: {},
+      issuedByCompanyUserId: hr.companyUserId,
+      status: EmploymentContractStatus.SIGNED,
+    });
+    expect((await hrAlerts().expect(200)).body.data).toHaveLength(0);
+    expect(
+      (
+        await call()
+          .get(`${base}/${id}`)
+          .set('Authorization', maker.authorization)
+          .expect(200)
+      ).body.contractWarning,
+    ).toBeNull();
     const approved = await call()
       .post(`${runPath}/approve`)
       .set('Authorization', finance.authorization)

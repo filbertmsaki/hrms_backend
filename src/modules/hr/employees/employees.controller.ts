@@ -53,7 +53,10 @@ import { UpdateEmployeeBankAccountDto } from './dtos/update-employee-bank-accoun
 import { UpdateEmployeeContactDto } from './dtos/update-employee-contact.dto';
 import { UpdateEmployeeDto } from './dtos/update-employee.dto';
 import { UpdateEmployeeExperienceDto } from './dtos/update-employee-experience.dto';
-import { UpdateEmployeeIdentificationDto } from './dtos/update-employee-identification.dto';
+import {
+  UpdateEmployeeIdentificationDto,
+  VerifyEmployeeTaxIdentificationDto,
+} from './dtos/update-employee-identification.dto';
 import { UpdateEmployeeProfessionalQualificationDto } from './dtos/update-employee-professional-qualification.dto';
 import { UpdateEmployeeRelativeDto } from './dtos/update-employee-relative.dto';
 import { EmployeeImportConfirmDto } from './import/dto/employee-import-confirm.dto';
@@ -1190,6 +1193,26 @@ export class EmployeesController {
       employeeId,
       identificationId,
       dto,
+      req.user,
+    );
+  }
+
+  @Post(':employeeId/identifications/:identificationId/verify')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:update')
+  @ApiOperationSummary('Verify an employee tax identification number')
+  @ApiAuthRequired()
+  verifyTaxIdentification(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Param('identificationId', ParseIntPipe) identificationId: number,
+    @Body() dto: VerifyEmployeeTaxIdentificationDto,
+  ) {
+    return this.employeesService.verifyTaxIdentification(
+      req.user.companyId!,
+      employeeId,
+      identificationId,
+      dto.expected_updated_at,
       req.user,
     );
   }

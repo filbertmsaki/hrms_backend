@@ -10,10 +10,8 @@ import {
 } from 'typeorm';
 import Decimal from 'decimal.js';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
-import {
-  EmploymentContract,
-  EmploymentContractStatus,
-} from '../../contracts/entities/employment-contract.entity';
+import { taxIdentificationDigits } from '../../../../common/utils/tax-identification.util';
+import { EmploymentContractStatus } from '../../contracts/entities/employment-contract.entity';
 import { CostCenter } from '../../cost-centers/entities/cost-center.entity';
 import {
   EmployeeFinanceAccount,
@@ -64,12 +62,20 @@ import {
   StatutorySchemeTypeEnum,
 } from '../payroll.enums';
 import {
+  enrollmentHref,
   enrollmentStatutoryContext,
   EnrollmentValidationInput,
+  setupHref,
   validateEnrollment,
   ValidationCheck,
 } from './enrollment-validation';
 import { PayrollMoney } from './payroll-money.util';
+import {
+  contractCheck,
+  loadPayrollContracts,
+  payrollContractWarning,
+  payrollContractWindow,
+} from './payroll-contract-warning';
 import {
   acceptsPeriodInput,
   replacesPlaceholder,
@@ -109,8 +115,6 @@ export function coversDate(
 ) {
   return (!from || from <= date) && (!to || to >= date);
 }
-
-const digits = (value?: string | null) => (value ?? '').replace(/\D/g, '');
 
 // jsonb does not preserve property order. Normalize before comparing revisions.
 function canonicalize(value: unknown): unknown {
@@ -238,25 +242,7 @@ export class EnrollmentReadinessService {
             .getRepository(EmployeeBankAccount)
             .findOneBy({ employee_id: employeeId, id: row.bankAccountId })
         : Promise.resolve(null),
-      manager.getRepository(EmploymentContract).find({
-        where: [
-          {
-            companyId,
-            employeeId,
-            status: EmploymentContractStatus.SIGNED,
-            startDate: LessThanOrEqual(date),
-            endDate: IsNull(),
-          },
-          {
-            companyId,
-            employeeId,
-            status: EmploymentContractStatus.SIGNED,
-            startDate: LessThanOrEqual(date),
-            endDate: MoreThanOrEqual(date),
-          },
-        ],
-        order: { startDate: 'DESC', id: 'DESC' },
-      }),
+      loadPayrollContracts(manager, companyId, [employeeId]),
       manager.getRepository(EmployeeIdentification).findBy({
         employee_id: employeeId,
         identification_type: IdentificationTypeEnum.TAX_ID,
@@ -297,12 +283,37 @@ export class EnrollmentReadinessService {
     const onDate = memberships.filter((item) =>
       coversDate(item.effectiveFrom, item.effectiveTo, date),
     );
-    const tax = inputs?.profile ?? profile;
-    const normalizedTin = digits(tax?.taxpayerIdentificationNumber);
-    const taxId = taxIds.find(
+    const verifiedTins = taxIds.filter(
       (item) =>
-        digits(item.identification_number) === normalizedTin &&
+        taxIdentificationDigits(item.identification_number) &&
         coversDate(item.issue_date, item.expiry_date, date),
+    );
+    const inferredTin =
+      inputs &&
+      !inputs.profile.taxpayerIdentificationNumber?.trim() &&
+      [Status.DRAFT, Status.RETURNED, Status.REJECTED].includes(row.status)
+        ? [...verifiedTins].sort(
+            (a, b) =>
+              Number(b.is_primary) - Number(a.is_primary) || b.id - a.id,
+          )[0]?.identification_number
+        : undefined;
+    const inputsWithVerifiedTin =
+      inferredTin && inputs
+        ? {
+            ...inputs,
+            profile: {
+              ...inputs.profile,
+              taxpayerIdentificationNumber: inferredTin,
+            },
+          }
+        : null;
+    const tax = (inputsWithVerifiedTin ?? inputs)?.profile ?? profile;
+    const normalizedTin = taxIdentificationDigits(
+      tax?.taxpayerIdentificationNumber,
+    );
+    const taxId = verifiedTins.find(
+      (item) =>
+        taxIdentificationDigits(item.identification_number) === normalizedTin,
     );
     const duplicatePayrollNumber = tax?.payrollNumber
       ? await manager
@@ -578,14 +589,12 @@ export class EnrollmentReadinessService {
           PayrollMoney.toCents(maximumBasic),
         'Basic salary must be within the structure maximum.',
       );
-    add(
-      'EMPLOYMENT_CONTRACT',
-      !!contracts.length,
-      contracts.length
-        ? 'A signed contract is effective.'
-        : 'A signed employment contract covering the date is required.',
-      employeeHref,
+    const contractWarning = payrollContractWarning(
+      contracts,
+      payrollContractWindow(row, date, firstPeriod),
+      employee.employee_no,
     );
+    checks.push(contractCheck(contractWarning));
     add(
       'SALARY_OVERLAP',
       salary.length <= 1,
@@ -637,15 +646,38 @@ export class EnrollmentReadinessService {
         scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
         !statutorySkipReason(scheme, statutoryContext),
     );
+    const tinCheck = checks.find((item) => item.code === 'TIN');
+    if (paye && tinCheck) {
+      tinCheck.passed = Boolean(taxId);
+      if (taxId) {
+        tinCheck.message = 'The TIN matches a verified employee tax ID.';
+      } else if (verifiedTins.length) {
+        tinCheck.message = `Enter the TIN from a verified employee tax ID that is valid on ${date}.`;
+        tinCheck.fixHint = 'Open the enrollment to edit the payroll profile.';
+        tinCheck.fixHref = enrollmentHref(row.id);
+      } else {
+        tinCheck.message = `Add or verify an employee tax ID in Employee Management that is valid on ${date}.`;
+        tinCheck.fixHint = 'Open the employee’s Identifications section.';
+        tinCheck.fixHref = `${employeeHref}?missing=identifications`;
+      }
+    }
+    add(
+      'INCOME_TAX_RULE',
+      paye,
+      paye
+        ? 'An approved income tax rule applies.'
+        : `No approved income tax rule applies to this employee on ${date}. Check the tax residency and the rule’s effective dates and eligibility.`,
+      setupHref('statutory'),
+    );
+    const taxProfileComplete = Boolean(
+      tax?.employmentTaxCategory?.trim() && tax?.taxResidencyCode?.trim(),
+    );
     add(
       'TAX_PROFILE',
-      paye &&
-        !!taxId &&
-        !!tax?.employmentTaxCategory &&
-        !!tax?.taxResidencyCode,
-      paye && taxId
-        ? 'The income tax treatment and TIN are verified.'
-        : 'Set an applicable income tax rule and verify the employee’s TIN in Employee Management.',
+      taxProfileComplete,
+      taxProfileComplete
+        ? 'Tax residency and employment tax category are recorded.'
+        : 'Set the tax residency and employment tax category in the payroll profile.',
     );
     const pension = schemes.filter(
       (scheme) => scheme.schemeType === StatutorySchemeTypeEnum.PENSION,
@@ -807,6 +839,70 @@ export class EnrollmentReadinessService {
     ).length;
     validation.ready = validation.errorCount === 0;
 
+    const fingerprintInputs = {
+      date,
+      calendar: row.calendarId,
+      period: firstPeriod?.id,
+      compensation: compensation
+        ? {
+            id: compensation.id,
+            base: compensation.baseSalary,
+            currency: compensation.currency,
+            overrides: input.compensation?.overrides,
+          }
+        : null,
+      structure: resolved
+        ? {
+            id: resolved.structure.id,
+            lines: resolved.lines.map((line) => [
+              line.component.id,
+              line.component.version,
+              line.calculationMethod,
+              line.calculationBase,
+              line.amount,
+              line.percentage,
+              line.applicability,
+            ]),
+          }
+        : null,
+      schemes: validation.preview?.statutory.map((line) => [
+        line.schemeCode,
+        schemes.find((scheme) => scheme.schemeCode === line.schemeCode)
+          ?.versionId,
+      ]),
+      bank: bank && { id: bank.id, changedAt: bank.updated_at },
+      taxId: taxId?.id,
+      taxResidency: tax?.taxResidencyCode,
+      taxCategory: tax?.employmentTaxCategory,
+      grade: grade
+        ? [grade.id, grade.minimumAmount, grade.maximumAmount]
+        : null,
+      positionGradeId,
+      employerSector: settings?.employerSector,
+      accounting: [
+        allocations,
+        row.costCenter,
+        ...mapped.map((item) => [
+          item.id,
+          item.debitAccountId,
+          item.creditAccountId,
+        ]),
+      ],
+      ...(individual.revisions.length
+        ? { employeeComponents: individual.revisions }
+        : {}),
+      ...(overtime?.input ? { overtime: overtime.ids } : {}),
+      preview: validation.preview,
+    };
+    const fingerprint = enrollmentFingerprint(fingerprintInputs);
+    // Older approvals and runs included the signed contract ID in their hash.
+    const legacyFingerprint = (id: number | undefined) =>
+      enrollmentFingerprint({ ...fingerprintInputs, contract: id });
+    const legacyContract = contracts.find(
+      (contract) =>
+        contract.status === EmploymentContractStatus.SIGNED &&
+        coversDate(contract.startDate, contract.endDate, date),
+    );
     return {
       validation: {
         ...validation,
@@ -821,62 +917,13 @@ export class EnrollmentReadinessService {
         deductions: adjustments.lines,
         compensationVersionId: compensation?.id ?? null,
       },
-      fingerprint: enrollmentFingerprint({
-        date,
-        calendar: row.calendarId,
-        period: firstPeriod?.id,
-        compensation: compensation
-          ? {
-              id: compensation.id,
-              base: compensation.baseSalary,
-              currency: compensation.currency,
-              overrides: input.compensation?.overrides,
-            }
-          : null,
-        structure: resolved
-          ? {
-              id: resolved.structure.id,
-              lines: resolved.lines.map((line) => [
-                line.component.id,
-                line.component.version,
-                line.calculationMethod,
-                line.calculationBase,
-                line.amount,
-                line.percentage,
-                line.applicability,
-              ]),
-            }
-          : null,
-        schemes: validation.preview?.statutory.map((line) => [
-          line.schemeCode,
-          schemes.find((scheme) => scheme.schemeCode === line.schemeCode)
-            ?.versionId,
-        ]),
-        bank: bank && { id: bank.id, changedAt: bank.updated_at },
-        contract: contracts[0]?.id,
-        taxId: taxId?.id,
-        taxResidency: tax?.taxResidencyCode,
-        taxCategory: tax?.employmentTaxCategory,
-        grade: grade
-          ? [grade.id, grade.minimumAmount, grade.maximumAmount]
-          : null,
-        positionGradeId,
-        employerSector: settings?.employerSector,
-        accounting: [
-          allocations,
-          row.costCenter,
-          ...mapped.map((item) => [
-            item.id,
-            item.debitAccountId,
-            item.creditAccountId,
-          ]),
-        ],
-        ...(individual.revisions.length
-          ? { employeeComponents: individual.revisions }
-          : {}),
-        ...(overtime?.input ? { overtime: overtime.ids } : {}),
-        preview: validation.preview,
-      }),
+      contractWarning,
+      inputsWithVerifiedTin,
+      fingerprint,
+      legacyFingerprint: legacyFingerprint(legacyContract?.id),
+      matchesApproval: (stored: string | null) =>
+        fingerprint === stored ||
+        contracts.some((contract) => legacyFingerprint(contract.id) === stored),
     };
   }
 

@@ -896,6 +896,7 @@ describe('EmployeesService.removeIdentification', () => {
       hrAccessService: {
         assertCanAccessEmployee: jest.fn().mockResolvedValue(undefined),
       },
+      dataSource: { transaction: (work: () => unknown) => work() },
       getEmployeeIdentificationRepository: jest
         .fn()
         .mockReturnValue(repository),

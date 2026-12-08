@@ -25,6 +25,7 @@ import type { AuditRequestContext } from '../../../common/interfaces/audit-reque
 import { hashPassword } from '../../../common/utils/hash.util';
 import { hasPermission } from '../../../common/utils/permission.util';
 import { normalizeTanzaniaOrUgandaPhone } from '../../../common/utils/tanzania-phone.util';
+import { taxIdentificationDigits } from '../../../common/utils/tax-identification.util';
 import { CompaniesService } from '../../companies/companies.service';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import type { RoleAssignmentScopeDto } from '../../companies/dtos/assign-company-user-role.dto';
@@ -5557,70 +5558,168 @@ export class EmployeesService {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
-    const repository = this.getEmployeeIdentificationRepository();
-    const identification = await repository.findOne({
-      where: { id: identificationId, employee_id: employee.id },
+    return this.dataSource.transaction(async (manager) => {
+      const repository = this.getEmployeeIdentificationRepository(manager);
+      const identification = await repository.findOne({
+        where: { id: identificationId, employee_id: employee.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!identification) {
+        throw new NotFoundException('Employee identification not found');
+      }
+
+      if (this.isArchivedIdentification(identification)) {
+        throw new NotFoundException(
+          'Employee identification has been archived',
+        );
+      }
+
+      const beforeIdentification = {
+        type: identification.identification_type,
+        number_masked: this.maskAuditNumber(
+          identification.identification_number,
+        ),
+        is_verified: identification.is_verified,
+      };
+      const verificationFields = [
+        'identification_type',
+        'identification_number',
+        'issued_country',
+        'issue_date',
+        'issuing_authority',
+        'document_url',
+        'expiry_date',
+      ] as const;
+      const beforeVerificationFields = verificationFields.map(
+        (field) => identification[field],
+      );
+      await this.assertIdentifierAvailable(
+        companyId,
+        employee.id,
+        dto.identification_type ?? identification.identification_type,
+        dto.identification_number ?? identification.identification_number,
+        manager,
+      );
+
+      if (dto.identification_type !== undefined)
+        identification.identification_type = dto.identification_type;
+      if (dto.identification_number !== undefined)
+        identification.identification_number = dto.identification_number.trim();
+      if (dto.issued_country !== undefined)
+        identification.issued_country = this.normalizeOptionalString(
+          dto.issued_country,
+        );
+      if (dto.issue_date !== undefined)
+        identification.issue_date = dto.issue_date;
+      if (dto.issuing_authority !== undefined)
+        identification.issuing_authority = this.normalizeOptionalString(
+          dto.issuing_authority,
+        );
+      if (dto.document_url !== undefined)
+        identification.document_url = this.normalizeOptionalString(
+          dto.document_url,
+        );
+      if (dto.expiry_date !== undefined)
+        identification.expiry_date = dto.expiry_date ?? null;
+      if (dto.is_primary !== undefined)
+        identification.is_primary = dto.is_primary;
+      if (
+        (beforeIdentification.type === IdentificationTypeEnum.TAX_ID ||
+          identification.identification_type === IdentificationTypeEnum.TAX_ID) &&
+        verificationFields.some(
+          (field, index) =>
+            identification[field] !== beforeVerificationFields[index],
+        )
+      ) {
+        identification.is_verified = false;
+        identification.verified_at = null;
+        identification.verified_by_company_user_id = null;
+      }
+
+      const saved = await repository.save(identification);
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.EMPLOYEE_UPDATED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetCompanyUserId: employee.company_user_id,
+          resourceType: 'employee_identification',
+          resourceId: saved.id,
+          oldValues: beforeIdentification,
+          newValues: {
+            type: saved.identification_type,
+            number_masked: this.maskAuditNumber(saved.identification_number),
+            is_verified: saved.is_verified,
+          },
+          context: resolveAuditContext(),
+        },
+        manager,
+      );
+      return this.mapIdentification(saved);
     });
+  }
 
-    if (!identification) {
-      throw new NotFoundException('Employee identification not found');
-    }
+  async verifyTaxIdentification(
+    companyId: number,
+    employeeId: number,
+    identificationId: number,
+    expectedUpdatedAt: string,
+    actor: AuthenticatedUser,
+  ) {
+    const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
+    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
-    if (this.isArchivedIdentification(identification)) {
-      throw new NotFoundException('Employee identification has been archived');
-    }
+    return this.dataSource.transaction(async (manager) => {
+      const repository = this.getEmployeeIdentificationRepository(manager);
+      const identification = await repository.findOne({
+        where: { id: identificationId, employee_id: employee.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!identification || this.isArchivedIdentification(identification)) {
+        throw new NotFoundException('Employee identification not found');
+      }
+      if (
+        identification.identification_type !== IdentificationTypeEnum.TAX_ID
+      ) {
+        throw new BadRequestException('Select an employee tax ID to verify.');
+      }
+      if (
+        identification.updated_at.getTime() !== Date.parse(expectedUpdatedAt)
+      ) {
+        throw new ConflictException(
+          'The tax ID changed. Refresh the employee profile and review the record again.',
+        );
+      }
+      if (!taxIdentificationDigits(identification.identification_number)) {
+        throw new BadRequestException('TIN must contain 9 digits.');
+      }
+      if (identification.is_verified)
+        return this.mapIdentification(identification);
 
-    const beforeIdentification = {
-      type: identification.identification_type,
-      number_masked: this.maskAuditNumber(identification.identification_number),
-    };
-    await this.assertIdentifierAvailable(
-      companyId,
-      employee.id,
-      dto.identification_type ?? identification.identification_type,
-      dto.identification_number ?? identification.identification_number,
-    );
-
-    if (dto.identification_type !== undefined)
-      identification.identification_type = dto.identification_type;
-    if (dto.identification_number !== undefined)
-      identification.identification_number = dto.identification_number.trim();
-    if (dto.issued_country !== undefined)
-      identification.issued_country = this.normalizeOptionalString(
-        dto.issued_country,
+      identification.is_verified = true;
+      identification.verified_at = new Date();
+      identification.verified_by_company_user_id =
+        actor.companyMembershipId ?? null;
+      const saved = await repository.save(identification);
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.EMPLOYEE_UPDATED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetCompanyUserId: employee.company_user_id,
+          resourceType: 'employee_identification',
+          resourceId: saved.id,
+          oldValues: { is_verified: false },
+          newValues: { is_verified: true },
+          context: resolveAuditContext(),
+        },
+        manager,
       );
-    if (dto.issue_date !== undefined)
-      identification.issue_date = dto.issue_date;
-    if (dto.issuing_authority !== undefined)
-      identification.issuing_authority = this.normalizeOptionalString(
-        dto.issuing_authority,
-      );
-    if (dto.document_url !== undefined)
-      identification.document_url = this.normalizeOptionalString(
-        dto.document_url,
-      );
-    if (dto.expiry_date !== undefined)
-      identification.expiry_date = dto.expiry_date ?? null;
-    if (dto.is_primary !== undefined)
-      identification.is_primary = dto.is_primary;
-
-    const saved = await repository.save(identification);
-    await this.securityEventsService.log({
-      eventType: SecurityEventType.EMPLOYEE_UPDATED,
-      outcome: SecurityEventOutcome.SUCCESS,
-      actor,
-      companyId,
-      targetCompanyUserId: employee.company_user_id,
-      resourceType: 'employee_identification',
-      resourceId: saved.id,
-      oldValues: beforeIdentification,
-      newValues: {
-        type: saved.identification_type,
-        number_masked: this.maskAuditNumber(saved.identification_number),
-      },
-      context: resolveAuditContext(),
+      return this.mapIdentification(saved);
     });
-    return this.mapIdentification(saved);
   }
 
   async removeIdentification(
@@ -5632,35 +5731,38 @@ export class EmployeesService {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
-    const repository = this.getEmployeeIdentificationRepository();
-    const identification = await repository.findOne({
-      where: { id: identificationId, employee_id: employee.id },
+    return this.dataSource.transaction(async (manager) => {
+      const repository = this.getEmployeeIdentificationRepository(manager);
+      const identification = await repository.findOne({
+        where: { id: identificationId, employee_id: employee.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!identification) {
+        throw new NotFoundException('Employee identification not found');
+      }
+
+      if (this.isArchivedIdentification(identification)) {
+        return {
+          message:
+            'Employee identification retained in historical records. Hard delete is disabled.',
+        };
+      }
+
+      identification.identification_number = this.buildArchivedUniqueFieldValue(
+        ARCHIVED_IDENTIFICATION_PREFIX,
+        String(identification.id),
+        identification.identification_number,
+        120,
+      );
+      identification.is_primary = false;
+      identification.is_verified = false;
+      identification.verified_at = null;
+      identification.verified_by_company_user_id = null;
+
+      await repository.save(identification);
+      return { message: 'Employee identification archived successfully' };
     });
-
-    if (!identification) {
-      throw new NotFoundException('Employee identification not found');
-    }
-
-    if (this.isArchivedIdentification(identification)) {
-      return {
-        message:
-          'Employee identification retained in historical records. Hard delete is disabled.',
-      };
-    }
-
-    identification.identification_number = this.buildArchivedUniqueFieldValue(
-      ARCHIVED_IDENTIFICATION_PREFIX,
-      String(identification.id),
-      identification.identification_number,
-      120,
-    );
-    identification.is_primary = false;
-    identification.is_verified = false;
-    identification.verified_at = null;
-    identification.verified_by_company_user_id = null;
-
-    await repository.save(identification);
-    return { message: 'Employee identification archived successfully' };
   }
 
   // ──────────────────────────────────────────────

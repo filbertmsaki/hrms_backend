@@ -21,11 +21,13 @@ import {
   maskAccountNumber,
 } from '../../../../common/crypto/field-encryption';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { taxIdentificationDigits } from '../../../../common/utils/tax-identification.util';
 import {
   activeRoleAssignmentSql,
   narrowActorToPermissions,
 } from '../../../../common/utils/access-grants.util';
 import { hasPermission } from '../../../../common/utils/permission.util';
+import { CompaniesService } from '../../../companies/companies.service';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { CompanyUserRole } from '../../../companies/entities/company-user-role.entity';
 import { NotificationCategoryEnum } from '../../../notifications/enums/notification-category.enum';
@@ -95,6 +97,11 @@ import {
   EnrollmentReadinessService,
 } from './enrollment-readiness.service';
 import { toValidationSummary } from './enrollment-validation';
+import {
+  enrollmentContractWarnings,
+  PayrollContractWarning,
+  refreshStoredContractCheck,
+} from './payroll-contract-warning';
 import { PayrollMoney } from './payroll-money.util';
 import { countPayrollEmployerHeadcount } from './payroll-employer-headcount';
 import { approvalProblems } from './payroll-setup-status.service';
@@ -230,6 +237,7 @@ export class EmployeePayrollEnrollmentService {
     private readonly structureResolver: SalaryStructureResolver,
     private readonly statutoryService: StatutoryConfigurationService,
     private readonly notificationsService: NotificationsService,
+    private readonly companiesService: CompaniesService,
     private readonly readiness: EnrollmentReadinessService,
     @InjectRepository(EmployeePayrollEnrollment)
     private readonly repository: Repository<EmployeePayrollEnrollment>,
@@ -730,17 +738,32 @@ export class EmployeePayrollEnrollmentService {
         });
         await this.stageInputs(manager, companyId, employee, enrollment, {});
       }
-      const { validation, fingerprint } = await this.readiness.evaluate(
-        actor,
-        manager,
-        enrollment,
-      );
+      const {
+        validation,
+        fingerprint,
+        contractWarning,
+        inputsWithVerifiedTin,
+      } = await this.readiness.evaluate(actor, manager, enrollment);
       if (!validation.ready)
         throw new BadRequestException({
           message:
             'Resolve the blocking payroll readiness checks before submitting.',
           validation,
         });
+      if (inputsWithVerifiedTin) {
+        await this.checkedTin(
+          manager,
+          companyId,
+          enrollment.employeeId,
+          inputsWithVerifiedTin.profile.taxpayerIdentificationNumber,
+        );
+        await manager
+          .getRepository(PayrollEnrollmentInputs)
+          .update(
+            { enrollmentId: enrollment.id },
+            { payload: inputsWithVerifiedTin },
+          );
+      }
       const before = { ...enrollment };
       // Database time, so decisions of this submission (stamped by the
       // database) are never older than the submission itself.
@@ -808,7 +831,9 @@ export class EmployeePayrollEnrollmentService {
             note: 'No active enrollment approval workflow; approved on submission.',
           }),
         );
-        await this.audit(manager, actor, saved, 'auto_approved', before);
+        await this.audit(manager, actor, saved, 'auto_approved', before, {
+          ...(contractWarning && { contract_warning: contractWarning }),
+        });
         return { saved, notifyLevel: null };
       }
       const first = orderedLevels(levels)[0];
@@ -823,6 +848,7 @@ export class EmployeePayrollEnrollmentService {
         simulated_gross: validation.preview?.grossPay ?? null,
         simulated_net: validation.preview?.netPay ?? null,
         simulated_employer_cost: validation.preview?.employerCost ?? null,
+        ...(contractWarning && { contract_warning: contractWarning }),
       });
       return { saved, notifyLevel: first, excluded };
     });
@@ -885,12 +911,9 @@ export class EmployeePayrollEnrollmentService {
         approver,
         beneficiaryCompanyUserId,
       } = await this.lockForDecision(manager, companyId, actor, id);
-      const { validation, fingerprint } = await this.readiness.evaluate(
-        actor,
-        manager,
-        enrollment,
-      );
-      if (!validation.ready || fingerprint !== enrollment.approvalFingerprint)
+      const { validation, fingerprint, contractWarning, matchesApproval } =
+        await this.readiness.evaluate(actor, manager, enrollment);
+      if (!validation.ready || !matchesApproval(enrollment.approvalFingerprint))
         throw new ConflictException({
           message:
             'Payroll inputs changed after submission. Return or withdraw the enrollment and submit it for fresh approvals.',
@@ -937,6 +960,8 @@ export class EmployeePayrollEnrollmentService {
         enrollment.approvedAt = new Date();
       }
       enrollment.updatedByCompanyUserId = actor.companyMembershipId ?? null;
+      enrollment.approvalFingerprint = fingerprint;
+      enrollment.validationSummary = toValidationSummary(validation);
       const saved = await manager
         .getRepository(EmployeePayrollEnrollment)
         .save(enrollment);
@@ -945,6 +970,7 @@ export class EmployeePayrollEnrollmentService {
         level_name: level.name,
         note: note ?? null,
         final: !next,
+        ...(contractWarning && { contract_warning: contractWarning }),
       });
       return { saved, next, excluded };
     });
@@ -1084,22 +1110,24 @@ export class EmployeePayrollEnrollmentService {
     levels?: LevelWithLabel[],
   ) {
     if (!rows.length) return [];
-    const [workflowLevels, currency, profiles] = await Promise.all([
-      levels ?? this.loadLevels(this.dataSource.manager, companyId),
-      this.companyCurrency(companyId),
-      this.dataSource.getRepository(EmployeePayrollProfile).find({
-        where: {
-          companyId,
-          employeeId: In([...new Set(rows.map((row) => row.employeeId))]),
-        },
-        select: {
-          id: true,
-          employeeId: true,
-          payrollHold: true,
-          payrollHoldReason: true,
-        },
-      }),
-    ]);
+    const [workflowLevels, currency, profiles, contractWarnings] =
+      await Promise.all([
+        levels ?? this.loadLevels(this.dataSource.manager, companyId),
+        this.companyCurrency(companyId),
+        this.dataSource.getRepository(EmployeePayrollProfile).find({
+          where: {
+            companyId,
+            employeeId: In([...new Set(rows.map((row) => row.employeeId))]),
+          },
+          select: {
+            id: true,
+            employeeId: true,
+            payrollHold: true,
+            payrollHoldReason: true,
+          },
+        }),
+        enrollmentContractWarnings(this.dataSource.manager, companyId, rows),
+      ]);
     const holds = new Map(
       profiles.map((profile) => [profile.employeeId, profile]),
     );
@@ -1109,6 +1137,7 @@ export class EmployeePayrollEnrollmentService {
         row.approvalLevels ?? workflowLevels,
         currency,
         holds.get(row.employeeId) ?? null,
+        contractWarnings.get(row.id) ?? null,
       ),
     );
   }
@@ -1121,15 +1150,17 @@ export class EmployeePayrollEnrollmentService {
       .getOne();
     if (!enrollment) throw new NotFoundException('Enrollment not found.');
     const manager = this.dataSource.manager;
-    const [levels, decisions, approver, currency] = await Promise.all([
-      enrollment.approvalLevels ?? this.loadLevels(manager, companyId),
-      manager.getRepository(EmployeePayrollEnrollmentApproval).find({
-        where: { companyId, enrollmentId: enrollment.id },
-        order: { decidedAt: 'ASC', id: 'ASC' },
-      }),
-      this.approvalActor(manager, companyId, actor),
-      this.companyCurrency(companyId),
-    ]);
+    const [levels, decisions, approver, currency, contractWarnings] =
+      await Promise.all([
+        enrollment.approvalLevels ?? this.loadLevels(manager, companyId),
+        manager.getRepository(EmployeePayrollEnrollmentApproval).find({
+          where: { companyId, enrollmentId: enrollment.id },
+          order: { decidedAt: 'ASC', id: 'ASC' },
+        }),
+        this.approvalActor(manager, companyId, actor),
+        this.companyCurrency(companyId),
+        enrollmentContractWarnings(manager, companyId, [enrollment]),
+      ]);
     const [bankAccount, liveProfile, liveMemberships, staged] =
       await Promise.all([
         enrollment.bankAccountId
@@ -1221,7 +1252,13 @@ export class EmployeePayrollEnrollmentService {
       }),
     );
     return {
-      ...toEnrollmentSummary(enrollment, levels, currency, profile),
+      ...toEnrollmentSummary(
+        enrollment,
+        levels,
+        currency,
+        profile,
+        contractWarnings.get(id) ?? null,
+      ),
       gradeCode: enrollment.gradeCode,
       paymentMethod: enrollment.paymentMethod,
       costCenter: enrollment.costCenter,
@@ -1292,7 +1329,10 @@ export class EmployeePayrollEnrollmentService {
       canEdit:
         EDITABLE.includes(enrollment.status) &&
         hasPermission(actor.permissions, WRITE),
-      validationSummary: enrollment.validationSummary,
+      validationSummary: refreshStoredContractCheck(
+        enrollment.validationSummary,
+        contractWarnings.get(id) ?? null,
+      ),
     };
   }
 
@@ -1679,12 +1719,14 @@ export class EmployeePayrollEnrollmentService {
         order: { is_primary: 'DESC', id: 'DESC' },
       });
       inputs.profile.taxpayerIdentificationNumber =
-        ids.find((item) =>
-          coversDate(
-            item.issue_date,
-            item.expiry_date,
-            enrollment.effectiveFrom,
-          ),
+        ids.find(
+          (item) =>
+            taxIdentificationDigits(item.identification_number) &&
+            coversDate(
+              item.issue_date,
+              item.expiry_date,
+              enrollment.effectiveFrom,
+            ),
         )?.identification_number ?? null;
     }
     if (dto.memberships) {
@@ -1951,9 +1993,8 @@ export class EmployeePayrollEnrollmentService {
   ) {
     const tin = value?.trim();
     if (!tin) return null;
-    const digits = tin.replace(/[^0-9]/g, '');
-    if (digits.length !== 9 || !/^[0-9\s-]+$/.test(tin))
-      throw new BadRequestException('TIN must contain 9 digits.');
+    const digits = taxIdentificationDigits(tin);
+    if (!digits) throw new BadRequestException('TIN must contain 9 digits.');
     const onProfile = await manager
       .getRepository(EmployeePayrollProfile)
       .createQueryBuilder('profile')
@@ -2474,6 +2515,68 @@ export class EmployeePayrollEnrollmentService {
 
   /* ---------- Internals: audit and notifications ---------- */
 
+  async notifyContractWarning(
+    manager: EntityManager,
+    enrollment: EmployeePayrollEnrollment,
+    warning: PayrollContractWarning,
+    employee: Employee,
+    actor?: AuthenticatedUser,
+  ) {
+    const permission = 'employment_contracts:manage';
+    const members =
+      await this.companiesService.listActiveMembershipsWithPermission(
+        enrollment.companyId,
+        permission,
+        manager,
+      );
+    for (const member of members) {
+      const recipient: AuthenticatedUser = {
+        id: member.userId,
+        email: member.email,
+        scope: 'company',
+        userType: 'COMPANY_USER',
+        companyId: enrollment.companyId,
+        companyMembershipId: member.membershipId,
+        employeeId: member.employeeId ?? undefined,
+        roles: member.roles,
+        grants: member.grants,
+        permissions: member.permissions,
+      };
+      const accessible = await this.hrAccessService.getAccessibleEmployeeIds(
+        narrowActorToPermissions(recipient, [permission]),
+      );
+      if (accessible !== null && !accessible.includes(employee.id)) continue;
+      const actionUrl = hasPermission(member.permissions, 'employees:read')
+        ? warning.fixHref
+        : warning.contractId
+          ? `/dashboard/employees/contracts/${warning.contractId}`
+          : `/dashboard/employees/contracts/new?employee_id=${employee.id}`;
+      await this.notificationsService.createAndPush(
+        {
+          company_id: enrollment.companyId,
+          sender_company_user_id: actor?.companyMembershipId ?? null,
+          receiver_company_user_id: member.membershipId,
+          type: NotificationTypeEnum.PAYROLL_CONTRACT_WARNING,
+          category: NotificationCategoryEnum.HR,
+          title: warning.title,
+          message: `Payroll enrollment for ${fullName(employee)}. ${warning.message} Payroll dates ${warning.periodStart} to ${warning.periodEnd}.`,
+          related_module: 'payroll',
+          entity_type: 'EMPLOYEE_PAYROLL_ENROLLMENT',
+          entity_id: enrollment.id,
+          action_url: actionUrl,
+          dedupe_key: `payroll:contract-warning:${enrollment.id}`,
+          metadata: {
+            employee_id: employee.id,
+            contract_status: warning.status,
+            period_start: warning.periodStart,
+            period_end: warning.periodEnd,
+          },
+        },
+        manager,
+      );
+    }
+  }
+
   private audit(
     manager: EntityManager,
     actor: AuthenticatedUser,
@@ -2632,8 +2735,12 @@ export function toEnrollmentSummary(
   levels: { levelOrder: number; name: string }[],
   fallbackCurrency: string,
   hold: EnrollmentHold | null,
+  contractWarning: PayrollContractWarning | null,
 ) {
-  const validation = row.validationSummary;
+  const validation = refreshStoredContractCheck(
+    row.validationSummary,
+    contractWarning,
+  );
   return {
     id: row.id,
     status: row.status,
@@ -2647,6 +2754,7 @@ export function toEnrollmentSummary(
     currency: row.compensationVersion?.currency ?? fallbackCurrency,
     effectiveFrom: row.effectiveFrom,
     effectiveTo: row.effectiveTo,
+    contractWarning,
     currentLevelOrder: row.currentLevelOrder,
     currentLevelName:
       row.status === Status.PENDING_APPROVAL

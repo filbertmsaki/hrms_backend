@@ -131,12 +131,13 @@ export class PayrollActivationService {
     qb.orderBy('employee.first_name', 'ASC')
       .addOrderBy('employee.last_name', 'ASC')
       .addOrderBy('enrollment.id', 'ASC');
-    let rows = (await qb.getMany()) as EnrollmentRow[];
-    if (query.ready !== undefined)
-      rows = rows.filter(
-        (row) => (row.validationSummary?.ready ?? false) === query.ready,
-      );
-    return this.enrollments.toSummaries(companyId, rows);
+    const rows = (await qb.getMany()) as EnrollmentRow[];
+    const summaries = await this.enrollments.toSummaries(companyId, rows);
+    return query.ready === undefined
+      ? summaries
+      : summaries.filter(
+          (row) => (row.validation?.ready ?? false) === query.ready,
+        );
   }
 
   /** `EnrollmentDetail` of one enrollment, for Payroll → Activation. */
@@ -353,7 +354,7 @@ export class PayrollActivationService {
           reason: `This enrollment starts on ${enrollment.effectiveFrom}.`,
         };
       const row = await this.findRow(manager, companyId, id);
-      const { validation, fingerprint } =
+      const { validation, matchesApproval, contractWarning } =
         await this.enrollmentReadiness.evaluate(
           actor,
           manager,
@@ -373,10 +374,7 @@ export class PayrollActivationService {
       let reason: string | null = null;
       if (!validation.ready)
         reason = `The enrollment is not ready to activate: ${failedErrors(validation).join(' ')}`;
-      else if (
-        enrollment.approvalFingerprint &&
-        enrollment.approvalFingerprint !== fingerprint
-      )
+      else if (!matchesApproval(enrollment.approvalFingerprint))
         reason =
           'Payroll information changed after approval. Submit the enrollment for approval again.';
       else if (previous && previous.effectiveFrom >= enrollment.effectiveFrom)
@@ -469,6 +467,9 @@ export class PayrollActivationService {
             effective_from: saved.effectiveFrom,
             ended_enrollment_id: previous?.id ?? null,
             warnings: validation.warningCount,
+            activated_at: now,
+            submitted_by_company_user_id: saved.submittedByCompanyUserId,
+            ...(contractWarning && { contract_warning: contractWarning }),
             source: actor ? 'MANUAL' : 'SCHEDULED',
           },
           beforeValues: { ...before, validationSummary: undefined },
@@ -476,6 +477,14 @@ export class PayrollActivationService {
         },
         manager,
       );
+      if (contractWarning)
+        await this.enrollments.notifyContractWarning(
+          manager,
+          saved,
+          contractWarning,
+          row.employee,
+          actor,
+        );
       return { validation, activated: true };
     });
   }
@@ -938,6 +947,9 @@ export class PayrollActivationService {
         warningCount: item.validation.warningCount,
         onHold: onHold(item),
         firstError: failedErrors(item.validation)[0] ?? null,
+        contractWarning:
+          item.validation.checks.find((check) => check.contractWarning)
+            ?.contractWarning ?? null,
       })),
       notEnrolled,
     };

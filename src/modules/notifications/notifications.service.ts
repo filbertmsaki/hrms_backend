@@ -5,7 +5,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, Repository } from 'typeorm';
+import { EntityManager, In, IsNull, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import { CompanyUser } from '../companies/entities/company-user.entity';
 import { buildPaginationMeta } from '../hr/shared/hr.utils';
@@ -26,6 +26,7 @@ import { NotificationsGateway } from './notifications.gateway';
 import { NotificationOrchestratorService } from './notification-orchestrator.service';
 import { NotificationQueueService } from './notification-queue.service';
 import { onboardingNotificationVisibilitySql } from '../hr/onboarding/utils/workflow-visibility';
+import { payrollContractNotificationVisibilitySql } from '../hr/payroll/services/payroll-contract-warning';
 
 export type CreateNotificationInput = {
   company_id: number;
@@ -69,13 +70,16 @@ export class NotificationsService {
     private readonly notificationQueueService: NotificationQueueService,
   ) {}
 
-  async createAndPush(input: CreateNotificationInput) {
-    return this.orchestrator.create({
+  async createAndPush(input: CreateNotificationInput, manager?: EntityManager) {
+    const notice = {
       ...input,
       channels: input.channels?.length
         ? input.channels
         : [input.delivery_channel ?? NotificationChannelEnum.IN_APP],
-    });
+    };
+    return manager
+      ? this.orchestrator.create(notice, manager)
+      : this.orchestrator.create(notice);
   }
 
   async createAndPushMany(inputs: CreateNotificationInput[]) {
@@ -116,6 +120,7 @@ export class NotificationsService {
       );
 
     qb.andWhere(onboardingNotificationVisibilitySql());
+    qb.andWhere(payrollContractNotificationVisibilitySql());
 
     if (!query.include_archived) {
       qb.andWhere('notification.archived_at IS NULL');
@@ -610,6 +615,7 @@ export class NotificationsService {
       })
       .andWhere('notification.archived_at IS NULL')
       .andWhere(onboardingNotificationVisibilitySql())
+      .andWhere(payrollContractNotificationVisibilitySql())
       .andWhere(
         '(notification.expires_at IS NULL OR notification.expires_at > :now)',
         { now: new Date() },

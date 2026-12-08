@@ -57,7 +57,10 @@ import {
   assertCompanyScopedRoleAssignment,
   assertCanDelegatePermissions,
 } from '../../common/utils/permission-scope.util';
-import { effectivePermissions } from '../../common/utils/permission.util';
+import {
+  effectivePermissions,
+  hasPermission,
+} from '../../common/utils/permission.util';
 import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import { AuditRequestContext } from '../../common/interfaces/audit-request-context.interface';
 import {
@@ -71,6 +74,7 @@ import { SecurityEventOutcome } from '../security/enums/security-event-outcome.e
 import { COMPANY_ROLE_SEEDS } from '../roles/company-role-catalog';
 import type { AccessGrant } from '../../common/interfaces/authenticated-user.interface';
 import {
+  activeRoleAssignmentSql,
   buildAccessGrant,
   roleDelegatedPermissions,
   DATA_SCOPE_PREFIX,
@@ -873,6 +877,58 @@ export class CompaniesService {
       ...this.mapMembershipSummary(membership),
       status: membership.status,
     };
+  }
+
+  async listActiveMembershipsWithPermission(
+    companyId: number,
+    permission: string,
+    manager?: EntityManager,
+  ) {
+    const memberships = await this.getCompanyUserRepository(manager)
+      .createQueryBuilder('membership')
+      .setFindOptions({
+        where: {
+          company_id: companyId,
+          status: 'active',
+          user: { status: 'active' },
+          company: { status: 'active' },
+        },
+        relations: {
+          company: true,
+          user: true,
+          employee: true,
+          role_assignments: { role: { permissions: true } },
+          permission_assignments: { permission: true },
+        },
+      })
+      .andWhere(
+        `(EXISTS (
+        SELECT 1 FROM company_user_permissions direct
+        JOIN permissions grant_permission ON grant_permission.id = direct.permission_id
+        WHERE direct.company_user_id = membership.id AND grant_permission.name = :permission
+      ) OR EXISTS (
+        SELECT 1 FROM company_user_roles assignment
+        JOIN roles role ON role.id = assignment.role_id AND role.company_id = :companyId
+        JOIN permission_role role_permission ON role_permission."rolesId" = role.id
+        JOIN permissions grant_permission ON grant_permission.id = role_permission."permissionsId"
+        WHERE assignment.company_user_id = membership.id AND grant_permission.name = :permission
+          AND ${activeRoleAssignmentSql('assignment')}
+      ))`,
+        { permission, companyId },
+      )
+      .getMany();
+    return memberships.flatMap((membership) => {
+      const context = this.mapMembershipSummary(membership);
+      return hasPermission(context.permissions, permission)
+        ? [
+            {
+              ...context,
+              userId: membership.user_id,
+              email: membership.user.email,
+            },
+          ]
+        : [];
+    });
   }
 
   async setActiveMembership(
