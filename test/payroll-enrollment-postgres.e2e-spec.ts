@@ -1281,6 +1281,27 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     expect(newResult.lines).not.toContainEqual(
       expect.objectContaining({ code: 'OVERTIME' }),
     );
+    await call()
+      .get(`${runPath}/report.xlsx`)
+      .set('Authorization', hr.authorization)
+      .expect(403);
+    await call()
+      .get(`/api/payroll/runs/periods/${periods[1].id}/report.xlsx`)
+      .set('Authorization', operator.authorization)
+      .expect(404);
+    await call()
+      .get(`${runPath}/report.xlsx`)
+      .set('Authorization', operator.authorization)
+      .expect(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      )
+      .expect(
+        'Content-Disposition',
+        `attachment; filename="payroll-${start}-period-${periods[0].id}.xlsx"`,
+      )
+      .expect('Cache-Control', 'private, no-store')
+      .expect(200);
     await db
       .getRepository(EmploymentContract)
       .update(contract.id, { status: EmploymentContractStatus.SUPERSEDED });

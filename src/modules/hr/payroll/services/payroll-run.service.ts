@@ -70,6 +70,7 @@ import {
   calculatePayrollProration,
   periodPayableDates,
 } from './payroll-proration';
+import { buildPayrollRunReport } from './payroll-run-report';
 import { loadActiveApprovalMembers } from './payroll-setup-status.service';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 import { PublishedPayslipService } from './published-payslip.service';
@@ -89,6 +90,35 @@ export class PayrollRunService {
     private readonly audit: PayrollAuditService,
     private readonly payslips: PublishedPayslipService,
   ) {}
+
+  async exportReport(actor: AuthenticatedUser, periodId: number) {
+    const companyId = await this.companyRunScope(actor);
+    const manager = this.dataSource.manager;
+    const period = await this.period(manager, companyId, periodId);
+    const run = await manager
+      .getRepository(PayrollRun)
+      .findOneBy({ companyId, periodId });
+    if (!run)
+      throw new NotFoundException(
+        'Calculate payroll for this period before downloading the report.',
+      );
+    const employees = await manager.getRepository(Employee).find({
+      where: {
+        company_id: companyId,
+        id: In(run.results.map((row) => row.employeeId)),
+      },
+      select: {
+        id: true,
+        employee_no: true,
+        first_name: true,
+        last_name: true,
+      },
+    });
+    return {
+      buffer: await buildPayrollRunReport(period, run, employees),
+      filename: `payroll-${period.startDate}-period-${period.id}.xlsx`,
+    };
+  }
 
   async get(actor: AuthenticatedUser, periodId: number) {
     const companyId = await this.companyRunScope(actor);

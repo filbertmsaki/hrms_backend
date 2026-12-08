@@ -3,11 +3,13 @@ import {
   Controller,
   DefaultValuePipe,
   Get,
+  Header,
   Param,
   ParseIntPipe,
   Post,
   Query,
   Req,
+  StreamableFile,
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
@@ -37,6 +39,23 @@ export class PayrollRunsController {
   @Permissions('payroll:runs-read')
   get(@Req() req: Authed, @Param('periodId', ParseIntPipe) periodId: number) {
     return this.runs.get(req.user, periodId);
+  }
+
+  @Get('periods/:periodId/report.xlsx')
+  @Permissions('payroll:runs-read')
+  @Header('Cache-Control', 'private, no-store')
+  async exportReport(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+  ) {
+    const { buffer, filename } = await this.runs.exportReport(
+      req.user,
+      periodId,
+    );
+    return new StreamableFile(buffer, {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      disposition: `attachment; filename="${filename}"`,
+    });
   }
 
   @Post('periods/:periodId/calculate')
