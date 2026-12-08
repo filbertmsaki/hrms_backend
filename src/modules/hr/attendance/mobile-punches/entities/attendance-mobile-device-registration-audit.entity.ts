@@ -7,6 +7,9 @@ import {
 } from 'typeorm';
 
 export type AttendanceMobileDeviceAuditAction =
+  | 'REQUESTED'
+  | 'APPROVED'
+  | 'REJECTED'
   | 'ENROLLED'
   | 'RELEASED'
   | 'REASSIGNED';

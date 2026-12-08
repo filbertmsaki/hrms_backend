@@ -31,6 +31,7 @@ import { CreateAttendanceMobilePunchDto } from './dtos/create-attendance-mobile-
 import { AttendanceMobilePunchQueryDto } from './dtos/attendance-mobile-punch-query.dto';
 import { ApproveMobilePunchOverrideDto } from './dtos/approve-mobile-punch-override.dto';
 import { ReleaseAttendanceMobileDeviceDto } from './dtos/release-attendance-mobile-device.dto';
+import { RequestAttendanceMobileDeviceDto } from './dtos/request-attendance-mobile-device.dto';
 import { HrAccessService } from '../../shared/hr-access.service';
 
 @ApiTags('Attendance Mobile Punches')
@@ -162,6 +163,30 @@ export class AttendanceMobilePunchesController {
     return this.mobilePunchesService.listMobileDeviceRegistrations(
       req.user.companyId!,
     );
+  }
+
+  @Post('devices/request')
+  requestDevice(
+    @Body() dto: RequestAttendanceMobileDeviceDto,
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+  ) {
+    if (!req.user.employeeId) throw new ForbiddenException('A linked employee account is required.');
+    return this.mobilePunchesService.requestMobileDeviceRegistration({
+      companyId: req.user.companyId!, employeeId: req.user.employeeId, dto,
+    });
+  }
+
+  @Patch('devices/:id/approve')
+  @UseGuards(PermissionsGuard)
+  @Permissions('attendance_mobile_punches:update')
+  approveDevice(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+  ) {
+    return this.mobilePunchesService.approveMobileDeviceRegistration({
+      companyId: req.user.companyId!, id,
+      actorId: req.user.companyMembershipId ?? req.user.id,
+    });
   }
 
   @Get('devices/:id/audit')

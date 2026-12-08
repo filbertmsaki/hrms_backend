@@ -34,7 +34,7 @@ export class AttendanceMobileDeviceRegistration {
   deviceInfo: Record<string, unknown> | null;
 
   @Column({ type: 'varchar', length: 20, default: 'ACTIVE' })
-  status: 'ACTIVE' | 'UNBOUND';
+  status: 'PENDING' | 'ACTIVE' | 'UNBOUND';
 
   @Column({
     name: 'first_seen_at',
