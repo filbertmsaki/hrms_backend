@@ -9,6 +9,8 @@ import {
   statutorySkipReason,
 } from './statutory-calculator';
 
+type MembershipIssue = 'missing' | 'number_missing' | 'unverified';
+
 export function employeeStatutoryReadiness(
   schemes: StatutorySchemeInput[],
   memberships: EmployeeStatutoryMembership[],
@@ -46,43 +48,65 @@ export function employeeStatutoryReadiness(
         memberships: [...context.memberships, scheme.schemeCode],
       }),
   );
-  const conflictingPension =
-    pensionMemberships.filter(
-      (item) => !item.verifiedAt || !item.exceptionReference,
-    ).length > 1;
-  return {
-    conflictingPension,
-    pensionReady:
-      !conflictingPension &&
-      requiredPensions.every((scheme) =>
-        pensionMemberships.some(
-          (item) =>
-            item.schemeCode === scheme.schemeCode &&
-            item.membershipNumber &&
-            verified(item),
-        ),
-      ),
-    healthReady:
-      healthMemberships.every(
+  const pensionConflicts = pensionMemberships.filter(
+    (item) => !item.verifiedAt || !item.exceptionReference,
+  );
+  const conflictingPension = pensionConflicts.length > 1;
+  const pensionIssues = requiredPensions.flatMap(
+    ({ schemeCode }): { schemeCode: string; reason: MembershipIssue }[] => {
+      const records = pensionMemberships.filter(
+        (item) => item.schemeCode === schemeCode,
+      );
+      const numbered = records.filter((item) => item.membershipNumber);
+      if (numbered.some(verified)) return [];
+      const reason = !records.length
+        ? 'missing'
+        : !numbered.length
+          ? 'number_missing'
+          : 'unverified';
+      return [{ schemeCode, reason }];
+    },
+  );
+  const healthIssues = [
+    ...healthMemberships
+      .filter(
         (item) =>
-          verified(item) &&
-          (!health.find((scheme) => scheme.schemeCode === item.schemeCode)
-            ?.membershipNumberRequired ||
-            !!item.membershipNumber),
-      ) &&
-      health.every(
+          !verified(item) ||
+          (health.find((scheme) => scheme.schemeCode === item.schemeCode)
+            ?.membershipNumberRequired &&
+            !item.membershipNumber),
+      )
+      .map((item) => item.schemeCode),
+    ...health
+      .filter(
         (scheme) =>
-          !scheme.membershipNumberRequired ||
-          !!statutorySkipReason(scheme, context) ||
-          healthMemberships.some(
+          scheme.membershipNumberRequired &&
+          !statutorySkipReason(scheme, context) &&
+          !healthMemberships.some(
             (item) => item.schemeCode === scheme.schemeCode,
           ),
-      ),
-    studentLoanReady: loanMemberships.every(
-      (item) => item.membershipNumber && verified(item),
-    ),
-    schemesReady: memberships.every((item) =>
-      schemes.some((scheme) => scheme.schemeCode === item.schemeCode),
-    ),
+      )
+      .map((item) => item.schemeCode),
+  ];
+  const studentLoanIssues = loanMemberships
+    .filter((item) => !item.membershipNumber || !verified(item))
+    .map((item) => item.schemeCode);
+  const unavailableSchemes = memberships
+    .filter(
+      (item) =>
+        !schemes.some((scheme) => scheme.schemeCode === item.schemeCode),
+    )
+    .map((item) => item.schemeCode);
+  return {
+    conflictingPension,
+    pensionConflictCodes: pensionConflicts.map((item) => item.schemeCode),
+    pensionIssues,
+    healthIssues,
+    studentLoanIssues,
+    unavailableSchemes,
+    pensionReady: !conflictingPension && !pensionIssues.length,
+    healthReady: !healthIssues.length,
+    studentLoanReady: !studentLoanIssues.length,
+    schemesReady: !unavailableSchemes.length,
   };
 }

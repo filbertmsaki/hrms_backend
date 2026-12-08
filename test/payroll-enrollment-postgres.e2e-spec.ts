@@ -412,29 +412,41 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         expected_external_payroll_number: null,
       })
       .expect(409);
-    await call()
+    const laterStatutoryStart = `${year}-01-08`;
+    const taxDetails = {
+      tax_residency_code: 'RESIDENT',
+      employment_tax_category: 'PRIMARY_EMPLOYMENT',
+    };
+    const { body: taxSource } = await call()
       .post(`${sourcePath}/tax-details`)
       .set('Authorization', maker.authorization)
       .send({
-        tax_residency_code: 'RESIDENT',
-        employment_tax_category: 'PRIMARY_EMPLOYMENT',
-        effective_from: start,
+        ...taxDetails,
+        effective_from: laterStatutoryStart,
       })
       .expect(201);
-    const createMembership = async (schemeCode: string, number: string) => {
+    const createMembership = async (
+      schemeCode: string,
+      number: string,
+      effectiveFrom = start,
+    ) => {
       const { body } = await call()
         .post(`${sourcePath}/memberships`)
         .set('Authorization', maker.authorization)
         .send({
           scheme_code: schemeCode,
           membership_number: number,
-          effective_from: start,
+          effective_from: effectiveFrom,
         })
         .expect(201);
       expect(body.membershipNumber).not.toBe(number);
       return body as { id: number; version: number };
     };
-    const pensionSource = await createMembership('NSSF', 'NSSF-FIXTURE-1');
+    const pensionSource = await createMembership(
+      'NSSF',
+      'NSSF-FIXTURE-1',
+      laterStatutoryStart,
+    );
     const loanSource = await createMembership('HESLB', 'LOAN-FIXTURE-1');
     const draft = await call()
       .post(base)
@@ -515,9 +527,52 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         .send({});
     const returned = await submit().expect(400);
     expect(returned.body.validation.checks).toContainEqual(
-      expect.objectContaining({ code: 'PENSION_ELIGIBILITY', passed: false }),
+      expect.objectContaining({
+        code: 'TAX_PROFILE',
+        passed: false,
+        message: `No tax details record is effective on ${start}. The next record starts on ${laterStatutoryStart}.`,
+        fixHref: '/dashboard/employees/profile/AICL%2F125?missing=tax-details',
+      }),
     );
-    for (const record of [pensionSource, loanSource]) {
+    expect(returned.body.validation.checks).toContainEqual(
+      expect.objectContaining({
+        code: 'PENSION_ELIGIBILITY',
+        passed: false,
+        message: `No NSSF membership is effective on ${start}. The next record starts on ${laterStatutoryStart}.`,
+        fixHref:
+          '/dashboard/employees/profile/AICL%2F125?missing=statutory-memberships',
+      }),
+    );
+    await call()
+      .put(`${sourcePath}/tax-details/${taxSource.id}`)
+      .set('Authorization', maker.authorization)
+      .send({
+        ...taxDetails,
+        effective_from: start,
+        expected_version: taxSource.version,
+      })
+      .expect(200);
+    const { body: pensionEffective } = await call()
+      .put(`${sourcePath}/memberships/${pensionSource.id}`)
+      .set('Authorization', maker.authorization)
+      .send({
+        scheme_code: 'NSSF',
+        effective_from: start,
+        expected_version: pensionSource.version,
+      })
+      .expect(200);
+    const rechecked = await submit().expect(400);
+    expect(rechecked.body.validation.checks).toContainEqual(
+      expect.objectContaining({ code: 'TAX_PROFILE', passed: true }),
+    );
+    expect(rechecked.body.validation.checks).toContainEqual(
+      expect.objectContaining({
+        code: 'PENSION_ELIGIBILITY',
+        passed: false,
+        message: `The NSSF membership effective on ${start} still needs verification.`,
+      }),
+    );
+    for (const record of [pensionEffective, loanSource]) {
       await call()
         .post(`${sourcePath}/memberships/${record.id}/verify`)
         .set('Authorization', maker.authorization)
@@ -1084,7 +1139,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       companyId,
       workflowId: workflow.id,
       levelOrder: 1,
-      name: 'Payroll review',
+      name: 'HR approval',
       approverType: PayrollApproverTypeEnum.USER,
       companyUserId: maker.companyUserId,
     });
@@ -1100,7 +1155,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         .set('Authorization', maker.authorization)
         .send({});
     expect((await submitUpdated().expect(400)).body.message).toContain(
-      'Assign an active approver for Payroll review.',
+      'Assign an active approver for HR approval.',
     );
 
     const workflows = db.getRepository(PayrollApprovalWorkflow);
@@ -1147,11 +1202,58 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     expect(
       (await approveUpdated(maker.authorization).expect(403)).body.message,
     ).toContain('your own payroll enrollment');
-    await call()
-      .post(`${base}/${updatedId}/withdraw`)
+    const withdrawUpdated = () =>
+      call()
+        .post(`${base}/${updatedId}/withdraw`)
+        .set('Authorization', maker.authorization)
+        .send({});
+    await withdrawUpdated().expect(201);
+
+    await settings.update({ companyId }, { allowSelfApproval: false });
+    await db
+      .getRepository(Employee)
+      .update(employeeId, { company_user_id: null });
+    const financeLevel = await approvalLevels.save({
+      companyId,
+      workflowId: workflow.id,
+      levelOrder: 2,
+      name: 'Finance review',
+      approverType: PayrollApproverTypeEnum.USER,
+      companyUserId: finance.companyUserId,
+    });
+    const roleAssignments = db.getRepository(CompanyUserRole);
+    const secondHr = { company_user_id: hr.companyUserId, role_id: hr.roleId };
+    await roleAssignments.update(secondHr, { valid_to: '2000-01-01' });
+    expect((await submitUpdated().expect(201)).body).toMatchObject({
+      status: 'PENDING_APPROVAL',
+      currentLevelName: 'HR approval',
+      canApprove: true,
+    });
+    const soleHrInbox = await call()
+      .get(`${base}/approvals/mine`)
       .set('Authorization', maker.authorization)
-      .send({})
-      .expect(201);
+      .expect(200);
+    expect(soleHrInbox.body).toEqual([
+      expect.objectContaining({ id: updatedId }),
+    ]);
+
+    await roleAssignments.update(secondHr, { valid_to: null });
+    await approveUpdated(maker.authorization).expect(403);
+    await roleAssignments.update(secondHr, { valid_to: '2000-01-01' });
+    const hrApproved = await approveUpdated(maker.authorization).expect(201);
+    expect(hrApproved.body).toMatchObject({
+      status: 'PENDING_APPROVAL',
+      currentLevelName: 'Finance review',
+      canApprove: false,
+    });
+    await approveUpdated(maker.authorization).expect(403);
+    expect(
+      (await approveUpdated(finance.authorization).expect(201)).body.status,
+    ).toBe('SCHEDULED');
+    await withdrawUpdated().expect(201);
+    await roleAssignments.update(secondHr, { valid_to: null });
+    await approvalLevels.delete(financeLevel.id);
+    await settings.update({ companyId }, { allowSelfApproval: true });
 
     await db
       .getRepository(Employee)

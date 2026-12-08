@@ -6,8 +6,7 @@ import {
 
 /**
  * Pure rules of the EMPLOYEE_ENROLLMENT approval chain (Payroll → Enrollment).
- * The service loads the workflow levels, the decisions and the actor's roles
- * and asks these functions who may decide and what the chain looks like.
+ * The service loads the workflow levels, decisions and active approvers.
  */
 
 export type ApprovalLevelInput = {
@@ -27,15 +26,6 @@ export type ApprovalDecisionInput = {
   decidedAt: Date;
 };
 
-export type ApprovalActor = {
-  /** The actor's company membership (company_users.id). */
-  companyUserId: number | null;
-  /** Roles of active, in-window role assignments of that membership. */
-  roleIds: number[];
-  /** The company allows self-approval (payroll General Settings). */
-  allowSelfApproval?: boolean;
-};
-
 export type ApprovalEnrollmentInput = {
   status: EmployeePayrollEnrollmentStatusEnum;
   currentLevelOrder: number | null;
@@ -47,31 +37,21 @@ export type ApprovalEnrollmentInput = {
 export const OWN_ENROLLMENT_APPROVAL_REASON =
   'You cannot approve or reject your own payroll enrollment.';
 
-export function excludedApprovalMembers(
-  beneficiaryCompanyUserId: number | null,
-  allowSelfApproval: boolean,
-  independentApprovalExclusions: Array<number | null>,
-): ReadonlySet<number | null> {
-  return new Set([
-    beneficiaryCompanyUserId,
-    ...(allowSelfApproval ? [] : independentApprovalExclusions),
-  ]);
-}
+export type ApprovalMembersByLevel = ReadonlyMap<
+  ApprovalLevelInput,
+  ReadonlySet<number>
+>;
+
+type EnrollmentApprovalContext = {
+  enrollment: ApprovalEnrollmentInput;
+  beneficiaryCompanyUserId: number | null;
+  allowSelfApproval: boolean;
+  previousApprovers?: ReadonlySet<number | null>;
+};
 
 /** Levels in approval order. */
 export function orderedLevels<T extends { levelOrder: number }>(levels: T[]) {
   return [...levels].sort((a, b) => a.levelOrder - b.levelOrder);
-}
-
-/** True when the actor is the level's named user or holds its role. */
-export function actorMatchesLevel(
-  level: ApprovalLevelInput,
-  actor: ApprovalActor,
-): boolean {
-  if (!actor.companyUserId) return false;
-  if (level.approverType === PayrollApproverTypeEnum.USER)
-    return level.companyUserId === actor.companyUserId;
-  return level.roleId !== null && actor.roleIds.includes(level.roleId);
 }
 
 /** The level after `current`, or null when `current` is the last one. */
@@ -97,50 +77,114 @@ export function currentRoundDecisions<T extends ApprovalDecisionInput>(
   return decisions.filter((item) => item.decidedAt.getTime() >= since);
 }
 
-/**
- * Why the actor may not decide the current level, or null when they may.
- * The beneficiary never decides. Unless the company allows self-approval,
- * preparers cannot decide, and a person can decide only one level per round.
- */
-export function approvalBlockReason(args: {
-  enrollment: ApprovalEnrollmentInput;
-  level: ApprovalLevelInput | null;
-  decisions: ApprovalDecisionInput[];
-  actor: ApprovalActor;
-  beneficiaryCompanyUserId: number | null;
-}): string | null {
-  const { enrollment, level, decisions, actor, beneficiaryCompanyUserId } =
-    args;
+export function approvalBlockReason(
+  args: Omit<EnrollmentApprovalContext, 'previousApprovers'> & {
+    level: ApprovalLevelInput | null;
+    decisions: ApprovalDecisionInput[];
+    companyUserId: number | null;
+    activeApprovers: ReadonlySet<number> | undefined;
+  },
+): string | null {
+  const { enrollment, level, decisions, companyUserId, activeApprovers } = args;
   if (
     enrollment.status !== EmployeePayrollEnrollmentStatusEnum.PENDING_APPROVAL
   )
     return 'Only an enrollment pending approval can be approved or rejected.';
   if (!level || enrollment.currentLevelOrder === null)
     return 'The approval workflow changed after this enrollment was submitted. Withdraw it and submit it again.';
-  if (!actor.companyUserId)
+  if (!companyUserId)
     return 'Only a member of this company can approve enrollments.';
-  if (!actorMatchesLevel(level, actor))
+  if (!activeApprovers?.has(companyUserId))
     return `You are not an approver of level ${level.levelOrder} (${level.name}).`;
-  if (actor.companyUserId === beneficiaryCompanyUserId)
+  const previousApprovers = new Set(
+    currentRoundDecisions(decisions, enrollment.submittedAt)
+      .filter(
+        (item) =>
+          item.levelOrder !== null && item.levelOrder !== level.levelOrder,
+      )
+      .map((item) => item.decidedByCompanyUserId),
+  );
+  return enrollmentApprovalRestriction(level, activeApprovers, companyUserId, {
+    ...args,
+    previousApprovers,
+  });
+}
+
+function enrollmentApprovalRestriction(
+  level: ApprovalLevelInput,
+  activeApprovers: ReadonlySet<number>,
+  companyUserId: number,
+  context: EnrollmentApprovalContext,
+): string | null {
+  const {
+    enrollment,
+    beneficiaryCompanyUserId,
+    allowSelfApproval,
+    previousApprovers,
+  } = context;
+  if (companyUserId === beneficiaryCompanyUserId)
     return OWN_ENROLLMENT_APPROVAL_REASON;
-  if (actor.allowSelfApproval) return null;
+  if (allowSelfApproval) return null;
+  // Workflow levels are identified by their configured names.
+  const soleHrApprover =
+    activeApprovers.size === 1 &&
+    /^(?:HR|Human Resources?)\b/i.test(level.name.trim());
   if (
-    actor.companyUserId === enrollment.createdByCompanyUserId ||
-    actor.companyUserId === enrollment.submittedByCompanyUserId
+    !soleHrApprover &&
+    (companyUserId === enrollment.createdByCompanyUserId ||
+      companyUserId === enrollment.submittedByCompanyUserId)
   )
     return 'The person who prepared or submitted an enrollment cannot approve it.';
-  const alreadyDecided = currentRoundDecisions(
-    decisions,
-    enrollment.submittedAt,
-  ).some(
-    (item) =>
-      item.decidedByCompanyUserId === actor.companyUserId &&
-      item.levelOrder !== null &&
-      item.levelOrder !== enrollment.currentLevelOrder,
-  );
-  if (alreadyDecided)
+  if (previousApprovers?.has(companyUserId))
     return 'You already decided another level of this enrollment; a different person must decide this one.';
   return null;
+}
+
+export function eligibleEnrollmentApprovers(
+  activeMembers: ApprovalMembersByLevel,
+  context: EnrollmentApprovalContext,
+): ApprovalMembersByLevel {
+  return new Map(
+    Array.from(activeMembers, ([level, members]) => [
+      level,
+      new Set(
+        [...members].filter(
+          (id) => !enrollmentApprovalRestriction(level, members, id, context),
+        ),
+      ),
+    ]),
+  );
+}
+
+export function approvalProblems(
+  membersByLevel: ApprovalMembersByLevel,
+  allowSelfApproval: boolean,
+): string[] {
+  const emptyLevels = [...membersByLevel]
+    .filter(([, members]) => !members.size)
+    .map(([level]) => `Assign an active approver for ${level.name}.`);
+  if (emptyLevels.length || allowSelfApproval) return emptyLevels;
+
+  // Match each stage to a distinct person, including chains whose roles overlap.
+  const candidates = [...membersByLevel.values()];
+  const assignmentByMember = new Map<number, number>();
+  function assign(level: number, tried: Set<number>): boolean {
+    for (const memberId of candidates[level]) {
+      if (tried.has(memberId)) continue;
+      tried.add(memberId);
+      const previous = assignmentByMember.get(memberId);
+      if (previous === undefined || assign(previous, tried)) {
+        assignmentByMember.set(memberId, level);
+        return true;
+      }
+    }
+    return false;
+  }
+  return candidates.every((_, index) => assign(index, new Set()))
+    ? []
+    : [
+        'The enrollment approval chain needs a different person for each level.',
+      ];
 }
 
 export type ApprovalStepState = 'DONE' | 'CURRENT' | 'WAITING' | 'REJECTED';

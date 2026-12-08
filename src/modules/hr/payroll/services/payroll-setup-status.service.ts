@@ -47,7 +47,11 @@ import {
   StatutoryVersionStatusEnum,
 } from '../payroll.enums';
 import { isoDay } from './payroll-setup.helpers';
-import type { ApprovalLevelInput } from './enrollment-approval';
+import {
+  approvalProblems,
+  type ApprovalLevelInput,
+  type ApprovalMembersByLevel,
+} from './enrollment-approval';
 
 const payrollDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Africa/Dar_es_Salaam',
@@ -471,9 +475,10 @@ export class PayrollSetupStatusService {
         ? ['The enrollment approval workflow is not active.']
         : []),
       ...(workflow?.isActive && levels.length
-        ? await approvalProblems(manager, companyId, levels, {
-            allowSelfApproval: settings?.allowSelfApproval === true,
-          })
+        ? approvalProblems(
+            await loadActiveApprovalMembers(manager, companyId, levels),
+            settings?.allowSelfApproval === true,
+          )
         : []),
     ];
     const requiresApproval = settings?.payrollApprovalRequired !== false;
@@ -600,19 +605,18 @@ function statutoryReadiness(
   return { issues, warnings, readyVersions };
 }
 
-export async function approvalProblems(
+export async function loadActiveApprovalMembers(
   manager: EntityManager,
   companyId: number,
   levels: ApprovalLevelInput[],
-  options: {
-    excluded?: ReadonlySet<number | null>;
-    allowSelfApproval?: boolean;
-  } = {},
-) {
-  const { excluded = new Set(), allowSelfApproval = false } = options;
-  const namedIds = levels.flatMap((level) =>
-    level.companyUserId === null ? [] : [level.companyUserId],
-  );
+): Promise<ApprovalMembersByLevel> {
+  const namedIds = [
+    ...new Set(
+      levels.flatMap((level) =>
+        level.companyUserId === null ? [] : [level.companyUserId],
+      ),
+    ),
+  ];
   const roleIds = [
     ...new Set(
       levels.flatMap((level) => (level.roleId === null ? [] : [level.roleId])),
@@ -625,6 +629,7 @@ export async function approvalProblems(
             id: In(namedIds),
             company_id: companyId,
             status: 'active',
+            user: { status: 'active' },
           })
         : [],
       roleIds.length
@@ -632,8 +637,10 @@ export async function approvalProblems(
             .getRepository(CompanyUserRole)
             .createQueryBuilder('assignment')
             .innerJoin('assignment.company_user', 'member')
+            .innerJoin('member.user', 'user')
             .where('member.company_id = :companyId', { companyId })
             .andWhere('member.status = :status', { status: 'active' })
+            .andWhere('user.status = :status')
             .andWhere('assignment.role_id IN (:...roleIds)', { roleIds })
             .andWhere(activeRoleAssignmentSql('assignment'))
             .select([
@@ -644,48 +651,27 @@ export async function approvalProblems(
             .getMany()
         : [],
     ]);
-  const activeMemberIds = new Set(
-    members.map(({ id }) => id).filter((id) => !excluded.has(id)),
-  );
-  const candidates = levels.map((level) => {
-    if (level.approverType === PayrollApproverTypeEnum.ROLE) {
-      return roleAssignments
-        .filter(
-          ({ role_id, company_user_id }) =>
-            role_id === level.roleId && !excluded.has(company_user_id),
-        )
-        .map(({ company_user_id }) => company_user_id);
-    }
-    return level.companyUserId !== null &&
-      activeMemberIds.has(level.companyUserId)
-      ? [level.companyUserId]
-      : [];
-  });
-  const emptyLevels = levels.filter((_, index) => !candidates[index].length);
-  if (emptyLevels.length)
-    return emptyLevels.map(
-      (level) => `Assign an active approver for ${level.name}.`,
-    );
-
-  if (allowSelfApproval) return [];
-
-  // Match each stage to a distinct person, including chains whose roles overlap.
-  const assignmentByMember = new Map<number, number>();
-  function assign(level: number, tried: Set<number>): boolean {
-    for (const memberId of candidates[level]) {
-      if (tried.has(memberId)) continue;
-      tried.add(memberId);
-      const previous = assignmentByMember.get(memberId);
-      if (previous === undefined || assign(previous, tried)) {
-        assignmentByMember.set(memberId, level);
-        return true;
-      }
-    }
-    return false;
+  const activeMemberIds = new Set(members.map(({ id }) => id));
+  const membersByRole = new Map<number, Set<number>>();
+  for (const { role_id, company_user_id } of roleAssignments) {
+    const roleMembers = membersByRole.get(role_id) ?? new Set<number>();
+    roleMembers.add(company_user_id);
+    membersByRole.set(role_id, roleMembers);
   }
-  return levels.every((_, index) => assign(index, new Set()))
-    ? []
-    : [
-        'The enrollment approval chain needs a different person for each level.',
+  return new Map(
+    levels.map((level) => {
+      if (level.approverType === PayrollApproverTypeEnum.ROLE)
+        return [
+          level,
+          (level.roleId !== null
+            ? membersByRole.get(level.roleId)
+            : undefined) ?? new Set<number>(),
+        ];
+      const id = level.companyUserId;
+      return [
+        level,
+        new Set(id !== null && activeMemberIds.has(id) ? [id] : []),
       ];
+    }),
+  );
 }

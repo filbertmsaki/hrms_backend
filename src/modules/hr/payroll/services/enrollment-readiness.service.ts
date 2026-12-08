@@ -26,6 +26,7 @@ import {
   EmployeeCompensationVersionStatusEnum,
 } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { Employee } from '../../employees/entities/employee.entity';
+import { EmployeeTaxDetails } from '../../employees/entities/employee-tax-details.entity';
 import {
   employeePayrollSourceHref,
   employeePayrollNumber,
@@ -34,7 +35,10 @@ import {
   resolveEmployeePayrollData,
   selectEmployeePayrollBank,
 } from '../../employees/employee-payroll-source';
-import { EmployeePayrollEnrollment } from '../entities/employee-payroll-enrollment.entities';
+import {
+  EmployeePayrollEnrollment,
+  EmployeeStatutoryMembership,
+} from '../entities/employee-payroll-enrollment.entities';
 import { EmployeePayrollProfile } from '../entities/employee-payroll-profile.entity';
 import { PayrollPeriodInput } from '../entities/payroll-run.entity';
 import { PayrollOvertimeRequest } from '../entities/payroll-overtime-request.entity';
@@ -110,6 +114,26 @@ export function coversDate(
 ) {
   return (!from || from <= date) && (!to || to >= date);
 }
+
+function missingEffectiveRecord(
+  label: string,
+  date: string,
+  records: { effectiveFrom: string; effectiveTo: string | null }[],
+) {
+  const message = `No ${label} is effective on ${date}.`;
+  const next = records.find((record) => record.effectiveFrom > date);
+  if (next)
+    return `${message} The next record starts on ${next.effectiveFrom}.`;
+  const lastEnd = records
+    .flatMap(({ effectiveTo }) =>
+      effectiveTo && effectiveTo < date ? [effectiveTo] : [],
+    )
+    .sort()
+    .pop();
+  return lastEnd ? `${message} The last record ended on ${lastEnd}.` : message;
+}
+
+const listCodes = (codes: string[]) => [...new Set(codes)].join(', ');
 
 // jsonb does not preserve property order. Normalize before comparing revisions.
 function canonicalize(value: unknown): unknown {
@@ -281,12 +305,10 @@ export class EnrollmentReadinessService {
       gradeList.find((item) => item.id === resolved?.structure.salaryGradeId)
         ?.code ??
       row.gradeCode;
+    const salaryCurrency = compensation?.currency ?? settings?.currency;
     const bank =
       row.paymentMethod === 'BANK_TRANSFER'
-        ? selectEmployeePayrollBank(
-            source.accounts,
-            compensation?.currency ?? settings?.currency,
-          )
+        ? selectEmployeePayrollBank(source.accounts, salaryCurrency)
         : null;
     const costCenter = row.costCenterOverride
       ? row.costCenter
@@ -371,7 +393,7 @@ export class EnrollmentReadinessService {
       }
       return true;
     });
-    const duplicatePeriodInput = periodComponents.some(
+    const duplicatePeriodInputs = periodComponents.filter(
       ({ component }) =>
         adjustments.lines.some((line) => line.code === component.code) ||
         baseLines.some(
@@ -482,6 +504,7 @@ export class EnrollmentReadinessService {
       passed: boolean,
       message: string,
       fixHref = `/dashboard/payroll/enrollment/${row.id}`,
+      fixHint?: string,
     ) =>
       checks.push({
         code,
@@ -489,6 +512,7 @@ export class EnrollmentReadinessService {
         passed,
         message,
         ...(!passed && { fixHref }),
+        ...(!passed && fixHint && { fixHint }),
       });
     const requireExistingCheck = (code: string) => {
       const check = checks.find((item) => item.code === code);
@@ -498,7 +522,11 @@ export class EnrollmentReadinessService {
     requireExistingCheck('GRADE_BAND');
     if (!options?.allowHold) requireExistingCheck('PAYROLL_HOLD');
     if (!gradeCode)
-      add('GRADE_ASSIGNED', false, 'Assign an active salary grade.');
+      add(
+        'GRADE_ASSIGNED',
+        false,
+        `No active salary grade is assigned on ${date}. Assign a grade to the employee’s position or choose a salary structure with a grade.`,
+      );
     if (positionGradeId || resolved?.structure.salaryGradeId) {
       const fits =
         (!positionGradeId || grade?.id === positionGradeId) &&
@@ -513,13 +541,18 @@ export class EnrollmentReadinessService {
       );
     }
     const maximumBasic = resolved?.structure.maximumBasic;
-    if (maximumBasic && compensation)
+    if (resolved && maximumBasic && compensation) {
+      const withinMaximum =
+        PayrollMoney.toCents(compensation.baseSalary) <=
+        PayrollMoney.toCents(maximumBasic);
       add(
         'MAXIMUM_BASIC',
-        PayrollMoney.toCents(compensation.baseSalary) <=
-          PayrollMoney.toCents(maximumBasic),
-        'Basic salary must be within the structure maximum.',
+        withinMaximum,
+        withinMaximum
+          ? 'Basic salary is within the structure maximum.'
+          : `Basic salary ${compensation.baseSalary} ${compensation.currency} exceeds the maximum of ${maximumBasic} for structure ${resolved.structure.code} on ${date}.`,
       );
+    }
     const contractWarning = payrollContractWarning(
       contracts,
       payrollContractWindow(row, date, firstPeriod),
@@ -530,7 +563,7 @@ export class EnrollmentReadinessService {
       add(
         'EMPLOYMENT_END',
         false,
-        'The payroll enrollment starts after the employee’s employment end date.',
+        `The payroll enrollment starts on ${row.effectiveFrom}, after the employee’s employment ended on ${employee.exit_date}.`,
         employeeHref,
       );
     }
@@ -538,7 +571,7 @@ export class EnrollmentReadinessService {
       'SALARY_OVERLAP',
       salary.length <= 1,
       salary.length > 1
-        ? 'Two approved salary versions overlap on this date.'
+        ? `${salary.length} approved salary versions overlap on ${date}. Adjust their effective dates so exactly one salary applies.`
         : 'No overlapping approved salary versions.',
     );
     if (
@@ -563,7 +596,9 @@ export class EnrollmentReadinessService {
     add(
       'ENROLLMENT_OVERLAP',
       !overlap || overlap.id === row.id,
-      'A replacement must start after the current active enrollment.',
+      overlap && overlap.id !== row.id
+        ? `The active enrollment starts on ${overlap.effectiveFrom}. Choose a replacement start date after it.`
+        : 'The start date does not conflict with an active enrollment.',
     );
     if (row.paymentMethod === 'BANK_TRANSFER')
       add(
@@ -571,7 +606,7 @@ export class EnrollmentReadinessService {
         !!bank,
         bank
           ? 'Bank account is verified and effective for this currency.'
-          : 'Choose a verified preferred bank account for the salary currency on the employee profile.',
+          : `Payroll could not select a verified bank account${salaryCurrency ? ` in ${salaryCurrency}` : ''} effective on ${date}. Check the preferred account, currency, dates, and verification status in Employee Profile → Bank Accounts.`,
         `${employeeHref}?missing=bank-accounts`,
       );
     const statutoryContext = enrollmentStatutoryContext(input);
@@ -588,48 +623,106 @@ export class EnrollmentReadinessService {
         : `No approved income tax rule applies to this employee on ${date}. Check the tax residency and the rule’s effective dates and eligibility.`,
       setupHref('statutory'),
     );
-    const taxProfileComplete = Boolean(
-      tax?.employmentTaxCategory?.trim() && tax?.taxResidencyCode?.trim(),
-    );
-    add(
-      'TAX_PROFILE',
-      taxProfileComplete,
-      taxProfileComplete
-        ? 'Tax residency and employment tax category are recorded.'
-        : 'Set the tax residency and employment tax category in Employee Profile.',
-      employeePayrollSourceHref(employee.employee_no, 'tax-details'),
-    );
     const membershipChecks = employeeStatutoryReadiness(
       schemes,
       source.memberships,
       statutoryContext,
     );
+    const missingPensionCodes = membershipChecks.conflictingPension
+      ? []
+      : membershipChecks.pensionIssues
+          .filter((issue) => issue.reason === 'missing')
+          .map((issue) => issue.schemeCode);
+    const [taxDates, pensionDates]: [
+      Pick<EmployeeTaxDetails, 'effectiveFrom' | 'effectiveTo'>[],
+      Pick<
+        EmployeeStatutoryMembership,
+        'schemeCode' | 'effectiveFrom' | 'effectiveTo'
+      >[],
+    ] = await Promise.all([
+      tax
+        ? []
+        : manager.getRepository(EmployeeTaxDetails).find({
+            where: { companyId, employeeId },
+            select: { effectiveFrom: true, effectiveTo: true },
+            order: { effectiveFrom: 'ASC' },
+          }),
+      missingPensionCodes.length
+        ? manager.getRepository(EmployeeStatutoryMembership).find({
+            where: {
+              companyId,
+              employeeId,
+              schemeCode: In(missingPensionCodes),
+            },
+            select: {
+              schemeCode: true,
+              effectiveFrom: true,
+              effectiveTo: true,
+            },
+            order: { effectiveFrom: 'ASC' },
+          })
+        : [],
+    ]);
+    const missingTaxFields = [
+      !tax?.taxResidencyCode?.trim() && 'tax residency',
+      !tax?.employmentTaxCategory?.trim() && 'employment tax category',
+    ].filter(Boolean);
+    add(
+      'TAX_PROFILE',
+      !missingTaxFields.length,
+      !tax
+        ? missingEffectiveRecord('tax details record', date, taxDates)
+        : missingTaxFields.length
+          ? `The tax details effective on ${date} are missing ${missingTaxFields.join(' and ')}.`
+          : `Tax residency and employment tax category are recorded for ${date}.`,
+      employeePayrollSourceHref(employee.employee_no, 'tax-details'),
+      taxDates.length
+        ? `Open Employee Profile → Salary & Payroll → Tax Details. Review the effective dates or add the tax details that applied on ${date}.`
+        : 'Enter the tax residency and employment tax category in Employee Profile → Salary & Payroll → Tax Details.',
+    );
     const membershipHref = employeePayrollSourceHref(
       employee.employee_no,
       'statutory-memberships',
+    );
+    const pensionMessages = membershipChecks.pensionIssues.map(
+      ({ schemeCode, reason }) => {
+        switch (reason) {
+          case 'missing':
+            return missingEffectiveRecord(
+              `${schemeCode} membership`,
+              date,
+              pensionDates.filter((record) => record.schemeCode === schemeCode),
+            );
+          case 'number_missing':
+            return `The ${schemeCode} membership effective on ${date} has no membership number.`;
+          case 'unverified':
+            return `The ${schemeCode} membership effective on ${date} still needs verification.`;
+        }
+      },
     );
     add(
       'PENSION_ELIGIBILITY',
       membershipChecks.pensionReady,
       membershipChecks.conflictingPension
-        ? 'Conflicting pension memberships need an approved exception reference.'
-        : membershipChecks.pensionReady
-          ? 'Pension eligibility verified.'
-          : 'Add a verified membership for the applicable pension scheme.',
+        ? `Pension memberships for ${listCodes(membershipChecks.pensionConflictCodes)} overlap on ${date}. Review their dates and record an approved exception where applicable.`
+        : pensionMessages.join(' ') || 'Pension eligibility verified.',
       membershipHref,
+      'Open Employee Profile → Salary & Payroll → Statutory Memberships. To verify a record, select Verify membership and enter the verification reference.',
     );
     add(
       'SCHEME_VERSIONS',
       membershipChecks.schemesReady,
-      'Every statutory membership needs an enabled, approved scheme effective on this date.',
-      membershipHref,
+      membershipChecks.schemesReady
+        ? 'All memberships have an approved scheme effective on the validation date.'
+        : `Payroll found no active, approved scheme version for ${listCodes(membershipChecks.unavailableSchemes)} on ${date}.`,
+      setupHref('statutory'),
     );
     add(
       'HEALTH_ELIGIBILITY',
       membershipChecks.healthReady,
       membershipChecks.healthReady
         ? 'Health membership checks passed.'
-        : 'Verify the applicable employee health membership.',
+        : `The health membership check failed for ${listCodes(membershipChecks.healthIssues)} on ${date}. Check the effective dates, membership number, and verification in Employee Profile.`,
       membershipHref,
     );
     add(
@@ -637,7 +730,7 @@ export class EnrollmentReadinessService {
       membershipChecks.studentLoanReady,
       membershipChecks.studentLoanReady
         ? 'Student loan membership checks passed.'
-        : 'Verify the student loan membership and repayment reference.',
+        : `The student loan membership for ${listCodes(membershipChecks.studentLoanIssues)} on ${date} needs a membership number and recorded verification.`,
       membershipHref,
     );
     const duplicates = adjustments.lines.filter(({ code }) =>
@@ -653,10 +746,14 @@ export class EnrollmentReadinessService {
     add(
       'AUTHORIZED_DEDUCTIONS',
       !adjustments.problems.length && !duplicates.length,
-      duplicates.length
-        ? 'An authorized adjustment duplicates a salary structure component.'
-        : adjustments.problems.join(' ') ||
-            'Applicable individual deductions are authorized.',
+      [
+        ...adjustments.problems,
+        ...(duplicates.length
+          ? [
+              `Authorized deductions duplicate salary structure components ${listCodes(duplicates.map(({ code }) => code))}. Review the enrollment’s authorized deductions.`,
+            ]
+          : []),
+      ].join(' ') || 'Applicable individual deductions are authorized.',
     );
     const allocations = inputs?.expenseAllocations ?? [];
     const costCenters = [
@@ -689,20 +786,55 @@ export class EnrollmentReadinessService {
       : [];
     const postedCodes =
       validation.preview?.lines.map((item) => item.code) ?? [];
-    add(
-      'ACCOUNTING_DIMENSIONS',
-      accountingCenters.length === costCenters.length &&
-        postedCodes.every((code) =>
-          mapped.some((mapping) => mapping.component?.code === code),
-        ),
-      'Use active cost centres and ensure that every payable component has a GL mapping.',
+    const unavailableCenters = costCenters.filter(
+      (code) => !accountingCenters.some((center) => center.code === code),
+    );
+    const unmappedCodes = postedCodes.filter(
+      (code) => !mapped.some((mapping) => mapping.component?.code === code),
     );
     add(
+      'ACCOUNTING_DIMENSIONS',
+      !unavailableCenters.length && !unmappedCodes.length,
+      [
+        ...(unavailableCenters.length
+          ? [
+              `Cost centres ${unavailableCenters.join(', ')} are missing or inactive. Review the cost centres assigned to the enrollment.`,
+            ]
+          : []),
+        ...(unmappedCodes.length
+          ? [
+              `Add a GL mapping in Payroll Setup → Accounting for ${listCodes(unmappedCodes)}.`,
+            ]
+          : []),
+      ].join(' ') || 'Cost centres and GL mappings are ready.',
+      unavailableCenters.length ? undefined : setupHref('accounting'),
+    );
+    const ineligibleInputCodes =
+      periodComponents.length === periodInputs.length
+        ? []
+        : periodInputs
+            .filter(
+              (item) =>
+                !periodComponents.some(
+                  ({ component }) => component.code === item.componentCode,
+                ),
+            )
+            .map((item) => item.componentCode);
+    add(
       'APPROVED_PERIOD_INPUTS',
-      periodComponents.length === periodInputs.length && !duplicatePeriodInput,
-      duplicatePeriodInput
-        ? 'A payroll period input duplicates a structure component or an authorized deduction.'
-        : 'Approved period inputs require eligible components to stay active.',
+      !ineligibleInputCodes.length && !duplicatePeriodInputs.length,
+      [
+        ...(ineligibleInputCodes.length
+          ? [
+              `Approved period inputs use missing, inactive, or ineligible components ${listCodes(ineligibleInputCodes)}. Review those inputs and components before calculating payroll.`,
+            ]
+          : []),
+        ...(duplicatePeriodInputs.length
+          ? [
+              `Approved period inputs for ${listCodes(duplicatePeriodInputs.map(({ component }) => component.code))} duplicate a salary structure component or an authorized deduction.`,
+            ]
+          : []),
+      ].join(' ') || 'Approved period inputs are ready.',
     );
     add(
       'EMPLOYEE_COMPONENTS',
@@ -712,13 +844,15 @@ export class EnrollmentReadinessService {
     );
     if (overtime?.problem)
       add('OVERTIME_CONFIGURATION', false, overtime.problem);
+    const positiveBasic = PayrollMoney.toCents(compensation?.baseSalary) > 0n;
     add(
       'SALARY_SIMULATION',
-      !!validation.preview &&
-        PayrollMoney.toCents(compensation?.baseSalary) > 0n,
-      validation.preview
-        ? 'Salary simulation completed for this period.'
-        : 'Complete the salary inputs to run a simulation.',
+      !!validation.preview && positiveBasic,
+      !validation.preview
+        ? `A salary simulation for ${date} needs an approved salary and an active salary structure effective on that date.`
+        : positiveBasic
+          ? 'Salary simulation completed for this period.'
+          : `The approved basic salary effective on ${date} must be greater than zero to calculate payroll.`,
     );
     validation.errorCount = checks.filter(
       (item) => item.severity === 'ERROR' && !item.passed,

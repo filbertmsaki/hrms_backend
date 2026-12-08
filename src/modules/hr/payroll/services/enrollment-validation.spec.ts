@@ -604,8 +604,9 @@ describe('validateEnrollment', () => {
     });
     expect(check(noNumber, 'STATUTORY_MEMBERSHIP')).toMatchObject({
       passed: false,
-      message: 'Membership number missing for NSSF.',
-      fixHref: '/dashboard/payroll/enrollment/7',
+      message: 'No membership number for NSSF is effective on 2027-01-01.',
+      fixHref:
+        '/dashboard/employees/profile/EMP-011?missing=statutory-memberships',
     });
 
     // An ended membership does not count.
@@ -623,7 +624,7 @@ describe('validateEnrollment', () => {
       input.employerSector = 'PUBLIC';
     });
     expect(check(publicSector, 'STATUTORY_MEMBERSHIP').message).toBe(
-      'Membership number missing for PSSSF.',
+      'No membership number for PSSSF is effective on 2027-01-01.',
     );
 
     // Without a sector both apply and the fix points at General settings.
@@ -632,7 +633,7 @@ describe('validateEnrollment', () => {
     });
     expect(check(noSector, 'STATUTORY_MEMBERSHIP')).toMatchObject({
       passed: false,
-      message: 'Membership number missing for PSSSF.',
+      message: 'No membership number for PSSSF is effective on 2027-01-01.',
       fixHref: '/dashboard/payroll/setup?step=general',
     });
 
@@ -646,7 +647,7 @@ describe('validateEnrollment', () => {
       });
     });
     expect(check(heslb, 'STATUTORY_MEMBERSHIP').message).toBe(
-      'Membership number missing for HESLB.',
+      'No membership number for HESLB is effective on 2027-01-01.',
     );
     expect(heslb.preview?.statutory.map((item) => item.schemeCode)).toContain(
       'HESLB',

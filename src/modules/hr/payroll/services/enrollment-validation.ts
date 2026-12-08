@@ -1,4 +1,5 @@
 import type { SalaryComponentOverride } from '../../employee-movements/entities/employee-compensation-version.entity';
+import { employeePayrollSourceHref } from '../../employees/employee-payroll-source';
 import type {
   EnrollmentValidationCheck,
   EnrollmentValidationSummary,
@@ -561,7 +562,7 @@ export function validateEnrollment(
     'ERROR',
     !missing.length,
     missing.length
-      ? `Membership number missing for ${missing.map((scheme) => scheme.schemeCode).join(', ')}.`
+      ? `No membership number for ${missing.map((scheme) => scheme.schemeCode).join(', ')} is effective on ${date}.`
       : required.length
         ? `Membership numbers on file for ${required.map((scheme) => scheme.schemeCode).join(', ')}.`
         : 'No applicable scheme requires a membership number.',
@@ -570,7 +571,13 @@ export function validateEnrollment(
           hint: 'Set the employer sector so public- and private-sector schemes can be told apart, or add the membership numbers.',
           href: setupHref('general'),
         }
-      : { hint: 'Add the membership numbers.', href: toEnrollment },
+      : {
+          hint: 'Review the membership numbers and effective dates in Employee Profile → Statutory Memberships.',
+          href: employeePayrollSourceHref(
+            input.employee.employeeNumber,
+            'statutory-memberships',
+          ),
+        },
   );
 
   // NET_PAY

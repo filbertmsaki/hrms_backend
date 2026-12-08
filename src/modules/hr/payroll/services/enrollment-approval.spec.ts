@@ -7,11 +7,11 @@ import {
   ApprovalDecisionInput,
   ApprovalEnrollmentInput,
   ApprovalLevelInput,
-  actorMatchesLevel,
   approvalBlockReason,
+  approvalProblems,
   buildApprovalSteps,
   currentRoundDecisions,
-  excludedApprovalMembers,
+  eligibleEnrollmentApprovers,
   nextLevel,
 } from './enrollment-approval';
 
@@ -83,37 +83,22 @@ function decision(
 const level = (order: number) =>
   levels.find((item) => item.levelOrder === order)!;
 
-describe('enrollment approval rules', () => {
-  it('matches a role level by the actor roles and a user level by membership', () => {
-    expect(
-      actorMatchesLevel(level(1), {
-        companyUserId: 5,
-        roleIds: [HR_OFFICER_ROLE],
-      }),
-    ).toBe(true);
-    expect(
-      actorMatchesLevel(level(1), {
-        companyUserId: 5,
-        roleIds: [HR_MANAGER_ROLE],
-      }),
-    ).toBe(false);
-    expect(
-      actorMatchesLevel(level(3), { companyUserId: 900, roleIds: [] }),
-    ).toBe(true);
-    expect(
-      actorMatchesLevel(level(3), {
-        companyUserId: 901,
-        roleIds: [HR_OFFICER_ROLE],
-      }),
-    ).toBe(false);
-    expect(
-      actorMatchesLevel(level(1), {
-        companyUserId: null,
-        roleIds: [HR_OFFICER_ROLE],
-      }),
-    ).toBe(false);
+function blockReason(
+  overrides: Partial<Parameters<typeof approvalBlockReason>[0]> = {},
+) {
+  return approvalBlockReason({
+    enrollment: pending(1),
+    level: level(1),
+    decisions: [],
+    companyUserId: 5,
+    activeApprovers: new Set([5]),
+    allowSelfApproval: false,
+    beneficiaryCompanyUserId: null,
+    ...overrides,
   });
+}
 
+describe('enrollment approval rules', () => {
   it('finds the next level in order regardless of input order', () => {
     expect(nextLevel(levels, 1)?.levelOrder).toBe(2);
     expect(nextLevel(levels, 2)?.levelOrder).toBe(3);
@@ -121,106 +106,107 @@ describe('enrollment approval rules', () => {
   });
 
   it('lets a matching, independent approver decide', () => {
-    expect(
-      approvalBlockReason({
-        enrollment: pending(1),
-        level: level(1),
-        decisions: [],
-        actor: { companyUserId: 5, roleIds: [HR_OFFICER_ROLE] },
-        beneficiaryCompanyUserId: null,
-      }),
-    ).toBeNull();
+    expect(blockReason()).toBeNull();
   });
 
-  it('never lets the creator or submitter decide', () => {
-    const asCreator = approvalBlockReason({
+  it('requires independent HR review when another active reviewer is assigned', () => {
+    const activeApprovers = new Set([100, 200]);
+    const asCreator = blockReason({
       enrollment: pending(1, { submittedByCompanyUserId: 101 }),
-      level: level(1),
-      decisions: [],
-      actor: { companyUserId: 100, roleIds: [HR_OFFICER_ROLE] },
-      beneficiaryCompanyUserId: null,
+      companyUserId: 100,
+      activeApprovers,
     });
-    const asSubmitter = approvalBlockReason({
+    const asSubmitter = blockReason({
       enrollment: pending(1, { createdByCompanyUserId: 102 }),
-      level: level(1),
-      decisions: [],
-      actor: { companyUserId: 100, roleIds: [HR_OFFICER_ROLE] },
-      beneficiaryCompanyUserId: null,
+      companyUserId: 100,
+      activeApprovers,
     });
     expect(asCreator).toMatch(/prepared or submitted/);
     expect(asSubmitter).toMatch(/prepared or submitted/);
   });
 
+  it('allows the sole active HR reviewer to approve an enrollment they submitted', () => {
+    const activeApprovers = new Set([100]);
+    expect(blockReason({ companyUserId: 100, activeApprovers })).toBeNull();
+    const context = {
+      enrollment: pending(1),
+      beneficiaryCompanyUserId: null,
+      allowSelfApproval: false,
+    };
+    const candidates = eligibleEnrollmentApprovers(
+      new Map([
+        [level(1), activeApprovers],
+        [level(3), new Set([900])],
+      ]),
+      context,
+    );
+    expect(approvalProblems(candidates, false)).toEqual([]);
+    expect(candidates.get(level(1))).toEqual(new Set([100]));
+    expect(candidates.get(level(3))).toEqual(new Set([900]));
+  });
+
+  it('requires an independent reviewer at a non-HR stage', () => {
+    expect(
+      blockReason({
+        enrollment: pending(3),
+        level: level(3),
+        companyUserId: 100,
+        activeApprovers: new Set([100]),
+      }),
+    ).toMatch(/prepared or submitted/);
+  });
+
   it('refuses an actor who does not match the current level', () => {
     expect(
-      approvalBlockReason({
+      blockReason({
         enrollment: pending(2),
         level: level(2),
-        decisions: [],
-        actor: { companyUserId: 5, roleIds: [HR_OFFICER_ROLE] },
-        beneficiaryCompanyUserId: null,
+        activeApprovers: new Set([100]),
       }),
     ).toMatch(/not an approver of level 2/);
   });
 
   it('stops one person deciding two levels of the same submission', () => {
-    const actor = {
-      companyUserId: 5,
-      roleIds: [HR_OFFICER_ROLE, HR_MANAGER_ROLE],
-    };
     expect(
-      approvalBlockReason({
+      blockReason({
         enrollment: pending(2),
         level: level(2),
         decisions: [decision(1, 5, '2026-12-01T09:00:00.000Z')],
-        actor,
-        beneficiaryCompanyUserId: null,
       }),
     ).toMatch(/already decided another level/);
     // A decision from an earlier submission round does not count.
     expect(
-      approvalBlockReason({
+      blockReason({
         enrollment: pending(2),
         level: level(2),
         decisions: [decision(1, 5, '2026-11-30T09:00:00.000Z')],
-        actor,
-        beneficiaryCompanyUserId: null,
       }),
     ).toBeNull();
   });
 
   it('with self-approval, lets the preparer decide every level', () => {
-    const actor = {
+    const approver = {
       companyUserId: 100,
-      roleIds: [HR_OFFICER_ROLE, HR_MANAGER_ROLE],
+      activeApprovers: new Set([100]),
       allowSelfApproval: true,
+      beneficiaryCompanyUserId: 200,
     };
+    expect(blockReason(approver)).toBeNull();
     expect(
-      approvalBlockReason({
-        enrollment: pending(1),
-        level: level(1),
-        decisions: [],
-        actor,
-        beneficiaryCompanyUserId: 200,
-      }),
-    ).toBeNull();
-    expect(
-      approvalBlockReason({
+      blockReason({
+        ...approver,
         enrollment: pending(2),
         level: level(2),
         decisions: [decision(1, 100, '2026-12-01T09:00:00.000Z')],
-        actor,
-        beneficiaryCompanyUserId: 200,
       }),
     ).toBeNull();
     // Self-approval does not make someone an approver of a level.
     expect(
-      approvalBlockReason({
+      blockReason({
+        ...approver,
         enrollment: pending(3),
         level: level(3),
-        decisions: [],
-        actor,
-        beneficiaryCompanyUserId: 200,
+        activeApprovers: new Set([900]),
       }),
     ).toMatch(/not an approver of level 3/);
   });
@@ -229,38 +215,33 @@ describe('enrollment approval rules', () => {
     'always excludes the beneficiary when self-approval is %s',
     (allowSelfApproval) => {
       expect(
-        approvalBlockReason({
-          enrollment: pending(3),
-          level: level(3),
-          decisions: [],
-          actor: { companyUserId: 900, roleIds: [], allowSelfApproval },
-          beneficiaryCompanyUserId: 900,
+        blockReason({
+          companyUserId: 100,
+          activeApprovers: new Set([100]),
+          allowSelfApproval,
+          beneficiaryCompanyUserId: 100,
         }),
       ).toMatch(/your own payroll enrollment/);
       expect(
-        excludedApprovalMembers(900, allowSelfApproval, [100, 200]),
-      ).toEqual(new Set(allowSelfApproval ? [900] : [900, 100, 200]));
+        eligibleEnrollmentApprovers(new Map([[level(1), new Set([100])]]), {
+          enrollment: pending(1),
+          beneficiaryCompanyUserId: 100,
+          allowSelfApproval,
+        }).get(level(1)),
+      ).toEqual(new Set());
     },
   );
 
   it('only decides pending enrollments with a known current level', () => {
-    const actor = { companyUserId: 5, roleIds: [HR_OFFICER_ROLE] };
     expect(
-      approvalBlockReason({
+      blockReason({
         enrollment: { ...pending(1), status: Status.DRAFT },
-        level: level(1),
-        decisions: [],
-        actor,
-        beneficiaryCompanyUserId: null,
       }),
     ).toMatch(/pending approval/);
     expect(
-      approvalBlockReason({
+      blockReason({
         enrollment: pending(7),
         level: null,
-        decisions: [],
-        actor,
-        beneficiaryCompanyUserId: null,
       }),
     ).toMatch(/workflow changed/);
   });
