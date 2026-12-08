@@ -66,6 +66,11 @@ import {
   hasHrRole,
 } from '../shared/hr.utils';
 import { AddEmployeeDocumentDto } from './dtos/add-employee-document.dto';
+import {
+  IDENTIFICATION_COPY_PATH_PREFIX,
+  identificationCopyDirectory,
+  isIdentificationCopyPath,
+} from './identification-copy';
 import { FamilyContactsService } from './family-contacts.service';
 import { FAMILY_CONTACT_PERMISSIONS } from './family-contact-permissions';
 import {
@@ -877,7 +882,15 @@ export class EmployeesService {
     };
   }
 
-  private mapIdentification(identification: EmployeeIdentification) {
+  private mapIdentification(
+    identification: EmployeeIdentification,
+    companyId: number,
+  ) {
+    const hasPdfCopy = isIdentificationCopyPath(
+      identification.document_url,
+      companyId,
+      identification.employee_id,
+    );
     return {
       id: identification.id,
       employee_id: identification.employee_id,
@@ -886,7 +899,8 @@ export class EmployeesService {
       issued_country: identification.issued_country,
       issue_date: identification.issue_date,
       issuing_authority: identification.issuing_authority,
-      document_url: identification.document_url,
+      document_url: hasPdfCopy ? null : identification.document_url,
+      has_pdf_copy: hasPdfCopy,
       expiry_date: identification.expiry_date,
       is_primary: identification.is_primary,
       is_verified: identification.is_verified,
@@ -1241,7 +1255,9 @@ export class EmployeesService {
         employee.identifications?.filter(
           (identification) => !this.isArchivedIdentification(identification),
         ),
-      ).map((identification) => this.mapIdentification(identification)),
+      ).map((identification) =>
+        this.mapIdentification(identification, employee.company_id),
+      ),
       bank_accounts: this.sortPrimaryFirst(
         employee.bank_accounts.filter(
           (bankAccount) => !this.isArchivedBankAccount(bankAccount),
@@ -5498,6 +5514,84 @@ export class EmployeesService {
   //  IDENTIFICATION MANAGEMENT
   // ──────────────────────────────────────────────
 
+  private identificationDocumentUrl(url: string | undefined) {
+    const normalized = this.normalizeOptionalString(url);
+    if (normalized?.startsWith(IDENTIFICATION_COPY_PATH_PREFIX)) {
+      throw new BadRequestException('Upload the identification PDF as a file.');
+    }
+    return normalized;
+  }
+
+  private async saveIdentificationCopy(
+    companyId: number,
+    employeeId: number,
+    pdf: Base64FileDto,
+  ) {
+    const file = await this.filesService.savePrivateBase64File(pdf, {
+      directorySegments: identificationCopyDirectory(companyId, employeeId),
+      fileNamePrefix: 'id-copy',
+      allowedMimeTypes: ['application/pdf'],
+      maxFileSizeBytes: HR_PRIVATE_DOCUMENT_MAX_BYTES,
+      validateFileSignature: true,
+    });
+    return file.publicPath;
+  }
+
+  private async removeIdentificationCopy(path: string) {
+    try {
+      await this.filesService.removeManagedFile(path);
+    } catch {
+      this.logger.warn('Could not clean up an identification PDF.');
+    }
+  }
+
+  async downloadIdentificationCopy(
+    companyId: number,
+    employeeId: number,
+    identificationId: number,
+    actor: AuthenticatedUser,
+    context: AuditRequestContext,
+  ) {
+    const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
+    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+    const identification =
+      await this.getEmployeeIdentificationRepository().findOneBy({
+        id: identificationId,
+        employee_id: employee.id,
+      });
+    if (
+      !identification ||
+      this.isArchivedIdentification(identification) ||
+      !isIdentificationCopyPath(
+        identification.document_url,
+        companyId,
+        employee.id,
+      )
+    ) {
+      throw new NotFoundException('Identification PDF not found.');
+    }
+    const buffer = await this.filesService.readManagedFile(
+      identification.document_url,
+    );
+    if (!buffer) throw new NotFoundException('Identification PDF not found.');
+
+    await this.securityEventsService.logBestEffort({
+      eventType: SecurityEventType.EMPLOYEE_DOCUMENT_DOWNLOADED,
+      outcome: SecurityEventOutcome.SUCCESS,
+      actor,
+      companyId,
+      targetCompanyUserId: employee.company_user_id,
+      resourceType: 'employee_identification',
+      resourceId: identification.id,
+      context,
+    });
+    return {
+      buffer,
+      fileName: `identification-${identification.id}.pdf`,
+      mimeType: 'application/pdf',
+    };
+  }
+
   async addIdentification(
     companyId: number,
     employeeId: number,
@@ -5514,23 +5608,34 @@ export class EmployeesService {
       dto.identification_number,
     );
 
+    const uploadedCopy = dto.file
+      ? await this.saveIdentificationCopy(companyId, employeeId, dto.file)
+      : undefined;
     const repository = this.getEmployeeIdentificationRepository();
-    const identification = await repository.save(
-      repository.create({
-        employee_id: employee.id,
-        identification_type: dto.identification_type,
-        identification_number: dto.identification_number.trim(),
-        issued_country: this.normalizeOptionalString(dto.issued_country),
-        issue_date: dto.issue_date ?? null,
-        issuing_authority: this.normalizeOptionalString(dto.issuing_authority),
-        document_url: this.normalizeOptionalString(dto.document_url),
-        expiry_date: dto.expiry_date ?? null,
-        is_primary: dto.is_primary ?? false,
-        is_verified: false,
-        verified_at: null,
-        verified_by_company_user_id: null,
-      }),
-    );
+    const identification = await repository
+      .save(
+        repository.create({
+          employee_id: employee.id,
+          identification_type: dto.identification_type,
+          identification_number: dto.identification_number.trim(),
+          issued_country: this.normalizeOptionalString(dto.issued_country),
+          issue_date: dto.issue_date ?? null,
+          issuing_authority: this.normalizeOptionalString(
+            dto.issuing_authority,
+          ),
+          document_url:
+            uploadedCopy ?? this.identificationDocumentUrl(dto.document_url),
+          expiry_date: dto.expiry_date ?? null,
+          is_primary: dto.is_primary ?? false,
+          is_verified: false,
+          verified_at: null,
+          verified_by_company_user_id: null,
+        }),
+      )
+      .catch(async (error: unknown) => {
+        if (uploadedCopy) await this.removeIdentificationCopy(uploadedCopy);
+        throw error;
+      });
 
     await this.securityEventsService.log({
       eventType: SecurityEventType.EMPLOYEE_UPDATED,
@@ -5546,10 +5651,11 @@ export class EmployeesService {
         number_masked: this.maskAuditNumber(
           identification.identification_number,
         ),
+        has_pdf_copy: !!uploadedCopy,
       },
       context: resolveAuditContext(),
     });
-    return this.mapIdentification(identification);
+    return this.mapIdentification(identification, companyId);
   }
 
   async updateIdentification(
@@ -5562,7 +5668,18 @@ export class EmployeesService {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
-    return this.dataSource.transaction(async (manager) => {
+    const uploadedCopy = dto.file
+      ? await this.saveIdentificationCopy(companyId, employeeId, dto.file)
+      : undefined;
+    const transaction = this.dataSource.transaction(async (manager) => {
+      if (uploadedCopy || dto.document_url !== undefined) {
+        // Take the employee lock before the ID lock, as permanent deletion
+        // takes it before collecting the employee's files.
+        await manager.getRepository(Employee).findOneOrFail({
+          where: { id: employeeId, company_id: companyId },
+          lock: { mode: 'pessimistic_read' },
+        });
+      }
       const repository = this.getEmployeeIdentificationRepository(manager);
       const identification = await repository.findOne({
         where: { id: identificationId, employee_id: employee.id },
@@ -5598,6 +5715,7 @@ export class EmployeesService {
       const beforeVerificationFields = verificationFields.map(
         (field) => identification[field],
       );
+      const previousDocumentUrl = identification.document_url;
       await this.assertIdentifierAvailable(
         companyId,
         employee.id,
@@ -5620,8 +5738,9 @@ export class EmployeesService {
         identification.issuing_authority = this.normalizeOptionalString(
           dto.issuing_authority,
         );
-      if (dto.document_url !== undefined)
-        identification.document_url = this.normalizeOptionalString(
+      if (uploadedCopy) identification.document_url = uploadedCopy;
+      else if (dto.document_url !== undefined)
+        identification.document_url = this.identificationDocumentUrl(
           dto.document_url,
         );
       if (dto.expiry_date !== undefined)
@@ -5657,13 +5776,31 @@ export class EmployeesService {
             type: saved.identification_type,
             number_masked: this.maskAuditNumber(saved.identification_number),
             is_verified: saved.is_verified,
+            has_pdf_copy: isIdentificationCopyPath(
+              saved.document_url,
+              companyId,
+              employeeId,
+            ),
           },
           context: resolveAuditContext(),
         },
         manager,
       );
-      return this.mapIdentification(saved);
+      return { saved, previousDocumentUrl };
     });
+    const { saved, previousDocumentUrl } = await transaction.catch(
+      async (error: unknown) => {
+        if (uploadedCopy) await this.removeIdentificationCopy(uploadedCopy);
+        throw error;
+      },
+    );
+    if (
+      previousDocumentUrl !== saved.document_url &&
+      isIdentificationCopyPath(previousDocumentUrl, companyId, employeeId)
+    ) {
+      await this.removeIdentificationCopy(previousDocumentUrl);
+    }
+    return this.mapIdentification(saved, companyId);
   }
 
   async verifyTaxIdentification(
@@ -5701,7 +5838,7 @@ export class EmployeesService {
         throw new BadRequestException('TIN must contain 9 digits.');
       }
       if (identification.is_verified)
-        return this.mapIdentification(identification);
+        return this.mapIdentification(identification, companyId);
 
       identification.is_verified = true;
       identification.verified_at = new Date();
@@ -5723,7 +5860,7 @@ export class EmployeesService {
         },
         manager,
       );
-      return this.mapIdentification(saved);
+      return this.mapIdentification(saved, companyId);
     });
   }
 

@@ -1197,6 +1197,26 @@ export class EmployeesController {
     );
   }
 
+  @Get(':employeeId/identifications/:identificationId/download')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:read')
+  @ApiOperationSummary('Download the PDF copy of an employee identification')
+  async downloadIdentificationCopy(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Param('identificationId', ParseIntPipe) identificationId: number,
+    @CurrentAuditContext() context: AuditRequestContext,
+  ): Promise<StreamableFile> {
+    const file = await this.employeesService.downloadIdentificationCopy(
+      req.user.companyId!,
+      employeeId,
+      identificationId,
+      req.user,
+      context,
+    );
+    return createDownloadStream(file);
+  }
+
   @Post(':employeeId/identifications/:identificationId/verify')
   @UseGuards(PermissionsGuard)
   @Permissions('employees:update')

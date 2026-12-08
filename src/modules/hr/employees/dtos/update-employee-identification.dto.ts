@@ -4,9 +4,12 @@ import {
   IsBoolean,
   IsDateString,
   IsEnum,
+  IsObject,
   IsOptional,
   IsString,
+  ValidateNested,
 } from 'class-validator';
+import { Base64FileDto } from '../../../files/dtos/base64-file.dto';
 import { IdentificationTypeEnum } from '../enums/identification-type.enum';
 
 export class UpdateEmployeeIdentificationDto {
@@ -25,7 +28,7 @@ export class UpdateEmployeeIdentificationDto {
 
   @IsDateString()
   @IsOptional()
-  expiry_date?: string;
+  expiry_date?: string | null;
 
   @IsDateString()
   @IsOptional()
@@ -38,6 +41,16 @@ export class UpdateEmployeeIdentificationDto {
   @IsString()
   @IsOptional()
   document_url?: string;
+
+  @ApiPropertyOptional({
+    type: Base64FileDto,
+    description: 'Replacement PDF copy of this identification',
+  })
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => Base64FileDto)
+  file?: Base64FileDto;
 
   @ApiPropertyOptional({ default: false })
   @Type(() => Boolean)
