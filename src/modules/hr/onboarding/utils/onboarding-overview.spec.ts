@@ -72,7 +72,7 @@ describe('onboarding overview', () => {
       ['TIN', 'signed employment contract'],
     );
     expect(result.stage).toBe('Employment & payroll');
-    expect(result.owners).toEqual(['Payroll', 'HR / Employee']);
+    expect(result.owners).toEqual(['HR', 'HR / Employee']);
     expect(result.blockers).toHaveLength(2);
     expect(result.employee_name).toBe('Amina Ali');
     expect(result.department).toBe('Finance');
