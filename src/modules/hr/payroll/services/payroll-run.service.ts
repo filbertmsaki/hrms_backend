@@ -169,8 +169,7 @@ export class PayrollRunService {
       levels,
       overrides: overrideEvents.flatMap((event) => {
         const level = event.summary?.level as
-          | PayrollRunApprovalLevel
-          | undefined;
+          PayrollRunApprovalLevel | undefined;
         return level?.decision?.overrideReason
           ? [
               {
@@ -202,21 +201,29 @@ export class PayrollRunService {
     const payslips = ids.length
       ? await this.dataSource.getRepository(PublishedPayslip).find({
           where: { companyId, id: In(ids) },
-          select: { id: true, paymentStatus: true },
+          select: {
+            id: true,
+            paymentStatus: true,
+            paymentDate: true,
+            paymentReference: true,
+          },
         })
       : [];
-    const status = new Map(
-      payslips.map((payslip) => [payslip.id, payslip.paymentStatus]),
-    );
+    const payments = new Map(payslips.map((payslip) => [payslip.id, payslip]));
     return {
       ...run,
       workflow,
-      results: run.results.map((result) => ({
-        ...result,
-        paymentStatus: result.publishedPayslipId
-          ? status.get(result.publishedPayslipId)
-          : undefined,
-      })),
+      results: run.results.map((result) => {
+        const payment = result.publishedPayslipId
+          ? payments.get(result.publishedPayslipId)
+          : undefined;
+        return {
+          ...result,
+          paymentStatus: payment?.paymentStatus,
+          paymentDate: payment?.paymentDate ?? null,
+          paymentReference: payment?.paymentReference ?? null,
+        };
+      }),
     };
   }
 
