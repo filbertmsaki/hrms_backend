@@ -169,7 +169,8 @@ export class PayrollRunService {
       levels,
       overrides: overrideEvents.flatMap((event) => {
         const level = event.summary?.level as
-          PayrollRunApprovalLevel | undefined;
+          | PayrollRunApprovalLevel
+          | undefined;
         return level?.decision?.overrideReason
           ? [
               {
