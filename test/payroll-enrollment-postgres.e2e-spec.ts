@@ -74,6 +74,7 @@ import {
   StatutoryVersionStatusEnum,
 } from '../src/modules/hr/payroll/payroll.enums';
 import { PayrollActivationService } from '../src/modules/hr/payroll/services/payroll-activation.service';
+import { PayrollMoney } from '../src/modules/hr/payroll/services/payroll-money.util';
 import { generateMonthlyPeriods } from '../src/modules/hr/payroll/services/payroll-period-generator';
 import { payrollBusinessDate } from '../src/modules/hr/payroll/services/payroll-setup.helpers';
 import * as payrollDates from '../src/modules/hr/payroll/services/payroll-setup.helpers';
@@ -88,6 +89,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
   let app: INestApplication;
   let db: DataSource;
   let companyId: number;
+  let otherCompanyId: number;
   const userIds: number[] = [];
   const suffix = `pay-${Date.now()}`;
   const password = 'PayrollFixture!2027';
@@ -109,6 +111,8 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       // The test creates one isolated company. Tables without a company FK
       // need explicit cleanup before removing it.
       for (const table of [
+        'payroll_settlement_entries',
+        'payroll_statement_batches',
         'published_payslips',
         'employee_payroll_period_inputs',
         'employee_payroll_component_changes',
@@ -145,13 +149,20 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
           companyId,
         ]);
       await db.getRepository(Company).delete(companyId);
+      if (otherCompanyId)
+        await db.getRepository(Company).delete(otherCompanyId);
       if (userIds.length)
         await db.getRepository(User).delete({ id: In(userIds) });
     }
     await app?.close();
   });
 
-  async function member(label: string, grants: string[], encoded: string) {
+  async function member(
+    label: string,
+    grants: string[],
+    encoded: string,
+    memberCompanyId = companyId,
+  ) {
     const email = `${suffix}.${label}@example.test`;
     const user = await db.getRepository(User).save({
       email,
@@ -167,7 +178,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     });
     userIds.push(user.id);
     const person = await db.getRepository(CompanyUser).save({
-      company_id: companyId,
+      company_id: memberCompanyId,
       user_id: user.id,
       status: 'active',
       is_default: true,
@@ -179,7 +190,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     const role = await db.getRepository(Role).save({
       name: `E2E_${label.toUpperCase()}`,
       display_name: label,
-      company_id: companyId,
+      company_id: memberCompanyId,
       default_scope_type: 'company',
       permissions,
     });
@@ -212,6 +223,23 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       overrides: { payroll: { employerSector: 'PRIVATE' } },
     });
     const encoded = await hashPassword(password);
+    otherCompanyId = (
+      await db.getRepository(Company).save({
+        name: 'Separate payroll fixture',
+        slug: `${suffix}-other`,
+        status: 'active',
+      })
+    ).id;
+    const outsider = await member(
+      'other',
+      [
+        'payroll:runs-read',
+        'payroll:payments-confirm',
+        'payroll:inputs-approve',
+      ],
+      encoded,
+      otherCompanyId,
+    );
     const maker = await member(
       'maker',
       [
@@ -981,6 +1009,32 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .expect(201);
 
     const runPath = `/api/payroll/runs/periods/${periods[0].id}`;
+    const movement = {
+      employee_id: employeeId,
+      movement_type: 'Disciplinary adjustment',
+      date: `${year}-01-18`,
+      reason: 'Approved period deduction',
+      reference: 'AUTH-781',
+      component_code: 'AUTHORIZED_DUE',
+    };
+    await call()
+      .post(`${runPath}/movements`)
+      .set('Authorization', hr.authorization)
+      .send(movement)
+      .expect(403);
+    await call()
+      .post(`${runPath}/movements`)
+      .set('Authorization', outsider.authorization)
+      .send(movement)
+      .expect(404);
+    const movementResponse = await call()
+      .post(`${runPath}/movements`)
+      .set('Authorization', finance.authorization)
+      .send(movement)
+      .expect(201);
+    expect(movementResponse.body).toMatchObject([
+      { employeeId, componentCode: 'AUTHORIZED_DUE', reference: 'AUTH-781' },
+    ]);
     await db.getRepository(PayrollOvertimeRequest).save({
       companyId,
       employeeId,
@@ -1312,12 +1366,20 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .expect(200);
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(download.body as ExcelJS.Buffer);
-    const [payrollReport, componentsReport] = workbook.worksheets;
+    const [payrollReport] = workbook.worksheets;
     expect(payrollReport.name).toBe('Payroll Report');
-    expect(componentsReport.name).toBe('Payroll components');
+    expect(workbook.worksheets.map((sheet) => sheet.name)).toEqual([
+      'Payroll Report',
+      'Payroll Summary',
+      'Headcount & Salary Bridge',
+      'Movement Detail',
+      'Payment Reconciliation',
+      'Statutory Remittances',
+      'Payroll Components',
+    ]);
     expect(payrollReport.getCell('B1').value).toBe('Payroll operator');
     expect(payrollReport.getCell('B2').value).toBeInstanceOf(Date);
-    expect(payrollReport.getCell('B3').value).toEqual(new Date(start));
+    expect(payrollReport.getCell('B3').value).toBe(periods[0].name);
     expect(payrollReport.getCell('A8').value).toBe('GRAND TOTAL');
     const reportColumns = new Map<string, number>();
     payrollReport.getRow(5).eachCell((cell, column) => {
@@ -1333,12 +1395,35 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       ['Gross Pay', newResult.grossSalary],
       ['Total Deduction', newResult.totalDeductions],
       ['Net Pay', newResult.netSalary],
-      ['Total Net Pay', newResult.netSalary],
     ]) {
       expect(hireReportRow?.getCell(reportColumns.get(label)!).value).toBe(
         Number(value),
       );
     }
+    expect(
+      hireReportRow?.getCell(reportColumns.get('Total Net Pay')!).result,
+    ).toBe(Number(newResult.netSalary));
+    for (const label of [
+      'Gross Difference',
+      'Deduction Difference',
+      'Net Difference',
+      'Employer Difference',
+    ])
+      expect(hireReportRow?.getCell(reportColumns.get(label)!).result).toBe(0);
+    const movementRows = workbook
+      .getWorksheet('Movement Detail')
+      ?.getSheetValues();
+    expect(movementRows).toContainEqual(
+      expect.arrayContaining([
+        'Disciplinary adjustment',
+        'AUTHORIZED_DUE',
+        2500,
+      ]),
+    );
+    await call()
+      .get(`${runPath}/report.xlsx`)
+      .set('Authorization', outsider.authorization)
+      .expect(404);
     await db
       .getRepository(EmploymentContract)
       .update(contract.id, { status: EmploymentContractStatus.SUPERSEDED });
@@ -1395,24 +1480,139 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .set('Authorization', operator.authorization)
       .send({ expected_version: locked.body.version })
       .expect(409);
-    const confirmPaid = (
-      payslipId = locked.body.results[0].publishedPayslipId,
-    ) =>
+    const payrollResult = locked.body.results.find(
+      (result: { employeeId: number }) => result.employeeId === employeeId,
+    );
+    const salaryTarget = `salary:${employeeId}`;
+    const paymentDate = `${year}-01-25`;
+    const status = (actor = finance) =>
       call()
-        .patch(`/api/payroll/payslips/published/${payslipId}/payment-status`)
-        .set('Authorization', operator.authorization)
-        .send({
-          payment_status: 'PAID',
-          payment_date: `${year}-01-25`,
-          payment_reference: 'January payment',
-        });
+        .get(`${runPath}/reconciliation`)
+        .set('Authorization', actor.authorization);
+    const settle = (body: Record<string, unknown>, actor = finance) =>
+      call()
+        .post(`${runPath}/settlements`)
+        .set('Authorization', actor.authorization)
+        .send(body);
+    const partial = {
+      target: salaryTarget,
+      currency: 'TZS',
+      kind: 'SETTLEMENT',
+      amount: '100.00',
+      date: paymentDate,
+      reference: 'Transfer A',
+      evidence: 'Bank confirmation A',
+    };
     const paymentClock = jest
       .spyOn(payrollDates, 'payrollBusinessDate')
       .mockReturnValue(`${year}-01-31`);
     try {
-      await confirmPaid().expect(200);
-      await confirmPaid().expect(200);
-      await confirmPaid(newPayslip.id).expect(200);
+      await status(hr).expect(403);
+      await status(outsider).expect(404);
+      await settle(partial, hr).expect(403);
+      await settle(partial, outsider).expect(404);
+      await call()
+        .patch(
+          `/api/payroll/payslips/published/${newPayslip.id}/payment-status`,
+        )
+        .set('Authorization', finance.authorization)
+        .send({
+          payment_status: 'PAID',
+          payment_date: paymentDate,
+          payment_reference: 'Old route',
+        })
+        .expect(409);
+      expect((await settle(partial).expect(201)).body).toEqual({
+        recorded: true,
+      });
+      expect((await settle(partial).expect(201)).body).toEqual({
+        recorded: false,
+      });
+      const remaining = PayrollMoney.add(payrollResult.netSalary, '-100.00');
+      const reconciliation = (await status().expect(200)).body;
+      expect(reconciliation.balances).toContainEqual(
+        expect.objectContaining({
+          target: salaryTarget,
+          due: payrollResult.netSalary,
+          settled: '100.00',
+          outstanding: remaining,
+          status: 'PARTIAL',
+        }),
+      );
+      const remittance = reconciliation.balances.find(
+        (item: { target: string }) => item.target.startsWith('statutory:'),
+      );
+      const remit = {
+        ...partial,
+        target: remittance.target,
+        amount: remittance.due,
+        reference: 'Authority A',
+        evidence: 'Authority receipt A',
+      };
+      await settle(remit, operator).expect(403);
+      await settle(remit).expect(201);
+      const statement = {
+        source: 'Payroll operating account',
+        file_name: 'salary.csv',
+        csv: [
+          'payroll_number,currency,amount,payment_date,transaction_reference',
+          `${payrollResult.report.identity.number},TZS,${remaining},${paymentDate},BANK-A`,
+          `${newResult.report.identity.number},TZS,${newResult.netSalary},${paymentDate},BANK-B`,
+        ].join('\n'),
+      };
+      const upload = () =>
+        call()
+          .post(`${runPath}/statements`)
+          .set('Authorization', finance.authorization)
+          .send(statement);
+      expect((await upload().expect(201)).body).toEqual({
+        imported: true,
+        records: 2,
+      });
+      expect((await upload().expect(201)).body).toEqual({
+        imported: false,
+        records: 2,
+      });
+      const [batch] = (await status().expect(200)).body.statements;
+      expect(batch.rows).toEqual([
+        expect.objectContaining({ suggestedTarget: salaryTarget }),
+        expect.objectContaining({ suggestedTarget: `salary:${hire.id}` }),
+      ]);
+      const bank = (line_number: number, target: string) => ({
+        target,
+        currency: 'TZS',
+        kind: 'SETTLEMENT',
+        statement_id: batch.id,
+        line_number,
+      });
+      await settle(bank(2, salaryTarget)).expect(201);
+      await settle(bank(3, `salary:${hire.id}`)).expect(201);
+      await settle(bank(2, `salary:${hire.id}`)).expect(409);
+      const after = (await status().expect(200)).body.balances.find(
+        (item: { target: string }) => item.target === salaryTarget,
+      );
+      const reversed = {
+        ...partial,
+        kind: 'REVERSAL',
+        reverses_id: after.history[0].id,
+        reference: 'Return A',
+        evidence: 'Bank return A',
+      };
+      await settle(reversed).expect(201);
+      expect((await status().expect(200)).body.balances).toContainEqual(
+        expect.objectContaining({
+          target: salaryTarget,
+          outstanding: '100.00',
+        }),
+      );
+      await settle({ ...partial, reference: 'Replacement A' }).expect(201);
+      expect((await status().expect(200)).body.balances).toContainEqual(
+        expect.objectContaining({
+          target: salaryTarget,
+          settled: payrollResult.netSalary,
+          outstanding: '0.00',
+        }),
+      );
     } finally {
       paymentClock.mockRestore();
     }
@@ -1428,6 +1628,40 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         amount: '100000.00',
       },
     ]);
+    const reportAfterSettlement = await call()
+      .get(`${runPath}/report.xlsx`)
+      .set('Authorization', operator.authorization)
+      .buffer(true)
+      .parse((response, callback) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('end', () => callback(null, Buffer.concat(chunks)));
+        response.on('error', callback);
+      })
+      .expect(200);
+    const settledWorkbook = new ExcelJS.Workbook();
+    await settledWorkbook.xlsx.load(
+      reportAfterSettlement.body as ExcelJS.Buffer,
+    );
+    expect(
+      settledWorkbook.getWorksheet('Settlement Evidence')?.getSheetValues(),
+    ).toContainEqual(
+      expect.arrayContaining([
+        'BANK-A',
+        Number(PayrollMoney.add(payrollResult.netSalary, '-100.00')),
+      ]),
+    );
+    const actions = await db
+      .getRepository(PayrollAuditLog)
+      .findBy({ companyId, entityId: String(locked.body.id) });
+    expect(actions.map((entry) => entry.action)).toEqual(
+      expect.arrayContaining([
+        'payroll.report.exported',
+        'payroll.statement.imported',
+        'payroll.settlement.settlement',
+        'payroll.settlement.reversal',
+      ]),
+    );
     await call()
       .post(`${runPath}/close`)
       .set('Authorization', operator.authorization)
@@ -1851,5 +2085,5 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         assigned_approver_company_user_id: ownSalaryApprover.companyUserId,
       },
     });
-  });
+  }, 180_000);
 });

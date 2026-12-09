@@ -16,6 +16,7 @@ import {
   SalaryComponentCategoryEnum,
   SalaryComponentFrequencyEnum,
 } from '../payroll.enums';
+import type { PayrollReportGroup } from './payroll-run.entity';
 
 /** Extra parameters some calculation methods need. */
 export type SalaryComponentCalculationConfig = {
@@ -59,6 +60,9 @@ export class SalaryComponent {
 
   @Column({ type: 'varchar', length: 30 })
   category: SalaryComponentCategoryEnum;
+
+  @Column({ name: 'report_group', type: 'varchar', length: 12, nullable: true })
+  reportGroup: PayrollReportGroup | null;
 
   @Column({ name: 'calculation_method', type: 'varchar', length: 30 })
   calculationMethod: SalaryComponentCalculationEnum;

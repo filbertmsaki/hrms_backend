@@ -11,6 +11,7 @@ import {
 } from '../../hr/payroll/payroll.enums';
 import type { StatutoryEligibilityRules } from '../../hr/payroll/entities/statutory.entities';
 import type { SalaryComponentCalculationConfig } from '../../hr/payroll/entities/salary-component.entity';
+import type { PayrollReportGroup } from '../../hr/payroll/entities/payroll-run.entity';
 
 /*
  * Tanzania Mainland payroll configuration examples (Payroll → Setup).
@@ -168,6 +169,7 @@ export type ComponentSeed = {
   code: string;
   name: string;
   category: Category;
+  reportGroup?: PayrollReportGroup;
   calculationMethod: Calc;
   calculationBase?: SalaryComponentBaseEnum;
   defaultPercentage?: string;
@@ -236,6 +238,7 @@ export const COMPONENT_SEEDS: ComponentSeed[] = [
   },
   {
     code: 'ACTING',
+    reportGroup: 'ACTING',
     name: 'Acting Allowance',
     category: Category.EARNING,
     calculationMethod: Calc.FIXED_AMOUNT,
@@ -268,6 +271,7 @@ export const COMPONENT_SEEDS: ComponentSeed[] = [
   },
   {
     code: 'ARREARS',
+    reportGroup: 'ARREARS',
     name: 'Salary Arrears',
     category: Category.EARNING,
     calculationMethod: Calc.CALCULATED,
@@ -331,12 +335,14 @@ export const COMPONENT_SEEDS: ComponentSeed[] = [
   },
   {
     code: 'STAFF_LOAN',
+    reportGroup: 'LOAN',
     name: 'Staff Loan',
     category: Category.DEDUCTION,
     calculationMethod: Calc.INSTALMENT,
   },
   {
     code: 'ADVANCE',
+    reportGroup: 'ADVANCE',
     name: 'Salary Advance',
     category: Category.DEDUCTION,
     calculationMethod: Calc.INSTALMENT,

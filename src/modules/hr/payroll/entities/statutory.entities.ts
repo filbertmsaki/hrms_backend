@@ -201,6 +201,13 @@ export class StatutorySchemeVersion {
   @Column({ name: 'generates_liability', default: true })
   generatesLiability: boolean;
 
+  @Column({ name: 'remittance_due_rule', type: 'jsonb', nullable: true })
+  remittanceDueRule: {
+    basis: 'PERIOD_END' | 'PAYMENT_DATE';
+    type: 'DAYS_AFTER' | 'NEXT_MONTH_END';
+    days?: number;
+  } | null;
+
   /** Law, notice or circular the rates come from. */
   @Column({
     name: 'legal_reference',

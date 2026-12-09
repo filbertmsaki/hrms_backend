@@ -16,6 +16,7 @@ import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-u
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
 import { User } from '../../../users/entities/user.entity';
+import { Company } from '../../../companies/entities/company.entity';
 import { EmployeeFinanceRepayment } from '../../employee-finance/entities/employee-finance-account.entities';
 import { EmployeeFinanceRepaymentStatusEnum } from '../../employee-finance/employee-finance.enums';
 import {
@@ -23,20 +24,31 @@ import {
   EmployeeCompensationVersionStatusEnum,
 } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { Employee } from '../../employees/entities/employee.entity';
+import { employeePayrollNumber } from '../../employees/employee-payroll-source';
 import { HrAccessService } from '../../shared/hr-access.service';
-import { PayrollPeriodInputDto } from '../dto/payroll-run.dto';
+import {
+  PayrollMovementDto,
+  PayrollPeriodInputDto,
+  PayrollSettlementDto,
+  PayrollStatementDto,
+} from '../dto/payroll-run.dto';
 import { EmployeePayrollEnrollment } from '../entities/employee-payroll-enrollment.entities';
 import { EmployeePayrollProfile } from '../entities/employee-payroll-profile.entity';
 import { PayrollAccountingMapping } from '../entities/payroll-accounting.entities';
 import { PayrollApprovalWorkflow } from '../entities/payroll-approval.entities';
 import { PayrollAuditLog } from '../entities/payroll-audit-log.entity';
-import { PayrollPeriod } from '../entities/payroll-calendar.entities';
+import {
+  PayrollCalendar,
+  PayrollPeriod,
+} from '../entities/payroll-calendar.entities';
 import { PayrollPolicy } from '../entities/payroll-policy.entity';
 import {
   PayrollPeriodInput,
   PayrollRun,
   PayrollRunApprovalLevel,
   PayrollRunResult,
+  PayrollReportContext,
+  PayrollReportIdentity,
 } from '../entities/payroll-run.entity';
 import { PayrollSettings } from '../entities/payroll-settings.entity';
 import {
@@ -46,7 +58,6 @@ import {
   PublishedPayslipPaymentStatus,
 } from '../entities/published-payslip.entity';
 import { SalaryComponent } from '../entities/salary-component.entity';
-import { StatutoryScheme } from '../entities/statutory.entities';
 import {
   EmployeePayrollEnrollmentStatusEnum,
   PayrollApprovalWorkflowTypeEnum,
@@ -54,7 +65,6 @@ import {
   PayrollProrationMethodEnum,
   PayrollRecordStatusEnum,
   SalaryComponentCategoryEnum,
-  StatutorySchemeTypeEnum,
   type PayrollRunStage,
 } from '../payroll.enums';
 import {
@@ -77,6 +87,10 @@ import { buildPayrollRunReport } from './payroll-run-report';
 import { loadActiveApprovalMembers } from './payroll-setup-status.service';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 import { PublishedPayslipService } from './published-payslip.service';
+import {
+  PayrollSettlementService,
+  validPayrollDate,
+} from './payroll-settlement.service';
 
 const PAYABLE = [
   EmployeeCompensationVersionStatusEnum.ACTIVE,
@@ -92,53 +106,301 @@ export class PayrollRunService {
     private readonly readiness: EnrollmentReadinessService,
     private readonly audit: PayrollAuditService,
     private readonly payslips: PublishedPayslipService,
+    private readonly settlements: PayrollSettlementService,
   ) {}
 
   async exportReport(actor: AuthenticatedUser, periodId: number) {
+    actor = narrowActorToPermissions(actor, ['payroll:runs-read']);
     const companyId = await this.companyRunScope(actor);
-    const manager = this.dataSource.manager;
+    const data = await this.dataSource.transaction(
+      'REPEATABLE READ',
+      async (manager) => {
+        const printedAt = new Date();
+        const period = await this.period(manager, companyId, periodId);
+        const run = await manager
+          .getRepository(PayrollRun)
+          .findOneBy({ companyId, periodId });
+        if (!run)
+          throw new NotFoundException(
+            'Calculate payroll for this period before downloading the report.',
+          );
+        const [user, previous, balances, payslips] = await Promise.all([
+          manager.getRepository(User).findOneOrFail({
+            where: { id: actor.id },
+            select: { first_name: true, last_name: true },
+          }),
+          run.reportContext?.previousPeriodId
+            ? manager.getRepository(PayrollRun).findOneBy({
+                companyId,
+                periodId: run.reportContext.previousPeriodId,
+                status: 'LOCKED',
+              })
+            : null,
+          run.status === 'LOCKED'
+            ? this.settlements.balances(manager, run)
+            : [],
+          this.runPayslips(manager, run),
+        ]);
+        return {
+          period: run.reportContext?.period ?? period,
+          run,
+          options: {
+            printedBy:
+              `${user.first_name.trim()} ${user.last_name.trim()}`.trim(),
+            printedAt,
+            context: run.reportContext,
+            previous,
+            balances,
+            payslips,
+          },
+        };
+      },
+    );
+    const { period, run, options } = data;
+    const buffer = await buildPayrollRunReport(period, run, options);
+    await this.audit.log({
+      actor,
+      companyId,
+      action: 'payroll.report.exported',
+      entityType: 'PAYROLL_RUN',
+      entityId: run.id,
+      summary: { periodId, version: run.version },
+    });
+    return {
+      buffer,
+      filename: `payroll-${period.startDate}-period-${periodId}.xlsx`,
+    };
+  }
+
+  private runPayslips(manager: EntityManager, run: PayrollRun) {
+    const ids = run.results.flatMap((row) =>
+      row.publishedPayslipId ? [row.publishedPayslipId] : [],
+    );
+    return manager.getRepository(PublishedPayslip).find({
+      where: { companyId: run.companyId, id: In(ids) },
+      select: {
+        id: true,
+        employeeId: true,
+        paymentStatus: true,
+        paymentDate: true,
+        paymentReference: true,
+      },
+    });
+  }
+
+  async movements(actor: AuthenticatedUser, periodId: number) {
+    actor = narrowActorToPermissions(actor, ['payroll:runs-read']);
+    const companyId = await this.companyRunScope(actor);
+    const period = await this.period(
+      this.dataSource.manager,
+      companyId,
+      periodId,
+    );
+    return period.reportMovements;
+  }
+
+  async recordMovement(
+    actor: AuthenticatedUser,
+    periodId: number,
+    dto: PayrollMovementDto,
+  ) {
+    actor = narrowActorToPermissions(actor, [
+      'payroll:inputs-approve',
+      'payroll:workflow-manage',
+    ]);
+    const companyId = await this.companyRunScope(actor);
+    return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const period = await this.period(manager, companyId, periodId);
+      if (
+        ![
+          PayrollPeriodStatusEnum.OPEN,
+          PayrollPeriodStatusEnum.PROCESSING,
+        ].includes(period.status)
+      )
+        throw new ConflictException(
+          'Movements can be recorded only for an open payroll period.',
+        );
+      if (
+        !validPayrollDate(dto.date) ||
+        dto.date < period.startDate ||
+        dto.date > period.endDate
+      )
+        throw new BadRequestException(
+          'The movement date must be in the payroll period.',
+        );
+      if (!dto.employee_id && !dto.payroll_number)
+        throw new BadRequestException(
+          'Select an employee or enter a payroll number.',
+        );
+      const employees = manager
+        .getRepository(Employee)
+        .createQueryBuilder('employee')
+        .where('employee.company_id = :companyId', { companyId });
+      if (dto.employee_id)
+        employees.andWhere('employee.id = :id', { id: dto.employee_id });
+      else
+        employees.andWhere(
+          'COALESCE(employee.payroll_external_number, employee.employee_no) = :number',
+          { number: dto.payroll_number?.trim() },
+        );
+      const matches = await employees.take(2).getMany();
+      if (matches.length !== 1)
+        throw new NotFoundException(
+          'The payroll number must identify one employee in this company.',
+        );
+      const employee = matches[0];
+      if (
+        dto.component_code &&
+        !(await manager.getRepository(SalaryComponent).existsBy({
+          companyId,
+          code: dto.component_code,
+        }))
+      )
+        throw new NotFoundException('Payroll component not found.');
+      if (
+        dto.acting_position_salary &&
+        dto.movement_type !== 'Acting allowance'
+      )
+        throw new BadRequestException(
+          'Acting position salary applies only to an acting allowance movement.',
+        );
+      const movement = {
+        employeeId: employee.id,
+        type: dto.movement_type,
+        date: dto.date,
+        reason: dto.reason.trim(),
+        reference: dto.reference.trim(),
+        identity: reportIdentity(employee),
+        componentCode: dto.component_code,
+        actingPositionSalary: dto.acting_position_salary,
+      };
+      const previous = period.reportMovements.find(
+        (item) =>
+          item.employeeId === movement.employeeId &&
+          item.type === movement.type &&
+          item.reference === movement.reference,
+      );
+      if (dto.remove && !previous) return period.reportMovements;
+      period.reportMovements = period.reportMovements.filter(
+        (item) => item !== previous,
+      );
+      if (!dto.remove) period.reportMovements.push(movement);
+      await manager.getRepository(PayrollPeriod).save(period);
+      await this.audit.log(
+        {
+          actor,
+          companyId,
+          action: dto.remove
+            ? 'payroll.movement.removed'
+            : 'payroll.movement.recorded',
+          entityType: 'PAYROLL_PERIOD',
+          entityId: period.id,
+          beforeValues: previous,
+          afterValues: dto.remove ? undefined : movement,
+        },
+        manager,
+      );
+      return period.reportMovements;
+    });
+  }
+
+  async getReconciliation(actor: AuthenticatedUser, periodId: number) {
+    actor = narrowActorToPermissions(actor, [
+      'payroll:payments-confirm',
+      'payroll:workflow-manage',
+    ]);
+    const companyId = await this.companyRunScope(actor);
+    return this.dataSource.transaction('REPEATABLE READ', async (manager) => {
+      const { run } = await this.lockedSettlementRun(
+        manager,
+        companyId,
+        periodId,
+      );
+      const [balances, statements, payslips] = await Promise.all([
+        this.settlements.balances(manager, run),
+        this.settlements.statements(manager, run),
+        this.runPayslips(manager, run),
+      ]);
+      const reported = new Map(payslips.map((row) => [row.employeeId, row]));
+      return {
+        balances: balances.map((balance) => {
+          const row =
+            balance.employeeId === undefined
+              ? undefined
+              : reported.get(balance.employeeId);
+          return !balance.history.length &&
+            row?.paymentStatus === PublishedPayslipPaymentStatus.PAID
+            ? {
+                ...balance,
+                reportedPayment: {
+                  date: row.paymentDate,
+                  reference: row.paymentReference,
+                },
+              }
+            : balance;
+        }),
+        statements,
+      };
+    });
+  }
+
+  async importStatement(
+    actor: AuthenticatedUser,
+    periodId: number,
+    dto: PayrollStatementDto,
+  ) {
+    actor = narrowActorToPermissions(actor, [
+      'payroll:payments-confirm',
+      'payroll:workflow-manage',
+    ]);
+    const companyId = await this.companyRunScope(actor);
+    return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const { run } = await this.lockedSettlementRun(
+        manager,
+        companyId,
+        periodId,
+      );
+      return this.settlements.importStatement(manager, actor, run, dto);
+    });
+  }
+
+  async recordSettlement(
+    actor: AuthenticatedUser,
+    periodId: number,
+    dto: PayrollSettlementDto,
+  ) {
+    actor = narrowActorToPermissions(
+      actor,
+      dto.target.startsWith('statutory:')
+        ? ['payroll:payments-confirm']
+        : ['payroll:payments-confirm', 'payroll:workflow-manage'],
+    );
+    const companyId = await this.companyRunScope(actor);
+    return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const { run } = await this.lockedSettlementRun(
+        manager,
+        companyId,
+        periodId,
+      );
+      return this.settlements.record(manager, actor, run, dto);
+    });
+  }
+
+  private async lockedSettlementRun(
+    manager: EntityManager,
+    companyId: number,
+    periodId: number,
+  ) {
     const period = await this.period(manager, companyId, periodId);
     const run = await manager
       .getRepository(PayrollRun)
-      .findOneBy({ companyId, periodId });
+      .findOneBy({ companyId, periodId, status: 'LOCKED' });
     if (!run)
-      throw new NotFoundException(
-        'Calculate payroll for this period before downloading the report.',
-      );
-    const [employees, user, loanSchemes] = await Promise.all([
-      manager.getRepository(Employee).find({
-        where: {
-          company_id: companyId,
-          id: In(run.results.map((row) => row.employeeId)),
-        },
-        select: {
-          id: true,
-          employee_no: true,
-          first_name: true,
-          middle_name: true,
-          last_name: true,
-        },
-      }),
-      manager.getRepository(User).findOneOrFail({
-        where: { id: actor.id },
-        select: { first_name: true, last_name: true },
-      }),
-      manager.getRepository(StatutoryScheme).find({
-        where: { companyId, schemeType: StatutorySchemeTypeEnum.STUDENT_LOAN },
-        select: { code: true, employeeComponentCode: true },
-      }),
-    ]);
-    return {
-      buffer: await buildPayrollRunReport(period, run, employees, {
-        printedBy: `${user.first_name.trim()} ${user.last_name.trim()}`.trim(),
-        statutoryLoanCodes: new Set(
-          loanSchemes.map(
-            (scheme) => scheme.employeeComponentCode ?? scheme.code,
-          ),
-        ),
-      }),
-      filename: `payroll-${period.startDate}-period-${period.id}.xlsx`,
-    };
+      throw new ConflictException('Lock payroll before recording settlements.');
+    return { run, period };
   }
 
   async get(actor: AuthenticatedUser, periodId: number) {
@@ -169,8 +431,7 @@ export class PayrollRunService {
       levels,
       overrides: overrideEvents.flatMap((event) => {
         const level = event.summary?.level as
-          | PayrollRunApprovalLevel
-          | undefined;
+          PayrollRunApprovalLevel | undefined;
         return level?.decision?.overrideReason
           ? [
               {
@@ -196,20 +457,15 @@ export class PayrollRunService {
         this.canLock(actor, run),
     };
     if (run.status !== 'LOCKED') return { ...run, workflow };
-    const ids = run.results.flatMap((result) =>
-      result.publishedPayslipId ? [result.publishedPayslipId] : [],
+    const [payslips, balances] = await Promise.all([
+      this.runPayslips(manager, run),
+      this.settlements.balances(manager, run),
+    ]);
+    const salaryBalances = new Map(
+      balances
+        .filter((item) => item.employeeId)
+        .map((item) => [item.employeeId, item]),
     );
-    const payslips = ids.length
-      ? await this.dataSource.getRepository(PublishedPayslip).find({
-          where: { companyId, id: In(ids) },
-          select: {
-            id: true,
-            paymentStatus: true,
-            paymentDate: true,
-            paymentReference: true,
-          },
-        })
-      : [];
     const payments = new Map(payslips.map((payslip) => [payslip.id, payslip]));
     return {
       ...run,
@@ -223,6 +479,9 @@ export class PayrollRunService {
           paymentStatus: payment?.paymentStatus,
           paymentDate: payment?.paymentDate ?? null,
           paymentReference: payment?.paymentReference ?? null,
+          settlementStatus: salaryBalances.get(result.employeeId)?.status,
+          confirmedAmount: salaryBalances.get(result.employeeId)?.settled,
+          outstandingAmount: salaryBalances.get(result.employeeId)?.outstanding,
         };
       }),
     };
@@ -277,11 +536,8 @@ export class PayrollRunService {
             companyUserId,
           }),
         ) ?? (await this.configuredLevels(manager, companyId));
-      const { results, fingerprint } = await this.calculateResults(
-        manager,
-        actor,
-        period,
-      );
+      const { results, fingerprint, reportContext } =
+        await this.calculateResults(manager, actor, period);
       const run = await repository.save(
         repository.create({
           ...existing,
@@ -289,6 +545,7 @@ export class PayrollRunService {
           periodId,
           status: 'CALCULATED',
           results,
+          reportContext,
           fingerprint,
           approvalLevels,
           preparedBy,
@@ -441,6 +698,17 @@ export class PayrollRunService {
             result.proration,
           );
           result.publishedPayslipId = published.id;
+          if (
+            !PayrollMoney.toCents(result.netSalary) &&
+            result.recoveries.length
+          )
+            await this.payslips.postInternalRunRecoveries(
+              manager,
+              actor,
+              run,
+              result,
+              period.paymentDate,
+            );
         }
         run.status = 'LOCKED';
         run.approvalLevels = levels;
@@ -476,8 +744,21 @@ export class PayrollRunService {
           throw new ConflictException(
             'Lock payroll before closing the period.',
           );
+        const evidenceRequired = run.reportContext?.source === 'CALCULATION';
+        if (
+          evidenceRequired &&
+          (await this.settlements.balances(manager, run)).some(
+            (item) =>
+              item.employeeId && PayrollMoney.toCents(item.outstanding) !== 0n,
+          )
+        )
+          throw new ConflictException(
+            'Verify the outstanding salary payments before closing payroll.',
+          );
         for (const result of run.results) {
           if (
+            !evidenceRequired &&
+            PayrollMoney.toCents(result.netSalary) > 0n &&
             !(await manager.getRepository(PublishedPayslip).existsBy({
               companyId: period.companyId,
               employeeId: result.employeeId,
@@ -850,6 +1131,23 @@ export class PayrollRunService {
         'Approve or cancel outstanding period inputs before calculating payroll.',
       );
     const held = new Set(profiles.map((profile) => profile.employeeId));
+    const componentMappings = new Map(
+      [...mappings]
+        .reverse()
+        .map((mapping) => [mapping.component?.code, mapping]),
+    );
+    const employeeInputs = new Map<number, PayrollPeriodInput[]>();
+    for (const input of inputs) {
+      if (!employeeInputs.has(input.employeeId))
+        employeeInputs.set(input.employeeId, []);
+      employeeInputs.get(input.employeeId)!.push(input);
+    }
+    const excluded = new Map(
+      profiles.map((profile) => [
+        profile.employeeId,
+        profile.payrollHoldReason || 'Payroll hold',
+      ]),
+    );
     const payableRows = rows.filter((row) => !held.has(row.employeeId));
     if (!payableRows.length)
       throw new ConflictException('No enrollment is payable for this period.');
@@ -870,8 +1168,10 @@ export class PayrollRunService {
         hireDate > period.startDate &&
         hireDate <= period.endDate &&
         newEmployeePolicy.effectiveFrom <= hireDate
-      )
+      ) {
+        excluded.set(row.employeeId, 'New joiner deferred to next payroll');
         continue;
+      }
       const window = periodPayableDates(
         period,
         hireDate,
@@ -879,7 +1179,10 @@ export class PayrollRunService {
         row.effectiveTo,
         row.employee.exit_date,
       );
-      if (window.from > window.to) continue;
+      if (window.from > window.to) {
+        excluded.set(row.employeeId, 'Outside the payable dates');
+        continue;
+      }
       const versions = await manager
         .getRepository(EmployeeCompensationVersion)
         .createQueryBuilder('salary')
@@ -924,7 +1227,10 @@ export class PayrollRunService {
           `Employee #${row.employeeId}: ${error.message}`,
         );
       }
-      if (!calculation.snapshot.eligibleDays) continue;
+      if (!calculation.snapshot.eligibleDays) {
+        excluded.set(row.employeeId, 'No payable days');
+        continue;
+      }
       if (paidEmployees.has(row.employeeId))
         throw new ConflictException(
           `Employee #${row.employeeId} has multiple payable enrollments in this period. Review the enrollment change before calculating payroll.`,
@@ -951,15 +1257,32 @@ export class PayrollRunService {
           `Employee #${row.employeeId} is not ready for payroll. ${failedErrors(validation).join(' ')}`,
         );
       const lines = validation.preview.lines.map(toPayslipLine);
+      const cashEarnings = PayrollMoney.add(
+        ...validation.preview.lines
+          .filter((line) => line.category === 'EARNING' && !line.nonCash)
+          .map((line) => line.amount),
+      );
+      const deducted = PayrollMoney.add(
+        ...validation.preview.lines
+          .filter((line) => line.category === 'DEDUCTION')
+          .map((line) => line.amount),
+      );
+      if (
+        cashEarnings !== validation.preview.grossPay ||
+        deducted !== validation.preview.totalDeductions ||
+        PayrollMoney.add(deducted, validation.preview.netPay) !== cashEarnings
+      ) {
+        throw new ConflictException(
+          `Payroll lines for employee #${row.employeeId} do not reconcile with the calculated totals.`,
+        );
+      }
       const recoveries = validation.deductions.flatMap((item) =>
         item.accountId
           ? [{ accountId: item.accountId, amount: item.amount }]
           : [],
       );
       const journal = lines.map((line) => {
-        const mapping = mappings.find(
-          (item) => item.component?.code === line.code,
-        );
+        const mapping = componentMappings.get(line.code);
         if (!mapping)
           throw new ConflictException(
             `Configure the GL mapping for ${line.code}.`,
@@ -990,6 +1313,43 @@ export class PayrollRunService {
         lines,
         journal,
         recoveries,
+        report: {
+          identity: reportIdentity(row.employee, last.baseSalary),
+          taxableIncome: validation.preview.taxableIncome,
+          statutory: validation.statutoryDetails ?? [],
+          components: Object.fromEntries(
+            lines.flatMap((line) => {
+              const component = componentMappings.get(line.code)?.component;
+              return component
+                ? [
+                    [
+                      line.code,
+                      {
+                        order: component.displayOrder,
+                        group: component.reportGroup,
+                        version: component.version,
+                      },
+                    ],
+                  ]
+                : [];
+            }),
+          ),
+          corrections: (employeeInputs.get(row.employeeId) ?? []).map(
+            ({
+              componentCode: code,
+              amount,
+              reason,
+              reference,
+              sourcePeriodId,
+            }) => ({
+              code,
+              amount,
+              reason,
+              reference,
+              sourcePeriodId,
+            }),
+          ),
+        },
       });
       fingerprints.push(fingerprint);
       legacyFingerprints.push(legacyFingerprint);
@@ -1003,17 +1363,87 @@ export class PayrollRunService {
       throw new ConflictException(
         'No enrollment has payable days for this period.',
       );
+    const [company, calendar, previous] = await Promise.all([
+      manager.getRepository(Company).findOneByOrFail({ id: companyId }),
+      manager
+        .getRepository(PayrollCalendar)
+        .findOneByOrFail({ companyId, id: period.calendarId }),
+      manager
+        .getRepository(PayrollPeriod)
+        .createQueryBuilder('period')
+        .innerJoin(
+          PayrollRun,
+          'run',
+          'run.period_id = period.id AND run.company_id = period.company_id AND run.status = :locked',
+          { locked: 'LOCKED' },
+        )
+        .where(
+          'period.company_id = :companyId AND period.calendar_id = :calendarId AND period.sequence < :sequence',
+          {
+            companyId,
+            calendarId: period.calendarId,
+            sequence: period.sequence,
+          },
+        )
+        .orderBy('period.sequence', 'DESC')
+        .getOne(),
+    ]);
+    const reportContext: PayrollReportContext = {
+      source: 'CALCULATION',
+      company: company.name,
+      calendar: calendar.name,
+      period: {
+        name: period.name,
+        startDate: period.startDate,
+        endDate: period.endDate,
+        paymentDate: period.paymentDate,
+      },
+      previousPeriodId: previous?.id ?? null,
+      movements: period.reportMovements,
+      excluded: [
+        ...new Map(
+          rows
+            .filter(
+              (row) =>
+                excluded.has(row.employeeId) &&
+                !paidEmployees.has(row.employeeId),
+            )
+            .map((row) => [
+              row.employeeId,
+              {
+                employeeId: row.employeeId,
+                identity: reportIdentity(row.employee),
+                reason: excluded.get(row.employeeId)!,
+              },
+            ]),
+        ).values(),
+      ],
+    };
     const source = {
-      results,
+      results: results.map((result) => {
+        const financial = { ...result };
+        delete financial.report;
+        return financial;
+      }),
       inputs: inputs.map((item) => item.id).sort((a, b) => a - b),
     };
     const priorSource = {
       ...source,
-      results: results.map((result) => ({ ...result, proration: undefined })),
+      results: source.results.map((result) => ({
+        ...result,
+        proration: undefined,
+      })),
     };
     return {
       results,
-      fingerprint: enrollmentFingerprint({ ...source, fingerprints }),
+      reportContext,
+      fingerprint: enrollmentFingerprint({
+        ...source,
+        results,
+        reportContext,
+        fingerprints,
+      }),
+      financialFingerprint: enrollmentFingerprint({ ...source, fingerprints }),
       priorFingerprint: enrollmentFingerprint({ ...priorSource, fingerprints }),
       legacyFingerprint: enrollmentFingerprint({
         ...priorSource,
@@ -1028,12 +1458,22 @@ export class PayrollRunService {
     period: PayrollPeriod,
     run: PayrollRun,
   ) {
-    const { results, fingerprint, priorFingerprint, legacyFingerprint } =
-      await this.calculateResults(manager, actor, period);
+    const {
+      results,
+      reportContext,
+      fingerprint,
+      financialFingerprint,
+      priorFingerprint,
+      legacyFingerprint,
+    } = await this.calculateResults(manager, actor, period);
     if (
       fingerprint !== run.fingerprint &&
-      (run.results.some((result) => result.proration) ||
-        ![priorFingerprint, legacyFingerprint].includes(run.fingerprint))
+      (run.reportContext?.source === 'CALCULATION' ||
+        !(
+          run.results.some((result) => result.proration)
+            ? [financialFingerprint]
+            : [priorFingerprint, legacyFingerprint]
+        ).includes(run.fingerprint))
     )
       throw new ConflictException(
         'Payroll source data changed after calculation. Recalculate and approve the new results.',
@@ -1041,9 +1481,8 @@ export class PayrollRunService {
     run.fingerprint = fingerprint;
     // Add the snapshot when a pre-existing, unlocked calculation is unchanged.
     // The already approved financial amounts are identical.
-    if (!run.results.some((result) => result.proration)) {
-      run.results = results;
-    }
+    run.results = results;
+    run.reportContext = reportContext;
   }
 
   private async withRun(
@@ -1227,6 +1666,23 @@ export class PayrollRunService {
       manager,
     );
   }
+}
+
+function reportIdentity(
+  employee: Employee,
+  monthlyBasic?: string,
+): PayrollReportIdentity {
+  return {
+    number: employeePayrollNumber(employee),
+    name: [employee.first_name, employee.middle_name, employee.last_name]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join(' '),
+    hireDate: employee.hire_date,
+    exitDate: employee.exit_date,
+    exitReason: employee.exit_reason,
+    monthlyBasic,
+  };
 }
 
 function toPayslipLine(item: {

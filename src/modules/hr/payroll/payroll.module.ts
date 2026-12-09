@@ -77,6 +77,7 @@ import { PayrollActivationService } from './services/payroll-activation.service'
 import { PayrollAuditService } from './services/payroll-audit.service';
 import { PayrollOvertimeRequestService } from './services/payroll-overtime-request.service';
 import { PayrollRunService } from './services/payroll-run.service';
+import { PayrollSettlementService } from './services/payroll-settlement.service';
 import { PayrollSettingsService } from './services/payroll-settings.service';
 import { PayrollSetupStatusService } from './services/payroll-setup-status.service';
 import { PublishedPayslipService } from './services/published-payslip.service';
@@ -171,6 +172,7 @@ export const PAYROLL_ENTITIES = [
     MyPayslipPdfService,
     PublishedPayslipService,
     PayrollRunService,
+    PayrollSettlementService,
   ],
   exports: [
     EmployeePayrollProfileService,

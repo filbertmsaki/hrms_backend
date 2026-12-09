@@ -471,6 +471,20 @@ export class SaveStatutoryVersionDto extends ExpectedVersionDto {
   generates_liability: boolean;
 
   @IsOptional()
+  @IsIn(['PERIOD_END', 'PAYMENT_DATE'])
+  remittance_basis?: 'PERIOD_END' | 'PAYMENT_DATE';
+
+  @IsOptional()
+  @IsIn(['DAYS_AFTER', 'NEXT_MONTH_END'])
+  remittance_due_type?: 'DAYS_AFTER' | 'NEXT_MONTH_END';
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(366)
+  remittance_due_days?: number;
+
+  @IsOptional()
   @IsString()
   @MaxLength(255)
   legal_reference?: string | null;
@@ -636,6 +650,11 @@ export class SaveSalaryComponentDto extends ExpectedVersionDto {
   @IsString()
   @MaxLength(2000)
   statutory_treatment_note?: string | null;
+
+  @IsOptional()
+  @IsIn(['ARREARS', 'ACTING', 'LOAN', 'ADVANCE'])
+  report_group?:
+    import('../entities/payroll-run.entity').PayrollReportGroup | null;
 
   @IsOptional()
   @IsInt()

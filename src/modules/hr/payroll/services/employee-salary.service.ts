@@ -1324,6 +1324,7 @@ export class EmployeeSalaryService {
       statutorySchemes,
       statutoryContext: {
         memberships,
+        loanSchemeCodes: memberships,
         loanBeneficiary: statutorySchemes.some(
           (scheme) =>
             memberships.includes(scheme.schemeCode) &&

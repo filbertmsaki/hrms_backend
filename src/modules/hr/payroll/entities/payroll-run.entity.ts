@@ -12,6 +12,62 @@ import type { FinanceSalaryLine } from './published-payslip.entity';
 import type { ApprovalLevelInput } from '../services/enrollment-approval';
 import type { PayrollProration } from '../services/payroll-proration';
 import type { PayrollRunStage } from '../payroll.enums';
+import type { StatutoryLine } from '../services/statutory-calculator';
+
+export const payrollMovementTypes = [
+  'Transfer',
+  'New joiner',
+  'Reinstated',
+  'Terminated',
+  'Salary change',
+  'Arrears',
+  'Acting allowance',
+  'Stopped pay',
+  'Disciplinary adjustment',
+] as const;
+
+export type PayrollMovementType = (typeof payrollMovementTypes)[number];
+export type PayrollMovement = {
+  employeeId: number;
+  type: PayrollMovementType;
+  date: string;
+  reason: string;
+  reference: string;
+  identity?: PayrollReportIdentity;
+  componentCode?: string;
+  actingPositionSalary?: string;
+};
+
+export type PayrollReportGroup = 'ARREARS' | 'ACTING' | 'LOAN' | 'ADVANCE';
+
+export type PayrollReportIdentity = {
+  number: string;
+  name: string;
+  hireDate: string | null;
+  exitDate: string | null;
+  exitReason: string | null;
+  monthlyBasic?: string;
+};
+
+export type PayrollReportContext = {
+  source: 'CALCULATION' | 'CURRENT_RECORD_BACKFILL';
+  company: string;
+  calendar: string;
+  period: {
+    name: string;
+    startDate: string;
+    endDate: string;
+    paymentDate: string;
+  };
+  previousPeriodId: number | null;
+  movements: PayrollMovement[];
+  excluded: {
+    employeeId: number;
+    identity: PayrollReportIdentity;
+    reason: string;
+  }[];
+  legacyIdentities?: Record<string, { number: string; name: string }>;
+};
 
 export type PayrollRunApprovalLevel = ApprovalLevelInput & {
   name: PayrollRunStage;
@@ -39,10 +95,27 @@ export type PayrollRunResult = {
   }[];
   recoveries: { accountId: number; amount: string }[];
   publishedPayslipId?: number;
+  report?: {
+    identity: PayrollReportIdentity;
+    taxableIncome: string;
+    statutory: StatutoryLine[];
+    components: Record<
+      string,
+      { order: number; group: PayrollReportGroup | null; version: number }
+    >;
+    corrections: {
+      code: string;
+      amount: string;
+      reason: string;
+      reference: string | null;
+      sourcePeriodId: number | null;
+    }[];
+  };
 };
 
 @Entity('payroll_runs')
 @Unique('UQ_rebuilt_payroll_run_period', ['companyId', 'periodId'])
+@Unique('UQ_payroll_run_company_id', ['companyId', 'id'])
 export class PayrollRun {
   @PrimaryGeneratedColumn()
   id: number;
@@ -58,6 +131,9 @@ export class PayrollRun {
 
   @Column({ type: 'jsonb' })
   results: PayrollRunResult[];
+
+  @Column({ name: 'report_context', type: 'jsonb', nullable: true })
+  reportContext: PayrollReportContext | null;
 
   @Column({ type: 'varchar', length: 64 })
   fingerprint: string;

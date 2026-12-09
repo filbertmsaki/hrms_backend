@@ -230,6 +230,7 @@ export async function provisionPayroll(
         code: seed.code,
         name: seed.name,
         category: seed.category,
+        reportGroup: seed.reportGroup ?? null,
         calculationMethod: seed.calculationMethod,
         calculationBase: seed.calculationBase ?? null,
         defaultAmount: null,

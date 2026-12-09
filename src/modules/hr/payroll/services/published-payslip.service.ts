@@ -176,6 +176,10 @@ export class PublishedPayslipService {
           item.publishedPayslipId === row.id &&
           item.employeeId === row.employeeId,
       );
+      if (run?.reportContext?.source === 'CALCULATION' && result)
+        throw new ConflictException(
+          'Record and verify settlement evidence in the payroll period reconciliation.',
+        );
       if (hrOnly && !result)
         throw new ForbiddenException(
           'Payroll workflow management only covers payments from locked internal runs.',
@@ -236,7 +240,38 @@ export class PublishedPayslipService {
     });
   }
 
-  private async postInternalRunRecoveries(
+  async applyInternalSettlement(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    run: PayrollRun,
+    result: PayrollRun['results'][number],
+    status: PublishedPayslipPaymentStatus,
+    date: string,
+    reference: string,
+  ) {
+    const row = await manager.getRepository(PublishedPayslip).findOneOrFail({
+      where: {
+        companyId: run.companyId,
+        employeeId: result.employeeId,
+        id: result.publishedPayslipId,
+        reference: `RUN-${run.id}-${result.employeeId}`,
+      },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (
+      status === PublishedPayslipPaymentStatus.PAID &&
+      row.paymentStatus !== status
+    ) {
+      await this.postInternalRunRecoveries(manager, actor, run, result, date);
+    }
+    row.paymentStatus = status;
+    row.paymentDate =
+      status === PublishedPayslipPaymentStatus.PAID ? date : null;
+    row.paymentReference = reference;
+    await manager.getRepository(PublishedPayslip).save(row);
+  }
+
+  async postInternalRunRecoveries(
     manager: EntityManager,
     actor: AuthenticatedUser,
     run: PayrollRun,

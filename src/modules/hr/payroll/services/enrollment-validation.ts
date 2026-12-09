@@ -65,6 +65,7 @@ export type EnrollmentValidation = {
   warningCount: number;
   checks: ValidationCheck[];
   preview: EnrollmentValidationPreview | null;
+  statutoryDetails?: import('./statutory-calculator').StatutoryLine[];
 };
 
 /** Compensation statuses that count as an approved salary. */
@@ -197,6 +198,7 @@ export function enrollmentStatutoryContext(
   return {
     memberships: codes,
     loanBeneficiary: codes.some((code) => loanSchemes.has(code)),
+    loanSchemeCodes: codes.filter((code) => loanSchemes.has(code)),
     employmentType: input.employee.employmentType
       ? input.employee.employmentType.toUpperCase()
       : null,
@@ -653,6 +655,7 @@ export function validateEnrollment(
     ).length,
     checks,
     preview,
+    statutoryDetails: breakdown?.statutory_lines,
   };
 }
 

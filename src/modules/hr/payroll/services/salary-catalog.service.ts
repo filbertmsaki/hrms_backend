@@ -63,8 +63,7 @@ type ComponentRuleInput = Pick<
 
 /**
  * Rules that keep components consistent and statutory treatment lawful:
- * earnings are part of gross and, unless a legal basis is recorded, part of
- * every statutory base; deductions and employer contributions never are.
+ * Cash earnings enter gross pay. Earnings use the statutory inclusion flags.
  */
 export function salaryComponentProblems(input: ComponentRuleInput) {
   const problems: string[] = [];
@@ -77,8 +76,6 @@ export function salaryComponentProblems(input: ComponentRuleInput) {
   ];
   const method = input.calculation_method;
   if (earning) {
-    if (!input.include_in_gross)
-      problems.push('Earnings are always part of gross salary.');
     if (
       statutoryFlags.some((flag) => !flag) &&
       !input.statutory_treatment_note?.trim()
@@ -241,11 +238,16 @@ export class SalaryCatalogService {
           );
       }
       const before = { ...component };
-      Object.assign(
-        component,
-        await this.componentValues(manager, companyId, dto),
-        { updatedByCompanyUserId: actor.companyMembershipId ?? null },
-      );
+      const values = await this.componentValues(manager, companyId, {
+        ...dto,
+        report_group:
+          dto.report_group === undefined && dto.category === component.category
+            ? component.reportGroup
+            : dto.report_group,
+      });
+      Object.assign(component, values, {
+        updatedByCompanyUserId: actor.companyMembershipId ?? null,
+      });
       const saved = await repository.save(component);
       await this.auditService.log(
         {
@@ -324,9 +326,26 @@ export class SalaryCatalogService {
           ),
         )
       : null;
+    const reportGroup = dto.report_group ?? null;
+    if (dto.code === 'BASIC' && !dto.include_in_gross)
+      throw new BadRequestException(
+        'Basic salary must be included in gross pay.',
+      );
+    if (
+      reportGroup &&
+      (['ARREARS', 'ACTING'].includes(reportGroup)
+        ? dto.category !== SalaryComponentCategoryEnum.EARNING ||
+          !dto.include_in_gross
+        : dto.category !== SalaryComponentCategoryEnum.DEDUCTION)
+    ) {
+      throw new BadRequestException(
+        'Arrears and acting allowance require cash earnings. Loan and advance groups require deductions.',
+      );
+    }
     return {
       name: dto.name.trim(),
       category: dto.category,
+      reportGroup,
       calculationMethod: dto.calculation_method,
       calculationBase: dto.calculation_base ?? null,
       defaultAmount: money(dto.default_amount, 'Default amount'),

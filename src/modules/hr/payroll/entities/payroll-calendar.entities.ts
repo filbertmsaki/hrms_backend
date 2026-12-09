@@ -125,6 +125,9 @@ export class PayrollCalendar {
 ])
 @Check('CHK_payroll_period_dates', '"end_date" >= "start_date"')
 export class PayrollPeriod {
+  @Column({ name: 'report_movements', type: 'jsonb', default: () => "'[]'" })
+  reportMovements: import('./payroll-run.entity').PayrollMovement[];
+
   @PrimaryGeneratedColumn()
   id: number;
 

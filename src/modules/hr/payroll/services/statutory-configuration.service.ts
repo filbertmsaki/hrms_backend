@@ -656,6 +656,15 @@ export class StatutoryConfigurationService {
       throw new BadRequestException(
         'The end date must be on or after the effective date.',
       );
+    if (
+      dto.remittance_due_type &&
+      (!dto.remittance_basis ||
+        (dto.remittance_due_type === 'DAYS_AFTER' &&
+          dto.remittance_due_days == null))
+    )
+      throw new BadRequestException(
+        'Specify the remittance deadline basis and the number of days when applicable.',
+      );
     const bands = (dto.tax_bands ?? []).map((band, index) => ({
       sequence: index + 1,
       lowerBound: money(band.lower_bound, `Band ${index + 1} lower limit`)!,
@@ -679,6 +688,18 @@ export class StatutoryConfigurationService {
       deductBeforePaye: dto.deduct_before_paye,
       membershipNumberRequired: dto.membership_number_required,
       generatesLiability: dto.generates_liability,
+      remittanceDueRule:
+        dto.generates_liability &&
+        dto.remittance_due_type &&
+        dto.remittance_basis
+          ? {
+              type: dto.remittance_due_type,
+              basis: dto.remittance_basis,
+              ...(dto.remittance_due_type === 'DAYS_AFTER'
+                ? { days: dto.remittance_due_days }
+                : {}),
+            }
+          : null,
       legalReference: cleanText(dto.legal_reference),
       changeReason: cleanText(dto.change_reason),
     };
@@ -855,6 +876,8 @@ function toSchemeInput(
     eligibilityRules: version.eligibilityRules,
     deductBeforePaye: version.deductBeforePaye,
     generatesLiability: version.generatesLiability,
+    remittanceDueRule: version.remittanceDueRule,
+    legalReference: version.legalReference,
     bands: [...(version.taxBands ?? [])]
       .sort((a, b) => a.sequence - b.sequence)
       .map((band) => ({

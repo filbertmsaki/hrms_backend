@@ -543,6 +543,7 @@ function statutoryReadiness(
     requiredCodes.add('SDL');
     requiredCodes.add('WCF');
   }
+  if (settings?.jurisdictionCode === 'TZ_ZANZIBAR') requiredCodes.add('ZSSF');
 
   if (
     !schemes.some(

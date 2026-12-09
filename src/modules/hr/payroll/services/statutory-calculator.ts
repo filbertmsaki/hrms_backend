@@ -109,6 +109,8 @@ export type StatutorySchemeInput = {
   eligibilityRules: StatutoryEligibilityRules | null;
   deductBeforePaye: boolean;
   generatesLiability: boolean;
+  remittanceDueRule?: import('../entities/statutory.entities').StatutorySchemeVersion['remittanceDueRule'];
+  legalReference?: string | null;
   bands: TaxBandInput[];
 };
 
@@ -127,6 +129,7 @@ export type StatutoryEmployeeContext = {
   /** Scheme codes the employee is a member of (membership number on file). */
   memberships: string[];
   loanBeneficiary: boolean;
+  loanSchemeCodes?: string[];
   employmentType?: string | null;
   taxResidencyCode?: string | null;
   employerHeadcount?: number | null;
@@ -147,6 +150,8 @@ export type StatutoryLine = {
   employer_component_code: string | null;
   deduct_before_paye: boolean;
   generates_liability: boolean;
+  remittance_due_rule?: StatutorySchemeInput['remittanceDueRule'];
+  legal_reference?: string | null;
 };
 
 /**
@@ -165,7 +170,10 @@ export function statutorySkipReason(
         return 'Employee is not a member of this scheme.';
       break;
     case StatutoryApplicabilityEnum.LOAN_BENEFICIARIES:
-      if (!context.loanBeneficiary)
+      if (!(
+        context.loanSchemeCodes?.includes(scheme.schemeCode) ??
+        context.loanBeneficiary
+      ))
         return 'Employee is not a loan beneficiary.';
       break;
     default:
@@ -265,6 +273,8 @@ export function calculateStatutoryObligations(
     employer_component_code: scheme.employerComponentCode,
     deduct_before_paye: scheme.deductBeforePaye,
     generates_liability: scheme.generatesLiability,
+    remittance_due_rule: scheme.remittanceDueRule,
+    legal_reference: scheme.legalReference,
   });
 
   let preTaxDeductions = '0.00';

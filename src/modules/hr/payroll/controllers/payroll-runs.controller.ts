@@ -25,6 +25,9 @@ import {
   PayrollPeriodInputDto,
   PayrollRunVersionDto,
   PayrollRunOverrideDto,
+  PayrollMovementDto,
+  PayrollSettlementDto,
+  PayrollStatementDto,
 } from '../dto/payroll-run.dto';
 import { PayrollRunService } from '../services/payroll-run.service';
 
@@ -66,6 +69,55 @@ export class PayrollRunsController {
     @Body() dto: PayrollRunVersionDto,
   ) {
     return this.runs.calculate(req.user, periodId, dto.expected_version);
+  }
+
+  @Get('periods/:periodId/movements')
+  @Permissions('payroll:runs-read')
+  movements(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+  ) {
+    return this.runs.movements(req.user, periodId);
+  }
+
+  @Post('periods/:periodId/movements')
+  @PermissionsAny('payroll:inputs-approve', 'payroll:workflow-manage')
+  recordMovement(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: PayrollMovementDto,
+  ) {
+    return this.runs.recordMovement(req.user, periodId, dto);
+  }
+
+  @Get('periods/:periodId/reconciliation')
+  @PermissionsAny('payroll:payments-confirm', 'payroll:workflow-manage')
+  @Header('Cache-Control', 'private, no-store')
+  reconciliation(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+  ) {
+    return this.runs.getReconciliation(req.user, periodId);
+  }
+
+  @Post('periods/:periodId/statements')
+  @PermissionsAny('payroll:payments-confirm', 'payroll:workflow-manage')
+  importStatement(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: PayrollStatementDto,
+  ) {
+    return this.runs.importStatement(req.user, periodId, dto);
+  }
+
+  @Post('periods/:periodId/settlements')
+  @PermissionsAny('payroll:payments-confirm', 'payroll:workflow-manage')
+  recordSettlement(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: PayrollSettlementDto,
+  ) {
+    return this.runs.recordSettlement(req.user, periodId, dto);
   }
 
   @Post('periods/:periodId/approve')

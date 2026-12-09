@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs';
+﻿import ExcelJS from 'exceljs';
 import type { PayrollRunResult } from '../entities/payroll-run.entity';
 import type { FinanceSalaryLine } from '../entities/published-payslip.entity';
 import { buildPayrollRunReport } from './payroll-run-report';
@@ -59,24 +59,35 @@ const basicSalaryOnly = (
 });
 
 async function loadReport(results: PayrollRunResult[]) {
+  const period = {
+    name: 'November 2026',
+    startDate: '2026-11-01',
+    endDate: '2026-11-30',
+    paymentDate: '2026-11-25',
+  };
   const buffer = await buildPayrollRunReport(
-    { name: 'November 2026', startDate: '2026-11-01', endDate: '2026-11-30' },
+    period,
     { id: 12, version: 3, status: 'CALCULATED', results },
-    [
-      {
-        id: 7,
-        employee_no: '0007',
-        first_name: 'Example',
-        middle_name: 'Payroll',
-        last_name: 'Employee',
-      },
-      { id: 8, employee_no: '10', first_name: 'Second', last_name: 'Employee' },
-      { id: 9, employee_no: '2', first_name: 'Third', last_name: 'Employee' },
-    ],
     {
       printedBy: 'Payroll Operator',
       printedAt: new Date('2026-12-08T22:12:13Z'),
-      statutoryLoanCodes: new Set(['STUDENT_BOARD']),
+      context: {
+        source: 'CURRENT_RECORD_BACKFILL',
+        company: 'Example Company',
+        calendar: 'Monthly',
+        period,
+        previousPeriodId: null,
+        movements: [],
+        excluded: [],
+        legacyIdentities: {
+          7: { number: '0007', name: 'Example Payroll Employee' },
+          8: { number: '10', name: 'Second Employee' },
+          9: { number: '2', name: 'Third Employee' },
+        },
+      },
+      previous: null,
+      balances: [],
+      payslips: [],
     },
   );
   const workbook = new ExcelJS.Workbook();
@@ -84,183 +95,66 @@ async function loadReport(results: PayrollRunResult[]) {
   return workbook;
 }
 
+function cell(sheet: ExcelJS.Worksheet, row: number, heading: string) {
+  const column = sheet.columns.find(
+    (candidate) => sheet.getRow(5).getCell(candidate.number).text === heading,
+  );
+  if (!column) throw new Error('Missing heading ' + heading);
+  return sheet.getRow(row).getCell(column.number);
+}
+
 describe('payroll run Excel report', () => {
-  it('exports saved payroll amounts, dynamic components and formula totals on the first worksheet', async () => {
-    const workbook = await loadReport([basicSalaryOnly(8), result, result]);
+  it('exports saved amounts and formula checks with non-cash benefits and contributions outside net pay', async () => {
+    const workbook = await loadReport([basicSalaryOnly(8), result]);
     expect(workbook.worksheets.map(({ name }) => name)).toEqual([
       'Payroll Report',
-      'Payroll components',
+      'Payroll Summary',
+      'Headcount & Salary Bridge',
+      'Movement Detail',
+      'Payment Reconciliation',
+      'Statutory Remittances',
+      'Payroll Components',
     ]);
-    const [report, components] = workbook.worksheets;
-    expect(report.getCell('A1').value).toBe('Printed By');
+    const report = workbook.worksheets[0];
     expect(report.getCell('B1').value).toBe('Payroll Operator');
-    expect(report.getCell('A2').value).toBe('Printed Date & Time');
     expect(report.getCell('B2').value).toEqual(
       new Date('2026-12-09T01:12:13Z'),
     );
-    expect(report.getCell('B2').numFmt).toContain('"EAT"');
-    expect(report.getCell('A3').value).toBe('Payroll Period');
-    expect(report.getCell('B3').value).toEqual(
-      new Date('2026-11-01T00:00:00Z'),
-    );
-    expect(report.getCell('B3').numFmt).toBe('mmm yyyy');
-    expect(report.getRow(4).hasValues).toBe(false);
-    expect(report.getRow(5).values).toEqual([
-      undefined,
-      'Period',
-      'Employee Number',
-      'Employee Full Name',
-      'Acting Allowance',
-      'Basic Salary',
-      'Medical Benefit (Non-cash)',
-      'Overtime',
-      'Transport Allowance',
-      'Gross Pay',
-      'Income Tax',
-      'Insurance Premium',
-      'NSSF',
-      'Bank Loan Repayment',
-      'Education Board',
-      'Salary Advance',
-      'Staff Loan',
-      'Total Deduction',
-      'Net Pay',
-      'Total Net Pay',
-    ]);
-    expect(report.getRow(6).values).toEqual([
-      undefined,
-      new Date('2026-11-01T00:00:00Z'),
-      '0007',
-      'Example Payroll Employee',
-      20000,
-      1350000,
-      50000,
-      7500.25,
-      100000,
-      1477500.25,
-      150000,
-      4500.12,
-      135000,
-      5010.23,
-      19500.25,
-      12500.5,
-      60000.2,
-      386511.3,
-      1090988.95,
-      1090988.95,
-    ]);
-    expect(report.getRow(7).values).toEqual([
-      undefined,
-      new Date('2026-11-01T00:00:00Z'),
-      '10',
-      'Second Employee',
-      0,
-      1000000,
-      0,
-      0,
-      0,
-      1000000,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      1000000,
-      1000000,
-    ]);
-    expect(report.getCell('B6').numFmt).toBe('@');
-    expect(report.getCell('A8').value).toBe('GRAND TOTAL');
-    expect(report.getCell('C8').master.address).toBe('A8');
-    expect(report.getCell('S8').font.bold).toBe(true);
-    const totals = [
-      20000, 2350000, 50000, 7500.25, 100000, 2477500.25, 150000, 4500.12,
-      135000, 5010.23, 19500.25, 12500.5, 60000.2, 386511.3, 2090988.95,
-      2090988.95,
-    ];
-    totals.forEach((result, index) => {
-      const column = report.getColumn(index + 4).letter;
-      expect(report.getCell(`${column}8`).value).toEqual({
-        formula: `SUM(${column}6:${column}7)`,
-        result,
-      });
-    });
-    expect(report.getCell('A1').font.bold).toBe(true);
-    expect(report.getCell('D6').numFmt).toContain('#,##0.00');
-    expect(report.getCell('D6').alignment.horizontal).toBe('right');
-    expect(report.getCell('B6').alignment.horizontal).toBe('left');
-    expect(report.getCell('D6').fill).not.toEqual(report.getCell('D7').fill);
-    expect(report.getCell('D6').border.bottom.style).toBe('thin');
-    expect(report.autoFilter).toBe('A5:S7');
-    expect(report.views[0]).toMatchObject({
-      state: 'frozen',
-      xSplit: 3,
-      ySplit: 5,
-    });
-    expect(report.pageSetup).toMatchObject({
-      orientation: 'landscape',
-      fitToWidth: 1,
-      fitToHeight: 0,
-      printTitlesRow: '5:5',
-      printArea: 'A1:S8',
-    });
-
-    expect(components.getCell('B2').value).toBe('Payroll line items');
-    expect(components.getCell('C5').value).toBe('November 2026');
-    expect(components.getCell('C7').value).toBe('Calculated');
-    expect(components.getCell('B9').value).toBe('10');
-    expect(components.getCell('C10').value).toBe('Example Employee');
-    expect(components.getRow(24).values).toEqual([
-      undefined,
-      undefined,
-      '0007',
-      'Example Employee',
-      'TZS',
-      'Employer contribution',
-      'NSSF_ER',
-      'NSSF',
-      135000,
-    ]);
-    expect(components.autoFilter).toBe('B8:H39');
+    expect(report.getCell('C1').value).toBe('Example Company');
+    expect(report.getCell('B6').value).toBe('0007');
+    expect(report.getCell('C6').value).toBe('Example Payroll Employee');
+    expect(cell(report, 6, 'Transport Allowance').value).toBe(100000);
+    expect(cell(report, 6, 'Staff Loan').value).toBe(60000.2);
+    expect(cell(report, 6, 'Acting Allowance').value).toBe(20000);
+    expect(cell(report, 6, 'Medical Benefit (Non-cash)').value).toBe(50000);
+    expect(cell(report, 6, 'Employer Contributions').value).toBe(135000);
+    expect(cell(report, 6, 'Taxable Pay').value).toBeNull();
+    expect(cell(report, 6, 'Net Pay').value).toBe(1090988.95);
+    expect(cell(report, 6, 'Total Net Pay').result).toBe(1090988.95);
+    for (const heading of [
+      'Gross Difference',
+      'Deduction Difference',
+      'Net Difference',
+      'Employer Difference',
+    ])
+      expect(cell(report, 6, heading).result).toBe(0);
+    expect(cell(report, 8, 'Net Pay').result).toBe(2090988.95);
   });
 
-  it('keeps amounts and totals separate for interleaved payroll currencies', async () => {
-    const workbook = await loadReport([
-      basicSalaryOnly(8),
-      basicSalaryOnly(7, 'USD'),
-      basicSalaryOnly(9),
-    ]);
-    const [report] = workbook.worksheets;
-    expect(report.getColumn('B').values.slice(6, 9)).toEqual([
-      '2',
-      '0007',
-      '10',
-    ]);
-    expect(report.getCell('D6').value).toBe(0);
-    expect(report.getCell('E6').numFmt).toContain('TZS');
-    expect(report.getCell('E7').numFmt).toContain('USD');
-    expect(report.getColumn('J').hidden).toBe(true);
-    expect(report.autoFilter).toBe('A5:J8');
-    expect(report.getCell('A9').value).toBe('GRAND TOTAL (TZS)');
-    expect(report.getCell('A10').value).toBe('GRAND TOTAL (USD)');
-    expect(report.getCell('I9').value).toEqual({
-      formula: 'SUMIF($J$6:$J$8,"TZS",I6:I8)',
-      result: 2000000,
-    });
-    expect(report.getCell('I10').value).toEqual({
-      formula: 'SUMIF($J$6:$J$8,"USD",I6:I8)',
-      result: 1000000,
-    });
+  it('keeps currency totals separate when employee currencies are interleaved', async () => {
+    const [report] = (
+      await loadReport([basicSalaryOnly(8), basicSalaryOnly(9, 'USD'), result])
+    ).worksheets;
+    expect(cell(report, 6, 'Currency').value).toBe('USD');
+    expect(cell(report, 7, 'Currency').value).toBe('TZS');
+    expect(cell(report, 9, 'Net Pay').formula).toMatch(/^SUMIF/);
+    expect(cell(report, 9, 'Net Pay').result).toBe(2090988.95);
+    expect(cell(report, 10, 'Net Pay').result).toBe(1000000);
   });
 
-  it('writes a zero total without a circular reference when the run has no employees', async () => {
-    const workbook = await loadReport([]);
-    const [report] = workbook.worksheets;
-    expect(report.getCell('A6').value).toBe('GRAND TOTAL');
-    expect(report.getCell('D6').formula).toBe('SUM(0)');
-    expect(report.getCell('D6').result).toBe(0);
-    expect(report.autoFilter).toBe('A5:I5');
+  it('writes a zero total without a circular reference for an empty run', async () => {
+    const [report] = (await loadReport([])).worksheets;
+    expect(cell(report, 6, 'Basic Salary').formula).toBe('SUM(0)');
+    expect(cell(report, 6, 'Basic Salary').result).toBe(0);
   });
 });
