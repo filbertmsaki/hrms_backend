@@ -8,10 +8,19 @@ import type {
 } from '../entities/payroll-run.entity';
 import { PayrollMoney } from './payroll-money.util';
 import {
+  createPayrollReportSheet,
+  payrollReportFont as font,
+  payrollReportMoneyFormat as money,
+  payrollReportMoneyWidth,
+  stylePayrollReportGrandTotal,
+  stylePayrollReportTable,
+  stylePayrollReportText,
+  stylePayrollReportTitles,
+} from './payroll-run-report-layout';
+import {
   addPayrollReportSchedules,
   excelPayrollAmount,
   reportLineGroup,
-  reportSheet,
   type PayrollWorkbookDetails,
   type RegisterTotals,
   type RenderDetails,
@@ -32,18 +41,6 @@ const cents = (value?: string) => PayrollMoney.toCents(value);
 const sum = (values: (bigint | undefined)[]) =>
   values.reduce<bigint>((total, value) => total + (value ?? 0n), 0n);
 const order = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
-const money = '#,##0.00;(#,##0.00);0.00';
-const font = { name: 'Tahoma', size: 9 };
-const blue: ExcelJS.FillPattern = {
-  type: 'pattern',
-  pattern: 'solid',
-  fgColor: { argb: 'FF1F4E78' },
-};
-const grid: Partial<ExcelJS.Border> = {
-  style: 'thin',
-  color: { argb: 'FFD8E2E9' },
-};
-const border = { bottom: grid, right: grid, left: grid, top: grid };
 const first = 6;
 const checks = [
   'Gross Difference',
@@ -185,22 +182,14 @@ function registerSheet(
       'The saved payroll contains an invalid currency code.',
     );
   const mixed = currencies.length > 1;
-  const sheet = workbook.addWorksheet('Payroll Report', {
-    views: [{ state: 'frozen', xSplit: 3, ySplit: 5, showGridLines: false }],
-    properties: { defaultRowHeight: 14.5 },
-    pageSetup: {
-      orientation: 'landscape',
-      paperSize: 9,
-      fitToPage: true,
-      fitToWidth: headings.length > 25 ? 0 : 1,
-      fitToHeight: 0,
-      printTitlesRow: '1:5',
-      printTitlesColumn: 'A:C',
-    },
+  const sheet = createPayrollReportSheet(workbook, 'Payroll Report', {
+    fitToWidth: headings.length > 25 ? 0 : 1,
+    printTitlesColumn: 'A:C',
   });
   const currencyColumn = sheet.getColumn(headings.length);
   currencyColumn.hidden = !mixed;
-  const endColumn = sheet.getColumn(headings.length - (mixed ? 0 : 1)).letter;
+  const lastVisibleColumn = headings.length - (mixed ? 0 : 1);
+  const endColumn = sheet.getColumn(lastVisibleColumn).letter;
   const columnFor = (heading: string) =>
     sheet.getColumn(headings.indexOf(heading) + 1).letter;
   const at = (heading: string, row: number) => `${columnFor(heading)}${row}`;
@@ -217,31 +206,10 @@ function registerSheet(
   sheet.getCell('A4').value = mixed
     ? 'Multiple currencies'
     : `Currency: ${currencies[0] ?? '—'}`;
-  const payDate = details.context?.period.paymentDate;
-  [
-    details.context?.company ?? 'Company name unavailable',
-    `Payroll Report • ${details.context?.calendar ?? period.name} • ${details.runStatus} • Run ${details.runId} v${details.runVersion}`,
-    `${period.startDate} to ${period.endDate}${payDate ? ` • Pay date ${payDate}` : ''}`,
-    details.context?.source === 'CURRENT_RECORD_BACKFILL'
-      ? 'Historical identity from available records at migration.'
-      : '',
-  ].forEach((value, index) => {
-    if (!value) return;
-    const row = index + 1;
-    sheet.mergeCells(`C${row}:${endColumn}${row}`);
-    sheet.getCell(`C${row}`).value = value;
-    sheet.getCell(`C${row}`).font = {
-      ...font,
-      bold: row <= 2,
-      size: row === 1 ? 13 : 9,
-    };
-  });
-  const header = sheet.getRow(5);
-  header.height = 32;
-  header.values = headings;
+  sheet.getRow(5).values = headings;
   const maxNumber = rows.reduce(
     (longest, row) => Math.max(longest, row.number.length + 3),
-    28,
+    32,
   );
   const maxName = rows.reduce(
     (longest, row) => Math.max(longest, row.name.length + 3),
@@ -250,19 +218,10 @@ function registerSheet(
   headings.forEach((heading, index) => {
     const column = sheet.getColumn(index + 1);
     column.width =
-      [23, Math.min(maxNumber, 52), Math.min(maxName, 65)][index] ??
+      [24, Math.min(maxNumber, 52), Math.min(maxName, 65)][index] ??
       (heading === 'Currency'
         ? 12
-        : Math.max(19, Math.min(32, heading.length + 5)));
-    const cell = header.getCell(index + 1);
-    cell.fill = blue;
-    cell.font = { ...font, bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.alignment = {
-      horizontal: 'center',
-      vertical: 'middle',
-      wrapText: true,
-    };
-    cell.border = border;
+        : Math.max(payrollReportMoneyWidth, Math.min(34, heading.length + 5)));
   });
   const periodDate = new Date(`${period.startDate}T00:00:00Z`);
   const totals = new Map(
@@ -326,19 +285,11 @@ function registerSheet(
       ...numeric,
       result.currency,
     ]);
-    const band: ExcelJS.FillPattern = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: row.number % 2 === 0 ? 'FFFFFFFF' : 'FFF2F7FA' },
-    };
     row.eachCell((cell, column) => {
-      cell.font = font;
-      cell.fill = band;
-      cell.border = border;
       const value = numeric[column - 4];
       if (column > 3 && column < headings.length && value !== null) {
         cell.numFmt = money;
-        const width = widthFmt.format(value).length + 3;
+        const width = widthFmt.format(value).length + 4;
         const definition = sheet.getColumn(column);
         definition.width = Math.max(definition.width ?? 0, width);
       }
@@ -377,19 +328,16 @@ function registerSheet(
   }
   const last = first + rows.length - 1;
   const currencyRange = `$${currencyColumn.letter}$${first}:$${currencyColumn.letter}$${last}`;
-  sheet.autoFilter = `A5:${currencyColumn.letter}${last}`;
   const references: RegisterTotals = new Map();
   for (const [currency, totalsForCurrency] of totals) {
     const row = sheet.addRow([
       mixed ? `GRAND TOTAL (${currency})` : 'GRAND TOTAL',
     ]);
     sheet.mergeCells(`A${row.number}:C${row.number}`);
-    row.height = 19;
+    row.height = 22;
     headings.slice(0, -1).forEach((heading, index) => {
       const cell = row.getCell(index + 1);
       cell.font = { ...font, bold: true, color: { argb: 'FFFFFFFF' } };
-      cell.fill = blue;
-      cell.border = border;
       if (
         index < 3 ||
         (heading === 'Taxable Pay' && totalsForCurrency.missingTaxable)
@@ -404,6 +352,7 @@ function registerSheet(
         result: excelPayrollAmount(totalsForCurrency.values[index - 3]),
       };
     });
+    stylePayrollReportGrandTotal(row, headings.length, true);
     references.set(currency, {
       row: row.number,
       columnFor,
@@ -413,6 +362,24 @@ function registerSheet(
       failedRows: Object.fromEntries(totalsForCurrency.failures),
     });
   }
+  const payDate = details.context?.period.paymentDate;
+  stylePayrollReportTitles(sheet, 3, lastVisibleColumn, [
+    details.context?.company ?? 'Company name unavailable',
+    `Payroll Report • ${details.context?.calendar ?? period.name} • ${details.runStatus} • Run ${details.runId} v${details.runVersion}`,
+    `${period.startDate} to ${period.endDate}${payDate ? ` • Pay date ${payDate}` : ''}`,
+    details.context?.source === 'CURRENT_RECORD_BACKFILL'
+      ? 'Historical identity from available records at migration.'
+      : '',
+  ]);
+  for (let index = 1; index <= 4; index++) {
+    const row = sheet.getRow(index);
+    for (const column of [1, 2]) {
+      const cell = row.getCell(column);
+      cell.font = { ...font, bold: column === 1 };
+      stylePayrollReportText(cell, row, sheet.getColumn(column).width!);
+    }
+  }
+  stylePayrollReportTable(sheet);
   sheet.pageSetup.printArea = `A1:${endColumn}${sheet.rowCount}`;
   return references;
 }
@@ -438,38 +405,5 @@ export async function buildPayrollRunReport(
   };
   const references = registerSheet(workbook, period, run.results, details);
   addPayrollReportSchedules(workbook, period, run.results, details, references);
-  const currencies = [...new Set(run.results.map((row) => row.currency))];
-  const components = reportSheet(
-    workbook,
-    'Payroll Components',
-    period.name,
-    currencies.length === 1 ? currencies[0] : 'Per row',
-    details,
-    [
-      ['Employee Number', 21, '@'],
-      ['Employee Full Name', 34],
-      ['Currency', 14],
-      ['Category', 25],
-      ['Component Code', 24, '@'],
-      ['Component Name', 38],
-      ['Amount', 21, money],
-    ],
-  );
-  for (const result of run.results) {
-    const { number, name } = employeeIdentity(result, details);
-    for (const line of result.lines) {
-      components.addRow([
-        number,
-        name,
-        result.currency,
-        line.category.replace(/_/g, ' '),
-        line.code,
-        line.label,
-        excelPayrollAmount(cents(line.amount)),
-      ]);
-    }
-  }
-  components.autoFilter = `A5:G${components.rowCount}`;
-  components.pageSetup.printArea = `A1:G${components.rowCount}`;
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }

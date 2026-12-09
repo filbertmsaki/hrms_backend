@@ -1375,7 +1375,6 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       'Movement Detail',
       'Payment Reconciliation',
       'Statutory Remittances',
-      'Payroll Components',
     ]);
     expect(payrollReport.getCell('B1').value).toBe('Payroll operator');
     expect(payrollReport.getCell('B2').value).toBeInstanceOf(Date);

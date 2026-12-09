@@ -58,7 +58,10 @@ const basicSalaryOnly = (
   lines: [line('BASIC', 'BASIC', 'Basic Salary', '1000000.00')],
 });
 
-async function loadReport(results: PayrollRunResult[]) {
+async function loadReport(
+  results: PayrollRunResult[],
+  options: Partial<Parameters<typeof buildPayrollRunReport>[2]> = {},
+) {
   const period = {
     name: 'November 2026',
     startDate: '2026-11-01',
@@ -88,6 +91,7 @@ async function loadReport(results: PayrollRunResult[]) {
       previous: null,
       balances: [],
       payslips: [],
+      ...options,
     },
   );
   const workbook = new ExcelJS.Workbook();
@@ -113,7 +117,6 @@ describe('payroll run Excel report', () => {
       'Movement Detail',
       'Payment Reconciliation',
       'Statutory Remittances',
-      'Payroll Components',
     ]);
     const report = workbook.worksheets[0];
     expect(report.getCell('B1').value).toBe('Payroll Operator');
@@ -139,6 +142,114 @@ describe('payroll run Excel report', () => {
     ])
       expect(cell(report, 6, heading).result).toBe(0);
     expect(cell(report, 8, 'Net Pay').result).toBe(2090988.95);
+  });
+
+  it('fits long text and borders the full report area on every worksheet', async () => {
+    const heading =
+      'Regional Transport and Cross Department Temporary Housing Reimbursement Allowance';
+    const evidence =
+      'Approved bank payment confirmation for the statutory contribution. The document includes the settlement reference and the date applicable to the November payroll run.';
+    const workbook = await loadReport(
+      [
+        {
+          ...result,
+          lines: result.lines.map((item) =>
+            item.code === 'TRANSPORT' ? { ...item, label: heading } : item,
+          ),
+        },
+      ],
+      {
+        balances: [
+          {
+            target: 'STATUTORY:NSSF',
+            label: 'National Social Security Fund',
+            currency: 'TZS',
+            due: '135000.00',
+            settled: '135000.00',
+            outstanding: '0.00',
+            status: 'PAID',
+            overdue: false,
+            history: [
+              {
+                id: 5,
+                target: 'STATUTORY:NSSF',
+                currency: 'TZS',
+                kind: 'SETTLEMENT',
+                date: '2026-11-25',
+                reference: 'BANK-REFERENCE-0005',
+                amount: '135000.00',
+                evidence,
+                transactionKey: null,
+                reversesId: null,
+              },
+            ],
+          },
+        ],
+      },
+    );
+
+    const grandTotalLabels = new Map([
+      ['Payroll Report', 'GRAND TOTAL'],
+      ['Payroll Summary', 'Total Net Pay'],
+      ['Payment Reconciliation', 'Total TZS'],
+    ]);
+    for (const sheet of workbook.worksheets) {
+      const titleColumn = sheet.name === 'Payroll Report' ? 'C' : 'A';
+      expect(sheet.autoFilter).toBeUndefined();
+      expect(
+        sheet.views.every(
+          (view) => view.state === 'normal' && view.showGridLines === true,
+        ),
+      ).toBe(true);
+      expect(sheet.pageSetup.showGridLines).not.toBe(true);
+      for (const row of [1, 2]) {
+        const title = sheet.getCell(`${titleColumn}${row}`);
+        expect(title.isMerged).toBe(true);
+        expect(title.alignment).toMatchObject({
+          horizontal: 'center',
+          vertical: 'middle',
+          wrapText: true,
+        });
+      }
+      sheet.getRow(5).eachCell((header) => {
+        expect(header.alignment).toMatchObject({
+          horizontal: 'center',
+          vertical: 'middle',
+          wrapText: true,
+        });
+      });
+      const grandTotalLabel = grandTotalLabels.get(sheet.name);
+      for (let index = 1; index <= sheet.rowCount; index++) {
+        const row = sheet.getRow(index);
+        const hasGrandTotal =
+          row.getCell(1).text === grandTotalLabel ||
+          row.getCell(2).text === grandTotalLabel;
+        for (let column = 1; column <= sheet.columnCount; column++) {
+          const reportCell = row.getCell(column);
+          if (reportCell.isMerged) continue;
+          for (const edge of ['top', 'bottom', 'left', 'right'] as const) {
+            expect(reportCell.border[edge]?.style).toBe(
+              hasGrandTotal ? 'medium' : 'thin',
+            );
+          }
+        }
+      }
+    }
+
+    const [report] = workbook.worksheets;
+    expect(report.getRow(5).height).toBeGreaterThan(40);
+    expect(cell(report, 6, heading).value).toBe(100000);
+    expect(report.getCell('A7').border.left?.style).toBe('medium');
+    expect(report.getCell('B7').border.top?.style).toBe('medium');
+    expect(report.getCell('B7').border.left?.style).toBeUndefined();
+    expect(report.getCell('C7').border.right?.style).toBe('medium');
+    expect(report.getCell('C1').border.left?.style).toBe('thin');
+    const settlement = workbook.getWorksheet('Settlement Evidence')!;
+    expect(cell(settlement, 6, 'Evidence Reference').value).toBe(evidence);
+    expect(cell(settlement, 6, 'Evidence Reference').alignment.wrapText).toBe(
+      true,
+    );
+    expect(settlement.getRow(6).height).toBeGreaterThan(30);
   });
 
   it('keeps currency totals separate when employee currencies are interleaved', async () => {

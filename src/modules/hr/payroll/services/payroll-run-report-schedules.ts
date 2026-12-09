@@ -11,6 +11,15 @@ import type {
 } from '../entities/published-payslip.entity';
 import { StatutorySchemeTypeEnum } from '../payroll.enums';
 import { PayrollMoney } from './payroll-money.util';
+import {
+  createPayrollReportSheet,
+  payrollReportFont as font,
+  payrollReportMoneyFormat as MONEY,
+  payrollReportMoneyWidth,
+  stylePayrollReportGrandTotal,
+  stylePayrollReportTable,
+  stylePayrollReportTitles,
+} from './payroll-run-report-layout';
 import type { PayrollSettlementService } from './payroll-settlement.service';
 
 export type PayrollWorkbookDetails = {
@@ -86,7 +95,6 @@ export function reportLineGroup(
   }
 }
 
-const MONEY = '#,##0.00;(#,##0.00);0.00';
 const cents = (value?: string) => PayrollMoney.toCents(value);
 export function excelPayrollAmount(value: bigint) {
   if (value > 999_999_999_999_999n || value < -999_999_999_999_999n)
@@ -100,18 +108,12 @@ const add = (
   records: PayrollRunResult[],
   read: (record: PayrollRunResult) => string | undefined,
 ) => records.reduce((total, record) => total + cents(read(record)), 0n);
-const fill: ExcelJS.FillPattern = {
-  type: 'pattern',
-  pattern: 'solid',
-  fgColor: { argb: 'FF1F4E78' },
-};
-const font = { name: 'Tahoma', size: 9 };
 const bold = (row: ExcelJS.Row) => {
   row.font = { ...font, bold: true };
   return row;
 };
 
-export function reportSheet(
+function reportSheet(
   workbook: ExcelJS.Workbook,
   name: string,
   period: string,
@@ -119,59 +121,23 @@ export function reportSheet(
   details: RenderDetails,
   headers: [label: string, width: number, format?: string][],
 ) {
-  const sheet = workbook.addWorksheet(name, {
-    views: [{ state: 'frozen', ySplit: 5, showGridLines: false }],
-    pageSetup: {
-      orientation: 'landscape',
-      paperSize: 9,
-      fitToPage: true,
-      fitToWidth: 1,
-      fitToHeight: 0,
-      printTitlesRow: '1:5',
-    },
-  });
+  const sheet = createPayrollReportSheet(workbook, name);
   headers.forEach(([, width, format], index) => {
     const column = sheet.getColumn(index + 1);
-    column.width = width;
+    column.width =
+      format === MONEY ? Math.max(width, payrollReportMoneyWidth) : width;
     column.font = font;
     if (format) column.numFmt = format;
   });
-  for (const [index, text] of [
-    [1, details.context?.company ?? 'Company name unavailable'],
-    [
-      2,
-      `${name} • ${period} • ${currency} • ${details.runStatus} • Run ${details.runId} v${details.runVersion}`,
-    ],
-    [
-      3,
-      `Printed by ${details.printedBy} • ${details.printedAt.toLocaleString('en-GB', { timeZone: 'Africa/Dar_es_Salaam' })} EAT`,
-    ],
-  ] as const) {
-    sheet.mergeCells(index, 1, index, headers.length);
-    sheet.getCell(index, 1).value = text;
-    sheet.getRow(index).font = {
-      ...font,
-      bold: index !== 3,
-      size: index === 1 ? 12 : 9,
-    };
-  }
-  if (details.context?.source === 'CURRENT_RECORD_BACKFILL') {
-    sheet.mergeCells(4, 1, 4, headers.length);
-    sheet.getCell(4, 1).value =
-      'Historical identity from available records at migration. Blank fields were not captured.';
-  }
-  const header = sheet.getRow(5);
-  header.values = headers.map(([label]) => label);
-  header.height = 25;
-  header.eachCell((cell) => {
-    cell.fill = fill;
-    cell.font = { ...font, bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.alignment = {
-      horizontal: 'center',
-      vertical: 'middle',
-      wrapText: true,
-    };
-  });
+  stylePayrollReportTitles(sheet, 1, headers.length, [
+    details.context?.company ?? 'Company name unavailable',
+    `${name} • ${period} • ${currency} • ${details.runStatus} • Run ${details.runId} v${details.runVersion}`,
+    `Printed by ${details.printedBy} • ${details.printedAt.toLocaleString('en-GB', { timeZone: 'Africa/Dar_es_Salaam' })} EAT`,
+    details.context?.source === 'CURRENT_RECORD_BACKFILL'
+      ? 'Historical identity from available records at migration. Blank fields were not captured.'
+      : '',
+  ]);
+  sheet.getRow(5).values = headers.map(([label]) => label);
   return sheet;
 }
 
@@ -242,7 +208,7 @@ function summaryLines(sheet: ExcelJS.Worksheet, rows: PayrollRunResult[]) {
   const netRow = bold(
     sheet.addRow([null, 'Net Pay', rows.length, amount(net)]),
   ).number;
-  bold(
+  const totalNetPay = bold(
     sheet.addRow([
       null,
       'Total Net Pay',
@@ -250,6 +216,7 @@ function summaryLines(sheet: ExcelJS.Worksheet, rows: PayrollRunResult[]) {
       { formula: `D${netRow}`, result: amount(net) },
     ]),
   );
+  stylePayrollReportGrandTotal(totalNetPay, sheet.columnCount);
   const employer = section('employer', 'Employer contributions');
   const contributed = add(rows, (row) => row.employerContributions);
   const employerRow = bold(
@@ -710,7 +677,7 @@ export function addPayrollReportSchedules(
     const last = payment.rowCount;
     const range = (column: string) =>
       first <= last ? `SUM(${column}${first}:${column}${last})` : '0';
-    const check = bold(
+    const totalRow = bold(
       payment.addRow([
         `Total ${currency}`,
         null,
@@ -722,7 +689,9 @@ export function addPayrollReportSchedules(
         { formula: range('H'), result: amount(confirmed) },
         { formula: range('I'), result: amount(due - confirmed) },
       ]),
-    ).number;
+    );
+    stylePayrollReportGrandTotal(totalRow, payment.columnCount);
+    const check = totalRow.number;
     payment.addRow([
       'Net due vs register',
       null,
@@ -877,7 +846,6 @@ export function addPayrollReportSchedules(
           ? 'No statutory liabilities in this run'
           : 'Historical liability details were not captured',
     ]);
-  movements.autoFilter = `A5:P${movements.rowCount}`;
   if (settlementEntries) {
     for (const balance of details.balances) {
       for (const entry of balance.history)
@@ -892,7 +860,6 @@ export function addPayrollReportSchedules(
           entry.reversesId,
         ]);
     }
-    settlementEntries.autoFilter = `A5:H${settlementEntries.rowCount}`;
   }
   for (const sheet of [
     summary,
@@ -901,6 +868,8 @@ export function addPayrollReportSchedules(
     payment,
     remittances,
     ...(settlementEntries ? [settlementEntries] : []),
-  ])
+  ]) {
+    stylePayrollReportTable(sheet);
     sheet.pageSetup.printArea = `A1:${sheet.getColumn(sheet.columnCount).letter}${sheet.rowCount}`;
+  }
 }
