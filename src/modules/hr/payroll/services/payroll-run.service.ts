@@ -430,8 +430,8 @@ export class PayrollRunService {
     const workflow = {
       levels,
       overrides: overrideEvents.flatMap((event) => {
-        const level = event.summary?.level as
-          PayrollRunApprovalLevel | undefined;
+        const summary = event.summary;
+        const level = summary?.level as PayrollRunApprovalLevel | undefined;
         return level?.decision?.overrideReason
           ? [
               {
@@ -440,7 +440,7 @@ export class PayrollRunService {
                 reason: level.decision.overrideReason,
                 at: event.createdAt,
                 actorCompanyUserId: event.actorCompanyUserId,
-                version: event.summary?.calculation_version,
+                version: summary?.calculation_version,
               },
             ]
           : [];

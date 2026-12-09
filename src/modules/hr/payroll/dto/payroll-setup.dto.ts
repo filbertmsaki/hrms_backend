@@ -20,6 +20,7 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
+import type { PayrollReportGroup } from '../entities/payroll-run.entity';
 import {
   ContributionFrequencyEnum,
   GlAccountTypeEnum,
@@ -653,8 +654,7 @@ export class SaveSalaryComponentDto extends ExpectedVersionDto {
 
   @IsOptional()
   @IsIn(['ARREARS', 'ACTING', 'LOAN', 'ADVANCE'])
-  report_group?:
-    import('../entities/payroll-run.entity').PayrollReportGroup | null;
+  report_group?: PayrollReportGroup | null;
 
   @IsOptional()
   @IsInt()

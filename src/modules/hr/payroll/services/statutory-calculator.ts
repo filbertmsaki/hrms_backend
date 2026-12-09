@@ -169,13 +169,14 @@ export function statutorySkipReason(
       if (!context.memberships.includes(scheme.schemeCode))
         return 'Employee is not a member of this scheme.';
       break;
-    case StatutoryApplicabilityEnum.LOAN_BENEFICIARIES:
-      if (!(
-        context.loanSchemeCodes?.includes(scheme.schemeCode) ??
-        context.loanBeneficiary
-      ))
-        return 'Employee is not a loan beneficiary.';
+    case StatutoryApplicabilityEnum.LOAN_BENEFICIARIES: {
+      const loanSchemes = context.loanSchemeCodes;
+      const isBeneficiary = loanSchemes
+        ? loanSchemes.includes(scheme.schemeCode)
+        : context.loanBeneficiary;
+      if (!isBeneficiary) return 'Employee is not a loan beneficiary.';
       break;
+    }
     default:
       break;
   }
