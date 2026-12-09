@@ -33,8 +33,6 @@ export type PayrollWorkbookDetails = {
 };
 
 export type RenderDetails = PayrollWorkbookDetails & {
-  runId: number;
-  runVersion: number;
   runStatus: string;
   printedAt: Date;
   printedBy: string;
@@ -116,9 +114,7 @@ const bold = (row: ExcelJS.Row) => {
 function reportSheet(
   workbook: ExcelJS.Workbook,
   name: string,
-  period: string,
-  currency: string,
-  details: RenderDetails,
+  infoRows: readonly string[],
   headers: [label: string, width: number, format?: string][],
 ) {
   const sheet = createPayrollReportSheet(workbook, name);
@@ -129,15 +125,8 @@ function reportSheet(
     column.font = font;
     if (format) column.numFmt = format;
   });
-  stylePayrollReportTitles(sheet, 1, headers.length, [
-    details.context?.company ?? 'Company name unavailable',
-    `${name} • ${period} • ${currency} • ${details.runStatus} • Run ${details.runId} v${details.runVersion}`,
-    `Printed by ${details.printedBy} • ${details.printedAt.toLocaleString('en-GB', { timeZone: 'Africa/Dar_es_Salaam' })} EAT`,
-    details.context?.source === 'CURRENT_RECORD_BACKFILL'
-      ? 'Historical identity from available records at migration. Blank fields were not captured.'
-      : '',
-  ]);
-  sheet.getRow(5).values = headers.map(([label]) => label);
+  stylePayrollReportTitles(sheet, 1, headers.length, infoRows);
+  sheet.getRow(infoRows.length + 1).values = headers.map(([label]) => label);
   return sheet;
 }
 
@@ -288,7 +277,7 @@ function summaryLines(sheet: ExcelJS.Worksheet, rows: PayrollRunResult[]) {
 
 export function addPayrollReportSchedules(
   workbook: ExcelJS.Workbook,
-  period: { name: string; startDate: string; endDate: string },
+  period: { startDate: string; endDate: string },
   results: PayrollRunResult[],
   details: RenderDetails,
   register: RegisterTotals,
@@ -300,113 +289,75 @@ export function addPayrollReportSchedules(
       ),
     ),
   ].sort();
-  const scope = currencies.length === 1 ? currencies[0] : 'Totals by currency';
-  const summary = reportSheet(
-    workbook,
-    'Payroll Summary',
-    period.name,
-    scope,
-    details,
-    [
-      ['Head Code', 21, '@'],
-      ['Description', 58],
-      ['Emp. Count', 16],
-      ['Amount', 25, MONEY],
-    ],
-  );
-  const bridge = reportSheet(
-    workbook,
-    'Headcount & Salary Bridge',
-    period.name,
-    scope,
-    details,
-    [
-      ['Details', 64],
-      ['Head Count', 16],
-      ['Amounts', 25, MONEY],
-    ],
-  );
-  const movements = reportSheet(
-    workbook,
-    'Movement Detail',
-    period.name,
-    scope,
-    details,
-    [
-      ['Movement Type', 26],
-      ['Employee Number', 20, '@'],
-      ['Employee Full Name', 34],
-      ['Currency', 12],
-      ['Effective Date', 16],
-      ['Previous Basic Salary', 20, MONEY],
-      ['Current Basic Salary', 20, MONEY],
-      ['Difference', 18, MONEY],
-      ['Component Code', 20, '@'],
-      ['Component Amount', 19, MONEY],
-      ['Reason / Reference', 54],
-      ['Previous Gross Pay', 21, MONEY],
-      ['Current Gross Pay', 21, MONEY],
-      ['Acting Position Salary', 22, MONEY],
-      ['Previous Component Amount', 24, MONEY],
-      ['Component Difference', 21, MONEY],
-    ],
-  );
-  const payment = reportSheet(
-    workbook,
-    'Payment Reconciliation',
-    period.name,
-    scope,
-    details,
-    [
-      ['Employee Number', 20, '@'],
-      ['Employee Full Name', 34],
-      ['Currency', 12],
-      ['Net Pay Due', 20, MONEY],
-      ['Payment Status', 22],
-      ['Payment Date', 16],
-      ['Payment Reference', 24],
-      ['Confirmed Amount', 20, MONEY],
-      ['Outstanding Amount', 20, MONEY],
-      ['Reconciliation Status', 31],
-    ],
-  );
-  const remittances = reportSheet(
-    workbook,
-    'Statutory Remittances',
-    period.name,
-    scope,
-    details,
-    [
-      ['Scheme Code', 25, '@'],
-      ['Authority / Scheme', 36],
-      ['Currency', 13],
-      ['Due', 19, MONEY],
-      ['Confirmed', 19, MONEY],
-      ['Outstanding', 19, MONEY],
-      ['Due Date', 18],
-      ['Status', 20],
-      ['Latest Reference', 25],
-      ['Legal Reference', 35],
-    ],
-  );
+  const infoRows = [
+    details.context?.company ?? 'Company name unavailable',
+    `Printed by ${details.printedBy} • ${details.printedAt.toLocaleString('en-GB', { timeZone: 'Africa/Dar_es_Salaam' })} EAT`,
+  ];
+  const headerRow = infoRows.length + 1;
+  const summary = reportSheet(workbook, 'Payroll Summary', infoRows, [
+    ['Head Code', 21, '@'],
+    ['Description', 58],
+    ['Emp. Count', 16],
+    ['Amount', 18, MONEY],
+  ]);
+  const bridge = reportSheet(workbook, 'Headcount & Salary Bridge', infoRows, [
+    ['Details', 64],
+    ['Head Count', 16],
+    ['Amounts', 18, MONEY],
+  ]);
+  const movements = reportSheet(workbook, 'Movement Detail', infoRows, [
+    ['Movement Type', 26],
+    ['Employee Number', 20, '@'],
+    ['Employee Full Name', 34],
+    ['Currency', 12],
+    ['Effective Date', 16],
+    ['Previous Basic Salary', 20, MONEY],
+    ['Current Basic Salary', 20, MONEY],
+    ['Difference', 18, MONEY],
+    ['Component Code', 20, '@'],
+    ['Component Amount', 19, MONEY],
+    ['Reason / Reference', 54],
+    ['Previous Gross Pay', 21, MONEY],
+    ['Current Gross Pay', 21, MONEY],
+    ['Acting Position Salary', 22, MONEY],
+    ['Previous Component Amount', 24, MONEY],
+    ['Component Difference', 21, MONEY],
+  ]);
+  const payment = reportSheet(workbook, 'Payment Reconciliation', infoRows, [
+    ['Employee Number', 20, '@'],
+    ['Employee Full Name', 34],
+    ['Currency', 12],
+    ['Net Pay Due', 20, MONEY],
+    ['Payment Status', 22],
+    ['Payment Date', 16],
+    ['Payment Reference', 24],
+    ['Confirmed Amount', 20, MONEY],
+    ['Outstanding Amount', 20, MONEY],
+    ['Reconciliation Status', 31],
+  ]);
+  const remittances = reportSheet(workbook, 'Statutory Remittances', infoRows, [
+    ['Scheme Code', 25, '@'],
+    ['Authority / Scheme', 36],
+    ['Currency', 13],
+    ['Due', 19, MONEY],
+    ['Confirmed', 19, MONEY],
+    ['Outstanding', 19, MONEY],
+    ['Due Date', 18],
+    ['Status', 20],
+    ['Latest Reference', 25],
+    ['Legal Reference', 35],
+  ]);
   const settlementEntries = details.balances.some((item) => item.history.length)
-    ? reportSheet(
-        workbook,
-        'Settlement Evidence',
-        period.name,
-        scope,
-        details,
-        [
-          ['Obligation', 38],
-          ['Currency', 13],
-          ['Entry', 16],
-          ['Transaction Date', 18],
-          ['Reference', 29],
-          ['Amount', 21, MONEY],
-          ['Evidence Reference', 50],
-          ['Reverses Entry ID', 18],
-        ],
-      )
+    ? reportSheet(workbook, 'Settlement Evidence', infoRows, [
+        ['Obligation', 38],
+        ['Currency', 13],
+        ['Entry', 16],
+        ['Transaction Date', 18],
+        ['Reference', 29],
+        ['Amount', 21, MONEY],
+        ['Evidence Reference', 50],
+        ['Reverses Entry ID', 18],
+      ])
     : null;
   const currentById = new Map(results.map((row) => [row.employeeId, row]));
   const priorById = new Map(
@@ -838,7 +789,7 @@ export function addPayrollReportSchedules(
       balance.legalReference,
     ]);
   }
-  if (remittances.rowCount === 5)
+  if (remittances.rowCount === headerRow)
     remittances.addRow([
       details.runStatus !== 'Locked'
         ? 'Run not locked'
@@ -869,7 +820,7 @@ export function addPayrollReportSchedules(
     remittances,
     ...(settlementEntries ? [settlementEntries] : []),
   ]) {
-    stylePayrollReportTable(sheet);
+    stylePayrollReportTable(sheet, headerRow);
     sheet.pageSetup.printArea = `A1:${sheet.getColumn(sheet.columnCount).letter}${sheet.rowCount}`;
   }
 }

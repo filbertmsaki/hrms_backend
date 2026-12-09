@@ -2,17 +2,18 @@ import type ExcelJS from 'exceljs';
 
 export const payrollReportFont = { name: 'Tahoma', size: 10 };
 export const payrollReportMoneyFormat = '#,##0.00;(#,##0.00);0.00';
-export const payrollReportMoneyWidth = 25;
+export const payrollReportMoneyWidth = 18;
 export const payrollReportHeaderFill: ExcelJS.FillPattern = {
   type: 'pattern',
   pattern: 'solid',
   fgColor: { argb: 'FF1F4E78' },
 };
-const headerRow = 5;
+const defaultRowHeight = 15;
 const maximumTitleWidth = 124;
-const titleColors = ['FF1F4E78', 'FF1F4E78', 'FF475569', 'FF475569'];
-const titleSizes = [16, 11, 10, 10];
-const titleHeights = [34, 25, 20, 20];
+const amountFormat = new Intl.NumberFormat('en', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 const headerRule: Partial<ExcelJS.Border> = {
   style: 'thin',
   color: { argb: 'FFB7C9DA' },
@@ -26,7 +27,6 @@ const tableBorder = cellBorder(tableRule);
 const textAlignment: Partial<ExcelJS.Alignment> = {
   horizontal: 'left',
   vertical: 'middle',
-  indent: 1,
   wrapText: true,
 };
 
@@ -41,46 +41,51 @@ export function createPayrollReportSheet(
 ) {
   return workbook.addWorksheet(name, {
     views: [{ state: 'normal', showGridLines: true }],
-    properties: { defaultRowHeight: 17 },
+    properties: { defaultRowHeight },
     pageSetup: {
       orientation: 'landscape',
       paperSize: 9,
       fitToPage: true,
       fitToWidth: 1,
       fitToHeight: 0,
-      printTitlesRow: '1:5',
       showGridLines: false,
       margins: {
-        top: 0.35,
-        bottom: 0.35,
-        left: 0.35,
-        right: 0.35,
-        header: 0.15,
-        footer: 0.15,
+        top: 0,
+        bottom: 0,
+        left: 0,
+        right: 0,
+        header: 0,
+        footer: 0,
       },
       ...pageSetup,
     },
   });
 }
 
-function wrappedHeight(text: string, width: number, size: number) {
-  // Excel column widths count default-font digits. Allow for padding and
-  // wider glyphs, then account for word wrapping and explicit line breaks.
-  const capacity = Math.max(1, Math.floor(((width - 3) * 9) / size));
+function fitWrappedRow(row: ExcelJS.Row, text: string, width: number) {
+  // Estimate lines in Excel's digit-width units using Tahoma's proportional text.
+  const capacity = Math.max(1, width - 1);
+  const space = 0.55;
   let lines = 0;
   for (const paragraph of text.split(/\r\n?|\n/)) {
     lines++;
     let used = 0;
     for (const word of paragraph.match(/\S+/g) ?? []) {
-      if (used && used + 1 + word.length > capacity) {
+      const narrowGlyphs = word.match(/[Iijlfrt.,:;!']/g)?.length ?? 0;
+      const wideGlyphs = word.match(/[MWmw@%\u2E80-\u9FFF]/g)?.length ?? 0;
+      const length =
+        word.length * 0.95 - narrowGlyphs * 0.4 + wideGlyphs * 0.45;
+      if (used && used + space + length > capacity) {
         lines++;
         used = 0;
       }
-      lines += Math.floor((word.length - 1) / capacity);
-      used += ((word.length - 1) % capacity) + (used ? 2 : 1);
+      const continuationLines = Math.ceil(length / capacity) - 1;
+      lines += continuationLines;
+      used += length - continuationLines * capacity + (used ? space : 0);
     }
   }
-  return Math.min(409, lines * (size + 3) + 4);
+  const height = Math.min(409, lines * defaultRowHeight);
+  if (height > (row.height ?? defaultRowHeight)) row.height = height;
 }
 
 export function stylePayrollReportTitles(
@@ -107,24 +112,18 @@ export function stylePayrollReportTitles(
       sheet.mergeCells(row.number, firstColumn, row.number, titleEnd);
     }
     const cell = row.getCell(firstColumn);
-    const size = titleSizes[index];
     cell.value = value;
     cell.font = {
       ...payrollReportFont,
-      size,
-      bold: index < 2,
-      color: { argb: titleColors[index] },
+      bold: index === 0,
+      color: { argb: index === 0 ? 'FF1F4E78' : 'FF475569' },
     };
     cell.alignment = {
       horizontal: 'center',
       vertical: 'middle',
       wrapText: true,
     };
-    row.height = Math.max(
-      row.height ?? 0,
-      titleHeights[index],
-      wrappedHeight(value, width, size),
-    );
+    fitWrappedRow(row, value, width);
   });
 }
 
@@ -135,10 +134,7 @@ export function stylePayrollReportText(
 ) {
   cell.alignment = textAlignment;
   if (typeof cell.value === 'string') {
-    row.height = Math.max(
-      row.height ?? 17,
-      wrappedHeight(cell.value, width, payrollReportFont.size),
-    );
+    fitWrappedRow(row, cell.value, width);
   }
 }
 
@@ -184,10 +180,31 @@ export function stylePayrollReportGrandTotal(
   }
 }
 
-export function stylePayrollReportTable(sheet: ExcelJS.Worksheet) {
-  const header = sheet.getRow(headerRow);
+function fitAmountColumns(sheet: ExcelJS.Worksheet, headerRow: number) {
   const widths = sheet.columns.map((column) => column.width ?? 12);
-  header.height = 26;
+  sheet.eachRow((row, index) => {
+    if (index <= headerRow) return;
+    row.eachCell((cell, column) => {
+      if (cell.numFmt !== payrollReportMoneyFormat) return;
+      const value = cell.result ?? cell.value;
+      if (typeof value !== 'number') return;
+      const width = amountFormat.format(value).length + (value < 0 ? 2 : 1);
+      widths[column - 1] = Math.max(widths[column - 1], width);
+    });
+  });
+  widths.forEach((width, index) => {
+    sheet.getColumn(index + 1).width = width;
+  });
+  return widths;
+}
+
+export function stylePayrollReportTable(
+  sheet: ExcelJS.Worksheet,
+  headerRow: number,
+) {
+  const header = sheet.getRow(headerRow);
+  const widths = fitAmountColumns(sheet, headerRow);
+  sheet.pageSetup.printTitlesRow = `1:${headerRow}`;
   header.eachCell((cell, column) => {
     cell.fill = payrollReportHeaderFill;
     cell.font = {
@@ -201,14 +218,7 @@ export function stylePayrollReportTable(sheet: ExcelJS.Worksheet) {
       wrapText: true,
     };
     cell.border = headerBorder;
-    header.height = Math.max(
-      header.height,
-      Math.min(
-        409,
-        wrappedHeight(cell.text, widths[column - 1], payrollReportFont.size) +
-          5,
-      ),
-    );
+    fitWrappedRow(header, cell.text, widths[column - 1]);
   });
 
   const lastRow = sheet.rowCount;
@@ -231,7 +241,7 @@ export function stylePayrollReportTable(sheet: ExcelJS.Worksheet) {
       if (typeof cell.value === 'string') {
         stylePayrollReportText(cell, row, widths[column - 1]);
       } else {
-        cell.alignment = { horizontal: 'right', vertical: 'middle', indent: 1 };
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
       }
     }
   }

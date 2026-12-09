@@ -41,7 +41,8 @@ const cents = (value?: string) => PayrollMoney.toCents(value);
 const sum = (values: (bigint | undefined)[]) =>
   values.reduce<bigint>((total, value) => total + (value ?? 0n), 0n);
 const order = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
-const first = 6;
+const headerRow = 5;
+const first = headerRow + 1;
 const checks = [
   'Gross Difference',
   'Deduction Difference',
@@ -206,22 +207,22 @@ function registerSheet(
   sheet.getCell('A4').value = mixed
     ? 'Multiple currencies'
     : `Currency: ${currencies[0] ?? '—'}`;
-  sheet.getRow(5).values = headings;
+  sheet.getRow(headerRow).values = headings;
   const maxNumber = rows.reduce(
-    (longest, row) => Math.max(longest, row.number.length + 3),
-    32,
+    (longest, row) => Math.max(longest, row.number.length + 1),
+    29,
   );
   const maxName = rows.reduce(
-    (longest, row) => Math.max(longest, row.name.length + 3),
-    33,
+    (longest, row) => Math.max(longest, row.name.length + 1),
+    30,
   );
   headings.forEach((heading, index) => {
     const column = sheet.getColumn(index + 1);
     column.width =
-      [24, Math.min(maxNumber, 52), Math.min(maxName, 65)][index] ??
+      [22, Math.min(maxNumber, 52), Math.min(maxName, 65)][index] ??
       (heading === 'Currency'
         ? 12
-        : Math.max(payrollReportMoneyWidth, Math.min(34, heading.length + 5)));
+        : Math.max(payrollReportMoneyWidth, Math.min(27, heading.length + 1)));
   });
   const periodDate = new Date(`${period.startDate}T00:00:00Z`);
   const totals = new Map(
@@ -234,10 +235,6 @@ function registerSheet(
       },
     ]),
   );
-  const widthFmt = new Intl.NumberFormat('en', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
   for (const { result, amounts, number, name } of rows) {
     const valuesOf = (components: Component[]) =>
       components.map(({ key }) => amounts.get(key));
@@ -286,13 +283,7 @@ function registerSheet(
       result.currency,
     ]);
     row.eachCell((cell, column) => {
-      const value = numeric[column - 4];
-      if (column > 3 && column < headings.length && value !== null) {
-        cell.numFmt = money;
-        const width = widthFmt.format(value).length + 4;
-        const definition = sheet.getColumn(column);
-        definition.width = Math.max(definition.width ?? 0, width);
-      }
+      if (column > 3 && column < headings.length) cell.numFmt = money;
     });
     row.getCell(1).numFmt = 'mmm yyyy';
     row.getCell(2).numFmt = '@';
@@ -334,7 +325,6 @@ function registerSheet(
       mixed ? `GRAND TOTAL (${currency})` : 'GRAND TOTAL',
     ]);
     sheet.mergeCells(`A${row.number}:C${row.number}`);
-    row.height = 22;
     headings.slice(0, -1).forEach((heading, index) => {
       const cell = row.getCell(index + 1);
       cell.font = { ...font, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -365,11 +355,8 @@ function registerSheet(
   const payDate = details.context?.period.paymentDate;
   stylePayrollReportTitles(sheet, 3, lastVisibleColumn, [
     details.context?.company ?? 'Company name unavailable',
-    `Payroll Report • ${details.context?.calendar ?? period.name} • ${details.runStatus} • Run ${details.runId} v${details.runVersion}`,
+    '',
     `${period.startDate} to ${period.endDate}${payDate ? ` • Pay date ${payDate}` : ''}`,
-    details.context?.source === 'CURRENT_RECORD_BACKFILL'
-      ? 'Historical identity from available records at migration.'
-      : '',
   ]);
   for (let index = 1; index <= 4; index++) {
     const row = sheet.getRow(index);
@@ -379,7 +366,7 @@ function registerSheet(
       stylePayrollReportText(cell, row, sheet.getColumn(column).width!);
     }
   }
-  stylePayrollReportTable(sheet);
+  stylePayrollReportTable(sheet, headerRow);
   sheet.pageSetup.printArea = `A1:${endColumn}${sheet.rowCount}`;
   return references;
 }
@@ -395,8 +382,6 @@ export async function buildPayrollRunReport(
   const workbook = new ExcelJS.Workbook();
   const details: RenderDetails = {
     ...options,
-    runId: run.id,
-    runVersion: run.version,
     printedAt: options.printedAt ?? new Date(),
     runStatus:
       run.status === 'LOCKED'

@@ -99,9 +99,15 @@ async function loadReport(
   return workbook;
 }
 
-function cell(sheet: ExcelJS.Worksheet, row: number, heading: string) {
+function cell(
+  sheet: ExcelJS.Worksheet,
+  row: number,
+  heading: string,
+  headerRow = 5,
+) {
   const column = sheet.columns.find(
-    (candidate) => sheet.getRow(5).getCell(candidate.number).text === heading,
+    (candidate) =>
+      sheet.getRow(headerRow).getCell(candidate.number).text === heading,
   );
   if (!column) throw new Error('Missing heading ' + heading);
   return sheet.getRow(row).getCell(column.number);
@@ -124,6 +130,8 @@ describe('payroll run Excel report', () => {
       new Date('2026-12-09T01:12:13Z'),
     );
     expect(report.getCell('C1').value).toBe('Example Company');
+    expect(report.getCell('C2').value).toBeNull();
+    expect(report.getCell('C4').value).toBeNull();
     expect(report.getCell('B6').value).toBe('0007');
     expect(report.getCell('C6').value).toBe('Example Payroll Employee');
     expect(cell(report, 6, 'Transport Allowance').value).toBe(100000);
@@ -142,6 +150,17 @@ describe('payroll run Excel report', () => {
     ])
       expect(cell(report, 6, heading).result).toBe(0);
     expect(cell(report, 8, 'Net Pay').result).toBe(2090988.95);
+    const payment = workbook.getWorksheet('Payment Reconciliation')!;
+    expect(payment.getCell('I4').formula).toBe('ROUND(D4-H4,2)');
+    expect(payment.getCell('I4').result).toBe(1000000);
+    expect(payment.getCell('I5').result).toBe(1090988.95);
+    const summary = workbook.getWorksheet('Payroll Summary')!;
+    const confirmedRow = summary
+      .getColumn(2)
+      .values.indexOf('Payroll payments confirmed');
+    expect(summary.getCell(`D${confirmedRow}`).formula).toBe(
+      "'Payment Reconciliation'!H6",
+    );
   });
 
   it('fits long text and borders the full report area on every worksheet', async () => {
@@ -194,7 +213,9 @@ describe('payroll run Excel report', () => {
       ['Payment Reconciliation', 'Total TZS'],
     ]);
     for (const sheet of workbook.worksheets) {
-      const titleColumn = sheet.name === 'Payroll Report' ? 'C' : 'A';
+      const isRegister = sheet.name === 'Payroll Report';
+      const headerRow = isRegister ? 5 : 3;
+      const title = sheet.getCell(isRegister ? 'C1' : 'A1');
       expect(sheet.autoFilter).toBeUndefined();
       expect(
         sheet.views.every(
@@ -202,16 +223,28 @@ describe('payroll run Excel report', () => {
         ),
       ).toBe(true);
       expect(sheet.pageSetup.showGridLines).not.toBe(true);
-      for (const row of [1, 2]) {
-        const title = sheet.getCell(`${titleColumn}${row}`);
-        expect(title.isMerged).toBe(true);
-        expect(title.alignment).toMatchObject({
-          horizontal: 'center',
-          vertical: 'middle',
-          wrapText: true,
-        });
+      expect(sheet.pageSetup.margins).toEqual({
+        top: 0,
+        bottom: 0,
+        left: 0,
+        right: 0,
+        header: 0,
+        footer: 0,
+      });
+      expect(sheet.properties.defaultRowHeight).toBe(15);
+      expect(title.text).toBe('Example Company');
+      expect(title.isMerged).toBe(true);
+      expect(title.alignment).toMatchObject({
+        horizontal: 'center',
+        vertical: 'middle',
+        wrapText: true,
+      });
+      if (!isRegister) {
+        expect(sheet.getCell('A2').text).toMatch(
+          /^Printed by Payroll Operator/,
+        );
       }
-      sheet.getRow(5).eachCell((header) => {
+      sheet.getRow(headerRow).eachCell((header) => {
         expect(header.alignment).toMatchObject({
           horizontal: 'center',
           vertical: 'middle',
@@ -226,6 +259,9 @@ describe('payroll run Excel report', () => {
           row.getCell(2).text === grandTotalLabel;
         for (let column = 1; column <= sheet.columnCount; column++) {
           const reportCell = row.getCell(column);
+          expect(reportCell.text).not.toMatch(
+            /Historical identity from available records at migration|Payroll Report •/,
+          );
           if (reportCell.isMerged) continue;
           for (const edge of ['top', 'bottom', 'left', 'right'] as const) {
             expect(reportCell.border[edge]?.style).toBe(
@@ -237,19 +273,24 @@ describe('payroll run Excel report', () => {
     }
 
     const [report] = workbook.worksheets;
-    expect(report.getRow(5).height).toBeGreaterThan(40);
+    expect(report.getRow(5).height).toBeGreaterThan(15);
     expect(cell(report, 6, heading).value).toBe(100000);
+    expect(report.getRow(6).height ?? report.properties.defaultRowHeight).toBe(
+      15,
+    );
+    expect(cell(report, 6, heading).alignment.indent ?? 0).toBe(0);
+    expect(report.getCell('C6').alignment.indent ?? 0).toBe(0);
     expect(report.getCell('A7').border.left?.style).toBe('medium');
     expect(report.getCell('B7').border.top?.style).toBe('medium');
     expect(report.getCell('B7').border.left?.style).toBeUndefined();
     expect(report.getCell('C7').border.right?.style).toBe('medium');
     expect(report.getCell('C1').border.left?.style).toBe('thin');
     const settlement = workbook.getWorksheet('Settlement Evidence')!;
-    expect(cell(settlement, 6, 'Evidence Reference').value).toBe(evidence);
-    expect(cell(settlement, 6, 'Evidence Reference').alignment.wrapText).toBe(
-      true,
-    );
-    expect(settlement.getRow(6).height).toBeGreaterThan(30);
+    expect(cell(settlement, 4, 'Evidence Reference', 3).value).toBe(evidence);
+    expect(
+      cell(settlement, 4, 'Evidence Reference', 3).alignment.wrapText,
+    ).toBe(true);
+    expect(settlement.getRow(4).height).toBeGreaterThan(15);
   });
 
   it('keeps currency totals separate when employee currencies are interleaved', async () => {
@@ -264,8 +305,12 @@ describe('payroll run Excel report', () => {
   });
 
   it('writes a zero total without a circular reference for an empty run', async () => {
-    const [report] = (await loadReport([])).worksheets;
+    const workbook = await loadReport([], { context: null });
+    const [report] = workbook.worksheets;
     expect(cell(report, 6, 'Basic Salary').formula).toBe('SUM(0)');
     expect(cell(report, 6, 'Basic Salary').result).toBe(0);
+    const remittances = workbook.getWorksheet('Statutory Remittances')!;
+    expect(remittances.getCell('A3').value).toBe('Scheme Code');
+    expect(remittances.getCell('A4').value).toBe('Run not locked');
   });
 });
