@@ -1797,7 +1797,7 @@ describe('Permission matrix (e2e, real Postgres)', () => {
       .expect(403);
   });
 
-  it('lets a Company Admin delegate roles and permissions outside their own grants', async () => {
+  it('allows overlapping payroll and HR roles, role permissions and scoped Employee grants', async () => {
     const roles = dataSource.getRepository(Role);
     const permissions = dataSource.getRepository(Permission);
     const assignments = dataSource.getRepository(CompanyUserRole);
@@ -1807,7 +1807,13 @@ describe('Permission matrix (e2e, real Postgres)', () => {
       roles,
       permissions,
       COMPANY_ROLE_SEEDS.filter(({ name }) =>
-        ['COMPANY_ADMIN', 'PAYROLL_APPROVER'].includes(name),
+        [
+          'COMPANY_ADMIN',
+          'EMPLOYEE',
+          'HR_ADMIN',
+          'PAYROLL_APPROVER',
+          'PAYROLL_REVIEWER',
+        ].includes(name),
       ),
       companyId,
     );
@@ -1819,11 +1825,27 @@ describe('Permission matrix (e2e, real Postgres)', () => {
       company_id: companyId,
       name: 'PAYROLL_APPROVER',
     });
+    const reviewer = await roles.findOneByOrFail({
+      company_id: companyId,
+      name: 'PAYROLL_REVIEWER',
+    });
+    const hrAdmin = await roles.findOneByOrFail({
+      company_id: companyId,
+      name: 'HR_ADMIN',
+    });
+    const employeeRole = await roles.findOneByOrFail({
+      company_id: companyId,
+      name: 'EMPLOYEE',
+    });
+    const preparation = await permissions.findOneByOrFail({
+      name: 'payroll:runs',
+    });
     const custom = await roles.save({
       company_id: companyId,
       name: 'DELEGATED_ACCESS',
       display_name: 'Delegated access',
       default_scope_type: 'company',
+      permissions: [preparation],
     });
     await assignments.save({
       company_user_id: companyUserId,
@@ -1845,12 +1867,17 @@ describe('Permission matrix (e2e, real Postgres)', () => {
         company_id: companyId,
         user_id: recipient.id,
         status: 'active',
+        is_default: true,
+      });
+      await assignments.save({
+        company_user_id: membership.id,
+        role_id: employeeRole.id,
       });
       const approval = await permissions.findOneByOrFail({
         name: 'payroll:runs-approve',
       });
-      const preparation = await permissions.findOneByOrFail({
-        name: 'payroll:runs',
+      const review = await permissions.findOneByOrFail({
+        name: 'payroll:runs-review',
       });
       const kpi = await permissions.findOneByOrFail({
         name: 'kpi:self-service',
@@ -1868,22 +1895,68 @@ describe('Permission matrix (e2e, real Postgres)', () => {
       expect(session.body.permissions).not.toContain(approval.name);
       expect(session.body.permissions).not.toContain(kpi.name);
 
-      const roleChange = { assignments: [{ role_id: approver.id }] };
+      const recipientLogin = await http
+        .post('/api/auth/login')
+        .send({ email: recipient.email, password })
+        .expect(201);
+      const recipientToken = recipientLogin.body.access_token as string;
+      const recipientHeaders = { Authorization: `Bearer ${recipientToken}` };
+      await http.get('/api/employees').set(recipientHeaders).expect(403);
       await http
+        .post(`${member}/permissions`)
+        .set(headers)
+        .send({ permission_id: review.id })
+        .expect(201);
+      const employeeSession = await http
+        .get('/api/auth/session')
+        .set(recipientHeaders)
+        .expect(200);
+      expect(employeeSession.body.roles).toEqual(['EMPLOYEE']);
+      expect(employeeSession.body.companyWidePermissions).toContain(
+        review.name,
+      );
+      await http
+        .post(`${member}/permissions`)
+        .set(headers)
+        .send({ permission_id: employeesReadPermissionId })
+        .expect(201);
+      await http.get('/api/employees').set(recipientHeaders).expect(200);
+      await http
+        .delete(`${member}/permissions/${employeesReadPermissionId}`)
+        .set(headers)
+        .expect(200);
+      await http.get('/api/employees').set(recipientHeaders).expect(403);
+
+      await http
+        .patch(`${member}/roles`)
+        .set(headers)
+        .send({ assignments: [{ role_id: hrAdmin.id }] })
+        .expect(200);
+      await http
+        .post(`${member}/permissions`)
+        .set(headers)
+        .send({ permission_id: approval.id })
+        .expect(201);
+      const roleChange = {
+        assignments: [{ role_id: approver.id }, { role_id: reviewer.id }],
+      };
+      const preview = await http
         .patch(`${member}/roles`)
         .set(headers)
         .send({ ...roleChange, preview: true })
         .expect(200);
+      expect(preview.body.conflicts).toContainEqual(
+        expect.objectContaining({
+          rule: 'payroll-maker-checker',
+          severity: 'warning',
+          roles: ['HR_ADMIN', 'PAYROLL_APPROVER'],
+        }),
+      );
       await http
         .patch(`${member}/roles`)
         .set(headers)
         .send(roleChange)
         .expect(200);
-      await http
-        .post(`${member}/permissions`)
-        .set(headers)
-        .send({ permission_id: kpi.id })
-        .expect(201);
       await http
         .post(`/api/roles/${custom.id}/permissions`)
         .set(headers)
@@ -1897,28 +1970,28 @@ describe('Permission matrix (e2e, real Postgres)', () => {
       await http
         .patch(`/api/roles/${custom.id}`)
         .set(headers)
-        .send({ permission_ids: [approval.id, preparation.id] })
-        .expect(409);
+        .send({ permission_ids: [approval.id, preparation.id, kpi.id] })
+        .expect(200);
 
-      expect(
-        await assignments.existsBy({
-          company_user_id: membership.id,
-          role_id: approver.id,
-        }),
-      ).toBe(true);
+      const assignedRoles = await assignments.findBy({
+        company_user_id: membership.id,
+      });
+      expect(new Set(assignedRoles.map(({ role_id }) => role_id))).toEqual(
+        new Set([employeeRole.id, hrAdmin.id, approver.id, reviewer.id]),
+      );
       expect(
         await dataSource.getRepository(CompanyUserPermission).existsBy({
           company_user_id: membership.id,
-          permission_id: kpi.id,
+          permission_id: approval.id,
         }),
       ).toBe(true);
       const updatedRole = await roles.findOneOrFail({
         where: { id: custom.id },
         relations: { permissions: true },
       });
-      expect(updatedRole.permissions.map(({ id }) => id)).toEqual([
-        approval.id,
-      ]);
+      expect(new Set(updatedRole.permissions.map(({ id }) => id))).toEqual(
+        new Set([approval.id, preparation.id, kpi.id]),
+      );
     } finally {
       await memberships.delete({
         user_id: recipient.id,

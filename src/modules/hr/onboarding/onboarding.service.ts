@@ -39,8 +39,8 @@ import {
   type RoleAssignmentScopeValues,
 } from '../../companies/role-assignment-scope';
 import {
-  assertNoRoleConflicts,
   evaluateRoleConflicts,
+  getRoleAssignmentWarnings,
 } from '../../companies/role-conflicts';
 import {
   roleScopesById,
@@ -957,7 +957,7 @@ export class OnboardingService {
   ) {
     const normalized = this.normalizeProvisioning(provisioning);
     if (!normalized?.role_ids?.length) return;
-    const conflicts = await this.assignProvisioningRoles(
+    await this.assignProvisioningRoles(
       companyId,
       employee,
       normalized,
@@ -965,14 +965,6 @@ export class OnboardingService {
       actor,
       true,
     );
-    const blocking = conflicts.filter(
-      (conflict) => conflict.severity === 'blocking',
-    );
-    if (blocking.length)
-      throw new ConflictException({
-        message: 'Role assignment breaks segregation of duties',
-        conflicts: blocking,
-      });
   }
 
   private async assignProvisioningRoles(
@@ -1062,9 +1054,7 @@ export class OnboardingService {
     const conflicts =
       companyUserId == null
         ? evaluateRoleConflicts(candidates)
-        : await assertNoRoleConflicts(manager, companyUserId, candidates, {
-            preview,
-          });
+        : await getRoleAssignmentWarnings(manager, companyUserId, candidates);
     for (const role of roles) {
       if (actor && (!existing.has(role.id) || normalizedScopes.has(role.id))) {
         const scope = normalizedScopes.get(role.id) ?? existing.get(role.id);

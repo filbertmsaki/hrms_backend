@@ -1,4 +1,3 @@
-import { ConflictException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { effectivePermissions } from '../../common/utils/permission.util';
 import { isAssignmentActive } from '../../common/utils/access-grants.util';
@@ -14,9 +13,7 @@ import { Role } from '../roles/entities/role.entity';
 
 /**
  * Segregation-of-duties rules for role combinations held by one person
- * (docs/rbac-role-restructure-plan.md §3). Blocking conflicts are rejected
- * when a role is assigned or a permission is added to a role; warnings are
- * allowed and recorded in the audit trail.
+ * Findings are advisory during role assignment and available in Access review.
  */
 
 export type RoleForPolicy = {
@@ -30,7 +27,7 @@ export type RoleForPolicy = {
 
 export type RoleConflict = {
   rule: string;
-  severity: 'blocking' | 'warning';
+  severity: 'warning';
   roles: string[];
   message: string;
 };
@@ -98,29 +95,29 @@ export function evaluateRoleConflicts(roles: RoleForPolicy[]): RoleConflict[] {
       ) {
         add({
           rule: 'payroll-maker-checker',
-          severity: 'blocking',
+          severity: 'warning',
           roles: Array.from(new Set([a.name, b.name])),
           message:
             a.name === b.name
               ? `Role "${roleLabel(a)}" can both prepare and approve payroll or staff-loan transactions`
-              : `"${roleLabel(a)}" prepares payroll and "${roleLabel(b)}" approves it; one person cannot hold both`,
+              : `"${roleLabel(a)}" and "${roleLabel(b)}" give this person both payroll preparation and approval permissions`,
         });
       }
       if (a === b) continue;
       if (a.name === 'SYSTEM_ADMIN' && HR_AND_PAYROLL_ROLES.includes(b.name)) {
         add({
           rule: 'system-admin-separation',
-          severity: 'blocking',
+          severity: 'warning',
           roles: [a.name, b.name],
-          message: `A system administrator cannot also hold the HR or payroll role "${roleLabel(b)}"`,
+          message: `This person has system administration access and the HR or payroll role "${roleLabel(b)}"`,
         });
       }
       if (a.name === 'AUDITOR' && !AUDITOR_COMPATIBLE_ROLES.includes(b.name)) {
         add({
           rule: 'auditor-independence',
-          severity: 'blocking',
+          severity: 'warning',
           roles: [a.name, b.name],
-          message: `An auditor must stay read-only and cannot also hold "${roleLabel(b)}"`,
+          message: `This person has auditor access alongside "${roleLabel(b)}"`,
         });
       }
       if (
@@ -208,44 +205,21 @@ export async function loadRoleForPolicy(
   };
 }
 
-/**
- * Throws when the membership's roles, with `candidate` added or replacing
- * the same role, contain a blocking conflict. Returns the warnings.
- */
-export async function assertNoRoleConflicts(
+/** Returns the review findings that involve a proposed role assignment. */
+export async function getRoleAssignmentWarnings(
   manager: EntityManager,
   companyUserId: number,
   candidates: RoleForPolicy[],
-  options: { removeIds?: number[]; preview?: boolean } = {},
+  removedRoleIds: Iterable<number> = [],
 ): Promise<RoleConflict[]> {
   const current = await loadMembershipRolesForPolicy(manager, companyUserId);
   const replaced = new Set(candidates.map((candidate) => candidate.roleId));
-  for (const id of options.removeIds ?? []) replaced.add(id);
-  const conflicts = evaluateRoleConflicts([
+  for (const id of removedRoleIds) replaced.add(id);
+  const candidateNames = new Set(candidates.map((candidate) => candidate.name));
+  return evaluateRoleConflicts([
     ...current.filter((role) => !replaced.has(role.roleId)),
     ...candidates,
-  ]);
-  const blocking = conflicts.filter((c) => c.severity === 'blocking');
-  // Only report conflicts the candidates take part in, so an old violation
-  // never blocks an unrelated assignment.
-  const candidateNames = new Set(candidates.map((candidate) => candidate.name));
-  const relevant = blocking.filter((c) =>
-    c.roles.some((name) => candidateNames.has(name)),
-  );
-  if (options.preview) {
-    return conflicts.filter((conflict) =>
-      conflict.roles.some((name) => candidateNames.has(name)),
-    );
-  }
-  if (relevant.length) {
-    throw new ConflictException({
-      message: 'Role assignment breaks segregation of duties',
-      conflicts: relevant,
-    });
-  }
-  return conflicts.filter(
-    (c) =>
-      c.severity === 'warning' &&
-      c.roles.some((name) => candidateNames.has(name)),
+  ]).filter((conflict) =>
+    conflict.roles.some((name) => candidateNames.has(name)),
   );
 }

@@ -3,6 +3,7 @@ import {
   buildAccessGrant,
   DATA_SCOPE_PREFIX,
   isAssignmentActive,
+  isRoleAssignmentScope,
   todayIsoDate,
 } from '../../common/utils/access-grants.util';
 import { effectivePermissions } from '../../common/utils/permission.util';
@@ -22,19 +23,41 @@ export function activeCompanyRoleAssignments(membership: CompanyUser) {
 export function companyMembershipAccess(membership: CompanyUser) {
   const assignments = activeCompanyRoleAssignments(membership);
   const roles = assignments.map(({ role }) => role.name).filter(Boolean);
+  const employeeSeed =
+    roles.length && roles.every((role) => role === 'EMPLOYEE')
+      ? COMPANY_ROLE_SEEDS.find((seed) => seed.name === 'EMPLOYEE')
+      : undefined;
+  const employeePermissions = employeeSeed
+    ? new Set([
+        ...employeeSeed.permissionNames,
+        DATA_SCOPE_PREFIX + employeeSeed.defaultScope,
+      ])
+    : null;
   const direct = (membership.permission_assignments ?? []).filter(
     (assignment) =>
       assignment.permission &&
       assignment.permission.scope !== PermissionScope.PLATFORM &&
       isAssignmentActive(assignment),
   );
-  const permissions = new Set(direct.map(({ permission }) => permission.name));
+  const permissions = new Set(
+    direct
+      .filter(
+        ({ permission, scope_type }) =>
+          !employeePermissions ||
+          employeePermissions.has(permission.name) ||
+          (isRoleAssignmentScope(scope_type) &&
+            !permission.name.startsWith(DATA_SCOPE_PREFIX)),
+      )
+      .map(({ permission }) => permission.name),
+  );
   const grants: AccessGrant[] = [];
   for (const assignment of assignments) {
     const rolePermissions = (assignment.role.permissions ?? [])
       .filter(
         (permission) =>
-          permission && permission.scope !== PermissionScope.PLATFORM,
+          permission &&
+          permission.scope !== PermissionScope.PLATFORM &&
+          (!employeePermissions || employeePermissions.has(permission.name)),
       )
       .map((permission) => permission.name);
     for (const name of rolePermissions) {
@@ -42,7 +65,8 @@ export function companyMembershipAccess(membership: CompanyUser) {
         permissions.add(name);
     }
     const reach = assignment.scope_type ?? assignment.role.default_scope_type;
-    if (reach) permissions.add(DATA_SCOPE_PREFIX + reach);
+    if (reach && (!employeePermissions || reach === employeeSeed?.defaultScope))
+      permissions.add(DATA_SCOPE_PREFIX + reach);
     grants.push(
       buildAccessGrant({
         roleName: assignment.role.name,
@@ -54,7 +78,7 @@ export function companyMembershipAccess(membership: CompanyUser) {
     );
   }
   for (const assignment of direct) {
-    if (!assignment.scope_type) continue;
+    if (!isRoleAssignmentScope(assignment.scope_type)) continue;
     grants.push(
       buildAccessGrant({
         roleName: null,
@@ -64,32 +88,9 @@ export function companyMembershipAccess(membership: CompanyUser) {
       }),
     );
   }
-  const employeeSeed =
-    roles.length && roles.every((role) => role === 'EMPLOYEE')
-      ? COMPANY_ROLE_SEEDS.find((seed) => seed.name === 'EMPLOYEE')
-      : undefined;
-  const employeePermissions = employeeSeed
-    ? new Set([
-        ...employeeSeed.permissionNames,
-        DATA_SCOPE_PREFIX + employeeSeed.defaultScope,
-      ])
-    : null;
-  const flat = effectivePermissions(
-    employeePermissions
-      ? [...permissions].filter((permission) =>
-          employeePermissions.has(permission),
-        )
-      : permissions,
-  );
-  const allowed = new Set(flat);
   return {
     roles,
-    permissions: flat,
-    grants: grants.map((grant) => ({
-      ...grant,
-      permissions: grant.permissions.filter((permission) =>
-        allowed.has(permission),
-      ),
-    })),
+    permissions: effectivePermissions(permissions),
+    grants,
   };
 }

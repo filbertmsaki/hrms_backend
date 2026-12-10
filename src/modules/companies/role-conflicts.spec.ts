@@ -1,10 +1,9 @@
-import { ConflictException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { COMPANY_ROLE_SEEDS } from '../roles/company-role-catalog';
 import { CompanyUserPermission } from './entities/company-user-permission.entity';
 import {
-  assertNoRoleConflicts,
   evaluateRoleConflicts,
+  getRoleAssignmentWarnings,
   type RoleForPolicy,
 } from './role-conflicts';
 
@@ -57,7 +56,7 @@ describe('segregation of duties', () => {
     }
   });
 
-  it('blocks payroll preparer + approver', () => {
+  it('reports payroll preparation and approval as an advisory finding', () => {
     const conflicts = evaluateRoleConflicts([
       seed('PAYROLL_OFFICER'),
       seed('PAYROLL_APPROVER'),
@@ -65,14 +64,14 @@ describe('segregation of duties', () => {
     expect(conflicts).toEqual([
       expect.objectContaining({
         rule: 'payroll-maker-checker',
-        severity: 'blocking',
+        severity: 'warning',
       }),
     ]);
     expect(conflicts[0].message).toContain('Payroll Officer');
     expect(conflicts[0].message).toContain('Payroll Approver');
   });
 
-  it('blocks a custom role that carries both payroll sides', () => {
+  it('reports a custom role that carries both payroll sides', () => {
     const conflicts = evaluateRoleConflicts([
       {
         name: 'PAYROLL_ALL',
@@ -81,6 +80,7 @@ describe('segregation of duties', () => {
     ]);
     expect(conflicts[0]).toMatchObject({
       rule: 'payroll-maker-checker',
+      severity: 'warning',
       roles: ['PAYROLL_ALL'],
     });
   });
@@ -94,7 +94,7 @@ describe('segregation of duties', () => {
     ).toEqual([]);
   });
 
-  it('blocks system admin with HR or payroll roles, and auditor with write roles', () => {
+  it('reports system admin and auditor combinations for review', () => {
     const rules = (names: string[]) =>
       evaluateRoleConflicts(names.map((name) => seed(name))).map((c) => c.rule);
     expect(rules(['SYSTEM_ADMIN', 'HR_OFFICER'])).toContain(
@@ -115,23 +115,28 @@ describe('segregation of duties', () => {
     ]);
   });
 
-  it('rejects an assignment that creates a conflict and names it', async () => {
+  it('returns a warning when an assignment gives a preparer the approver role', async () => {
     const officer = seed('PAYROLL_OFFICER');
     await expect(
-      assertNoRoleConflicts(
+      getRoleAssignmentWarnings(
         managerWith([
           { name: officer.name, permissions: officer.permissions, role_id: 1 },
         ]),
         5,
         [{ ...seed('PAYROLL_APPROVER'), roleId: 2 }],
       ),
-    ).rejects.toBeInstanceOf(ConflictException);
+    ).resolves.toEqual([
+      expect.objectContaining({
+        rule: 'payroll-maker-checker',
+        severity: 'warning',
+      }),
+    ]);
   });
 
   it('ignores expired assignments and returns warnings', async () => {
     const approver = seed('PAYROLL_APPROVER');
     const hr = seed('HR_OFFICER');
-    const warnings = await assertNoRoleConflicts(
+    const warnings = await getRoleAssignmentWarnings(
       managerWith([
         {
           name: approver.name,
@@ -147,19 +152,26 @@ describe('segregation of duties', () => {
     expect(warnings.map((w) => w.rule)).toEqual(['hr-and-payroll-preparer']);
   });
 
-  it('blocks a payroll preparer role when a direct approval grant exists', async () => {
+  it('returns a warning when a direct approval grant overlaps a preparer role', async () => {
     await expect(
-      assertNoRoleConflicts(managerWith([], ['payroll:salary-approve']), 5, [
-        { ...seed('PAYROLL_OFFICER'), roleId: 1 },
-      ]),
-    ).rejects.toBeInstanceOf(ConflictException);
+      getRoleAssignmentWarnings(
+        managerWith([], ['payroll:salary-approve']),
+        5,
+        [{ ...seed('PAYROLL_OFFICER'), roleId: 1 }],
+      ),
+    ).resolves.toEqual([
+      expect.objectContaining({
+        rule: 'payroll-maker-checker',
+        severity: 'warning',
+      }),
+    ]);
   });
 
-  it('does not let an old unrelated violation block a new assignment', async () => {
+  it('omits findings unrelated to a new assignment', async () => {
     const officer = seed('PAYROLL_OFFICER');
     const approver = seed('PAYROLL_APPROVER');
     await expect(
-      assertNoRoleConflicts(
+      getRoleAssignmentWarnings(
         managerWith([
           { name: officer.name, permissions: officer.permissions, role_id: 1 },
           {

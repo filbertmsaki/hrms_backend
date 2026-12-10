@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PERMISSIONS_KEY } from '../decorators/permissions.decorator';
+import type { AuthenticatedUser } from '../interfaces/authenticated-user.interface';
 import { PermissionsGuard } from './permissions.guard';
 
 describe('PermissionsGuard', () => {
@@ -145,5 +146,50 @@ describe('PermissionsGuard', () => {
     await expect(guard.canActivate(buildExecutionContext())).rejects.toThrow(
       UnauthorizedException,
     );
+  });
+
+  it('uses the reach of a direct management grant for an Employee-only account', async () => {
+    const reflector = {
+      getAllAndMerge: jest.fn().mockReturnValue(['employees:read']),
+      getAllAndOverride: jest.fn().mockReturnValue(undefined),
+    } as unknown as Reflector;
+    const guard = new PermissionsGuard(reflector, {
+      logBestEffort: jest.fn(),
+    } as never);
+    const employeeGrant = {
+      role: 'EMPLOYEE',
+      permissions: ['employees:read'],
+      scopes: ['self' as const],
+      branchIds: null,
+      departmentIds: null,
+    };
+    const directGrant = {
+      ...employeeGrant,
+      role: null,
+      scopes: ['department' as const],
+      departmentIds: [42],
+    };
+    const user: AuthenticatedUser = {
+      id: 1,
+      email: 'member@example.test',
+      userType: 'COMPANY_USER',
+      scope: 'company',
+      roles: ['EMPLOYEE'],
+      permissions: ['employees:read', 'data_scope:self'],
+      grants: [employeeGrant, directGrant],
+    };
+    const request = { method: 'GET', originalUrl: '/api/employees', user };
+    const context = {
+      getClass: jest.fn(),
+      getHandler: jest.fn(),
+      switchToHttp: () => ({ getRequest: () => request }),
+    } as unknown as ExecutionContext;
+
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    expect(request.user.permissions).toEqual([
+      'employees:read',
+      'data_scope:department',
+    ]);
+    expect(request.user.permissionScopeGroups).toEqual([[directGrant]]);
   });
 });

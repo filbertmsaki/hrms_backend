@@ -1,5 +1,5 @@
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 import {
   PAYROLL_APPROVE_PERMISSIONS,
   PAYROLL_PREPARE_PERMISSIONS,
@@ -2720,7 +2720,7 @@ describe('OnboardingService', () => {
       expect(assignmentRepo.save).not.toHaveBeenCalled();
     });
 
-    it('blocks segregation-of-duties conflicts with 409', async () => {
+    it('saves an overlapping payroll assignment and returns a warning', async () => {
       const { manager, assignmentRepo } = buildManager(
         [{ id: 8, name: 'PAYROLL_APPROVER', permissions: [approve] }],
         [{ role_id: 9, name: 'PAYROLL_OFFICER', permissions: [prepare] }],
@@ -2733,8 +2733,15 @@ describe('OnboardingService', () => {
           manager,
           scopeActor,
         ),
-      ).rejects.toBeInstanceOf(ConflictException);
-      expect(assignmentRepo.save).not.toHaveBeenCalled();
+      ).resolves.toEqual([
+        expect.objectContaining({
+          rule: 'payroll-maker-checker',
+          severity: 'warning',
+        }),
+      ]);
+      expect(assignmentRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ company_user_id: 44, role_id: 8 }),
+      );
     });
 
     it('checks conflicts using the dated window of the new assignment', async () => {
@@ -2742,7 +2749,7 @@ describe('OnboardingService', () => {
         [{ id: 8, name: 'PAYROLL_APPROVER', permissions: [approve] }],
         [{ role_id: 9, name: 'PAYROLL_OFFICER', permissions: [prepare] }],
       );
-      // Existing role is open-ended, so any window overlaps: still blocked.
+      // An open-ended preparer role overlaps the new fixed-term assignment.
       await expect(
         service['assignProvisioningRoles'](
           10,
@@ -2754,8 +2761,15 @@ describe('OnboardingService', () => {
           manager,
           scopeActor,
         ),
-      ).rejects.toBeInstanceOf(ConflictException);
-      expect(assignmentRepo.save).not.toHaveBeenCalled();
+      ).resolves.toEqual([
+        expect.objectContaining({
+          rule: 'payroll-maker-checker',
+          severity: 'warning',
+        }),
+      ]);
+      expect(assignmentRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ role_id: 8, valid_to: '2027-01-01' }),
+      );
     });
   });
 });

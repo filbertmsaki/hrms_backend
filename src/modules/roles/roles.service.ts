@@ -5,15 +5,11 @@ import {
 import { PLATFORM_ROLE_SEEDS } from '../../modules/roles/platform-role-catalog';
 import {
   BadRequestException,
-  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import {
-  assertNoRoleConflicts,
-  evaluateRoleConflicts,
-} from '../companies/role-conflicts';
+import { getRoleAssignmentWarnings } from '../companies/role-conflicts';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
 import { PaginationDto, SortDirection } from '../../common/dto/pagination.dto';
@@ -323,12 +319,6 @@ export class RolesService {
       permissions,
     });
 
-    if (companyId !== null)
-      await this.assertPermissionKeepsDutiesSeparate(
-        role,
-        permissions.map(({ name }) => name),
-      );
-
     const savedRole = await this.rolesRepository.save(role);
 
     if (actor) {
@@ -573,20 +563,24 @@ export class RolesService {
           proposedScope?.scope_ids,
         );
 
-        const warnings = await assertNoRoleConflicts(manager, membership.id, [
-          {
-            roleId: role.id,
-            name: role.name,
-            displayName: role.display_name,
-            permissions: (role.permissions ?? []).map((p) => p.name),
-            validFrom: normalizedScope
-              ? normalizedScope.valid_from
-              : (assignment?.valid_from ?? null),
-            validTo: normalizedScope
-              ? normalizedScope.valid_to
-              : (assignment?.valid_to ?? null),
-          },
-        ]);
+        const warnings = await getRoleAssignmentWarnings(
+          manager,
+          membership.id,
+          [
+            {
+              roleId: role.id,
+              name: role.name,
+              displayName: role.display_name,
+              permissions: (role.permissions ?? []).map((p) => p.name),
+              validFrom: normalizedScope
+                ? normalizedScope.valid_from
+                : (assignment?.valid_from ?? null),
+              validTo: normalizedScope
+                ? normalizedScope.valid_to
+                : (assignment?.valid_to ?? null),
+            },
+          ],
+        );
 
         if (assignment && normalizedScope) {
           const previous = roleAssignmentScopeSnapshot(assignment);
@@ -772,48 +766,6 @@ export class RolesService {
     };
   }
 
-  /**
-   * A permission may not make the role itself, or any current holder's
-   * combination of roles, break segregation of duties.
-   */
-  private async assertPermissionKeepsDutiesSeparate(
-    role: { id?: number; name: string },
-    nextPermissions: string[],
-  ): Promise<void> {
-    const candidate = {
-      roleId: role.id,
-      name: role.name,
-      permissions: nextPermissions,
-    };
-    const ownConflicts = evaluateRoleConflicts([candidate]).filter(
-      (conflict) => conflict.severity === 'blocking',
-    );
-    if (ownConflicts.length) {
-      throw new ConflictException({
-        message: 'Permission breaks segregation of duties',
-        conflicts: ownConflicts,
-      });
-    }
-    if (role.id === undefined) return;
-    const holders = await this.companyUserRoleRepository.find({
-      where: { role_id: role.id },
-      select: { company_user_id: true, valid_from: true, valid_to: true },
-    });
-    for (const holder of holders) {
-      await assertNoRoleConflicts(
-        this.companyUserRoleRepository.manager,
-        holder.company_user_id,
-        [
-          {
-            ...candidate,
-            validFrom: holder.valid_from,
-            validTo: holder.valid_to,
-          },
-        ],
-      );
-    }
-  }
-
   async assignPermissionToRole(
     roleId: number,
     permissionId: number,
@@ -847,10 +799,6 @@ export class RolesService {
     const exists = currentPermissions.some((item) => item.id === permission.id);
 
     if (!exists) {
-      await this.assertPermissionKeepsDutiesSeparate(role, [
-        ...currentPermissions.map((item) => item.name),
-        permission.name,
-      ]);
       role.permissions = [...currentPermissions, permission];
       await this.rolesRepository.save(role);
 
@@ -1030,11 +978,6 @@ export class RolesService {
           role.default_scope_type ??
           'company',
       );
-      if (updatedCompanyId !== null && added.length)
-        await this.assertPermissionKeepsDutiesSeparate(
-          role,
-          role.permissions.map(({ name }) => name),
-        );
     }
 
     if (

@@ -88,6 +88,7 @@ export class PermissionsGuard implements CanActivate {
       '/leave/balances',
       '/leave/team-calendar',
     ];
+    let actorForScope = user;
     if (
       employeeOnly &&
       path !== '/employees/me' &&
@@ -95,17 +96,31 @@ export class PermissionsGuard implements CanActivate {
         (prefix) => path === prefix || path.startsWith(`${prefix}/`),
       )
     ) {
-      await this.securityEventsService.logBestEffort({
-        eventType: SecurityEventType.ACCESS_DENIED,
-        outcome: SecurityEventOutcome.DENIED,
-        actor: user,
-        reason: 'Employee-only role cannot access management endpoints',
-        metadata: {
-          method: request.method,
-          path: getRouteTemplate(request.route),
-        },
-      });
-      throw new ForbiddenException('Use the employee self-service workspace');
+      const directGrants = (user.grants ?? []).filter(
+        (grant) => grant.role === null && grant.scopes.length > 0,
+      );
+      const directlyGranted = (permission: string) =>
+        directGrants.some((grant) =>
+          hasPermission(grant.permissions, permission),
+        );
+      const directAccess =
+        matchMode === PermissionMatchMode.ANY
+          ? requiredPermissions.some(directlyGranted)
+          : requiredPermissions.every(directlyGranted);
+      if (!directAccess) {
+        await this.securityEventsService.logBestEffort({
+          eventType: SecurityEventType.ACCESS_DENIED,
+          outcome: SecurityEventOutcome.DENIED,
+          actor: user,
+          reason: 'Employee access to management requires a direct grant',
+          metadata: {
+            method: request.method,
+            path: getRouteTemplate(request.route),
+          },
+        });
+        throw new ForbiddenException('Use the employee self-service workspace');
+      }
+      actorForScope = { ...user, grants: directGrants };
     }
 
     const missingPermissions = requiredPermissions.filter(
@@ -140,11 +155,12 @@ export class PermissionsGuard implements CanActivate {
     // Scope the rest of the request to the roles that grant this route, so a
     // wide scope on one role cannot widen another role's actions.
     if (user.scope === 'company') {
-      request.user = narrowActorToPermissions(
-        user,
+      const scopedActor = narrowActorToPermissions(
+        actorForScope,
         requiredPermissions,
         matchMode === PermissionMatchMode.ALL,
       );
+      request.user = { ...scopedActor, grants: user.grants };
     }
 
     return true;

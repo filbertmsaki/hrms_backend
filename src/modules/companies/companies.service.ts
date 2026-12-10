@@ -46,9 +46,8 @@ import {
   type RoleAssignmentScopeValues,
 } from './role-assignment-scope';
 import {
-  assertNoRoleConflicts,
-  directPermissionForPolicy,
   evaluateRoleConflicts,
+  getRoleAssignmentWarnings,
 } from './role-conflicts';
 import { CompanyUserPermission } from './entities/company-user-permission.entity';
 import { initializeCompany } from './company-initialization';
@@ -1056,7 +1055,7 @@ export class CompaniesService {
       }
     }
 
-    const conflictWarnings = await assertNoRoleConflicts(
+    const conflictWarnings = await getRoleAssignmentWarnings(
       companyUserRoleRepository.manager,
       membership.id,
       requestedRoles.map((role) => {
@@ -1300,7 +1299,7 @@ export class CompaniesService {
         return { role, assignment, window };
       }),
     );
-    const conflicts = await assertNoRoleConflicts(
+    const conflicts = await getRoleAssignmentWarnings(
       manager,
       membership.id,
       proposed.map(({ role, window }) => ({
@@ -1313,7 +1312,7 @@ export class CompaniesService {
         validFrom: window.valid_from,
         validTo: window.valid_to,
       })),
-      { removeIds: [...removed], preview: dto.preview },
+      removed,
     );
     if (dto.preview) return { conflicts };
 
@@ -1808,9 +1807,6 @@ export class CompaniesService {
             },
             actor,
           );
-          await assertNoRoleConflicts(manager, membership.id, [
-            directPermissionForPolicy(permission, next),
-          ]);
           await repository.save(
             repository.create({
               ...current,
@@ -1901,9 +1897,6 @@ export class CompaniesService {
             isAssignmentActive(existing)
           )
             continue;
-          await assertNoRoleConflicts(manager, member.id, [
-            directPermissionForPolicy(permission),
-          ]);
           await grants.save(
             grants.create({
               ...existing,
