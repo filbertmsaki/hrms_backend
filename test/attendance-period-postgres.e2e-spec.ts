@@ -21,7 +21,8 @@ describe('Attendance closing and import against PostgreSQL', () => {
   const day = '2026-01-05';
 
   beforeAll(async () => {
-    if (!process.env.DB_NAME?.endsWith('_test_db'))
+    const databaseName = process.env.DB_NAME;
+    if (databaseName !== 'hrms_e2e' && !databaseName?.endsWith('_test_db'))
       throw new Error('Use a migrated attendance test database.');
     await AppDataSource.initialize();
   });
