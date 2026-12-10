@@ -121,7 +121,7 @@ export class AttendanceProcessingExceptionsService {
     qb: SelectQueryBuilder<AttendanceProcessingException>,
     companyId: number,
     query: QueryAttendanceExceptionsDto,
-    options: { includeStatus: boolean },
+    options: { includeStatus: boolean; employeeIds: number[] | null },
   ) {
     const {
       employee_id,
@@ -134,6 +134,13 @@ export class AttendanceProcessingExceptionsService {
     } = query;
 
     qb.where('exception.company_id = :companyId', { companyId });
+    if (options.employeeIds) {
+      qb.andWhere('exception.employee_id IN (:...scopedEmployeeIds)', {
+        scopedEmployeeIds: options.employeeIds.length
+          ? options.employeeIds
+          : [0],
+      });
+    }
 
     if (employee_id) {
       qb.andWhere('exception.employee_id = :employeeId', {
@@ -180,12 +187,19 @@ export class AttendanceProcessingExceptionsService {
    * Exceptions per status for the same filters as findAll (ignoring the
    * status filter and paging), so the page counters cover every match.
    */
-  async countByStatus(companyId: number, query: QueryAttendanceExceptionsDto) {
+  async countByStatus(
+    companyId: number,
+    query: QueryAttendanceExceptionsDto,
+    employeeIds: number[] | null = null,
+  ) {
     const qb = this.exceptionRepository
       .createQueryBuilder('exception')
       .leftJoin('exception.employee', 'employee')
       .leftJoin('exception.rawLog', 'rawLog');
-    this.applyListFilters(qb, companyId, query, { includeStatus: false });
+    this.applyListFilters(qb, companyId, query, {
+      includeStatus: false,
+      employeeIds,
+    });
     const rows = await qb
       .select('exception.status', 'status')
       .addSelect('COUNT(exception.id)', 'count')
@@ -201,7 +215,11 @@ export class AttendanceProcessingExceptionsService {
     return { total, counts };
   }
 
-  async findAll(companyId: number, query: QueryAttendanceExceptionsDto) {
+  async findAll(
+    companyId: number,
+    query: QueryAttendanceExceptionsDto,
+    employeeIds: number[] | null = null,
+  ) {
     const {
       page = 1,
       limit = 20,
@@ -224,7 +242,10 @@ export class AttendanceProcessingExceptionsService {
       .addSelect(['device.id', 'device.deviceName'])
       .leftJoin('exception.rawLog', 'rawLog')
       .addSelect(['rawLog.id', 'rawLog.employeeName']);
-    this.applyListFilters(qb, companyId, query, { includeStatus: true });
+    this.applyListFilters(qb, companyId, query, {
+      includeStatus: true,
+      employeeIds,
+    });
 
     const sortableColumns = new Set([
       'created_at',
@@ -251,7 +272,10 @@ export class AttendanceProcessingExceptionsService {
       .createQueryBuilder('exception')
       .leftJoin('exception.employee', 'employee')
       .leftJoin('exception.rawLog', 'rawLog');
-    this.applyListFilters(countQb, companyId, query, { includeStatus: true });
+    this.applyListFilters(countQb, companyId, query, {
+      includeStatus: true,
+      employeeIds,
+    });
 
     const [rows, total] = await Promise.all([
       qb
@@ -311,9 +335,14 @@ export class AttendanceProcessingExceptionsService {
     exceptionId: number,
     dto: UpdateAttendanceExceptionStatusDto,
     resolvedByCompanyUserId: number | null,
+    employeeIds: number[] | null = null,
   ) {
     const item = await this.exceptionRepository.findOne({
-      where: { id: exceptionId, companyId },
+      where: {
+        id: exceptionId,
+        companyId,
+        ...(employeeIds && { employeeId: In(employeeIds) }),
+      },
     });
     if (!item) {
       throw new NotFoundException('Attendance exception not found');

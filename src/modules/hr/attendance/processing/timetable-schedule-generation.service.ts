@@ -34,7 +34,13 @@ export type TimetableScheduleDefinition = {
   expectedCheckInTime: string | null;
   expectedCheckOutTime: string | null;
   overtimeAllowed: boolean | null;
-  assignmentSource: 'EMPLOYEE_TIMETABLE' | 'COMPANY_DEFAULT_TIMETABLE';
+  flexibleStartFrom?: string | null;
+  flexibleStartTo?: string | null;
+  minimumWorkMinutes?: number;
+  assignmentSource:
+    | 'EMPLOYEE_TIMETABLE'
+    | 'COMPANY_DEFAULT_TIMETABLE'
+    | 'SCOPED_TIMETABLE';
 };
 
 type TimetableBaseSchedule = {
@@ -45,12 +51,15 @@ type TimetableBaseSchedule = {
   expectedCheckInTime: string | null;
   expectedCheckOutTime: string | null;
   overtimeAllowed: boolean | null;
+  flexibleStartFrom?: string | null;
+  flexibleStartTo?: string | null;
+  minimumWorkMinutes?: number;
 };
 
 type TimetableResolutionContext = {
   timetable: Timetable;
   effectiveFrom: string;
-  assignmentSource: 'EMPLOYEE_TIMETABLE' | 'COMPANY_DEFAULT_TIMETABLE';
+  assignmentSource: TimetableScheduleDefinition['assignmentSource'];
 };
 
 const TIMETABLE_DEFINITION_RANGE_CONCURRENCY = 8;
@@ -100,6 +109,33 @@ export class TimetableScheduleGenerationService {
       scheduleDate,
       employee,
       resolution,
+    );
+  }
+
+  async buildScopedScheduleDefinition(
+    companyId: number,
+    employeeId: number,
+    timetableId: number,
+    scheduleDate: string,
+    effectiveFrom: string,
+  ) {
+    const [employee, timetable] = await Promise.all([
+      this.findEmployee(companyId, employeeId),
+      this.timetableRepository.findOne({
+        where: { id: timetableId, companyId },
+      }),
+    ]);
+    if (!timetable) return null;
+    return this.buildScheduleDefinitionFromContext(
+      companyId,
+      employeeId,
+      scheduleDate,
+      employee,
+      {
+        timetable,
+        effectiveFrom,
+        assignmentSource: 'SCOPED_TIMETABLE',
+      },
     );
   }
 
@@ -280,6 +316,9 @@ export class TimetableScheduleGenerationService {
       expectedCheckInTime: baseSchedule.expectedCheckInTime,
       expectedCheckOutTime: baseSchedule.expectedCheckOutTime,
       overtimeAllowed: baseSchedule.overtimeAllowed,
+      flexibleStartFrom: baseSchedule.flexibleStartFrom,
+      flexibleStartTo: baseSchedule.flexibleStartTo,
+      minimumWorkMinutes: baseSchedule.minimumWorkMinutes,
       assignmentSource,
     };
   }
@@ -410,6 +449,9 @@ export class TimetableScheduleGenerationService {
       expectedCheckInTime: day.expectedCheckInTime ?? null,
       expectedCheckOutTime: day.expectedCheckOutTime ?? null,
       overtimeAllowed: day.overtimeAllowed,
+      flexibleStartFrom: day.allowFlexibleTime ? day.flexibleStartFrom : null,
+      flexibleStartTo: day.allowFlexibleTime ? day.flexibleStartTo : null,
+      minimumWorkMinutes: day.minimumWorkMinutes,
     };
   }
 

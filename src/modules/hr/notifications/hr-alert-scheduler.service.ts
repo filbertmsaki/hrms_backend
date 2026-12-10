@@ -92,6 +92,49 @@ export class HrAlertSchedulerService {
         ...LATE_STATUSES,
       ]);
     }
+    await this.scanMissingPunches(
+      this.dateDaysAgo(0),
+      this.dateDaysAgo(ATTENDANCE_ALERT_LOOKBACK_DAYS),
+    );
+  }
+
+  private async scanMissingPunches(today: string, earliest: string) {
+    const rows = await this.attendanceSummaryRepository
+      .createQueryBuilder('summary')
+      .innerJoinAndSelect('summary.employee', 'employee')
+      .where('summary.attendance_date BETWEEN :earliest AND :today', {
+        earliest,
+        today,
+      })
+      .andWhere('summary.punch_status IN (:...statuses)', {
+        statuses: ['MISSING_CHECK_IN', 'MISSING_CHECK_OUT'],
+      })
+      .andWhere('employee.company_user_id IS NOT NULL')
+      .getMany();
+    for (const row of rows) {
+      const missingIn = row.punchStatus === 'MISSING_CHECK_IN';
+      const eventKey = missingIn
+        ? 'attendance.missing_check_in'
+        : 'attendance.missing_check_out';
+      await this.notify({
+        company_id: row.companyId,
+        receiver_company_user_id: row.employee.company_user_id!,
+        type: NotificationTypeEnum.ATTENDANCE_MISSING,
+        category: NotificationCategoryEnum.HR,
+        title: missingIn
+          ? 'Attendance check-in missing'
+          : 'Attendance check-out missing',
+        message: `Review the missing punch on ${row.attendanceDate}.`,
+        related_module: 'attendance',
+        entity_type: 'ATTENDANCE_DAILY_SUMMARY',
+        entity_id: row.id,
+        action_url: '/dashboard/attendance/attendance-history',
+        event_key: eventKey,
+        template_code: eventKey,
+        dedupe_key: `${eventKey}:${row.id}:${row.employee.company_user_id}`,
+        metadata: { attendance_date: row.attendanceDate },
+      });
+    }
   }
 
   private async scanAttendanceDate(

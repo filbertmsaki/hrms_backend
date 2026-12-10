@@ -11,6 +11,7 @@ import { hashPassword } from '../../../../common/utils/hash.util';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import {
   HikvisionDeviceUserInput,
+  HikvisionNormalizedUser,
   HikvisionUserSearchOptions,
 } from '../../../hikvision/hikvision-user-management.service';
 import { HikvisionUserManagementService } from '../../../hikvision/hikvision-user-management.service';
@@ -59,6 +60,10 @@ import {
   toNullableString,
   toObject,
 } from '../../../hikvision/helpers/hikvision-utils';
+import {
+  compareReaderUser,
+  type ReaderUserVerification,
+} from './reader-user-verification';
 
 type CredentialBundle = {
   password: string | null;
@@ -249,6 +254,7 @@ export class EmployeeDeviceAssignmentsService {
           device.id,
           deviceEmployeeNo,
           settings,
+          payload,
         );
 
         created += 1;
@@ -299,6 +305,11 @@ export class EmployeeDeviceAssignmentsService {
       dto,
     );
     const requestedEmployeeNo = toNullableString(dto.employee_no);
+    if (dto.link_existing && !requestedEmployeeNo) {
+      throw new BadRequestException(
+        'Select an existing device user number to link',
+      );
+    }
 
     if (requestedEmployeeNo) {
       const existingByEmployeeNo = await this.assignmentRepository.findOne({
@@ -343,12 +354,24 @@ export class EmployeeDeviceAssignmentsService {
             'This device user was explicitly unlinked and requires a separate historical attendance review before relinking.',
           );
         }
+        const observed =
+          await this.hikvisionUserManagementService.getUserByEmployeeNumber(
+            companyId,
+            device.id,
+            requestedEmployeeNo,
+          );
+        if (!observed.user) {
+          throw new ConflictException(
+            'This user is missing from the reader. Import the latest device users and try again.',
+          );
+        }
         const linked = await this.linkExistingLocalDeviceUser(
           companyId,
           employee,
           device,
           existingByEmployeeNo,
           settings,
+          observed.user,
           dto.password,
         );
 
@@ -356,10 +379,10 @@ export class EmployeeDeviceAssignmentsService {
           message:
             'Existing Hikvision device user linked to employee successfully',
           employee: this.mapEmployeeSummary(employee),
-          device_id: deviceId,
+          device_id: device.id,
           result: {
             status: 'LINKED',
-            device_id: deviceId,
+            device_id: device.id,
             employee_id: employee.id,
             device_employee_no: linked.assignment.employeeNo,
             local_updates: {
@@ -377,6 +400,25 @@ export class EmployeeDeviceAssignmentsService {
       }
     }
 
+    if (dto.link_existing) {
+      throw new ConflictException(
+        'The selected reader user is no longer available to link. Import the latest device users and try again.',
+      );
+    }
+    if (
+      requestedEmployeeNo &&
+      (
+        await this.hikvisionUserManagementService.validateUserExistsOnDevice(
+          companyId,
+          device.id,
+          requestedEmployeeNo,
+        )
+      ).exists
+    ) {
+      throw new ConflictException(
+        'This number already exists on the reader. Import it and link the existing user.',
+      );
+    }
     const deviceEmployeeNo =
       requestedEmployeeNo ??
       (await this.resolveAvailableDeviceEmployeeNo(companyId, device.id));
@@ -392,10 +434,10 @@ export class EmployeeDeviceAssignmentsService {
     return {
       message: 'Employee registered on Hikvision device successfully',
       employee: this.mapEmployeeSummary(employee),
-      device_id: deviceId,
+      device_id: device.id,
       result: {
         status: 'SYNCED',
-        device_id: deviceId,
+        device_id: device.id,
         employee_id: employee.id,
         device_employee_no: created.assignment.employeeNo,
         device_result: created.deviceResult,
@@ -464,6 +506,10 @@ export class EmployeeDeviceAssignmentsService {
         last_device_modify_at: new Date().toISOString(),
       },
     });
+    this.storeReaderVerification(
+      assignment,
+      await this.verifyReaderSettings(companyId, deviceId, payload),
+    );
 
     const saved = await this.assignmentRepository.save(assignment);
     await this.replaceRightPlans(deviceId, saved, settings.rightPlan);
@@ -518,6 +564,7 @@ export class EmployeeDeviceAssignmentsService {
       device.id,
       deviceEmployeeNo,
       settings,
+      payload,
       password,
     );
 
@@ -530,6 +577,7 @@ export class EmployeeDeviceAssignmentsService {
     device: AttendanceDevice,
     assignment: EmployeeDeviceAssignment,
     settings: AssignmentSettings,
+    observed: HikvisionNormalizedUser,
     password?: string,
   ): Promise<LinkExistingDeviceUserResult> {
     return this.dataSource.transaction(async (manager) => {
@@ -538,27 +586,87 @@ export class EmployeeDeviceAssignmentsService {
       );
       const currentAssignment = await assignmentRepository.findOneOrFail({
         where: { id: assignment.id, companyId },
+        lock: { mode: 'pessimistic_write' },
       });
+      if (
+        currentAssignment.employeeId !== null &&
+        currentAssignment.employeeId !== employee.id
+      ) {
+        throw new ConflictException(
+          'This reader number is already linked to another employee',
+        );
+      }
+      if (currentAssignment.metadata?.attendance_identity_unlinked === true) {
+        throw new ConflictException(
+          'This reader user requires a historical attendance review before relinking',
+        );
+      }
+      const previousIdentity = await manager
+        .getRepository(EmployeeDeviceIdentity)
+        .findOne({
+          where: {
+            companyId,
+            deviceId: device.id,
+            employeeNo: currentAssignment.employeeNo,
+          },
+          lock: { mode: 'pessimistic_write' },
+        });
+      if (previousIdentity && previousIdentity.employeeId !== employee.id) {
+        throw new ConflictException(
+          'This reader number belongs to another employee’s attendance history. Review the device identity before linking.',
+        );
+      }
+      if (
+        currentAssignment.employeeId === null &&
+        currentAssignment.employeeName?.trim() &&
+        currentAssignment.employeeName.trim() !== observed.name?.trim()
+      ) {
+        throw new ConflictException(
+          'The reader name for this number has changed. Import the latest device users and verify the identity.',
+        );
+      }
       const snapshot = this.cloneAssignment(currentAssignment);
       const now = new Date();
 
       currentAssignment.companyId = companyId;
       currentAssignment.employeeId = employee.id;
-      currentAssignment.employeeName = this.buildEmployeeDisplayName(employee);
+      currentAssignment.employeeName = observed.name;
       currentAssignment.deviceId = device.id;
       currentAssignment.employeeNo = currentAssignment.employeeNo.trim();
       this.applySettingsToAssignment(currentAssignment, settings);
+      const verification = compareReaderUser(
+        {
+          employee_no: currentAssignment.employeeNo,
+          user_verify_mode: settings.userVerifyMode,
+          door_right: settings.doorRight,
+          local_ui_right: settings.localUiRight,
+          close_delay_enabled: settings.closeDelayEnabled,
+          max_open_door_time: settings.maxOpenDoorTime,
+          open_door_time: settings.openDoorTime,
+          right_plan: settings.rightPlan.map((plan) => ({
+            door_no: plan.doorNo,
+            plan_template_no: plan.planTemplateNo,
+          })),
+          valid: {
+            enable: settings.validEnabled,
+            begin_time: this.toIsoLikeString(settings.validBeginTime),
+            end_time: this.toIsoLikeString(settings.validEndTime),
+          },
+        },
+        observed,
+      );
       currentAssignment.syncStatus =
-        currentAssignment.syncStatus ??
-        EmployeeDeviceAssignmentSyncStatusEnum.SYNCED;
-      currentAssignment.lastSyncedAt = now;
+        verification.status === 'VERIFIED'
+          ? EmployeeDeviceAssignmentSyncStatusEnum.SYNCED
+          : EmployeeDeviceAssignmentSyncStatusEnum.PENDING;
       currentAssignment.metadata = mergeMetadata(currentAssignment.metadata, {
         hikvision: {
           linked_backend_employee_id: employee.id,
           linked_backend_employee_at: now.toISOString(),
-          linked_without_device_lookup: true,
+          linked_without_device_lookup: false,
         },
       });
+      this.storeReaderVerification(currentAssignment, verification);
 
       if (password?.trim()) {
         this.applyPasswordStateToAssignment(
@@ -584,7 +692,7 @@ export class EmployeeDeviceAssignmentsService {
         employee.id,
         currentAssignment.employeeNo,
         device.id,
-        { hikvision: { last_synced_at: new Date().toISOString() } },
+        { hikvision: { linked_backend_employee_at: now.toISOString() } },
         manager,
       );
 
@@ -810,7 +918,7 @@ export class EmployeeDeviceAssignmentsService {
       userVerifyMode,
     );
 
-    assignment.userVerifyMode = result.user_verify_mode;
+    this.updateUnverifiedReaderMode(assignment, result.user_verify_mode);
     assignment.syncStatus = EmployeeDeviceAssignmentSyncStatusEnum.SYNCED;
     assignment.lastSyncedAt = new Date();
     assignment.metadata = mergeMetadata(assignment.metadata, {
@@ -1523,6 +1631,10 @@ export class EmployeeDeviceAssignmentsService {
         resync_operation: deviceState.exists ? 'UPDATE' : 'CREATE',
       },
     });
+    this.storeReaderVerification(
+      assignment,
+      await this.verifyReaderSettings(companyId, deviceId, payload),
+    );
     const saved = await this.assignmentRepository.save(assignment);
     await this.replaceRightPlans(deviceId, saved, settings.rightPlan);
 
@@ -1763,41 +1875,47 @@ export class EmployeeDeviceAssignmentsService {
     deviceId: number,
     deviceEmployeeNo: string,
     settings: AssignmentSettings,
+    payload: HikvisionDeviceUserInput,
     password?: string,
   ): Promise<EmployeeDeviceAssignment> {
     const now = new Date();
-    const assignment = await this.assignmentRepository.save(
-      this.assignmentRepository.create({
-        companyId,
-        employeeId: employee.id,
-        employeeNo: deviceEmployeeNo,
-        employeeName: this.buildEmployeeDisplayName(employee),
-        deviceId,
-        organizationId: settings.organizationId,
-        userVerifyMode: settings.userVerifyMode,
-        validEnabled: settings.validEnabled,
-        validBeginTime: settings.validBeginTime,
-        validEndTime: settings.validEndTime,
-        doorRight: settings.doorRight,
-        localUiRight: settings.localUiRight,
-        closeDelayEnabled: settings.closeDelayEnabled,
-        maxOpenDoorTime: settings.maxOpenDoorTime,
-        openDoorTime: settings.openDoorTime,
-        syncStatus: EmployeeDeviceAssignmentSyncStatusEnum.SYNCED,
-        lastSyncedAt: now,
-        metadata: mergeMetadata(settings.metadata, {
-          hikvision: {
-            hikvision_employee_no: deviceEmployeeNo,
-            access_group_id: settings.accessGroupId,
-            access_group_name: settings.accessGroupName,
-            user_verify_mode: settings.userVerifyMode,
-            last_device_registration_at: now.toISOString(),
-          },
-        }),
-      }),
+    const verification = await this.verifyReaderSettings(
+      companyId,
+      deviceId,
+      payload,
     );
-
+    const pendingAssignment = this.assignmentRepository.create({
+      companyId,
+      employeeId: employee.id,
+      employeeNo: deviceEmployeeNo,
+      employeeName: this.buildEmployeeDisplayName(employee),
+      deviceId,
+      organizationId: settings.organizationId,
+      userVerifyMode: settings.userVerifyMode,
+      validEnabled: settings.validEnabled,
+      validBeginTime: settings.validBeginTime,
+      validEndTime: settings.validEndTime,
+      doorRight: settings.doorRight,
+      localUiRight: settings.localUiRight,
+      closeDelayEnabled: settings.closeDelayEnabled,
+      maxOpenDoorTime: settings.maxOpenDoorTime,
+      openDoorTime: settings.openDoorTime,
+      syncStatus: EmployeeDeviceAssignmentSyncStatusEnum.SYNCED,
+      lastSyncedAt: now,
+      metadata: mergeMetadata(settings.metadata, {
+        hikvision: {
+          hikvision_employee_no: deviceEmployeeNo,
+          access_group_id: settings.accessGroupId,
+          access_group_name: settings.accessGroupName,
+          user_verify_mode: settings.userVerifyMode,
+          last_device_registration_at: now.toISOString(),
+          reader_verification: verification,
+        },
+      }),
+    });
+    let assignment: EmployeeDeviceAssignment | undefined;
     try {
+      assignment = await this.assignmentRepository.save(pendingAssignment);
       await this.replaceRightPlans(deviceId, assignment, settings.rightPlan);
       await this.hikvisionHelper.upsertDeviceIdentity(
         companyId,
@@ -1827,14 +1945,62 @@ export class EmployeeDeviceAssignmentsService {
       }
       return assignment;
     } catch (error) {
-      await this.assignmentRepository.delete({ id: assignment.id });
-      await this.rollbackDeviceUserRegistration(
-        companyId,
-        deviceId,
-        assignment.employeeNo,
-      );
+      if (assignment)
+        await this.assignmentRepository.delete({ id: assignment.id });
+      const existing = await this.assignmentRepository.exists({
+        where: { companyId, deviceId, employeeNo: deviceEmployeeNo },
+        withDeleted: true,
+      });
+      if (!existing)
+        await this.rollbackDeviceUserRegistration(
+          companyId,
+          deviceId,
+          deviceEmployeeNo,
+        );
       throw error;
     }
+  }
+
+  private async verifyReaderSettings(
+    companyId: number,
+    deviceId: number,
+    payload: HikvisionDeviceUserInput,
+  ): Promise<ReaderUserVerification> {
+    try {
+      const observed =
+        await this.hikvisionUserManagementService.getUserByEmployeeNumber(
+          companyId,
+          deviceId,
+          payload.employee_no,
+        );
+      return compareReaderUser(payload, observed.user);
+    } catch {
+      return {
+        status: 'UNAVAILABLE',
+        checked_at: new Date().toISOString(),
+        differences: [],
+      };
+    }
+  }
+
+  private storeReaderVerification(
+    assignment: EmployeeDeviceAssignment,
+    verification: ReaderUserVerification,
+  ): void {
+    assignment.metadata = mergeMetadata(assignment.metadata, {
+      hikvision: { reader_verification: verification },
+    });
+  }
+
+  private updateUnverifiedReaderMode(
+    assignment: EmployeeDeviceAssignment,
+    mode: string | null,
+  ): void {
+    if (assignment.userVerifyMode === mode) return;
+    assignment.userVerifyMode = mode;
+    assignment.metadata = mergeMetadata(assignment.metadata, {
+      hikvision: { reader_verification: null },
+    });
   }
 
   private async resolveSettingsFromAssignment(
@@ -2061,10 +2227,10 @@ export class EmployeeDeviceAssignmentsService {
     companyId: number,
     deviceId: number,
   ): Promise<string> {
-    const nextBase = await this.resolveNextDeviceEmployeeNumber(companyId);
-
     for (let attempt = 0; attempt < 500; attempt += 1) {
-      const candidate = this.formatDeviceEmployeeNo(nextBase + attempt);
+      const candidate = this.formatDeviceEmployeeNo(
+        await this.reserveDeviceEmployeeNumber(companyId),
+      );
       const existsOnDevice =
         await this.hikvisionUserManagementService.validateUserExistsOnDevice(
           companyId,
@@ -2099,34 +2265,38 @@ export class EmployeeDeviceAssignmentsService {
     );
   }
 
-  private async resolveNextDeviceEmployeeNumber(
+  private async reserveDeviceEmployeeNumber(
     companyId: number,
   ): Promise<number> {
-    const assignments = await this.assignmentRepository.find({
-      where: { companyId },
-      select: ['employeeNo'],
-      withDeleted: true,
-    });
-
-    const identities = await this.employeeDeviceIdentityRepository.find({
-      where: { companyId },
-      select: ['employeeNo'],
-    });
-
-    const usedNumbers = [...assignments, ...identities]
-      .map((item) => String(item.employeeNo ?? '').trim())
-      .filter((value) => /^\d{1,8}$/.test(value))
-      .map((value) => Number.parseInt(value, 10))
-      .filter((value) => Number.isFinite(value));
-
-    const next = usedNumbers.length > 0 ? Math.max(...usedNumbers) + 1 : 1;
-    if (next > 99_999_999) {
+    // Commit before contacting the reader, which may accept a write before the
+    // application receives its response.
+    const [reservation] = await this.dataSource.query<
+      { last_number: number }[]
+    >(
+      `
+      WITH existing AS (
+        SELECT btrim(employee_no) AS employee_no FROM employee_device_assignments WHERE company_id = $1
+        UNION ALL
+        SELECT btrim(employee_no) FROM employee_device_identities WHERE company_id = $1
+      ), next_number AS (
+        SELECT COALESCE(MAX(CASE WHEN employee_no ~ '^[0-9]{1,8}$' THEN employee_no::integer END), 0) + 1 AS number
+        FROM existing
+      )
+      INSERT INTO device_employee_number_sequences (company_id, last_number)
+      SELECT $1, number FROM next_number WHERE number <= 99999999
+      ON CONFLICT (company_id) DO UPDATE SET
+        last_number = GREATEST(device_employee_number_sequences.last_number + 1, EXCLUDED.last_number)
+      WHERE device_employee_number_sequences.last_number < 99999999
+      RETURNING last_number
+    `,
+      [companyId],
+    );
+    if (!reservation) {
       throw new ConflictException(
         'No 8-digit Hikvision employee numbers are available',
       );
     }
-
-    return next;
+    return reservation.last_number;
   }
 
   private formatDeviceEmployeeNo(sequence: number): string {
@@ -2637,7 +2807,8 @@ export class EmployeeDeviceAssignmentsService {
     syncStatus: 'SYNCED' | 'PENDING',
     passwordHash: string | null,
   ) {
-    assignment.userVerifyMode = userVerifyMode ?? assignment.userVerifyMode;
+    if (userVerifyMode)
+      this.updateUnverifiedReaderMode(assignment, userVerifyMode);
     assignment.metadata = mergeMetadata(assignment.metadata, {
       hikvision: {
         device_password_hash: passwordHash,
@@ -2967,7 +3138,7 @@ export class EmployeeDeviceAssignmentsService {
             userVerifyMode,
           );
 
-    assignment.userVerifyMode = result.user_verify_mode;
+    this.updateUnverifiedReaderMode(assignment, result.user_verify_mode);
     assignment.syncStatus = EmployeeDeviceAssignmentSyncStatusEnum.SYNCED;
     assignment.lastSyncedAt = new Date();
     assignment.metadata = mergeMetadata(assignment.metadata, {
@@ -3531,6 +3702,7 @@ export class EmployeeDeviceAssignmentsService {
       open_door_time: item.openDoorTime,
       sync_status: item.syncStatus,
       last_synced_at: item.lastSyncedAt,
+      reader_verification: hikvisionMetadata.reader_verification ?? null,
       password_enabled: passwordState.password_enabled,
       password_sync_status: passwordState.password_sync_status,
       password_last_synced_at: passwordState.password_last_synced_at,

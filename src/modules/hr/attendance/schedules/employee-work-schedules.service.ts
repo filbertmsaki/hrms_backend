@@ -122,10 +122,15 @@ export class EmployeeWorkSchedulesService {
     from?: string,
     to?: string,
     employeeId?: number,
+    scope: number[] | null = null,
   ) {
     const qb = this.schedules
       .createQueryBuilder('schedule')
       .where('schedule.company_id = :companyId', { companyId });
+    if (scope)
+      qb.andWhere('schedule.employee_id IN (:...scope)', {
+        scope: scope.length ? scope : [0],
+      });
     if (from) qb.andWhere('schedule.schedule_date >= :from', { from });
     if (to) qb.andWhere('schedule.schedule_date <= :to', { to });
     if (employeeId)

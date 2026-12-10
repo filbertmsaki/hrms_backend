@@ -158,7 +158,11 @@ export class ShiftAssignmentsService {
     );
   }
 
-  async findAll(companyId: number, query: ShiftAssignmentQueryDto) {
+  async findAll(
+    companyId: number,
+    query: ShiftAssignmentQueryDto,
+    scope: number[] | null = null,
+  ) {
     const {
       page = 1,
       limit = 20,
@@ -172,6 +176,10 @@ export class ShiftAssignmentsService {
     const qb = this.shiftAssignmentRepository
       .createQueryBuilder('assignment')
       .where('assignment.company_id = :companyId', { companyId });
+    if (scope)
+      qb.andWhere('assignment.employee_id IN (:...scope)', {
+        scope: scope.length ? scope : [0],
+      });
     if (employee_id)
       qb.andWhere('assignment.employee_id = :employeeId', {
         employeeId: employee_id,

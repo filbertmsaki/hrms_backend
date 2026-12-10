@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { SortDirection } from '../../../../common/dto/pagination.dto';
 import { buildPaginationMeta } from '../../shared/hr.utils';
 import { formatEmployeeDisplayName } from '../../employees/employee-name.util';
@@ -225,9 +225,16 @@ export class AttendanceRecalculationService {
     }
   }
 
-  async processPendingJobs(limit = 20) {
+  async processPendingJobs(
+    limit = 20,
+    scope?: { companyId: number; employeeIds: number[] | null },
+  ) {
     const jobs = await this.jobRepository.find({
-      where: { status: AttendanceProcessingJobStatusEnum.PENDING },
+      where: {
+        status: AttendanceProcessingJobStatusEnum.PENDING,
+        ...(scope && { companyId: scope.companyId }),
+        ...(scope?.employeeIds && { employeeId: In(scope.employeeIds) }),
+      },
       order: { createdAt: 'ASC' },
       take: limit,
     });
@@ -367,7 +374,11 @@ export class AttendanceRecalculationService {
     }
   }
 
-  async findJobs(companyId: number, query: QueryAttendanceProcessingJobsDto) {
+  async findJobs(
+    companyId: number,
+    query: QueryAttendanceProcessingJobsDto,
+    employeeIds: number[] | null = null,
+  ) {
     const {
       page = 1,
       limit = 20,
@@ -392,6 +403,11 @@ export class AttendanceRecalculationService {
         'employee.preferred_name',
       ])
       .where('job.company_id = :companyId', { companyId });
+
+    if (employeeIds)
+      qb.andWhere('job.employee_id IN (:...scopedEmployeeIds)', {
+        scopedEmployeeIds: employeeIds.length ? employeeIds : [0],
+      });
 
     if (status) qb.andWhere('job.status = :status', { status });
     if (employee_id)

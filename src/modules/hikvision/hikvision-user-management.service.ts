@@ -116,7 +116,7 @@ type HikvisionHttpResult = {
   parsed: Record<string, unknown> | string;
 };
 
-type HikvisionNormalizedUser = {
+export type HikvisionNormalizedUser = {
   employee_no: string;
   name: string | null;
   user_type: string | null;

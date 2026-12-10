@@ -206,6 +206,26 @@ export class AttendancePoliciesService {
     );
   }
 
+  async duplicate(companyId: number, id: number, name: string) {
+    const source = await this.attendancePolicyRepository.findOneBy({
+      company_id: companyId,
+      id,
+    });
+    if (!source) throw new NotFoundException('Attendance policy not found');
+    const normalizedName = this.normalizeOptionalString(name)!;
+    await this.ensureUniquePolicyName(companyId, normalizedName);
+    return this.attendancePolicyRepository.save(
+      this.attendancePolicyRepository.create({
+        ...source,
+        id: undefined,
+        name: normalizedName,
+        is_active: false,
+        created_at: undefined,
+        updated_at: undefined,
+      }),
+    );
+  }
+
   async findAll(companyId: number, query: AttendancePolicyQueryDto) {
     const {
       page = 1,

@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   Patch,
@@ -11,8 +12,11 @@ import {
   Query,
   Res,
   Req,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { AuthGuard } from '@nestjs/passport';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -21,6 +25,7 @@ import { Permissions } from '../../../../common/decorators/permissions.decorator
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { HrAccessService } from '../../shared/hr-access.service';
 import {
   ApiActionOperation,
   ApiListOperation,
@@ -54,6 +59,10 @@ import {
   UpdateAttendanceExemptionsDto,
 } from './dtos/update-attendance-exemptions.dto';
 import { UpsertAttendanceDailySummaryAdjustmentDto } from './dtos/upsert-attendance-daily-summary-adjustment.dto';
+import {
+  AttendancePunchImportService,
+  type AttendanceImportFile,
+} from './attendance-punch-import.service';
 
 @ApiTags('Attendance Processing')
 @ApiBearerAuth('access-token')
@@ -69,7 +78,36 @@ export class AttendanceProcessingController {
     private readonly exemptionService: AttendanceExemptionService,
     private readonly cleanupSettings: AttendanceCleanupSettingsService,
     private readonly cleanupMonitor: AttendanceCleanupMonitorService,
+    private readonly hrAccessService: HrAccessService,
+    private readonly punchImports: AttendancePunchImportService,
   ) {}
+
+  @Post('punch-imports/preview')
+  @UseGuards(PermissionsGuard)
+  @Permissions('attendance_processing:execute')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 2 * 1024 * 1024 } }),
+  )
+  previewPunchImport(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @UploadedFile() file: AttendanceImportFile | undefined,
+  ) {
+    return this.punchImports.preview(req.user, file);
+  }
+
+  @Post('punch-imports')
+  @UseGuards(PermissionsGuard)
+  @Permissions('attendance_processing:execute')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 2 * 1024 * 1024 } }),
+  )
+  importPunches(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @UploadedFile() file: AttendanceImportFile | undefined,
+    @Body('sha256') sha256: string,
+  ) {
+    return this.punchImports.import(req.user, file, sha256);
+  }
 
   @Get('processing/cleanup-settings')
   @UseGuards(PermissionsGuard)
@@ -113,10 +151,11 @@ export class AttendanceProcessingController {
     'Process Attendance Range',
     'Transform raw logs into processed events and daily summaries',
   )
-  processRange(
+  async processRange(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Body() dto: ProcessAttendanceRangeDto,
   ) {
+    await this.assertProcessingScope(req.user, dto.employee_id);
     return this.processingService.processRange(req.user.companyId!, dto);
   }
 
@@ -127,8 +166,17 @@ export class AttendanceProcessingController {
     'Run Pending Recalculation Jobs',
     'Execute queued attendance recalculation jobs',
   )
-  runPendingJobs(@Body() dto: ProcessPendingRecalculationJobsDto) {
-    return this.recalculationService.processPendingJobs(dto.limit ?? 20);
+  async runPendingJobs(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Body() dto: ProcessPendingRecalculationJobsDto,
+  ) {
+    const employeeIds = await this.hrAccessService.getAccessibleEmployeeIds(
+      req.user,
+    );
+    return this.recalculationService.processPendingJobs(dto.limit ?? 20, {
+      companyId: req.user.companyId!,
+      employeeIds,
+    });
   }
 
   @Get('processing/jobs')
@@ -138,11 +186,18 @@ export class AttendanceProcessingController {
     'Attendance Processing Jobs',
     'List attendance recalculation jobs',
   )
-  getJobs(
+  async getJobs(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Query() query: QueryAttendanceProcessingJobsDto,
   ) {
-    return this.recalculationService.findJobs(req.user.companyId!, query);
+    const employeeIds = await this.hrAccessService.getAccessibleEmployeeIds(
+      req.user,
+    );
+    return this.recalculationService.findJobs(
+      req.user.companyId!,
+      query,
+      employeeIds,
+    );
   }
 
   @Post('daily-summaries/refresh')
@@ -152,14 +207,16 @@ export class AttendanceProcessingController {
     'Refresh Attendance Daily Summaries',
     'Refresh attendance for a date range by either rebuilding summaries only or reprocessing from raw logs.',
   )
-  refreshDailySummaries(
+  async refreshDailySummaries(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Body() dto: RefreshAttendanceDailySummariesDto,
   ) {
+    const normalized = this.normalizeRefreshDailySummariesDto(dto);
+    await this.assertProcessingScope(req.user, normalized.employee_id);
     return this.recalculationService.refreshSummaries(
       req.user.companyId!,
       req.user.companyMembershipId ?? null,
-      this.normalizeRefreshDailySummariesDto(dto),
+      normalized,
     );
   }
 
@@ -170,8 +227,11 @@ export class AttendanceProcessingController {
     'Attendance Exemptions',
     'List employees exempt from attendance tracking',
   )
-  getExemptions(@Req() req: ExpressRequest & { user: AuthenticatedUser }) {
-    return this.exemptionService.listExempt(req.user.companyId!);
+  async getExemptions(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+  ) {
+    const scope = await this.hrAccessService.getAccessibleEmployeeIds(req.user);
+    return this.exemptionService.listExempt(req.user.companyId!, scope);
   }
 
   @Get('exemptions/candidates')
@@ -181,11 +241,16 @@ export class AttendanceProcessingController {
     'Attendance Exemption Candidates',
     'Suggest employees with no device assignment and no recent punches',
   )
-  getExemptionCandidates(
+  async getExemptionCandidates(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Query() query: QueryAttendanceExemptionCandidatesDto,
   ) {
-    return this.exemptionService.listCandidates(req.user.companyId!, query);
+    const scope = await this.hrAccessService.getAccessibleEmployeeIds(req.user);
+    return this.exemptionService.listCandidates(
+      req.user.companyId!,
+      query,
+      scope,
+    );
   }
 
   @Put('exemptions')
@@ -195,10 +260,15 @@ export class AttendanceProcessingController {
     'Update Attendance Exemptions',
     'Exempt employees from attendance tracking (or clear it) and queue recalculation',
   )
-  updateExemptions(
+  async updateExemptions(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Body() dto: UpdateAttendanceExemptionsDto,
   ) {
+    const scope = await this.hrAccessService.getAccessibleEmployeeIds(req.user);
+    if (scope && dto.employee_ids.some((id) => !scope.includes(id)))
+      throw new ForbiddenException(
+        'Select employees within your attendance scope.',
+      );
     return this.exemptionService.updateExemptions(
       req.user.companyId!,
       req.user.companyMembershipId ?? null,
@@ -272,13 +342,17 @@ export class AttendanceProcessingController {
     @Param('employeeId', ParseIntPipe) employeeId: number,
     @Param('date') date: string,
   ) {
-    return this.dailySummaryService.findDailySummaries(req.user.companyId!, {
-      employee_id: employeeId,
-      from_date: date,
-      to_date: date,
-      page: 1,
-      limit: 1,
-    });
+    return this.dailySummaryService.findDailySummaries(
+      req.user.companyId!,
+      {
+        employee_id: employeeId,
+        from_date: date,
+        to_date: date,
+        page: 1,
+        limit: 1,
+      },
+      req.user,
+    );
   }
 
   @Get('processing/unmatched-logs')
@@ -288,10 +362,17 @@ export class AttendanceProcessingController {
     'Unmatched Attendance Logs',
     'List processed events with unmatched employees',
   )
-  getUnmatchedLogs(
+  async getUnmatchedLogs(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Query() query: QueryUnmatchedAttendanceLogsDto,
   ) {
+    if (
+      (await this.hrAccessService.getAccessibleEmployeeIds(req.user)) !== null
+    ) {
+      throw new ForbiddenException(
+        'Company-wide scope is required to review unmatched device events.',
+      );
+    }
     return this.dailySummaryService.findUnmatchedLogs(
       req.user.companyId!,
       query,
@@ -305,11 +386,14 @@ export class AttendanceProcessingController {
     'Attendance Exceptions',
     'List attendance processing exceptions',
   )
-  getExceptions(
+  async getExceptions(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Query() query: QueryAttendanceExceptionsDto,
   ) {
-    return this.exceptionService.findAll(req.user.companyId!, query);
+    const scoped = await this.hrAccessService.getAccessibleEmployeeIds(
+      req.user,
+    );
+    return this.exceptionService.findAll(req.user.companyId!, query, scoped);
   }
 
   @Get('processing/exceptions/status-counts')
@@ -319,11 +403,18 @@ export class AttendanceProcessingController {
     'Attendance Exception Status Counts',
     'Count attendance processing exceptions per status for the given filters',
   )
-  getExceptionStatusCounts(
+  async getExceptionStatusCounts(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Query() query: QueryAttendanceExceptionsDto,
   ) {
-    return this.exceptionService.countByStatus(req.user.companyId!, query);
+    const scoped = await this.hrAccessService.getAccessibleEmployeeIds(
+      req.user,
+    );
+    return this.exceptionService.countByStatus(
+      req.user.companyId!,
+      query,
+      scoped,
+    );
   }
 
   @Patch('processing/exceptions/:id')
@@ -333,16 +424,20 @@ export class AttendanceProcessingController {
     'Update Attendance Exception',
     'Resolve or ignore an attendance processing exception',
   )
-  updateException(
+  async updateException(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateAttendanceExceptionStatusDto,
   ) {
+    const scoped = await this.hrAccessService.getAccessibleEmployeeIds(
+      req.user,
+    );
     return this.exceptionService.updateStatus(
       req.user.companyId!,
       id,
       dto,
       req.user.companyMembershipId ?? null,
+      scoped,
     );
   }
 
@@ -353,12 +448,13 @@ export class AttendanceProcessingController {
     'Adjust Attendance Daily Summary',
     'Apply a manual adjustment while keeping raw punches unchanged',
   )
-  upsertAdjustment(
+  async upsertAdjustment(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('employeeId', ParseIntPipe) employeeId: number,
     @Param('date') date: string,
     @Body() dto: UpsertAttendanceDailySummaryAdjustmentDto,
   ) {
+    await this.assertProcessingScope(req.user, employeeId);
     return this.dailySummaryService.upsertAdjustment(
       req.user.companyId!,
       employeeId,
@@ -375,16 +471,32 @@ export class AttendanceProcessingController {
     'Clear Attendance Daily Summary Adjustment',
     'Remove the active manual adjustment and recompute from raw punches',
   )
-  clearAdjustment(
+  async clearAdjustment(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('employeeId', ParseIntPipe) employeeId: number,
     @Param('date') date: string,
   ) {
+    await this.assertProcessingScope(req.user, employeeId);
     return this.dailySummaryService.clearAdjustment(
       req.user.companyId!,
       employeeId,
       date,
     );
+  }
+
+  private async assertProcessingScope(
+    actor: AuthenticatedUser,
+    employeeId?: number,
+  ) {
+    const allowed = await this.hrAccessService.getAccessibleEmployeeIds(actor);
+    if (
+      allowed !== null &&
+      (employeeId === undefined || !allowed.includes(employeeId))
+    ) {
+      throw new ForbiddenException(
+        'Select an employee in your attendance scope.',
+      );
+    }
   }
 
   private normalizeRefreshDailySummariesDto(

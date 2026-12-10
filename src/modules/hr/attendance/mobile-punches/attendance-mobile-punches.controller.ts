@@ -149,7 +149,10 @@ export class AttendanceMobilePunchesController {
         'A linked employee account is required to read mobile attendance requirements.',
       );
     }
-    return this.mobilePunchesService.getMyPunchPolicy(req.user.companyId!);
+    return this.mobilePunchesService.getMyPunchPolicy(
+      req.user.companyId!,
+      req.user.employeeId,
+    );
   }
 
   @Get('devices')

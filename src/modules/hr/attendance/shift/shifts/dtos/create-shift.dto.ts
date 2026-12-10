@@ -8,6 +8,7 @@ import {
   IsOptional,
   IsString,
   MaxLength,
+  Max,
   Min,
 } from 'class-validator';
 import { ShiftStatusEnum } from '../enums/shift-status.enum';
@@ -63,6 +64,34 @@ export class CreateShiftDto {
   @IsInt()
   @Min(0)
   half_day_minutes: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(720)
+  check_in_before_minutes?: number | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(720)
+  check_in_after_minutes?: number | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(720)
+  check_out_before_minutes?: number | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(720)
+  check_out_after_minutes?: number | null;
 
   @Type(() => Number)
   @IsInt()

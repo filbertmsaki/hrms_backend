@@ -93,6 +93,10 @@ export class ShiftsService {
       endTime: dto.end_time,
       expectedWorkMinutes: dto.expected_work_minutes,
       minimumWorkMinutes: dto.minimum_work_minutes,
+      checkInBeforeMinutes: dto.check_in_before_minutes ?? null,
+      checkInAfterMinutes: dto.check_in_after_minutes ?? null,
+      checkOutBeforeMinutes: dto.check_out_before_minutes ?? null,
+      checkOutAfterMinutes: dto.check_out_after_minutes ?? null,
       halfDayMinutes: dto.half_day_minutes,
       graceInMinutes: dto.grace_in_minutes ?? 0,
       graceOutMinutes: dto.grace_out_minutes ?? 0,
@@ -226,6 +230,14 @@ export class ShiftsService {
       item.expectedWorkMinutes = dto.expected_work_minutes;
     if (dto.minimum_work_minutes !== undefined)
       item.minimumWorkMinutes = dto.minimum_work_minutes;
+    if (dto.check_in_before_minutes !== undefined)
+      item.checkInBeforeMinutes = dto.check_in_before_minutes;
+    if (dto.check_in_after_minutes !== undefined)
+      item.checkInAfterMinutes = dto.check_in_after_minutes;
+    if (dto.check_out_before_minutes !== undefined)
+      item.checkOutBeforeMinutes = dto.check_out_before_minutes;
+    if (dto.check_out_after_minutes !== undefined)
+      item.checkOutAfterMinutes = dto.check_out_after_minutes;
     if (dto.half_day_minutes !== undefined)
       item.halfDayMinutes = dto.half_day_minutes;
     if (dto.grace_in_minutes !== undefined)

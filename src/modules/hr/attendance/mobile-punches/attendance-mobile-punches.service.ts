@@ -44,6 +44,7 @@ import { RequestAttendanceMobileDeviceDto } from './dtos/request-attendance-mobi
 import { AttendanceEventIngestionService } from '../processing/attendance-event-ingestion.service';
 import { AttendanceScheduleResolverService } from '../processing/attendance-schedule-resolver.service';
 import { ResolvedAttendanceSchedule } from '../processing/entities/resolved-attendance-schedule.type';
+import { isAttendancePunchInWindow } from '../processing/attendance-punch-window';
 import { AttendanceProcessedEventDirectionEnum } from '../processing/enums/attendance-processed-event-direction.enum';
 import { HikvisionAttendanceLog } from '../../../hikvision/entities/hikvision-attendance-log.entity';
 import { AttendanceCompanyConfigService } from '../shared/attendance-company-config.service';
@@ -167,8 +168,18 @@ export class AttendanceMobilePunchesService {
     return this.punchRepo.findByClientRequest(companyId, employeeId, requestId);
   }
 
-  async getMyPunchPolicy(companyId: number) {
-    const policy = await this.resolvePolicy(companyId, null);
+  async getMyPunchPolicy(companyId: number, employeeId?: number) {
+    const context = employeeId
+      ? await this.resolvePunchAttendanceContext({
+          companyId,
+          employeeId,
+          punchTime: new Date(),
+        })
+      : undefined;
+    const policy = await this.resolvePolicy(
+      companyId,
+      context?.schedule.policyId ?? null,
+    );
     return {
       allow_web_punches: this.policyAllowsPunchChannel(policy, 'WEB'),
       allow_mobile_punches: this.policyAllowsPunchChannel(policy, 'MOBILE'),
@@ -243,9 +254,26 @@ export class AttendanceMobilePunchesService {
       params.companyId,
       employee.id,
     );
+    const isOfflineQueued = params.dto.offlineQueued === true;
+    const clientCapturedAt = params.dto.clientCapturedAt
+      ? new Date(params.dto.clientCapturedAt)
+      : null;
+    if (clientCapturedAt && Number.isNaN(clientCapturedAt.getTime()))
+      throw new BadRequestException('clientCapturedAt is invalid');
+    if (isOfflineQueued && !clientCapturedAt)
+      throw new BadRequestException(
+        'clientCapturedAt is required for offline queued attendance.',
+      );
+    const punchTime =
+      isOfflineQueued && clientCapturedAt ? clientCapturedAt : new Date();
+    const context = await this.resolvePunchAttendanceContext({
+      companyId: params.companyId,
+      employeeId: employee.id,
+      punchTime,
+    });
     const policy = await this.resolvePolicy(
       params.companyId,
-      params.policySetId ?? null,
+      params.policySetId ?? context.schedule.policyId ?? null,
     );
 
     const channel = params.channel ?? 'MOBILE';
@@ -270,7 +298,6 @@ export class AttendanceMobilePunchesService {
     const requiredCheckpoints = await this.findRequiredCheckpoints(
       policy?.id ?? null,
     );
-    const isOfflineQueued = params.dto.offlineQueued === true;
     if (isOfflineQueued && !policy?.allow_offline_punches) {
       throw new BadRequestException(
         'Offline attendance submissions are not enabled by the active company policy.',
@@ -303,24 +330,10 @@ export class AttendanceMobilePunchesService {
       );
     }
 
-    const clientCapturedAt = params.dto.clientCapturedAt
-      ? new Date(params.dto.clientCapturedAt)
-      : null;
-    if (clientCapturedAt && Number.isNaN(clientCapturedAt.getTime())) {
-      throw new BadRequestException('clientCapturedAt is invalid');
-    }
-    if (isOfflineQueued && !clientCapturedAt) {
-      throw new BadRequestException(
-        'clientCapturedAt is required for offline queued attendance.',
-      );
-    }
-
     const maximumClockSkewSeconds =
       this.configService.get<number>(
         'ATTENDANCE_MOBILE_MAX_CLOCK_SKEW_SECONDS',
       ) ?? 300;
-    const punchTime =
-      isOfflineQueued && clientCapturedAt ? clientCapturedAt : new Date();
     if (clientCapturedAt) {
       const clockSkewSeconds =
         Math.abs(Date.now() - clientCapturedAt.getTime()) / 1000;
@@ -363,9 +376,22 @@ export class AttendanceMobilePunchesService {
       companyId: params.companyId,
       employee,
       punchType: params.punchType,
-      punchTime,
+      context,
     });
     const attendanceDate = punchAvailability.attendanceDate;
+    const direction =
+      params.punchType === AttendancePunchTypeEnum.CHECK_IN ? 'IN' : 'OUT';
+    if (
+      !isAttendancePunchInWindow(
+        punchAvailability.schedule,
+        direction,
+        punchTime,
+      )
+    ) {
+      throw new BadRequestException(
+        'The punch is outside the configured shift window.',
+      );
+    }
     if (
       channel === 'MOBILE' &&
       punchAvailability.schedule.shiftId !== null &&
@@ -1936,17 +1962,17 @@ export class AttendanceMobilePunchesService {
     companyId: number;
     employee: Employee;
     punchType: AttendancePunchTypeEnum;
-    punchTime: Date;
+    context: Awaited<
+      ReturnType<
+        AttendanceMobilePunchesService['resolvePunchAttendanceContext']
+      >
+    >;
   }): Promise<{
     attendanceDate: string;
     schedule: ResolvedAttendanceSchedule;
     window: { start: Date; end: Date };
   }> {
-    const context = await this.resolvePunchAttendanceContext({
-      companyId: params.companyId,
-      employeeId: params.employee.id,
-      punchTime: params.punchTime,
-    });
+    const { context } = params;
 
     this.assertEmployeeCanPunch(params.employee, context.attendanceDate);
 

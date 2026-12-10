@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { AttendanceHoliday } from '../holidays/entities/holiday.entity';
@@ -22,6 +22,7 @@ import {
 } from './timetable-schedule-generation.service';
 import { AttendanceCompanyConfigService } from '../shared/attendance-company-config.service';
 import { EmployeeWorkSchedule } from '../schedules/entities/employee-work-schedule.entity';
+import { AttendanceScopeAssignmentsService } from './attendance-scope-assignments.service';
 
 /**
  * The company policy's daily overtime limit is a ceiling: a shift or timetable
@@ -47,6 +48,7 @@ export function requireOvertimeApproval(
 }
 
 type GlobalAttendanceConfiguration = {
+  policyId?: number;
   absentAfterMinutes: number;
   allowEarlyCheckin: boolean;
   allowLateCheckout: boolean;
@@ -108,6 +110,8 @@ export class AttendanceScheduleResolverService {
     private readonly shiftRepository: Repository<Shift>,
     private readonly timetableScheduleGenerationService: TimetableScheduleGenerationService,
     private readonly attendanceCompanyConfigService: AttendanceCompanyConfigService,
+    @Optional()
+    private readonly scopeAssignments?: AttendanceScopeAssignmentsService,
   ) {}
   // Runtime authority:
   //
@@ -146,7 +150,19 @@ export class AttendanceScheduleResolverService {
         employeeId,
         preferredTimezone,
       ));
-    const { branchId, globalConfig, fallbackTimezone } = context;
+    const { branchId, fallbackTimezone } = context;
+    const scope = await this.scopeAssignments?.resolve(
+      companyId,
+      employeeId,
+      scheduleDate,
+    );
+    const globalConfig = scope?.policy?.policy_id
+      ? await this.resolveGlobalConfiguration(
+          companyId,
+          employeeId,
+          scope.policy.policy_id,
+        )
+      : context.globalConfig;
 
     const fromShiftSchedule = await this.resolveFromShiftSchedule(
       companyId,
@@ -193,6 +209,69 @@ export class AttendanceScheduleResolverService {
         globalConfig,
         context.timetableDefinitionForDate,
       );
+    if (
+      fromEmployeeTimetable &&
+      (fromEmployeeTimetable.source === 'EMPLOYEE_TIMETABLE' ||
+        !scope?.schedule)
+    ) {
+      return fromEmployeeTimetable;
+    }
+
+    if (scope?.schedule?.shift_id) {
+      const source = `${scope.schedule.scope_type}_SHIFT_ASSIGNMENT`;
+      if (
+        !scope.schedule.working_days.includes(this.getDayOfWeek(scheduleDate))
+      ) {
+        const holiday = await this.resolveHoliday(
+          companyId,
+          branchId,
+          scheduleDate,
+        );
+        return this.buildResolvedWithoutShift({
+          employeeId,
+          scheduleDate,
+          source,
+          timezone: fallbackTimezone,
+          shiftId: null,
+          timetableId: null,
+          branchId,
+          isOffDay: true,
+          holidayId: holiday?.id ?? null,
+          globalConfig,
+        });
+      }
+      return this.resolveWithShift(
+        companyId,
+        employeeId,
+        scheduleDate,
+        scope.schedule.shift_id,
+        fallbackTimezone,
+        source,
+        branchId,
+        globalConfig,
+      );
+    }
+    if (scope?.schedule?.timetable_id) {
+      const definition =
+        await this.timetableScheduleGenerationService.buildScopedScheduleDefinition(
+          companyId,
+          employeeId,
+          scope.schedule.timetable_id,
+          scheduleDate,
+          scope.schedule.effective_from,
+        );
+      if (definition)
+        return this.resolveResolvedTimetableDefinition(
+          companyId,
+          employeeId,
+          scheduleDate,
+          fallbackTimezone,
+          definition,
+          globalConfig,
+          branchId,
+        );
+    }
+
     if (fromEmployeeTimetable) return fromEmployeeTimetable;
 
     const holiday = await this.resolveHoliday(
@@ -208,6 +287,7 @@ export class AttendanceScheduleResolverService {
       employeeId,
       scheduleDate,
       source: 'NONE',
+      policyId: globalConfig.policyId,
       timezone: fallbackTimezone,
       shiftId: null,
       timetableId: null,
@@ -645,32 +725,49 @@ export class AttendanceScheduleResolverService {
       where: { id: definition.timetableId, companyId },
     });
 
-    if (!definition.shiftId) {
-      return this.resolveTimetableOnlyDefinition(
-        employeeId,
-        scheduleDate,
-        timezone,
-        definition,
-        timetable,
-        globalConfig,
-      );
-    }
-
-    const base = await this.resolveWithShift(
-      companyId,
-      employeeId,
-      scheduleDate,
-      definition.shiftId,
-      timezone,
-      definition.assignmentSource,
-      definition.branchId ?? branchIdFallback ?? null,
-      globalConfig,
-    );
+    const base = !definition.shiftId
+      ? this.resolveTimetableOnlyDefinition(
+          employeeId,
+          scheduleDate,
+          timezone,
+          definition,
+          timetable,
+          globalConfig,
+        )
+      : await this.resolveWithShift(
+          companyId,
+          employeeId,
+          scheduleDate,
+          definition.shiftId,
+          timezone,
+          definition.assignmentSource,
+          definition.branchId ?? branchIdFallback ?? null,
+          globalConfig,
+        );
 
     base.timetableId = definition.timetableId;
     base.isHoliday = !!definition.holidayId;
     base.holidayId = definition.holidayId;
     base.isOffDay = definition.isOffDay;
+    if (definition.minimumWorkMinutes)
+      base.fullDayWorkMinutes = definition.minimumWorkMinutes;
+    if (
+      !definition.isOffDay &&
+      definition.flexibleStartFrom &&
+      definition.flexibleStartTo &&
+      definition.flexibleStartFrom <= definition.flexibleStartTo
+    ) {
+      base.flexibleStartFrom = this.buildDateWithTime(
+        scheduleDate,
+        definition.flexibleStartFrom,
+        timezone,
+      );
+      base.flexibleStartTo = this.buildDateWithTime(
+        scheduleDate,
+        definition.flexibleStartTo,
+        timezone,
+      );
+    }
     return base;
   }
 
@@ -707,7 +804,7 @@ export class AttendanceScheduleResolverService {
     return this.buildResolvedWithoutShift({
       employeeId,
       scheduleDate,
-      source: 'EMPLOYEE_TIMETABLE',
+      source: definition.assignmentSource,
       timezone,
       shiftId: null,
       timetableId: definition.timetableId,
@@ -817,6 +914,16 @@ export class AttendanceScheduleResolverService {
       timezone,
       shiftId: shift.id,
       timetableId: null,
+      policyId: globalConfig.policyId,
+      halfDayWorkMinutes: shift.halfDayMinutes,
+      fullDayWorkMinutes: shift.minimumWorkMinutes,
+      expectedWorkMinutes: shift.expectedWorkMinutes,
+      punchWindows: {
+        inBefore: shift.checkInBeforeMinutes,
+        inAfter: shift.checkInAfterMinutes,
+        outBefore: shift.checkOutBeforeMinutes,
+        outAfter: shift.checkOutAfterMinutes,
+      },
       branchId: shift.branchId ?? branchId,
       isOffDay: false,
       isHoliday: !!holiday,
@@ -889,6 +996,7 @@ export class AttendanceScheduleResolverService {
   }): ResolvedAttendanceSchedule {
     return {
       employeeId: input.employeeId,
+      policyId: input.globalConfig.policyId,
       scheduleDate: input.scheduleDate,
       source: input.source,
       timezone: input.timezone,
@@ -943,14 +1051,20 @@ export class AttendanceScheduleResolverService {
   private async resolveGlobalConfiguration(
     companyId: number,
     employeeId?: number,
+    assignedPolicyId?: number,
   ): Promise<GlobalAttendanceConfiguration> {
-    const policy =
-      await this.attendanceCompanyConfigService.resolveRuntimeDefaults(
-        companyId,
-        employeeId,
-      );
+    const policy = assignedPolicyId
+      ? await this.attendanceCompanyConfigService.resolvePolicyForCompany(
+          companyId,
+          assignedPolicyId,
+        )
+      : await this.attendanceCompanyConfigService.resolveRuntimeDefaults(
+          companyId,
+          employeeId,
+        );
 
     return {
+      policyId: policy?.id,
       absentAfterMinutes: policy?.absent_after_minutes ?? 0,
       allowEarlyCheckin: policy?.allow_early_checkin ?? true,
       allowLateCheckout: policy?.allow_late_checkout ?? true,

@@ -1,7 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import {
-  Between,
   EntityManager,
   In,
   LessThanOrEqual,
@@ -369,6 +368,15 @@ export class EnrollmentReadinessService {
         : [];
     });
     const baseLines = resolved?.lines ?? [];
+    const unpaidAttendance =
+      firstPeriod && options?.periodCalculation
+        ? await this.unpaidAttendanceInput(
+            manager,
+            firstPeriod,
+            row,
+            options.periodCalculation,
+          )
+        : null;
     const overtime = firstPeriod
       ? await this.approvedOvertime(
           manager,
@@ -422,6 +430,16 @@ export class EnrollmentReadinessService {
             ].includes(line.calculationMethod),
         ),
     );
+    const unpaidComponent = unpaidAttendance?.input?.component;
+    const duplicateUnpaid =
+      unpaidComponent &&
+      (periodComponents.some(
+        ({ component }) => component.code === unpaidComponent.code,
+      ) ||
+        assignedLines.some(
+          ({ component }) => component.code === unpaidComponent.code,
+        ) ||
+        adjustments.lines.some((line) => line.code === unpaidComponent.code));
     const input: EnrollmentValidationInput = {
       enrollmentId: row.id,
       effectiveFrom: date,
@@ -502,6 +520,9 @@ export class EnrollmentReadinessService {
       periodComponents: [
         ...periodComponents,
         ...(overtime?.input ? [overtime.input] : []),
+        ...(unpaidAttendance?.input && !duplicateUnpaid
+          ? [unpaidAttendance.input]
+          : []),
       ],
       periodCalculation: options?.periodCalculation,
       negativeNetSalaryPolicy: settings?.negativeNetSalaryPolicy ?? null,
@@ -853,6 +874,16 @@ export class EnrollmentReadinessService {
           : []),
       ].join(' ') || 'Approved period inputs are ready.',
     );
+    if (unpaidAttendance) {
+      add(
+        'ATTENDANCE_UNPAID_LEAVE',
+        !unpaidAttendance.problem && !duplicateUnpaid,
+        unpaidAttendance.problem ??
+          (duplicateUnpaid
+            ? 'Remove the duplicate UNPAID_LEAVE input or employee component.'
+            : 'Approved unpaid attendance is included in payroll.'),
+      );
+    }
     add(
       'EMPLOYEE_COMPONENTS',
       !individual.problems.length,
@@ -978,6 +1009,74 @@ export class EnrollmentReadinessService {
     };
   }
 
+  private async unpaidAttendanceInput(
+    manager: EntityManager,
+    period: PayrollPeriod,
+    enrollment: EmployeePayrollEnrollment,
+    calculation: PayrollPeriodCalculation,
+  ) {
+    const rows = await manager.query<
+      { date: string; status: string; unpaid: number; expected: number }[]
+    >(
+      `SELECT attendance_date::text AS date, reference_data->>'attendance_status' AS status,
+         COALESCE((reference_data #>> '{flags,unpaidTimeOffMinutes}')::integer, 0) AS unpaid,
+         COALESCE((reference_data #>> '{flags,expectedWorkMinutes}')::integer, 0) AS expected
+       FROM attendance_payroll_inputs WHERE payroll_period_id = $1 AND employee_id = $2
+         AND attendance_date BETWEEN $3 AND $4
+         AND (reference_data->>'attendance_status' = 'UNPAID_LEAVE'
+           OR COALESCE((reference_data #>> '{flags,unpaidTimeOffMinutes}')::integer, 0) > 0)
+         AND COALESCE((reference_data #>> '{flags,isHoliday}')::boolean, false) = false
+         AND COALESCE((reference_data #>> '{flags,isOffDay}')::boolean, false) = false`,
+      [
+        period.id,
+        enrollment.employeeId,
+        calculation.snapshot.payableFrom,
+        calculation.snapshot.payableTo,
+      ],
+    );
+    if (!rows.length) return null;
+    const policy = await manager.getRepository(PayrollPolicy).findOneBy({
+      companyId: enrollment.companyId,
+      policyKey: 'UNPAID_LEAVE',
+      isActive: true,
+    });
+    if (policy?.treatment !== 'DEDUCT_APPROVED_UNPAID_DAYS') return null;
+    const days = rows.filter((row) => row.date >= policy.effectiveFrom);
+    const amount = days.reduce((total, row) => {
+      const share =
+        row.status === 'UNPAID_LEAVE'
+          ? 1
+          : row.unpaid / (row.unpaid + row.expected);
+      return total.plus(
+        new Decimal(calculation.basicForDates(row.date, row.date)).times(share),
+      );
+    }, new Decimal(0));
+    if (amount.isZero()) return null;
+    const component = await manager.getRepository(SalaryComponent).findOneBy({
+      companyId: enrollment.companyId,
+      code: 'UNPAID_LEAVE',
+      status: PayrollRecordStatusEnum.ACTIVE,
+    });
+    if (
+      !component ||
+      component.category !== SalaryComponentCategoryEnum.DEDUCTION ||
+      ![
+        SalaryComponentCalculationEnum.POLICY_BASED,
+        SalaryComponentCalculationEnum.VARIABLE,
+      ].includes(component.calculationMethod)
+    ) {
+      return {
+        input: null,
+        problem:
+          'Configure an active policy-based or variable UNPAID_LEAVE deduction component for approved attendance.',
+      };
+    }
+    return {
+      input: { component, amount: amount.toFixed(2, Decimal.ROUND_HALF_UP) },
+      problem: null,
+    };
+  }
+
   private async approvedOvertime(
     manager: EntityManager,
     period: PayrollPeriod,
@@ -987,18 +1086,26 @@ export class EnrollmentReadinessService {
     proration?: Pick<PayrollProration, 'payableFrom' | 'payableTo'>,
   ) {
     const { companyId, employeeId } = enrollment;
-    const rows = await manager.getRepository(PayrollOvertimeRequest).find({
-      where: {
-        companyId,
-        employeeId,
-        workDate: Between(
-          proration?.payableFrom ?? period.startDate,
-          proration?.payableTo ?? period.endDate,
-        ),
-        status: 'APPROVED',
-      },
-      order: { id: 'ASC' },
-    });
+    const start = proration?.payableFrom ?? period.startDate;
+    const end = proration?.payableTo ?? period.endDate;
+    const rows = await manager.query<
+      Pick<PayrollOvertimeRequest, 'id' | 'workDate' | 'requestedMinutes'>[]
+    >(
+      `WITH snapshot AS (
+         SELECT attendance_date, (reference_data->>'approved_overtime_minutes')::integer AS minutes,
+           (reference_data->>'overtime_request_id')::integer AS request_id
+         FROM attendance_payroll_inputs
+         WHERE payroll_period_id = $3 AND employee_id = $2 AND attendance_date BETWEEN $4 AND $5
+       )
+       SELECT o.id, o.work_date::text AS "workDate", o.requested_minutes AS "requestedMinutes"
+       FROM payroll_overtime_requests o
+       WHERE o.company_id = $1 AND o.employee_id = $2 AND o.work_date BETWEEN $4 AND $5
+         AND o.status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM snapshot s WHERE s.attendance_date = o.work_date)
+       UNION ALL
+       SELECT COALESCE(request_id, 0), attendance_date::text, minutes FROM snapshot WHERE minutes > 0
+       ORDER BY "workDate", id`,
+      [companyId, employeeId, period.id, start, end],
+    );
     if (!rows.length) return null;
     const policy = await manager
       .getRepository(PayrollPolicy)

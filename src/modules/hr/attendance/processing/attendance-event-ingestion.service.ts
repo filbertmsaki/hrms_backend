@@ -1,7 +1,9 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
@@ -12,9 +14,13 @@ import { AttendanceDailySummaryService } from './attendance-daily-summary.servic
 import { AttendanceProcessedEvent } from './entities/attendance-processed-event.entity';
 import { AttendanceEventSourceEnum } from './enums/attendance-event-source.enum';
 import { AttendanceProcessedEventDirectionEnum } from './enums/attendance-processed-event-direction.enum';
+import { Employee } from '../../employees/entities/employee.entity';
+import { NotificationOrchestratorService } from '../../../notifications/notification-orchestrator.service';
+import { NotificationCategoryEnum } from '../../../notifications/enums/notification-category.enum';
 
 @Injectable()
 export class AttendanceEventIngestionService {
+  private readonly logger = new Logger(AttendanceEventIngestionService.name);
   constructor(
     @InjectDataSource()
     private readonly dataSource: DataSource,
@@ -23,6 +29,8 @@ export class AttendanceEventIngestionService {
     @InjectRepository(AttendanceProcessedEvent)
     private readonly processedEventRepository: Repository<AttendanceProcessedEvent>,
     private readonly dailySummaryService: AttendanceDailySummaryService,
+    @Optional()
+    private readonly notifications?: NotificationOrchestratorService,
   ) {}
 
   async ingestMobilePunch(
@@ -110,6 +118,43 @@ export class AttendanceEventIngestionService {
       result.employeeId,
       result.attendanceDate,
     );
+
+    if (this.notifications) {
+      try {
+        const employee = await this.dataSource.getRepository(Employee).findOne({
+          where: { id: result.employeeId, company_id: companyId },
+          select: { company_user_id: true },
+        });
+        if (employee?.company_user_id) {
+          const checkIn =
+            result.event.direction === AttendanceProcessedEventDirectionEnum.IN;
+          const eventKey = checkIn
+            ? 'attendance.check_in_confirmed'
+            : 'attendance.check_out_confirmed';
+          await this.notifications.create({
+            company_id: companyId,
+            receiver_company_user_id: employee.company_user_id,
+            category: NotificationCategoryEnum.HR,
+            title: checkIn
+              ? 'Attendance check-in recorded'
+              : 'Attendance check-out recorded',
+            message: `Your attendance punch for ${result.attendanceDate} has been recorded.`,
+            related_module: 'attendance',
+            entity_type: 'ATTENDANCE_PROCESSED_EVENT',
+            entity_id: result.event.id,
+            action_url: '/dashboard/attendance/attendance-history',
+            event_key: eventKey,
+            template_code: eventKey,
+            dedupe_key: `attendance:punch-confirmed:${result.event.id}`,
+            payload: { attendance_date: result.attendanceDate },
+          });
+        }
+      } catch (error) {
+        this.logger.warn(
+          `Could not send attendance confirmation for event ${result.event.id}: ${(error as Error).message}`,
+        );
+      }
+    }
 
     return result.event;
   }

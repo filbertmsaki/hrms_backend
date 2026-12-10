@@ -74,6 +74,18 @@ export class Shift {
   @Column({ name: 'half_day_minutes', type: 'int', default: 0 })
   halfDayMinutes: number;
 
+  @Column({ name: 'check_in_before_minutes', type: 'int', nullable: true })
+  checkInBeforeMinutes: number | null;
+
+  @Column({ name: 'check_in_after_minutes', type: 'int', nullable: true })
+  checkInAfterMinutes: number | null;
+
+  @Column({ name: 'check_out_before_minutes', type: 'int', nullable: true })
+  checkOutBeforeMinutes: number | null;
+
+  @Column({ name: 'check_out_after_minutes', type: 'int', nullable: true })
+  checkOutAfterMinutes: number | null;
+
   @Column({ name: 'grace_in_minutes', type: 'int', default: 0 })
   graceInMinutes: number;
 

@@ -71,6 +71,7 @@ import { EmployeeWorkSchedulesService } from '../src/modules/hr/attendance/sched
 import { TimetableDayShiftOptionsController } from '../src/modules/hr/attendance/timetable/timetable-days/timetable-day-shift-options.controller';
 import { TimetableDayShiftOptionsService } from '../src/modules/hr/attendance/timetable/timetable-days/timetable-day-shift-options.service';
 import { HrAccessService } from '../src/modules/hr/shared/hr-access.service';
+import { AttendancePunchImportService } from '../src/modules/hr/attendance/processing/attendance-punch-import.service';
 
 describe('Attendance endpoints (e2e)', () => {
   let app: INestApplication;
@@ -288,7 +289,9 @@ describe('Attendance endpoints (e2e)', () => {
         data: [{ id: 71, employee_id: 101, shift_id: 12 }],
         meta: { total: 1 },
       }),
-      findOne: jest.fn().mockResolvedValue({ id: 71, employee_id: 101 }),
+      findOne: jest
+        .fn()
+        .mockResolvedValue({ id: 71, employee_id: 101, employeeId: 101 }),
       update: jest.fn().mockResolvedValue({ id: 71, status: 'INACTIVE' }),
       remove: jest.fn().mockResolvedValue({
         message: 'Shift assignment deleted successfully',
@@ -304,7 +307,9 @@ describe('Attendance endpoints (e2e)', () => {
         data: [{ id: 81, employee_id: 101, shift_id: 12 }],
         meta: { total: 1 },
       }),
-      findOne: jest.fn().mockResolvedValue({ id: 81, employee_id: 101 }),
+      findOne: jest
+        .fn()
+        .mockResolvedValue({ id: 81, employee_id: 101, employeeId: 101 }),
       update: jest.fn().mockResolvedValue({ id: 81, is_off_day: true }),
       remove: jest
         .fn()
@@ -312,7 +317,7 @@ describe('Attendance endpoints (e2e)', () => {
     };
     employeeWorkSchedulesService = {
       findAll: jest.fn().mockResolvedValue([]),
-      findOne: jest.fn().mockResolvedValue({ id: 1 }),
+      findOne: jest.fn().mockResolvedValue({ id: 1, employeeId: 101 }),
       upsert: jest.fn().mockResolvedValue({ id: 1, status: 'DRAFT' }),
       bulkUpsert: jest.fn().mockResolvedValue([{ id: 1, status: 'DRAFT' }]),
       update: jest.fn().mockResolvedValue({ id: 1, status: 'DRAFT' }),
@@ -358,6 +363,7 @@ describe('Attendance endpoints (e2e)', () => {
           useValue: mobilePunchesService,
         },
         { provide: HrAccessService, useValue: hrAccessService },
+        { provide: AttendancePunchImportService, useValue: {} },
         { provide: AttendanceProcessingService, useValue: processingService },
         {
           provide: AttendanceDailySummaryService,
@@ -663,6 +669,7 @@ describe('Attendance endpoints (e2e)', () => {
       employeeId: null,
       permissions: ['attendance_processing:execute'],
     };
+    hrAccessService.getAccessibleEmployeeIds.mockResolvedValue(null);
 
     await request(app.getHttpServer() as App)
       .post('/attendance/processing/run-range')
@@ -695,7 +702,10 @@ describe('Attendance endpoints (e2e)', () => {
       .send({ limit: 7 })
       .expect(201);
 
-    expect(recalculationService.processPendingJobs).toHaveBeenCalledWith(7);
+    expect(recalculationService.processPendingJobs).toHaveBeenCalledWith(7, {
+      companyId: 10,
+      employeeIds: [101],
+    });
   });
 
   it('lists recalculation jobs for actors with attendance processing read permission', async () => {
@@ -712,7 +722,40 @@ describe('Attendance endpoints (e2e)', () => {
     expect(recalculationService.findJobs).toHaveBeenCalledWith(
       10,
       expect.objectContaining({ page: 1, limit: 25 }),
+      [101],
     );
+  });
+
+  it('carries the authenticated scope through daily summary detail', async () => {
+    currentUser = {
+      ...currentUser,
+      permissions: ['attendance_summaries:read'],
+    };
+    await request(app.getHttpServer() as App)
+      .get('/attendance/daily-summaries/101/2026-08-03')
+      .expect(200);
+
+    expect(dailySummaryService.findDailySummaries).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({ employee_id: 101 }),
+      expect.objectContaining({ id: currentUser.id, companyId: 10 }),
+    );
+  });
+
+  it('rejects manual processing of employees outside the caller scope', async () => {
+    currentUser = {
+      ...currentUser,
+      permissions: ['attendance_processing:execute'],
+    };
+    await request(app.getHttpServer() as App)
+      .post('/attendance/processing/run-range')
+      .send({
+        start_date: '2026-08-01',
+        end_date: '2026-08-03',
+        employee_id: 102,
+      })
+      .expect(403);
+    expect(processingService.processRange).not.toHaveBeenCalled();
   });
 
   it('queues attendance daily-summary refresh with normalized legacy client aliases', async () => {
@@ -817,6 +860,7 @@ describe('Attendance endpoints (e2e)', () => {
         resolution_note: 'Mapped manually.',
       }),
       33,
+      [101],
     );
   });
 
@@ -1081,6 +1125,7 @@ describe('Attendance endpoints (e2e)', () => {
         page: 1,
         limit: 20,
       }),
+      [101],
     );
 
     await request(app.getHttpServer() as App)
@@ -1181,6 +1226,7 @@ describe('Attendance endpoints (e2e)', () => {
         page: 1,
         limit: 20,
       }),
+      [101],
     );
 
     await request(app.getHttpServer() as App)

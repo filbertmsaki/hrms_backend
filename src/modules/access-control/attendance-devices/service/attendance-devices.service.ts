@@ -546,13 +546,7 @@ export class AccessControlAttendanceDevicesService {
   ): Promise<MatchCandidate[]> {
     await this.ensureDeviceExistsInDatabase(companyId, query.deviceId);
     const employee = await this.findEmployeeOrFail(companyId, query.employeeId);
-    const nameVariations = this.buildEmployeeNameVariations(employee);
-
-    if (!nameVariations.length) {
-      return [];
-    }
-
-    const assignments = await this.employeeDeviceAssignmentRepository
+    const candidates = this.employeeDeviceAssignmentRepository
       .createQueryBuilder('assignment')
       .select('assignment.id', 'id')
       .addSelect('assignment.employee_name', 'employee_name')
@@ -562,6 +556,23 @@ export class AccessControlAttendanceDevicesService {
         deviceId: query.deviceId,
       })
       .andWhere('assignment.employee_id IS NULL')
+      .andWhere(
+        "assignment.metadata->>'attendance_identity_unlinked' IS DISTINCT FROM 'true'",
+      );
+
+    const deviceEmployeeNo = query.deviceEmployeeNo?.trim();
+    if (deviceEmployeeNo) {
+      return candidates
+        .andWhere('assignment.employee_no = :deviceEmployeeNo', {
+          deviceEmployeeNo,
+        })
+        .getRawMany<MatchCandidate>();
+    }
+
+    const nameVariations = this.buildEmployeeNameVariations(employee);
+    if (!nameVariations.length) return [];
+
+    const assignments = await candidates
       .andWhere('assignment.employee_name IS NOT NULL')
       .getRawMany<MatchCandidate>();
 
@@ -718,6 +729,8 @@ export class AccessControlAttendanceDevicesService {
       device_id: item.deviceId,
       employee_id: item.employeeId,
       employee_no: item.employeeNo,
+      device_employee_no: item.employeeNo,
+      hrms_employee_no: item.employee?.employee_no ?? null,
       employee_name: employeeName,
       device_user_name: deviceUserName,
       hikvision_user_type: item.hikvisionUserType,
@@ -728,6 +741,8 @@ export class AccessControlAttendanceDevicesService {
       door_right: item.doorRight,
       sync_status: item.syncStatus,
       last_synced_at: item.lastSyncedAt,
+      reader_verification:
+        this.toObject(item.metadata?.hikvision).reader_verification ?? null,
       metadata: item.metadata,
       created_at: item.createdAt,
       updated_at: item.updatedAt,

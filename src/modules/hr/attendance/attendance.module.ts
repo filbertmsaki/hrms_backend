@@ -59,6 +59,8 @@ import { TimetableDayShiftOption } from './timetable/timetable-days/entities/tim
 import { TimetableDay } from './timetable/timetable-days/entities/timetable-day.entity';
 import { AttendanceScheduleAuditLog } from './schedules/entities/attendance-schedule-audit-log.entity';
 import { AttendanceScheduleAuditService } from './schedules/attendance-schedule-audit.service';
+import { AttendanceRotationController } from './schedules/attendance-rotation.controller';
+import { AttendanceRotationService } from './schedules/attendance-rotation.service';
 import { AttendanceSetupController } from './setup/attendance-setup.controller';
 import { AttendanceSetupWizardService } from './setup/attendance-setup-wizard.service';
 import { AttendanceSetupCompletionService } from './setup/attendance-setup-completion.service';
@@ -122,6 +124,7 @@ import { AppNotification } from '../../notifications/entities/app-notification.e
     AttendanceMobilePunchesController,
     AttendanceSchedulePreviewController,
     EmployeeWorkSchedulesController,
+    AttendanceRotationController,
     AttendanceSetupController,
     AttendanceWorkFromHomeController,
   ],
@@ -145,6 +148,7 @@ import { AppNotification } from '../../notifications/entities/app-notification.e
     AttendanceSchedulePreviewService,
     EmployeeWorkSchedulesService,
     AttendanceScheduleAuditService,
+    AttendanceRotationService,
     AttendanceSetupCompletionService,
     AttendanceSetupWizardService,
     AttendanceWorkFromHomeService,

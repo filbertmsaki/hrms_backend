@@ -177,8 +177,7 @@ function classifyArrival(
 
   const lateThreshold =
     scheduleStartAt.getTime() +
-    (Math.max(0, input.graceInMinutes) + Math.max(0, input.lateAfterMinutes)) *
-      60000;
+    Math.max(0, input.graceInMinutes, input.lateAfterMinutes) * 60000;
   if (checkInAt.getTime() > lateThreshold) return AttendanceArrivalStatus.LATE;
   if (checkInAt.getTime() < scheduleStartAt.getTime()) {
     return AttendanceArrivalStatus.EARLY_ARRIVAL;

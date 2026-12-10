@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { HrSharedModule } from '../../shared/hr-shared.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Branch } from '../../branches/entities/branch.entity';
 import { Department } from '../../departments/entities/department.entity';
@@ -27,6 +28,7 @@ import { AttendanceAssignmentDomainService } from '../shared/attendance-assignme
 
 @Module({
   imports: [
+    HrSharedModule,
     TypeOrmModule.forFeature([
       Branch,
       Department,

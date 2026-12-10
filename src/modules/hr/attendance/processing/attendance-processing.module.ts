@@ -69,6 +69,11 @@ import { AttendanceRetentionGovernanceController } from './attendance-retention-
 import { AttendanceRetentionGovernanceService } from './attendance-retention-governance.service';
 import { AttendanceLocationRetentionService } from './attendance-location-retention.service';
 import { FieldVisitLocationEvent } from '../../work-activities/entities/field-visit.entities';
+import { AttendancePeriodsController } from './attendance-periods.controller';
+import { AttendancePeriodsService } from './attendance-periods.service';
+import { AttendancePunchImportService } from './attendance-punch-import.service';
+import { AttendanceScopeAssignmentsService } from './attendance-scope-assignments.service';
+import { AttendanceScopeAssignmentsController } from './attendance-scope-assignments.controller';
 
 @Module({
   imports: [
@@ -119,6 +124,8 @@ import { FieldVisitLocationEvent } from '../../work-activities/entities/field-vi
     AttendanceProcessingController,
     AttendanceBusinessTripsController,
     AttendanceRetentionGovernanceController,
+    AttendancePeriodsController,
+    AttendanceScopeAssignmentsController,
   ],
   providers: [
     AttendanceBusinessTripsService,
@@ -140,6 +147,9 @@ import { FieldVisitLocationEvent } from '../../work-activities/entities/field-vi
     AttendanceRawLogRetentionService,
     AttendanceLocationRetentionService,
     AttendanceRetentionGovernanceService,
+    AttendancePeriodsService,
+    AttendancePunchImportService,
+    AttendanceScopeAssignmentsService,
     AttendanceCompanyConfigService,
     AttendanceReportCsvService,
     AttendanceReportPdfService,

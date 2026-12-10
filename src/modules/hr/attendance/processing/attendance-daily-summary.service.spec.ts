@@ -344,7 +344,6 @@ describe('AttendanceDailySummaryService', () => {
     };
     const scopedRepository = {
       findOne: jest.fn().mockResolvedValue({ id: 501 }),
-      findOneOrFail: jest.fn().mockResolvedValue({ id: 501 }),
       createQueryBuilder: () => query,
       create: jest.fn((value: unknown) => value),
       save: jest.fn(),
@@ -370,7 +369,7 @@ describe('AttendanceDailySummaryService', () => {
       );
       expect(scopedRepository.save).toHaveBeenCalled();
       expect(adjustmentRepository.save).not.toHaveBeenCalled();
-      expect(scopedRepository.findOneOrFail).toHaveBeenCalledWith(
+      expect(scopedRepository.findOne).toHaveBeenCalledWith(
         expect.objectContaining({ lock: { mode: 'pessimistic_write' } }),
       );
       await service['inTransaction'](manager)[
@@ -779,7 +778,8 @@ describe('AttendanceDailySummaryService', () => {
     timezoneBuilder.getRawOne.mockResolvedValue(null);
     scheduleResolver.resolveForDate.mockResolvedValue(
       buildSchedule({
-        lateAfterMinutes: 10,
+        graceInMinutes: 30,
+        lateAfterMinutes: 30,
         halfDayAfterMinutes: 240,
         absentAfterMinutes: 480,
       }),
@@ -790,7 +790,7 @@ describe('AttendanceDailySummaryService', () => {
         rawLogId: 201,
         deviceId: 5,
         employeeNo: 'EMP-001',
-        eventTime: new Date('2026-06-12T08:15:00Z'),
+        eventTime: new Date('2026-06-12T08:45:00Z'),
       },
       {
         id: 22,
@@ -814,7 +814,54 @@ describe('AttendanceDailySummaryService', () => {
     expect(dailySummaryRepository.save).toHaveBeenCalledWith(
       expect.objectContaining({
         attendanceStatus: AttendanceDailyStatusEnum.LATE,
-        lateMinutes: 5,
+        lateMinutes: 45,
+      }),
+    );
+  });
+
+  it('reduces the work requirement for approved first-half leave', async () => {
+    employeeRepository.findOne.mockResolvedValue({ id: 1 });
+    dailySummaryRepository.findOne.mockResolvedValue(null);
+    timezoneBuilder.getRawOne.mockResolvedValue(null);
+    scheduleResolver.resolveForDate.mockResolvedValue(
+      buildSchedule({
+        expectedWorkMinutes: 480,
+        fullDayWorkMinutes: 480,
+        halfDayWorkMinutes: 240,
+        lateAfterMinutes: 10,
+      }),
+    );
+    processedEventBuilder.getMany.mockResolvedValue([
+      { id: 21, eventTime: new Date('2026-06-12T12:30:00Z'), direction: 'IN' },
+      { id: 22, eventTime: new Date('2026-06-12T17:00:00Z'), direction: 'OUT' },
+    ]);
+    mobilePunchBuilder.getMany.mockResolvedValue([]);
+    leaveBuilder.getOne.mockResolvedValue({
+      duration_type: 'HALF_DAY',
+      half_day_session: 'FIRST_HALF',
+      leave_type: { code: 'ANNUAL', name: 'Annual leave', is_paid: true },
+    });
+    tripBuilder.getOne.mockResolvedValue(null);
+    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
+    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
+    timetableExpectationBuilder.getOne.mockResolvedValue(null);
+    adjustmentRepository.findOne.mockResolvedValue(null);
+    shiftBreakRepository.find.mockResolvedValue([
+      { isPaid: false, durationMinutes: 60 },
+    ]);
+
+    await service.recomputeForEmployeeDate(10, 1, '2026-06-12');
+
+    expect(dailySummaryRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attendanceStatus: AttendanceDailyStatusEnum.PRESENT,
+        lateMinutes: 0,
+        workMinutes: 240,
+        flags: expect.objectContaining({
+          expectedWorkMinutes: 240,
+          approvedTimeOffMinutes: 240,
+          approvedTimeOffType: 'Annual leave',
+        }),
       }),
     );
   });

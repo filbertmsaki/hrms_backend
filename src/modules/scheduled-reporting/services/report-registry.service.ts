@@ -115,7 +115,11 @@ export const REGISTERED_REPORT_DEFINITIONS: RegisteredReportDefinition[] = [
     name: 'Morning Attendance Report',
     description:
       'Morning snapshot of who has checked in, who is late, and who has not yet checked in for the day.',
-    supportedFormats: [ReportOutputFormatEnum.XLSX, ReportOutputFormatEnum.CSV],
+    supportedFormats: [
+      ReportOutputFormatEnum.XLSX,
+      ReportOutputFormatEnum.CSV,
+      ReportOutputFormatEnum.PDF,
+    ],
     supportedFilterFields: ['branch_id', 'department_id'],
     requiredPermissions: ['attendance_summaries:read'],
     emailDeliverySupported: true,
@@ -127,7 +131,11 @@ export const REGISTERED_REPORT_DEFINITIONS: RegisteredReportDefinition[] = [
     name: 'End of Day Attendance Report',
     description:
       'End-of-day attendance snapshot summarizing check-ins, check-outs, absences, and exceptions for the day.',
-    supportedFormats: [ReportOutputFormatEnum.XLSX, ReportOutputFormatEnum.CSV],
+    supportedFormats: [
+      ReportOutputFormatEnum.XLSX,
+      ReportOutputFormatEnum.CSV,
+      ReportOutputFormatEnum.PDF,
+    ],
     supportedFilterFields: ['branch_id', 'department_id'],
     requiredPermissions: ['attendance_summaries:read'],
     emailDeliverySupported: true,

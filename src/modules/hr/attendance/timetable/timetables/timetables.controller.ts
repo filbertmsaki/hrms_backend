@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
+import { IsString, Matches, MaxLength } from 'class-validator';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Request as ExpressRequest } from 'express';
 import { Permissions } from '../../../../../common/decorators/permissions.decorator';
@@ -29,6 +30,18 @@ import { TimetablesService } from './timetables.service';
 import { CreateTimetableDto } from './dtos/create-timetable.dto';
 import { UpdateTimetableDto } from './dtos/update-timetable.dto';
 import { TimetableQueryDto } from './dtos/timetable-query.dto';
+
+class DuplicateTimetableDto {
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(100)
+  name: string;
+
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(40)
+  code: string;
+}
 
 @ApiTags('Timetables')
 @ApiBearerAuth('access-token')
@@ -49,6 +62,23 @@ export class TimetablesController {
       req.user.companyId!,
       req.user.companyMembershipId ?? null,
       dto,
+    );
+  }
+
+  @Post(':id/duplicate')
+  @UseGuards(PermissionsGuard)
+  @Permissions('timetables:read', 'timetables:create')
+  duplicate(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DuplicateTimetableDto,
+  ) {
+    return this.timetablesService.duplicate(
+      req.user.companyId!,
+      id,
+      req.user.companyMembershipId ?? null,
+      dto.name,
+      dto.code,
     );
   }
 

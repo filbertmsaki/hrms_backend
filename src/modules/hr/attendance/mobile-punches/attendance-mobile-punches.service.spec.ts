@@ -1776,6 +1776,6 @@ describe('AttendanceMobilePunchesService', () => {
       }),
     ).rejects.toThrow(BadRequestException);
 
-    expect(scheduleResolver.resolveForDate).not.toHaveBeenCalled();
+    expect(punchRepo.save).not.toHaveBeenCalled();
   });
 });

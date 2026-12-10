@@ -39,8 +39,16 @@ export class AttendanceExemptionService {
     private readonly recalculationService: AttendanceRecalculationService,
   ) {}
 
-  async listExempt(companyId: number): Promise<ExemptionRow[]> {
-    return this.baseQuery(companyId, 30)
+  async listExempt(
+    companyId: number,
+    scope: number[] | null = null,
+  ): Promise<ExemptionRow[]> {
+    const builder = this.baseQuery(companyId, 30);
+    if (scope)
+      builder.andWhere('employee.id IN (:...scope)', {
+        scope: scope.length ? scope : [0],
+      });
+    return builder
       .andWhere('employee.attendance_exempt_from IS NOT NULL')
       .getRawMany<ExemptionRow>();
   }
@@ -50,10 +58,16 @@ export class AttendanceExemptionService {
   async listCandidates(
     companyId: number,
     query: QueryAttendanceExemptionCandidatesDto,
+    scope: number[] | null = null,
   ): Promise<ExemptionRow[]> {
     const inactiveDays = query.inactive_days ?? 30;
 
-    return this.baseQuery(companyId, inactiveDays)
+    const builder = this.baseQuery(companyId, inactiveDays);
+    if (scope)
+      builder.andWhere('employee.id IN (:...scope)', {
+        scope: scope.length ? scope : [0],
+      });
+    return builder
       .andWhere('employee.attendance_exempt_from IS NULL')
       .andWhere('employee.employment_status IN (:...statuses)', {
         statuses: TRACKABLE_EMPLOYMENT_STATUSES,

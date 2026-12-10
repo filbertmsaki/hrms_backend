@@ -134,7 +134,11 @@ export class EmployeeTimetablesService {
     );
   }
 
-  async findAll(companyId: number, query: EmployeeTimetableQueryDto) {
+  async findAll(
+    companyId: number,
+    query: EmployeeTimetableQueryDto,
+    scope: number[] | null = null,
+  ) {
     const {
       page = 1,
       limit = 20,
@@ -148,6 +152,10 @@ export class EmployeeTimetablesService {
     const qb = this.employeeTimetableRepository
       .createQueryBuilder('employeeTimetable')
       .where('employeeTimetable.company_id = :companyId', { companyId });
+    if (scope)
+      qb.andWhere('employeeTimetable.employee_id IN (:...scope)', {
+        scope: scope.length ? scope : [0],
+      });
     if (employee_id)
       qb.andWhere('employeeTimetable.employee_id = :employeeId', {
         employeeId: employee_id,

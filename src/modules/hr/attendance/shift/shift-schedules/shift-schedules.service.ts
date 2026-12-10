@@ -208,7 +208,11 @@ export class ShiftSchedulesService {
     );
   }
 
-  async findAll(companyId: number, query: ShiftScheduleQueryDto) {
+  async findAll(
+    companyId: number,
+    query: ShiftScheduleQueryDto,
+    scope: number[] | null = null,
+  ) {
     const {
       page = 1,
       limit = 20,
@@ -225,6 +229,10 @@ export class ShiftSchedulesService {
     const qb = this.shiftScheduleRepository
       .createQueryBuilder('schedule')
       .where('schedule.company_id = :companyId', { companyId });
+    if (scope)
+      qb.andWhere('schedule.employee_id IN (:...scope)', {
+        scope: scope.length ? scope : [0],
+      });
     if (employee_id)
       qb.andWhere('schedule.employee_id = :employeeId', {
         employeeId: employee_id,

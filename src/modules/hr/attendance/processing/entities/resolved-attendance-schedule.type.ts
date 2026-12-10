@@ -9,6 +9,7 @@ export type ResolvedAttendanceSchedule = {
   shiftId: number | null;
   timetableId: number | null;
   branchId: number | null;
+  policyId?: number;
   isOffDay: boolean;
   isHoliday: boolean;
   allowRemoteAttendance: boolean;
@@ -17,8 +18,19 @@ export type ResolvedAttendanceSchedule = {
   holidayId: number | null;
   scheduleStartAt: Date | null;
   scheduleEndAt: Date | null;
+  expectedWorkMinutes?: number;
+  flexibleStartFrom?: Date;
+  flexibleStartTo?: Date;
+  punchWindows?: {
+    inBefore?: number | null;
+    inAfter?: number | null;
+    outBefore?: number | null;
+    outAfter?: number | null;
+  };
   lateAfterMinutes: number;
   halfDayAfterMinutes: number;
+  halfDayWorkMinutes?: number;
+  fullDayWorkMinutes?: number;
   absentAfterMinutes: number;
   graceInMinutes: number;
   graceOutMinutes: number;
