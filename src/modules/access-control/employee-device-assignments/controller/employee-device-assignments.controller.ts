@@ -103,6 +103,7 @@ export class EmployeeDeviceAssignmentsController {
       employeeId,
       deviceId,
       dto,
+      req.user.companyMembershipId ?? null,
     );
   }
 

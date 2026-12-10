@@ -9,6 +9,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
 import { hashPassword } from '../../../../common/utils/hash.util';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
+import { DeviceAccessWriteLockService } from '../../../hikvision/device-access-write-lock.service';
 import {
   HikvisionDeviceUserInput,
   HikvisionNormalizedUser,
@@ -27,6 +28,7 @@ import { AccessGroupDoor } from '../../access-group-doors/entity/access-group-do
 import { AccessGroupEmployee } from '../../access-group-employees/entity/access-group-employee.entity';
 import { AccessGroupEmployeeStatusEnum } from '../../access-group-employees/enum/access-group-employee-status.enum';
 import { AccessGroup } from '../../access-groups/entity/access-group.entity';
+import { AccessReconciliationManagedRights } from '../../access-groups/entity/access-reconciliation-managed-rights.entity';
 import { AccessGroupStatusEnum } from '../../access-groups/enum/access-group-status.enum';
 import { AccessOrganizationEmployee } from '../../access-organization-employees/entity/access-organization-employee.entity';
 import { AccessOrganization } from '../../access-organizations/entity/access-organization.entity';
@@ -173,6 +175,7 @@ export class EmployeeDeviceAssignmentsService {
     private readonly hikvisionUserManagementService: HikvisionUserManagementService,
     private readonly biometricCaptureSessionService: EmployeeBiometricCaptureSessionService,
     private readonly hikvisionHelper: HikvisionHelperService,
+    private readonly deviceAccessLock: DeviceAccessWriteLockService,
   ) {}
 
   async assignDevices(
@@ -290,11 +293,30 @@ export class EmployeeDeviceAssignmentsService {
     };
   }
 
-  async registerUser(
+  registerUser(
     companyId: number,
     employeeId: number,
     deviceId: number,
     dto: UpdateEmployeeDeviceUserDto,
+    requestedByCompanyUserId: number | null = null,
+  ) {
+    return this.deviceAccessLock.run(companyId, deviceId, () =>
+      this.registerUserWithLock(
+        companyId,
+        employeeId,
+        deviceId,
+        dto,
+        requestedByCompanyUserId,
+      ),
+    );
+  }
+
+  private async registerUserWithLock(
+    companyId: number,
+    employeeId: number,
+    deviceId: number,
+    dto: UpdateEmployeeDeviceUserDto,
+    requestedByCompanyUserId: number | null,
   ) {
     const employee = await this.findEmployeeOrFail(companyId, employeeId, true);
     const device = await this.findHikvisionDeviceOrFail(companyId, deviceId);
@@ -304,6 +326,14 @@ export class EmployeeDeviceAssignmentsService {
       device,
       dto,
     );
+    if (dto.include_existing_groups) {
+      await this.includeExistingReaderGroups(
+        companyId,
+        employee.id,
+        device,
+        settings,
+      );
+    }
     const requestedEmployeeNo = toNullableString(dto.employee_no);
     if (dto.link_existing && !requestedEmployeeNo) {
       throw new BadRequestException(
@@ -373,6 +403,7 @@ export class EmployeeDeviceAssignmentsService {
           settings,
           observed.user,
           dto.password,
+          dto.include_existing_groups ? requestedByCompanyUserId : null,
         );
 
         return {
@@ -429,6 +460,7 @@ export class EmployeeDeviceAssignmentsService {
       deviceEmployeeNo,
       settings,
       dto.password,
+      dto.include_existing_groups === true,
     );
 
     return {
@@ -527,6 +559,7 @@ export class EmployeeDeviceAssignmentsService {
     deviceEmployeeNo: string,
     settings: AssignmentSettings,
     password?: string,
+    trackManagedRights = false,
   ): Promise<{
     assignment: EmployeeDeviceAssignment;
     deviceResult: Record<string, unknown>;
@@ -566,6 +599,7 @@ export class EmployeeDeviceAssignmentsService {
       settings,
       payload,
       password,
+      trackManagedRights,
     );
 
     return { assignment, deviceResult };
@@ -579,6 +613,7 @@ export class EmployeeDeviceAssignmentsService {
     settings: AssignmentSettings,
     observed: HikvisionNormalizedUser,
     password?: string,
+    requestedByCompanyUserId: number | null = null,
   ): Promise<LinkExistingDeviceUserResult> {
     return this.dataSource.transaction(async (manager) => {
       const assignmentRepository = manager.getRepository(
@@ -687,6 +722,31 @@ export class EmployeeDeviceAssignmentsService {
         currentAssignment,
         settings.rightPlan,
       );
+      if (
+        requestedByCompanyUserId !== null &&
+        verification.status !== 'VERIFIED'
+      ) {
+        // A prior group operation might have run before this reader identity was linked.
+        await manager.query(
+          `INSERT INTO access_reconciliation_operations
+            (company_id, employee_id, device_id, source_group_id, requested_by_company_user_id, reason)
+           SELECT $1, $2, $3, $4, $5, 'READER_USER_LINKED'
+           WHERE NOT EXISTS (
+             SELECT 1 FROM access_reconciliation_operations o
+             JOIN access_device_reconciliation_policies p
+               ON p.company_id=o.company_id AND p.device_id=o.device_id AND p.enabled AND o.created_at>=p.enabled_at
+             WHERE o.company_id=$1 AND o.employee_id=$2 AND o.device_id=$3 AND o.source_group_id=$4
+               AND o.reason IN ('GROUP_ADDED', 'READER_USER_LINKED') AND o.status IN ('PENDING_REVIEW', 'RUNNING', 'RETRY')
+           )`,
+          [
+            companyId,
+            employee.id,
+            device.id,
+            settings.accessGroupId,
+            requestedByCompanyUserId,
+          ],
+        );
+      }
       await this.hikvisionHelper.upsertDeviceIdentity(
         companyId,
         employee.id,
@@ -1782,6 +1842,69 @@ export class EmployeeDeviceAssignmentsService {
     return this.mapAssignment(assignment);
   }
 
+  private async includeExistingReaderGroups(
+    companyId: number,
+    employeeId: number,
+    device: AttendanceDevice,
+    settings: AssignmentSettings,
+  ): Promise<void> {
+    const memberships = await this.accessGroupEmployeeRepository.find({
+      where: { employeeId, status: AccessGroupEmployeeStatusEnum.ACTIVE },
+    });
+    const otherGroupIds = [
+      ...new Set(memberships.map((member) => member.accessGroupId)),
+    ].filter((id) => id !== settings.accessGroupId);
+    const groups = otherGroupIds.length
+      ? await this.accessGroupRepository.find({
+          where: {
+            companyId,
+            id: In(otherGroupIds),
+            status: AccessGroupStatusEnum.ACTIVE,
+            isActive: true,
+          },
+        })
+      : [];
+    const groupPlans = [...settings.rightPlan];
+    for (const group of groups) {
+      if (!(await this.groupHasDeviceAssignment(group.id, device.id))) continue;
+      const rules = await this.accessGroupDoorRepository.exists({
+        where: [
+          { accessGroupId: group.id, deviceId: device.id },
+          {
+            accessGroupId: group.id,
+            deviceId: IsNull(),
+            door: { deviceId: device.id },
+          },
+        ],
+      });
+      if (!rules) continue;
+      const context = await this.resolveAccessGroupContext(
+        companyId,
+        employeeId,
+        device,
+        group.id,
+        true,
+      );
+      groupPlans.push(...context.rightPlan);
+    }
+    const plans = new Map<number, ResolvedRightPlan>();
+    for (const plan of groupPlans) {
+      const existing = plans.get(plan.doorNo);
+      if (existing && existing.planTemplateNo !== plan.planTemplateNo) {
+        throw new ConflictException(
+          `Door ${plan.doorNo} has conflicting schedules across the employee’s groups. Review the groups before enrolling on this reader.`,
+        );
+      }
+      if (!existing) plans.set(plan.doorNo, plan);
+    }
+    settings.rightPlan = [...plans.values()].sort(
+      (a, b) => a.doorNo - b.doorNo,
+    );
+    settings.doorRight = settings.rightPlan
+      .map((plan) => plan.doorNo)
+      .join(',');
+  }
+
   private async resolveSettingsFromInput(
     companyId: number,
     employee: Employee,
@@ -1793,6 +1916,7 @@ export class EmployeeDeviceAssignmentsService {
       employee.id,
       device,
       input.access_group_id,
+      input.include_existing_groups === true,
     );
     const organizationId = await this.resolveOrganizationId(
       companyId,
@@ -1877,6 +2001,7 @@ export class EmployeeDeviceAssignmentsService {
     settings: AssignmentSettings,
     payload: HikvisionDeviceUserInput,
     password?: string,
+    trackManagedRights = false,
   ): Promise<EmployeeDeviceAssignment> {
     const now = new Date();
     const verification = await this.verifyReaderSettings(
@@ -1942,6 +2067,25 @@ export class EmployeeDeviceAssignmentsService {
           await hashPassword(password),
         );
         await this.assignmentRepository.save(assignment);
+      }
+      if (trackManagedRights && verification.status === 'VERIFIED') {
+        await this.dataSource.manager
+          .createQueryBuilder()
+          .insert()
+          .into(AccessReconciliationManagedRights)
+          .values({
+            companyId,
+            employeeId: employee.id,
+            deviceId,
+            deviceEmployeeNo,
+            managedRights: settings.rightPlan.map((plan) => ({
+              doorNo: plan.doorNo,
+              templateNo: plan.planTemplateNo,
+            })),
+            verifiedAt: now,
+          })
+          .orIgnore()
+          .execute();
       }
       return assignment;
     } catch (error) {
@@ -2312,6 +2456,7 @@ export class EmployeeDeviceAssignmentsService {
     employeeId: number,
     device: AttendanceDevice,
     accessGroupId: number,
+    scopeUnassignedDoorsToReader = false,
   ): Promise<AccessGroupContext> {
     const group = await this.accessGroupRepository.findOne({
       where: { id: accessGroupId, companyId },
@@ -2354,7 +2499,13 @@ export class EmployeeDeviceAssignmentsService {
     const groupDoors = await this.accessGroupDoorRepository.find({
       where: [
         { accessGroupId: group.id, deviceId: device.id },
-        { accessGroupId: group.id, deviceId: IsNull() },
+        {
+          accessGroupId: group.id,
+          deviceId: IsNull(),
+          ...(scopeUnassignedDoorsToReader
+            ? { door: { deviceId: device.id } }
+            : {}),
+        },
       ],
       order: { doorNo: 'ASC', id: 'ASC' },
     });

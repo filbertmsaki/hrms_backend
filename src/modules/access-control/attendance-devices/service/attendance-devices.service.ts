@@ -31,6 +31,7 @@ type MatchCandidate = {
   id: number;
   employee_name: string | null;
   employee_no: string;
+  user_verify_mode?: string | null;
 };
 
 type EmployeeNameSource = Pick<
@@ -551,6 +552,7 @@ export class AccessControlAttendanceDevicesService {
       .select('assignment.id', 'id')
       .addSelect('assignment.employee_name', 'employee_name')
       .addSelect('assignment.employee_no', 'employee_no')
+      .addSelect('assignment.user_verify_mode', 'user_verify_mode')
       .where('assignment.company_id = :companyId', { companyId })
       .andWhere('assignment.device_id = :deviceId', {
         deviceId: query.deviceId,
@@ -603,6 +605,7 @@ export class AccessControlAttendanceDevicesService {
         id: Number(assignment.id),
         employee_name: assignment.employee_name,
         employee_no: assignment.employee_no,
+        user_verify_mode: assignment.user_verify_mode,
       }));
   }
 

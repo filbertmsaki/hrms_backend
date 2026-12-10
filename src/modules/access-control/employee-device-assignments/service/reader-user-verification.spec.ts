@@ -100,3 +100,47 @@ it('identifies differing settings and treats an absent reader record as unverifi
     differences: ['Device user number'],
   });
 });
+
+it('preserves other group grants on enrollment and rejects competing schedules', async () => {
+  const resolveAccessGroupContext = jest.fn().mockResolvedValue({
+    rightPlan: [
+      { doorNo: 1, planTemplateNo: '7' },
+      { doorNo: 2, planTemplateNo: '8' },
+    ],
+  });
+  const service = Object.assign(
+    Object.create(EmployeeDeviceAssignmentsService.prototype) as {
+      includeExistingReaderGroups: (...args: unknown[]) => Promise<void>;
+    },
+    {
+      accessGroupEmployeeRepository: {
+        find: jest
+          .fn()
+          .mockResolvedValue([{ accessGroupId: 4 }, { accessGroupId: 9 }]),
+      },
+      accessGroupRepository: { find: jest.fn().mockResolvedValue([{ id: 9 }]) },
+      accessGroupDoorRepository: { exists: jest.fn().mockResolvedValue(true) },
+      groupHasDeviceAssignment: jest.fn().mockResolvedValue(true),
+      resolveAccessGroupContext,
+    },
+  );
+  const settings = {
+    accessGroupId: 4,
+    doorRight: '1',
+    rightPlan: [{ doorNo: 1, planTemplateNo: '7' }],
+  };
+  await service.includeExistingReaderGroups(3, 32, { id: 1 }, settings);
+  expect(settings).toMatchObject({
+    doorRight: '1,2',
+    rightPlan: [
+      { doorNo: 1, planTemplateNo: '7' },
+      { doorNo: 2, planTemplateNo: '8' },
+    ],
+  });
+  resolveAccessGroupContext.mockResolvedValueOnce({
+    rightPlan: [{ doorNo: 1, planTemplateNo: '99' }],
+  });
+  await expect(
+    service.includeExistingReaderGroups(3, 32, { id: 1 }, settings),
+  ).rejects.toThrow('Door 1 has conflicting schedules');
+});

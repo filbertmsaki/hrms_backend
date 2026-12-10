@@ -16,4 +16,11 @@ export class UpdateEmployeeDeviceUserDto extends EmployeeDeviceUserSettingsDto {
   @IsBoolean()
   @IsOptional()
   link_existing?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Include the employee’s existing groups on this reader',
+  })
+  @IsBoolean()
+  @IsOptional()
+  include_existing_groups?: boolean;
 }

@@ -1,5 +1,12 @@
 import { Type } from 'class-transformer';
-import { ArrayMinSize, IsArray, IsInt, Min } from 'class-validator';
+import {
+  ArrayMinSize,
+  IsArray,
+  IsBoolean,
+  IsInt,
+  IsOptional,
+  Min,
+} from 'class-validator';
 
 export class AssignAccessGroupEmployeesDto {
   @IsArray()
@@ -8,4 +15,8 @@ export class AssignAccessGroupEmployeesDto {
   @IsInt({ each: true })
   @Min(1, { each: true })
   employee_ids: number[];
+
+  @IsOptional()
+  @IsBoolean()
+  active_only?: boolean;
 }
