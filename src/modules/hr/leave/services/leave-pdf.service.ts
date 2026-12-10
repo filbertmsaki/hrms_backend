@@ -236,6 +236,7 @@ const FINAL_INFO = 0.8;
 const LABEL_SIZE = 7.5;
 const VALUE_SIZE = 8.5;
 const CELL_PAD = 5;
+const COMPACT_GRID_VERTICAL_PAD = 3;
 const ROW_MIN = 18;
 const HEADING_H = 16;
 const SECTION_GAP = 8;
@@ -258,6 +259,8 @@ type Row = Cell[]; // one cell = full width, two cells = split row
 
 @Injectable()
 export class LeavePdfService {
+  private readonly compactForms = new WeakSet<PDFKit.PDFDocument>();
+
   /**
    * Non-medical leave forms are kept on one page: when the normal layout
    * spills over, the form is re-rendered slightly smaller. Medical leave
@@ -312,6 +315,7 @@ export class LeavePdfService {
     });
 
     if (scale !== 1) {
+      this.compactForms.add(doc);
       doc.scale(scale);
       doc.on('pageAdded', () => doc.scale(scale));
     }
@@ -1377,11 +1381,17 @@ export class LeavePdfService {
     return { labelW: width * GRID_LABEL, half: width / 2 };
   }
 
+  private gridVerticalPadding(doc: PDFKit.PDFDocument): number {
+    return this.compactForms.has(doc) ? COMPACT_GRID_VERTICAL_PAD : CELL_PAD;
+  }
+
   private rowHeight(doc: PDFKit.PDFDocument, row: Row, width: number): number {
     const { labelW, half } = this.gridLayout(width);
     const cellW = row.length === 1 ? width : half;
+    const verticalPad = this.gridVerticalPadding(doc);
+    const minHeight = ROW_MIN - 2 * (CELL_PAD - verticalPad);
     return Math.max(
-      ROW_MIN,
+      minHeight,
       ...row.map((cell) => {
         doc.font('Helvetica-Bold').fontSize(LABEL_SIZE);
         const lh = doc.heightOfString(cell.label, {
@@ -1393,7 +1403,10 @@ export class LeavePdfService {
         const vh = doc.heightOfString(cell.value || ' ', {
           width: cellW - labelW - 2 * CELL_PAD,
         });
-        return Math.max(cell.minHeight ?? 0, Math.max(lh, vh) + 2 * CELL_PAD);
+        return Math.max(
+          cell.minHeight ?? 0,
+          Math.max(lh, vh) + 2 * verticalPad,
+        );
       }),
     );
   }
@@ -1414,6 +1427,7 @@ export class LeavePdfService {
   ): void {
     const { left, width } = this.frame(doc);
     const { labelW, half } = this.gridLayout(width);
+    const verticalPad = this.gridVerticalPadding(doc);
     rows.forEach((row) => {
       const h = this.rowHeight(doc, row, width);
       this.ensureSpace(doc, h);
@@ -1426,7 +1440,7 @@ export class LeavePdfService {
           .font('Helvetica-Bold')
           .fontSize(LABEL_SIZE)
           .fillColor(C.text)
-          .text(cell.label, x + CELL_PAD, y + CELL_PAD, {
+          .text(cell.label, x + CELL_PAD, y + verticalPad, {
             width: labelW - 2 * CELL_PAD,
           });
         const muted = cell.value === NOT_RECORDED;
@@ -1440,7 +1454,7 @@ export class LeavePdfService {
           )
           .fontSize(cell.strong ? 9 : VALUE_SIZE)
           .fillColor(muted ? C.muted : C.ink)
-          .text(cell.value, x + labelW + CELL_PAD, y + CELL_PAD, {
+          .text(cell.value, x + labelW + CELL_PAD, y + verticalPad, {
             width: cellW - labelW - 2 * CELL_PAD,
           });
         this.box(doc, x, y, cellW, h);
