@@ -79,6 +79,17 @@ export function resolvePermissionScope(name: string): PermissionScope {
 }
 
 export const PERMISSION_SEEDS: PermissionSeed[] = [
+  {
+    name: 'company_users:manage-salary-approvers',
+    displayName: 'Manage salary approver assignments',
+    description:
+      'Grant or revoke starting salary approval in the active company',
+  },
+  {
+    name: 'payroll:runs-export',
+    displayName: 'Download payroll run reports',
+    description: 'Download company-wide payroll run workbooks',
+  },
   ...FAMILY_CONTACT_PERMISSION_DEFINITIONS,
   // Installation-managed KPI and performance definitions. Grants are assigned separately.
   {
@@ -537,6 +548,12 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     displayName: 'Manage recruitment',
     description:
       'Manage recruitment requests and candidates throughout the company',
+  },
+  {
+    name: 'recruitment:finance-review',
+    displayName: 'Review hiring budgets and offers',
+    description:
+      'Approve or reject hiring budgets and approve company job offers',
   },
   {
     name: 'employees:read',

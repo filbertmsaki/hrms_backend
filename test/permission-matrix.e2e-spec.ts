@@ -162,11 +162,15 @@ describe('Permission matrix (e2e, real Postgres)', () => {
     token = response.body.access_token as string;
   });
 
-  async function grantPermission(permissionId: number): Promise<void> {
+  async function grantPermission(
+    permissionId: number,
+    scope_type?: 'company',
+  ): Promise<void> {
     await dataSource.getRepository(CompanyUserPermission).save(
       dataSource.getRepository(CompanyUserPermission).create({
         company_user_id: companyUserId,
         permission_id: permissionId,
+        scope_type,
       }),
     );
   }
@@ -1722,13 +1726,13 @@ describe('Permission matrix (e2e, real Postgres)', () => {
       const permission = await dataSource
         .getRepository(Permission)
         .findOneByOrFail({ name });
-      await grantPermission(permission.id);
+      await grantPermission(permission.id, 'company');
     }
     const repo = dataSource.getRepository(Role);
     const role = await repo.save(
       repo.create({
         company_id: null,
-        name: 'MATRIX_DEFAULT',
+        name: `MATRIX_DEFAULT_${companyId}`,
         display_name: 'Matrix default',
         is_system_generated: true,
       }),
@@ -1769,6 +1773,26 @@ describe('Permission matrix (e2e, real Postgres)', () => {
     expect(
       (await repo.findOneByOrFail({ id: companyRole.id })).display_name,
     ).toBe('Updated company default');
+    const updatePermission = await dataSource
+      .getRepository(Permission)
+      .findOneByOrFail({ name: 'roles:update' });
+    await dataSource
+      .getRepository(CompanyUserPermission)
+      .update(
+        { company_user_id: companyUserId, permission_id: updatePermission.id },
+        { scope_type: 'branch' },
+      );
+    const snapshot = await http
+      .get('/api/auth/session')
+      .set(headers)
+      .expect(200);
+    expect(snapshot.body.permissions).toContain('roles:update');
+    expect(snapshot.body.companyWidePermissions).not.toContain('roles:update');
+    await http
+      .patch(`/api/roles/${companyRole.id}`)
+      .set(headers)
+      .send({ display_name: 'Scoped update' })
+      .expect(403);
   });
 
   it('requires the sync log grant for command and sync logs, including direct requests', async () => {

@@ -17,6 +17,7 @@ import type { Request as ExpressRequest, Response } from 'express';
 import { Permissions } from '../../../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../common/guards/tenant.guard';
+import { AuthorizeCompanyAction } from '../../../common/authorization/company-action-policy';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import {
   AnalyticsCustomReportDto,
@@ -159,8 +160,8 @@ export class AnalyticsController {
 
   @Get('reports/operational')
   @Permissions('analytics:reports')
-  operationalReports() {
-    return this.operationalReportService.listDefinitions();
+  operationalReports(@Req() req: AuthedRequest) {
+    return this.operationalReportService.listDefinitions(req.user);
   }
 
   @Get('reports/operational/:code')
@@ -174,7 +175,7 @@ export class AnalyticsController {
   }
 
   @Get('reports/operational/:code/export')
-  @Permissions('analytics:reports')
+  @AuthorizeCompanyAction('analytics.operational-report.export')
   async exportOperationalReport(
     @Req() req: AuthedRequest,
     @Param('code') code: string,
@@ -187,6 +188,7 @@ export class AnalyticsController {
       query,
     );
     res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="${file.filename.replace(/"/g, '')}"`,
@@ -250,6 +252,7 @@ export class AnalyticsController {
   ) {
     const file = await this.exportService.download(req.user, id);
     res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="${file.filename.replace(/"/g, '')}"`,

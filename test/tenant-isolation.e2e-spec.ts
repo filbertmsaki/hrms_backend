@@ -14,6 +14,7 @@ import { Company } from '../src/modules/companies/entities/company.entity';
 import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
 import { CompanyUserPermission } from '../src/modules/companies/entities/company-user-permission.entity';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
+import { FilesService } from '../src/modules/files/files.service';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
 import { User } from '../src/modules/users/entities/user.entity';
 import { createE2eApp } from './helpers/create-e2e-app';
@@ -164,6 +165,7 @@ describe('Tenant isolation (e2e, real Postgres)', () => {
         dataSource.getRepository(CompanyUserPermission).create({
           company_user_id: companyUserAId,
           permission_id: permission.id,
+          scope_type: permission.name === 'employees:read' ? 'company' : null,
         }),
       );
     }
@@ -284,5 +286,48 @@ describe('Tenant isolation (e2e, real Postgres)', () => {
     await request(app.getHttpServer() as App)
       .get(`/api/employees/${employeeAId}`)
       .expect(401);
+  });
+
+  it('applies a disabled employee submodule on the next protected request', async () => {
+    const token = await loginAsCompanyA();
+    await dataSource.getRepository(Company).update(companyAId, {
+      metadata: { modules: { features: { 'employees.employees': false } } },
+    });
+    await request(app.getHttpServer() as App)
+      .get(`/api/employees/${employeeAId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(403);
+    await request(app.getHttpServer() as App)
+      .get('/api/companies/my')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+  });
+
+  it('serves stored employee photos within the grant and blocks cross-company access', async () => {
+    const token = await loginAsCompanyA();
+    const filename = `employee-${employeeAId}-avatar.webp`;
+    await dataSource.getRepository(Employee).update(employeeAId, {
+      profile_photo_url: `/uploads/profile-photos/company-${companyAId}/${filename}`,
+    });
+    const file = jest
+      .spyOn(app.get(FilesService), 'readManagedFile')
+      .mockResolvedValue(Buffer.from('image fixture'));
+    try {
+      await request(app.getHttpServer() as App)
+        .get(`/api/profile-photos/${companyAId}/${filename}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect('Content-Type', 'image/webp')
+        .expect('Cache-Control', 'private, no-store')
+        .expect(200);
+      await request(app.getHttpServer() as App)
+        .get(
+          `/api/profile-photos/${companyBId}/employee-${employeeBId}-avatar.webp`,
+        )
+        .set('Authorization', `Bearer ${token}`)
+        .expect(404);
+      expect(file).toHaveBeenCalledTimes(1);
+    } finally {
+      file.mockRestore();
+    }
   });
 });

@@ -1,6 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { COMPANY_ROLE_SEEDS } from '../roles/company-role-catalog';
+import { CompanyUserPermission } from './entities/company-user-permission.entity';
 import {
   assertNoRoleConflicts,
   evaluateRoleConflicts,
@@ -24,19 +25,24 @@ const managerWith = (
     valid_from?: string | null;
     valid_to?: string | null;
   }>,
+  direct: string[] = [],
 ) =>
   ({
-    getRepository: () => ({
+    getRepository: (entity: unknown) => ({
       find: jest.fn().mockResolvedValue(
-        current.map((entry) => ({
-          role_id: entry.role_id,
-          valid_from: entry.valid_from ?? null,
-          valid_to: entry.valid_to ?? null,
-          role: {
-            name: entry.name,
-            permissions: entry.permissions.map((name) => ({ name })),
-          },
-        })),
+        entity === CompanyUserPermission
+          ? direct.map((name, index) => ({
+              permission: { id: index + 1, name },
+            }))
+          : current.map((entry) => ({
+              role_id: entry.role_id,
+              valid_from: entry.valid_from ?? null,
+              valid_to: entry.valid_to ?? null,
+              role: {
+                name: entry.name,
+                permissions: entry.permissions.map((name) => ({ name })),
+              },
+            })),
       ),
     }),
   }) as unknown as EntityManager;
@@ -139,6 +145,14 @@ describe('segregation of duties', () => {
       [{ ...seed('PAYROLL_OFFICER'), roleId: 1 }],
     );
     expect(warnings.map((w) => w.rule)).toEqual(['hr-and-payroll-preparer']);
+  });
+
+  it('blocks a payroll preparer role when a direct approval grant exists', async () => {
+    await expect(
+      assertNoRoleConflicts(managerWith([], ['payroll:salary-approve']), 5, [
+        { ...seed('PAYROLL_OFFICER'), roleId: 1 },
+      ]),
+    ).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('does not let an old unrelated violation block a new assignment', async () => {

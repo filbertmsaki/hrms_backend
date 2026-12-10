@@ -21,19 +21,6 @@ const SCOPE_ORDER: RoleAssignmentScope[] = [
   'company',
 ];
 
-/**
- * Narrow data scope to the roles that grant the route permission. On by
- * default; `RBAC_SCOPED_GRANTS=false` is an emergency off-switch that restores
- * the old flat behaviour (remove the switch once UAT and production confirm).
- */
-export function scopedGrantsEnabled(): boolean {
-  return !['0', 'false', 'no', 'off'].includes(
-    String(process.env.RBAC_SCOPED_GRANTS ?? '')
-      .trim()
-      .toLowerCase(),
-  );
-}
-
 /** `YYYY-MM-DD` for today in the server's local time (dates are stored as DATE). */
 export function todayIsoDate(now = new Date()): string {
   const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
@@ -155,19 +142,25 @@ export function dataScopePermissions(grants: AccessGrant[]): string[] {
  * branch/department ids) come only from the grants that carry one of the
  * required permissions. Other permissions are untouched, so feature checks
  * inside services behave exactly as before. Returns the actor unchanged when
- * the flag is off, the actor has no grants, or no grant carries a required
+ * the actor has no grants, or no grant carries a required
  * permission (e.g. a direct, role-less permission assignment).
  */
 export function narrowActorToPermissions(
   actor: AuthenticatedUser,
   requiredPermissions: string[],
+  requireAll = false,
 ): AuthenticatedUser {
+  const alternatives = requireAll
+    ? requiredPermissions.map((permission) => [permission])
+    : [requiredPermissions];
   return narrowActorToGrants(
     actor,
-    (grant) =>
-      requiredPermissions.some((permission) =>
-        hasPermission(grant.permissions, permission),
-      ),
+    alternatives.map(
+      (group) => (grant) =>
+        group.some((permission) =>
+          hasPermission(grant.permissions, permission),
+        ),
+    ),
     requiredPermissions,
   );
 }
@@ -183,26 +176,43 @@ export function narrowActorToRolesOrPermissions(
 ): AuthenticatedUser {
   return narrowActorToGrants(
     actor,
-    (grant) =>
-      (grant.role !== null && roleNames.includes(grant.role)) ||
-      requiredPermissions.some((permission) =>
-        hasPermission(grant.permissions, permission),
-      ),
+    [
+      (grant) =>
+        (grant.role !== null && roleNames.includes(grant.role)) ||
+        requiredPermissions.some((permission) =>
+          hasPermission(grant.permissions, permission),
+        ),
+    ],
     [...roleNames.map((role) => `role:${role}`), ...requiredPermissions],
   );
 }
 
 function narrowActorToGrants(
   actor: AuthenticatedUser,
-  isRelevant: (grant: AccessGrant) => boolean,
+  relevantGroups: Array<(grant: AccessGrant) => boolean>,
   narrowedFor: string[],
 ): AuthenticatedUser {
-  if (!scopedGrantsEnabled() || !actor.grants?.length) return actor;
-  const relevant = actor.grants.filter(isRelevant);
-  if (!relevant.length) return actor;
+  if (!actor.grants?.length) return actor;
+  const groups = relevantGroups.map((matches) => actor.grants!.filter(matches));
+  if (groups.length === 1 && !groups[0].length) return actor;
   const requiredPermissions = narrowedFor;
 
-  const scopes = dataScopePermissions(relevant);
+  const constrained = [...(actor.permissionScopeGroups ?? [])];
+  for (const group of groups) {
+    if (group.some((grant) => grant.scopes.includes('company'))) continue;
+    if (
+      !constrained.some(
+        (prior) =>
+          prior.length === group.length &&
+          prior.every((grant, index) => grant === group[index]),
+      )
+    ) {
+      constrained.push(group);
+    }
+  }
+  const relevant = constrained.length ? constrained.flat() : groups.flat();
+  const combineScopes = constrained.length > 1;
+  const scopes = combineScopes ? [] : dataScopePermissions(relevant);
   const explicit = (
     key: 'branchIds' | 'departmentIds',
     scope: RoleAssignmentScope,
@@ -228,7 +238,13 @@ function narrowActorToGrants(
       departmentIds: explicit('departmentIds', 'department'),
     },
     narrowedFor: requiredPermissions,
+    permissionScopeGroups: constrained.length ? constrained : undefined,
   };
+}
+
+export function hasCombinedPermissionScope(actor: AuthenticatedUser): boolean {
+  const groups = actor.permissionScopeGroups;
+  return !!groups?.length && (groups.length !== 1 || groups[0].length !== 1);
 }
 
 /** Widest scope a set of grants reaches, for display and validation. */

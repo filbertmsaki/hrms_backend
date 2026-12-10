@@ -7,6 +7,9 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FilesService } from '../../files/files.service';
+import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
+import { ensureCompanyScopedActor } from '../../../common/utils/scoped-rbac.util';
+import { ReportAccessService } from './report-access.service';
 import { ReportExecution } from '../entities/report-execution.entity';
 import { ReportTemplate } from '../entities/report-template.entity';
 import { ReportEmailDeliveryStatusEnum } from '../enums/report-email-delivery-status.enum';
@@ -28,14 +31,15 @@ export class ReportExecutionService {
     @InjectRepository(ReportTemplate)
     private readonly templateRepository: Repository<ReportTemplate>,
     private readonly filesService: FilesService,
+    private readonly reportAccess: ReportAccessService,
   ) {}
 
   async queueManualExecution(
-    companyId: number,
+    actor: AuthenticatedUser,
     templateId: number,
-    triggeredByCompanyUserId: number | null,
     input: ManualExecutionInput,
   ): Promise<ReportExecution> {
+    const { companyId, companyMembershipId } = ensureCompanyScopedActor(actor);
     const template = await this.templateRepository.findOne({
       where: { id: templateId, companyId },
     });
@@ -49,6 +53,10 @@ export class ReportExecutionService {
         'This report template is inactive and cannot be run.',
       );
     }
+    const definition = await this.reportAccess.requireDefinition(
+      template.reportDefinitionId,
+    );
+    this.reportAccess.requireActor(actor, definition.reportCode, 'run');
 
     const dateTo = input.dateTo ?? this.today();
     const dateFrom = input.dateFrom ?? dateTo;
@@ -75,16 +83,16 @@ export class ReportExecutionService {
           requestedOutputFormat: input.outputFormat ?? template.outputFormat,
         },
         maxRetryAttempts: 3,
-        triggeredByCompanyUserId,
+        triggeredByCompanyUserId: companyMembershipId,
       }),
     );
   }
 
   async retryExecution(
-    companyId: number,
+    actor: AuthenticatedUser,
     executionId: number,
-    triggeredByCompanyUserId: number | null,
   ): Promise<ReportExecution> {
+    const { companyId, companyMembershipId } = ensureCompanyScopedActor(actor);
     const execution = await this.executionRepository.findOne({
       where: { id: executionId, companyId },
     });
@@ -92,6 +100,10 @@ export class ReportExecutionService {
     if (!execution) {
       throw new NotFoundException('Report execution not found');
     }
+    const definition = await this.reportAccess.requireDefinition(
+      execution.reportDefinitionId,
+    );
+    this.reportAccess.requireActor(actor, definition.reportCode, 'run');
 
     if (execution.status !== ReportExecutionStatusEnum.FAILED) {
       throw new BadRequestException(
@@ -110,15 +122,16 @@ export class ReportExecutionService {
     execution.retryCount += 1;
     execution.errorMessage = null;
     execution.technicalDetails = null;
-    execution.triggeredByCompanyUserId = triggeredByCompanyUserId;
+    execution.triggeredByCompanyUserId = companyMembershipId;
 
     return this.executionRepository.save(execution);
   }
 
   async downloadExecutionFile(
-    companyId: number,
+    actor: AuthenticatedUser,
     executionId: number,
   ): Promise<{ buffer: Buffer; filename: string; mimeType: string }> {
+    const { companyId } = ensureCompanyScopedActor(actor);
     const execution = await this.executionRepository.findOne({
       where: { id: executionId, companyId },
     });
@@ -126,6 +139,10 @@ export class ReportExecutionService {
     if (!execution) {
       throw new NotFoundException('Report execution not found');
     }
+    const definition = await this.reportAccess.requireDefinition(
+      execution.reportDefinitionId,
+    );
+    this.reportAccess.requireActor(actor, definition.reportCode, 'download');
 
     if (!execution.generatedFilePath) {
       throw new BadRequestException(

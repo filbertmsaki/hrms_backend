@@ -1,10 +1,16 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  readCompanyFeatures,
+  validateCompanyFeatures,
+} from '../authorization/company-features';
 
 export const COMPANY_MODULE_KEYS = ['roles', 'permissions'] as const;
 
 export type CompanyModuleKey = (typeof COMPANY_MODULE_KEYS)[number];
 
-export type CompanyModules = Record<CompanyModuleKey, boolean>;
+export type CompanyModules = Record<CompanyModuleKey, boolean> & {
+  features?: Record<string, boolean>;
+};
 
 type JsonRecord = Record<string, unknown>;
 
@@ -41,6 +47,7 @@ export function resolveCompanyModules(
 ): CompanyModules {
   const metadataRecord = isJsonRecord(metadata) ? metadata : {};
   const moduleRecord = splitModuleRecord(metadataRecord.modules);
+  const features = readCompanyFeatures(moduleRecord.raw.features);
 
   return {
     roles:
@@ -51,6 +58,7 @@ export function resolveCompanyModules(
       readOptionalBoolean(moduleRecord.raw.permissions) ??
       moduleRecord.legacyAccessGovernance ??
       DEFAULT_COMPANY_MODULES.permissions,
+    ...(Object.keys(features).length ? { features } : {}),
   };
 }
 
@@ -93,6 +101,13 @@ export function mergeCompanyMetadata(
   const currentModules = resolveCompanyModules(normalizedCurrentMetadata);
   const mergedLegacyAccessGovernance =
     incomingModuleRecord.legacyAccessGovernance;
+  const incomingFeatures = incomingModuleRecord.raw.features;
+  if (incomingFeatures !== undefined && !isJsonRecord(incomingFeatures))
+    throw new BadRequestException('Company features must be an object');
+  const features = {
+    ...currentModules.features,
+    ...(incomingFeatures ? validateCompanyFeatures(incomingFeatures) : {}),
+  };
 
   return {
     ...currentWithoutModules,
@@ -108,6 +123,7 @@ export function mergeCompanyMetadata(
         readOptionalBoolean(incomingModuleRecord.raw.permissions) ??
         mergedLegacyAccessGovernance ??
         currentModules.permissions,
+      ...(Object.keys(features).length ? { features } : {}),
     },
   };
 }

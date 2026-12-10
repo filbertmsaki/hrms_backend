@@ -308,6 +308,7 @@ export class AuthController {
   @ApiSuccessResponse(200, 'Verified current authentication snapshot')
   currentSession(@Req() req: ExpressRequest & { user: AuthenticatedUser }) {
     const actor = req.user;
+    const effectivePermissions = new Set(actor.permissions);
     return {
       id: actor.id,
       companyId: actor.companyId,
@@ -317,6 +318,14 @@ export class AuthController {
       dashboardType: actor.dashboardType,
       roles: actor.roles,
       permissions: actor.permissions,
+      companyWidePermissions: [
+        ...new Set(
+          (actor.grants ?? [])
+            .filter((grant) => grant.scopes.includes('company'))
+            .flatMap((grant) => grant.permissions)
+            .filter((permission) => effectivePermissions.has(permission)),
+        ),
+      ],
     };
   }
 

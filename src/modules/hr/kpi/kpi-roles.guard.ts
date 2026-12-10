@@ -34,7 +34,6 @@ export class KpiRolesGuard implements CanActivate {
         'KPI permission and active company are required',
       );
     // Scope KPI data to the grants that authorized this route
-    // (no-op unless RBAC_SCOPED_GRANTS is on).
     request.user = narrowActorToRolesOrPermissions(user, [], permissions);
     return true;
   }

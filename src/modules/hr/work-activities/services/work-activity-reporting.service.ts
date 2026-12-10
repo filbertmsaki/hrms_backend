@@ -111,8 +111,17 @@ export class WorkActivityReportingService {
     };
   }
 
-  async getPendingReports(actor: AuthenticatedUser, query: ReportingQuery) {
-    const { rows } = await this.buildRows(actor, query);
+  async getPendingReports(
+    actor: AuthenticatedUser,
+    query: ReportingQuery,
+    authorizedEmployeeIds?: number[] | null,
+  ) {
+    const { rows } = await this.buildRows(
+      actor,
+      query,
+      undefined,
+      authorizedEmployeeIds,
+    );
     const pending = rows.filter((row) => !row.submitted);
     const page = Math.max(1, query.page ?? 1);
     const limit = Math.min(100, Math.max(1, query.limit ?? 20));
@@ -132,8 +141,12 @@ export class WorkActivityReportingService {
     };
   }
 
-  async exportPendingReports(actor: AuthenticatedUser, query: ReportingQuery) {
-    const { rows } = await this.buildRows(actor, query);
+  async exportPendingReports(
+    actor: AuthenticatedUser,
+    query: ReportingQuery,
+    employeeIds?: number[] | null,
+  ) {
+    const { rows } = await this.buildRows(actor, query, undefined, employeeIds);
     return rows.filter((row) => !row.submitted);
   }
 
@@ -197,13 +210,17 @@ export class WorkActivityReportingService {
     actor: AuthenticatedUser | null,
     query: ReportingQuery,
     trustedCompanyId?: number,
+    authorizedEmployeeIds?: number[] | null,
   ) {
     const companyId =
       trustedCompanyId ?? this.hrAccessService.ensureActorCompanyId(actor!);
     const { start, end } = this.resolveDates(query);
-    const accessibleIds = actor
-      ? await this.hrAccessService.getAccessibleEmployeeIds(actor)
-      : null;
+    const accessibleIds =
+      authorizedEmployeeIds !== undefined
+        ? authorizedEmployeeIds
+        : actor
+          ? await this.hrAccessService.getAccessibleEmployeeIds(actor)
+          : null;
     if (accessibleIds && accessibleIds.length === 0) return { rows: [] };
     const employeeQb = this.employeeRepository
       .createQueryBuilder('employee')

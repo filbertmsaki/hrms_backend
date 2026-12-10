@@ -21,8 +21,10 @@ import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.in
 import { AuditRequestContext } from '../../common/interfaces/audit-request-context.interface';
 import {
   assertCanDelegatePermissions,
+  assertCanDelegateCompanyReach,
   assertPermissionsMatchRoleScope,
 } from '../../common/utils/permission-scope.util';
+import { companyPermissionDecision } from '../../common/authorization/company-action-authorization';
 import {
   assertCanManageScopedRbacRecord,
   ensureCompanyScopedActor,
@@ -307,6 +309,9 @@ export class RolesService {
       companyId,
       actor,
     );
+    if (actor?.scope === 'company')
+      companyPermissionDecision(actor, [['roles:create']], 'company');
+    assertCanDelegateCompanyReach(actor, permissions, companyId, defaultScope);
 
     const role = this.rolesRepository.create({
       name: createRoleDto.name,
@@ -500,6 +505,11 @@ export class RolesService {
     context?: AuditRequestContext,
     scope?: RoleAssignmentScopeDto,
   ) {
+    companyPermissionDecision(actor, [['company_users:update']], 'company');
+    if (actor.id === userId)
+      throw new ForbiddenException(
+        'You cannot change your own role assignments',
+      );
     const { role, companyId } = await this.findCurrentCompanyRoleOrFail(
       roleId,
       actor,
@@ -548,6 +558,14 @@ export class RolesService {
               actor,
             )
           : null;
+        const proposedScope = normalizedScope ?? assignment;
+        assertCanDelegateCompanyReach(
+          actor,
+          role.permissions ?? [],
+          companyId,
+          proposedScope?.scope_type ?? role.default_scope_type,
+          proposedScope?.scope_ids,
+        );
 
         const warnings = await assertNoRoleConflicts(manager, membership.id, [
           {
@@ -662,6 +680,11 @@ export class RolesService {
     actor: AuthenticatedUser,
     context?: AuditRequestContext,
   ) {
+    companyPermissionDecision(actor, [['company_users:update']], 'company');
+    if (actor.id === userId)
+      throw new ForbiddenException(
+        'You cannot change your own role assignments',
+      );
     const { role, companyId } = await this.findCurrentCompanyRoleOrFail(
       roleId,
       actor,
@@ -790,6 +813,7 @@ export class RolesService {
     actor: AuthenticatedUser,
     context?: AuditRequestContext,
   ) {
+    companyPermissionDecision(actor, [['roles:assign-permission']], 'company');
     const { role } = await this.findCurrentCompanyRoleOrFail(roleId, actor);
 
     assertCanMutateSystemGeneratedRbacRecord(actor, role, 'role');
@@ -805,7 +829,12 @@ export class RolesService {
 
     assertNoReachPermissions([permission]);
     assertPermissionsMatchRoleScope([permission], role);
-    assertCanDelegatePermissions(actor, [permission], role.company_id);
+    assertCanDelegateCompanyReach(
+      actor,
+      [permission],
+      role.company_id,
+      role.default_scope_type ?? 'company',
+    );
 
     const currentPermissions = role.permissions ?? [];
     const exists = currentPermissions.some((item) => item.id === permission.id);
@@ -867,6 +896,7 @@ export class RolesService {
     actor: AuthenticatedUser,
     context?: AuditRequestContext,
   ) {
+    companyPermissionDecision(actor, [['roles:revoke-permission']], 'company');
     const { role } = await this.findCurrentCompanyRoleOrFail(roleId, actor);
 
     assertCanMutateSystemGeneratedRbacRecord(actor, role, 'role');
@@ -941,6 +971,8 @@ export class RolesService {
     actor?: AuthenticatedUser,
     context?: AuditRequestContext,
   ): Promise<Role> {
+    if (actor?.scope === 'company')
+      companyPermissionDecision(actor, [['roles:update']], 'company');
     const role = await this.findAccessibleRoleOrFail(id, actor);
     const previousValues = {
       name: role.name,
@@ -983,12 +1015,26 @@ export class RolesService {
       );
       assertNoReachPermissions(added);
       assertCanDelegatePermissions(actor, added, updatedCompanyId);
+      assertCanDelegateCompanyReach(
+        actor,
+        added,
+        updatedCompanyId,
+        updateRoleDto.default_scope_type ??
+          role.default_scope_type ??
+          'company',
+      );
     }
 
     if (
       updateRoleDto.default_scope_type !== undefined &&
       (updateRoleDto.default_scope_type ?? null) !== role.default_scope_type
     ) {
+      assertCanDelegateCompanyReach(
+        actor,
+        role.permissions ?? [],
+        updatedCompanyId,
+        updateRoleDto.default_scope_type,
+      );
       role.default_scope_type = resolveDefaultScope(
         updateRoleDto.default_scope_type,
         updatedCompanyId,
@@ -1048,6 +1094,8 @@ export class RolesService {
     actor?: AuthenticatedUser,
     context?: AuditRequestContext,
   ): Promise<void> {
+    if (actor?.scope === 'company')
+      companyPermissionDecision(actor, [['roles:delete']], 'company');
     const role = await this.findAccessibleRoleOrFail(id, actor);
 
     assertCanMutateSystemGeneratedRbacRecord(actor, role, 'role');

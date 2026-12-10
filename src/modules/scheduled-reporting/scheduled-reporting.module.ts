@@ -28,6 +28,7 @@ import { ScheduledReportingService } from './scheduled-reporting.service';
 import { ReportExecutionService } from './services/report-execution.service';
 import { ReportExecutionWorkerService } from './services/report-execution-worker.service';
 import { ReportRegistryService } from './services/report-registry.service';
+import { ReportAccessService } from './services/report-access.service';
 import { ReportScheduleDispatcherService } from './services/report-schedule-dispatcher.service';
 import { ReportSmtpService } from './services/report-smtp.service';
 import { AttendanceDefaultReportsProvisioningService } from './services/attendance-default-reports-provisioning.service';
@@ -67,6 +68,7 @@ import { OperationalAnalyticsReportRunner } from './services/runners/operational
   providers: [
     ScheduledReportingService,
     ReportRegistryService,
+    ReportAccessService,
     ReportSmtpService,
     ReportExecutionService,
     ReportExecutionWorkerService,

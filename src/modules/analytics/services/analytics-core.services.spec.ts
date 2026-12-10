@@ -402,7 +402,9 @@ describe('AnalyticsOperationalReportService', () => {
       }),
     };
     const scopeService = {
-      resolve: jest.fn().mockResolvedValue({ scopeHash: 'test-scope' }),
+      resolveForAction: jest
+        .fn()
+        .mockResolvedValue({ scopeHash: 'test-scope', employeeIds: [5] }),
     };
     const auditService = { log: jest.fn().mockResolvedValue(undefined) };
     const sut = new AnalyticsOperationalReportService(
@@ -417,7 +419,15 @@ describe('AnalyticsOperationalReportService', () => {
     const result = await sut.run(
       {
         companyId: 9,
-        permissions: ['work_activities:manager-read'],
+        companyMembershipId: 8,
+        scope: 'company',
+        permissions: ['work_activities:manager-read', 'analytics:reports'],
+        grants: [
+          {
+            scopes: ['team'],
+            permissions: ['work_activities:manager-read', 'analytics:reports'],
+          },
+        ],
       } as never,
       'PENDING_ACTIVITY',
       {
@@ -442,6 +452,7 @@ describe('AnalyticsOperationalReportService', () => {
         page: 1,
         limit: 25,
       }),
+      [5],
     );
     expect(result).toMatchObject({
       total: 1,
@@ -465,7 +476,9 @@ describe('AnalyticsOperationalReportService', () => {
     const sut = new AnalyticsOperationalReportService(
       auditService as never,
       {
-        resolve: jest.fn().mockResolvedValue({ scopeHash: 'test-scope' }),
+        resolveForAction: jest
+          .fn()
+          .mockResolvedValue({ scopeHash: 'test-scope', employeeIds: [5] }),
       } as never,
       {} as never,
       {} as never,
@@ -476,7 +489,23 @@ describe('AnalyticsOperationalReportService', () => {
     const file = await sut.export(
       {
         companyId: 9,
-        permissions: ['work_activities:manager-read'],
+        companyMembershipId: 8,
+        scope: 'company',
+        permissions: [
+          'work_activities:manager-read',
+          'analytics:reports',
+          'analytics:exports',
+        ],
+        grants: [
+          {
+            scopes: ['company'],
+            permissions: [
+              'work_activities:manager-read',
+              'analytics:reports',
+              'analytics:exports',
+            ],
+          },
+        ],
       } as never,
       'PENDING_ACTIVITY',
       { output_format: 'CSV', date_from: '2026-10-20' },
@@ -484,7 +513,11 @@ describe('AnalyticsOperationalReportService', () => {
 
     expect(
       workActivityReportingService.exportPendingReports,
-    ).toHaveBeenCalled();
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({ companyId: 9 }),
+      expect.any(Object),
+      [5],
+    );
     expect(file.recordCount).toBe(1);
     expect(file.buffer.toString('utf8')).toContain('assigned_task_count');
     expect(file.buffer.toString('utf8')).toContain('E005');

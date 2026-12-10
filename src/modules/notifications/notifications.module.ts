@@ -6,6 +6,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import type { StringValue } from 'ms';
 import { PostgresAdvisoryLockService } from '../../common/database/postgres-advisory-lock.service';
 import { TokenBlacklistModule } from '../auth/token-blacklist.module';
+import { AuthSessionsModule } from '../auth/auth-sessions.module';
 import { CompanyUser } from '../companies/entities/company-user.entity';
 import { MailModule } from '../mail/mail.module';
 import { SmsModule } from '../sms/sms.module';
@@ -71,6 +72,7 @@ import { ConditionalBullModule } from '../../infrastructure/queues/conditional-b
     }),
     ConditionalBullModule.registerQueue(NOTIFICATION_QUEUE),
     TokenBlacklistModule,
+    AuthSessionsModule,
     MailModule,
     SmsModule,
   ],

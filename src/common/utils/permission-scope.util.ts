@@ -80,6 +80,49 @@ export function assertCanDelegatePermissions(
   }
 }
 
+export function assertCanDelegateCompanyReach(
+  actor: AuthenticatedUser | undefined,
+  permissions: Array<{ name: string }>,
+  companyId: number | null,
+  reach?: string | null,
+  scopeIds?: number[] | null,
+) {
+  assertCanDelegatePermissions(actor, permissions, companyId);
+  if (companyId === null || hasOwnerRole(actor) || !reach || reach === 'self')
+    return;
+  for (const { name } of permissions) {
+    if (name.startsWith('data_scope:')) continue;
+    const alternatives = [name];
+    if (name === 'hr_notifications:receive')
+      alternatives.push('notifications:settings-update');
+    if (name === 'privacy_requests:manage')
+      alternatives.push('privacy_requests:assign-access');
+    const grants = (actor?.grants ?? []).filter((grant) =>
+      alternatives.some((key) => grant.permissions.includes(key)),
+    );
+    if (grants.some((grant) => grant.scopes.includes('company'))) continue;
+    // A grant with implicit organizational reach depends on the recipient's
+    // membership and cannot be delegated using the administrator's own rows.
+    const key =
+      reach === 'branch'
+        ? 'branchIds'
+        : reach === 'department'
+          ? 'departmentIds'
+          : null;
+    if (key && scopeIds?.length) {
+      const ids = new Set(
+        grants
+          .filter((grant) => grant.scopes.some((scope) => scope === reach))
+          .flatMap((grant) => grant[key] ?? []),
+      );
+      if (scopeIds.every((id) => ids.has(id))) continue;
+    }
+    throw new ForbiddenException(
+      'You may only delegate permissions within the reach you hold for them',
+    );
+  }
+}
+
 export function getAllowedPermissionScopesForRole(
   roleCompanyId: number | null,
 ): PermissionScope[] {

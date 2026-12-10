@@ -9,6 +9,7 @@ import {
   COMPANY_ROLE_SEEDS,
 } from '../roles/company-role-catalog';
 import { CompanyUserRole } from './entities/company-user-role.entity';
+import { CompanyUserPermission } from './entities/company-user-permission.entity';
 import { Role } from '../roles/entities/role.entity';
 
 /**
@@ -143,11 +144,17 @@ export async function loadMembershipRolesForPolicy(
   manager: EntityManager,
   companyUserId: number,
 ): Promise<RoleForPolicy[]> {
-  const assignments = await manager.getRepository(CompanyUserRole).find({
-    where: { company_user_id: companyUserId },
-    relations: { role: { permissions: true } },
-  });
-  return assignments
+  const [assignments, direct] = await Promise.all([
+    manager.getRepository(CompanyUserRole).find({
+      where: { company_user_id: companyUserId },
+      relations: { role: { permissions: true } },
+    }),
+    manager.getRepository(CompanyUserPermission).find({
+      where: { company_user_id: companyUserId },
+      relations: { permission: true },
+    }),
+  ]);
+  const roles = assignments
     .filter(
       (assignment) =>
         !assignment.valid_to ||
@@ -161,6 +168,28 @@ export async function loadMembershipRolesForPolicy(
       validFrom: assignment.valid_from,
       validTo: assignment.valid_to,
     }));
+  const directGrants = direct
+    .filter((assignment) =>
+      isAssignmentActive({ valid_to: assignment.valid_to }),
+    )
+    .map((assignment) =>
+      directPermissionForPolicy(assignment.permission, assignment),
+    );
+  return [...roles, ...directGrants];
+}
+
+export function directPermissionForPolicy(
+  permission: { id: number; name: string; display_name: string },
+  assignment?: { valid_from?: string | null; valid_to?: string | null },
+): RoleForPolicy {
+  return {
+    roleId: -permission.id,
+    name: `DIRECT:${permission.name}`,
+    displayName: permission.display_name,
+    permissions: [permission.name],
+    validFrom: assignment?.valid_from,
+    validTo: assignment?.valid_to,
+  };
 }
 
 export async function loadRoleForPolicy(

@@ -40,6 +40,7 @@ import { Department } from '../departments/entities/department.entity';
 import { Branch } from '../branches/entities/branch.entity';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { CompanyUserRole } from '../../companies/entities/company-user-role.entity';
+import { CompanyUserPermission } from '../../companies/entities/company-user-permission.entity';
 import { Role } from '../../roles/entities/role.entity';
 import { HrAccessService } from '../shared/hr-access.service';
 import { OnboardingAuditService } from './services/onboarding-audit.service';
@@ -2547,6 +2548,9 @@ describe('OnboardingService', () => {
       companyMembershipId: 5,
       roles: ['HR_ADMIN'],
       permissions: ['data_scope:company', 'employees:read', approve],
+      grants: [
+        { permissions: ['employees:read', approve], scopes: ['company'] },
+      ],
     } as unknown as AuthenticatedUser;
 
     function buildManager(
@@ -2589,6 +2593,8 @@ describe('OnboardingService', () => {
               ),
             };
           if (entity === CompanyUserRole) return assignmentRepo;
+          if (entity === CompanyUserPermission)
+            return { find: jest.fn().mockResolvedValue([]) };
           if (entity === Branch) return branchRepo;
           throw new Error('Unexpected repository');
         }),

@@ -15,12 +15,12 @@ import {
 } from '../../../../common/utils/access-grants.util';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
-import { CompanyUserPermission } from '../../../companies/entities/company-user-permission.entity';
+import { CompaniesService } from '../../../companies/companies.service';
+import { authorizeCompanyAction } from '../../../../common/authorization/company-action-authorization';
 import { NotificationCategoryEnum } from '../../../notifications/enums/notification-category.enum';
 import { NotificationPriorityEnum } from '../../../notifications/enums/notification-priority.enum';
 import { NotificationTypeEnum } from '../../../notifications/enums/notification-type.enum';
 import { NotificationsService } from '../../../notifications/notifications.service';
-import { Permission } from '../../../permissions/entities/permission.entity';
 import { DefaultAvatarsService } from '../../default-avatars/default-avatars.service';
 import {
   EmployeeCompensationVersion,
@@ -311,10 +311,7 @@ export class EmployeeSalaryService {
     private readonly compensationRepository: Repository<EmployeeCompensationVersion>,
     @InjectRepository(CompanyUser)
     private readonly companyUserRepository: Repository<CompanyUser>,
-    @InjectRepository(CompanyUserPermission)
-    private readonly companyUserPermissionRepository: Repository<CompanyUserPermission>,
-    @InjectRepository(Permission)
-    private readonly permissionRepository: Repository<Permission>,
+    private readonly companies: CompaniesService,
     private readonly notificationsService: NotificationsService,
     private readonly defaultAvatarsService: DefaultAvatarsService,
   ) {}
@@ -352,7 +349,10 @@ export class EmployeeSalaryService {
   }
 
   async listApproverCandidates(actor: AuthenticatedUser) {
-    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const { companyId } = authorizeCompanyAction(
+      actor,
+      'payroll.salary-approver.manage',
+    );
     const members = await this.companyUserRepository
       .createQueryBuilder('companyUser')
       .leftJoinAndSelect('companyUser.user', 'user')
@@ -362,6 +362,7 @@ export class EmployeeSalaryService {
         membershipStatus: 'active',
       })
       .andWhere('user.status = :userStatus', { userStatus: 'active' })
+      .andWhere('companyUser.user_id <> :actorId', { actorId: actor.id })
       .andWhere(
         '(employee.id IS NULL OR employee.employment_status = :employmentStatus)',
         { employmentStatus: EmploymentStatusEnum.ACTIVE },
@@ -378,41 +379,16 @@ export class EmployeeSalaryService {
     actor: AuthenticatedUser,
     companyUserIds: number[],
   ) {
-    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
-    const permission = await this.permissionRepository.findOneBy({
-      name: 'payroll:salary-approve',
-    });
-    if (!permission) {
-      throw new NotFoundException('Salary approval permission not found.');
-    }
+    const { companyId } = authorizeCompanyAction(
+      actor,
+      'payroll.salary-approver.manage',
+    );
     const uniqueIds = Array.from(new Set(companyUserIds));
+    await this.companies.changeSalaryApproverGrants(actor, uniqueIds, true);
     const members = await this.companyUserRepository.find({
       where: { id: In(uniqueIds), company_id: companyId, status: 'active' },
       relations: { user: true },
     });
-    if (members.length !== uniqueIds.length) {
-      throw new BadRequestException(
-        'Select active users from the current company only.',
-      );
-    }
-    const existing = await this.companyUserPermissionRepository.find({
-      where: {
-        company_user_id: In(uniqueIds),
-        permission_id: permission.id,
-      },
-    });
-    const assigned = new Set(existing.map((row) => row.company_user_id));
-    const additions = uniqueIds
-      .filter((id) => !assigned.has(id))
-      .map((companyUserId) =>
-        this.companyUserPermissionRepository.create({
-          company_user_id: companyUserId,
-          permission_id: permission.id,
-        }),
-      );
-    if (additions.length) {
-      await this.companyUserPermissionRepository.save(additions);
-    }
     return Promise.all(
       members.map((member) => this.resolvedApproverIdentity(companyId, member)),
     );
@@ -422,22 +398,10 @@ export class EmployeeSalaryService {
     actor: AuthenticatedUser,
     companyUserId: number,
   ) {
-    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
-    const permission = await this.permissionRepository.findOneBy({
-      name: 'payroll:salary-approve',
-    });
-    if (!permission) {
-      throw new NotFoundException('Salary approval permission not found.');
-    }
-
-    const membership = await this.companyUserRepository.findOneBy({
-      id: companyUserId,
-      company_id: companyId,
-      status: 'active',
-    });
-    if (!membership) {
-      throw new NotFoundException('Salary approver not found.');
-    }
+    const { companyId } = authorizeCompanyAction(
+      actor,
+      'payroll.salary-approver.manage',
+    );
 
     const inheritedPermission = await this.companyUserRepository
       .createQueryBuilder('companyUser')
@@ -450,8 +414,8 @@ export class EmployeeSalaryService {
       .leftJoin('role.permissions', 'rolePermission')
       .where('companyUser.id = :companyUserId', { companyUserId })
       .andWhere('companyUser.company_id = :companyId', { companyId })
-      .andWhere('rolePermission.id = :permissionId', {
-        permissionId: permission.id,
+      .andWhere('rolePermission.name = :permission', {
+        permission: 'payroll:salary-approve',
       })
       .getExists();
     if (inheritedPermission) {
@@ -460,15 +424,11 @@ export class EmployeeSalaryService {
       );
     }
 
-    const result = await this.companyUserPermissionRepository.delete({
-      company_user_id: companyUserId,
-      permission_id: permission.id,
-    });
-    if (!result.affected) {
-      throw new NotFoundException(
-        'Direct salary approval assignment not found.',
-      );
-    }
+    await this.companies.changeSalaryApproverGrants(
+      actor,
+      [companyUserId],
+      false,
+    );
 
     return { message: 'Salary approver removed successfully.' };
   }

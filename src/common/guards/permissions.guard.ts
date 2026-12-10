@@ -138,10 +138,13 @@ export class PermissionsGuard implements CanActivate {
     }
 
     // Scope the rest of the request to the roles that grant this route, so a
-    // wide scope on one role cannot widen another role's actions
-    // (no-op unless RBAC_SCOPED_GRANTS is on).
+    // wide scope on one role cannot widen another role's actions.
     if (user.scope === 'company') {
-      request.user = narrowActorToPermissions(user, requiredPermissions);
+      request.user = narrowActorToPermissions(
+        user,
+        requiredPermissions,
+        matchMode === PermissionMatchMode.ALL,
+      );
     }
 
     return true;

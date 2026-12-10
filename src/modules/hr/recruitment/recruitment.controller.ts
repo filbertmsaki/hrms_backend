@@ -13,6 +13,7 @@ import {
 import { AuthGuard } from '@nestjs/passport';
 import type { Request, Response } from 'express';
 import { TenantGuard } from '../../../common/guards/tenant.guard';
+import { AuthorizeCompanyAction } from '../../../common/authorization/company-action-policy';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { Base64FileDto } from '../../files/dtos/base64-file.dto';
 import {
@@ -177,6 +178,7 @@ export class RecruitmentController {
   }
 
   @Post('candidates/:id/offer/approve')
+  @AuthorizeCompanyAction('recruitment.finance-review')
   approveOffer(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,

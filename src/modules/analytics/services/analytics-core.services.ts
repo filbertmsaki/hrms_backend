@@ -1,6 +1,7 @@
 import { PDF_STANDARD_MARGINS } from '../../../common/pdf/hr-document-kit';
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -15,9 +16,21 @@ import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 import { promises as fs } from 'fs';
 import { join } from 'path';
-import { DataSource, IsNull, Repository, type DeepPartial } from 'typeorm';
+import {
+  DataSource,
+  IsNull,
+  MoreThan,
+  Repository,
+  type DeepPartial,
+} from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
+import {
+  authorizeCompanyAction,
+  companyPermissionDecision,
+  resolveActionEmployeeIds,
+  type CompanyActionDecision,
+} from '../../../common/authorization/company-action-authorization';
 import { hasPermission } from '../../../common/utils/permission.util';
 import { EmployeeFinanceMoney } from '../../hr/employee-finance/services/employee-finance-money.util';
 import { EmployeeFinanceLedgerService } from '../../hr/employee-finance/services/employee-finance-core.services';
@@ -334,6 +347,11 @@ function accessibleEmployeeScopeSql(
   if (scope.companyWide) return null;
 
   const alternatives: string[] = [];
+  if (scope.employeeIds?.length) {
+    alternatives.push(
+      `${options.employeeColumn} = ANY(${addParam(params, scope.employeeIds)}::int[])`,
+    );
+  }
   if (scope.actorEmployeeId !== null) {
     alternatives.push(
       `${options.employeeColumn} = ${addParam(params, scope.actorEmployeeId)}`,
@@ -851,6 +869,23 @@ function source(
 @Injectable()
 export class AnalyticsScopeService {
   constructor(private readonly hrAccessService: HrAccessService) {}
+
+  async resolveForAction(
+    actor: AuthenticatedUser,
+    decision: Omit<CompanyActionDecision, 'action'>,
+    query: AnalyticsQueryDto,
+  ): Promise<AnalyticsResolvedScope> {
+    const scope = {
+      companyId: decision.companyId,
+      employeeIds: await resolveActionEmployeeIds(actor, decision, (scoped) =>
+        this.hrAccessService.getAccessibleEmployeeIds(scoped),
+      ),
+      branchId: query.branch_id ?? null,
+      departmentId: query.department_id ?? null,
+      employeeId: query.employee_id ?? null,
+    };
+    return { ...scope, scopeHash: hash(scope) };
+  }
 
   async resolve(
     actor: AuthenticatedUser,
@@ -2460,7 +2495,12 @@ export class AnalyticsReportService {
     dto: AnalyticsCustomReportDto,
   ) {
     this.privacyService.assertRawSqlDisabled(dto.filters);
-    const scope = await this.scopeService.resolve(actor, dto);
+    const authorization = this.authorizeCustomDataset(actor, dto.dataset_code);
+    const scope = await this.scopeService.resolveForAction(
+      actor,
+      authorization,
+      dto,
+    );
     const dataset = await this.datasetService.requireDataset(dto.dataset_code);
     const dimensions = dto.dimensions.map((item) => item.trim());
     const measures = dto.measures.map((item) => item.trim());
@@ -2511,6 +2551,29 @@ export class AnalyticsReportService {
       freshness_note:
         'Only approved, finalized, locked, posted, or completed source states are included where applicable.',
     };
+  }
+
+  authorizeCustomDataset(
+    actor: AuthenticatedUser,
+    code: string,
+    forExport = false,
+  ) {
+    const dataset = code.trim().toUpperCase();
+    // Match the data source actually selected by queryDataset, including its
+    // workforce aggregate for catalog entries without a specialized query.
+    const readPermissions =
+      dataset === 'ATTENDANCE_DAILY_SUMMARIES'
+        ? ['attendance_reports:read', 'attendance_summaries:read']
+        : dataset === 'EMPLOYEE_FINANCE_ACCOUNTS'
+          ? ['employee_finance:reports', 'employee_finance:accounts-read']
+          : ['employee_reports:read', 'employees:read'];
+    const groups = [['analytics:reports'], readPermissions];
+    if (forExport) groups.push(['analytics:exports']);
+    return companyPermissionDecision(
+      actor,
+      groups,
+      forExport ? 'company' : 'employee',
+    );
   }
 
   reportCatalog() {
@@ -2903,12 +2966,17 @@ export class AnalyticsExportService {
   ) {}
 
   async create(actor: AuthenticatedUser, dto: AnalyticsExportDto) {
-    const companyId = actor.companyId!;
-    const idempotencyKey = dto.idempotency_key ?? hash({ companyId, dto });
+    const { companyId, membershipId } =
+      this.reportService.authorizeCustomDataset(actor, dto.dataset_code, true);
+    const idempotencyKey = hash({ companyId, membershipId, dto });
     const existing = await this.repository.findOne({
-      where: { companyId, idempotencyKey },
+      where: {
+        companyId,
+        requestedByCompanyUserId: membershipId,
+        idempotencyKey,
+      },
     });
-    if (existing) return existing;
+    if (existing && existing.expiresAt > new Date()) return existing;
     const result = await this.reportService.runCustomReport(actor, dto);
     const maxRows = this.configService.get<number>(
       'ANALYTICS_MAX_EXPORT_ROWS',
@@ -2950,8 +3018,9 @@ export class AnalyticsExportService {
     await fs.writeFile(absolutePath, fileBuffer);
     return this.repository.save(
       this.repository.create({
+        id: existing?.id,
         companyId,
-        requestedByCompanyUserId: actor.companyMembershipId ?? null,
+        requestedByCompanyUserId: membershipId,
         reportCode: dto.dataset_code,
         outputFormat,
         status: AnalyticsExportStatusEnum.COMPLETED,
@@ -2965,11 +3034,28 @@ export class AnalyticsExportService {
   }
 
   async download(actor: AuthenticatedUser, id: string) {
-    const companyId = actor.companyId!;
+    const { companyId, membershipId } = companyPermissionDecision(
+      actor,
+      [['analytics:reports'], ['analytics:exports']],
+      'company',
+    );
     const exportJob = await this.repository.findOne({
-      where: { id, companyId },
+      where: {
+        id,
+        companyId,
+        requestedByCompanyUserId: membershipId,
+        expiresAt: MoreThan(new Date()),
+      },
     });
     if (!exportJob?.filePath) {
+      throw new NotFoundException('Analytics export was not found');
+    }
+    this.reportService.authorizeCustomDataset(
+      actor,
+      exportJob.reportCode,
+      true,
+    );
+    if (!/^[a-f0-9]{64}$/.test(exportJob.idempotencyKey)) {
       throw new NotFoundException('Analytics export was not found');
     }
     const absolutePath = join(process.cwd(), exportJob.filePath);
@@ -4952,8 +5038,19 @@ export class AnalyticsOperationalReportService {
     private readonly dataSource: DataSource,
   ) {}
 
-  listDefinitions() {
-    return OPERATIONAL_REPORTS.map((definition) => ({
+  listDefinitions(actor?: AuthenticatedUser) {
+    const definitions = actor
+      ? OPERATIONAL_REPORTS.filter((definition) => {
+          try {
+            this.authorizeRead(actor, definition);
+            return true;
+          } catch (error) {
+            if (!(error instanceof ForbiddenException)) throw error;
+            return false;
+          }
+        })
+      : OPERATIONAL_REPORTS;
+    return definitions.map((definition) => ({
       code: definition.code,
       name: definition.name,
       category: definition.category,
@@ -4969,14 +5066,19 @@ export class AnalyticsOperationalReportService {
     code: string,
     query: AnalyticsOperationalReportQueryDto,
   ) {
-    const definition = this.requireDefinition(actor, code);
-    const scope = await this.scopeService.resolve(actor, query);
+    const definition = this.getDefinition(code);
+    const scope = await this.scopeService.resolveForAction(
+      actor,
+      this.authorizeRead(actor, definition),
+      query,
+    );
     const page = Math.max(1, Number(query.page ?? 1));
     const limit = Math.min(Math.max(1, Number(query.limit ?? 50)), 5000);
     if (definition.code === 'PENDING_ACTIVITY') {
       const result = await this.workActivityReportingService.getPendingReports(
         actor,
         this.toWorkActivityQuery(query, page, limit),
+        scope.employeeIds ?? null,
       );
       await this.auditService.log({
         actor,
@@ -5059,14 +5161,28 @@ export class AnalyticsOperationalReportService {
     code: string,
     query: AnalyticsOperationalReportQueryDto,
   ) {
-    const definition = this.requireDefinition(actor, code);
-    const scope = await this.scopeService.resolve(actor, query);
+    const definition = this.getDefinition(code);
+    const decision = authorizeCompanyAction(
+      actor,
+      'analytics.operational-report.export',
+      definition.permissions,
+    );
+    const scope = await this.scopeService.resolveForAction(
+      actor,
+      decision,
+      query,
+    );
     const file =
       definition.code === 'PENDING_ACTIVITY'
-        ? await this.createPendingActivityExport(actor, definition, query)
+        ? await this.createPendingActivityExport(
+            actor,
+            definition,
+            query,
+            scope.employeeIds ?? null,
+          )
         : await this.createExportFile(
             definition,
-            actor.companyId!,
+            decision.companyId,
             scope,
             query,
           );
@@ -5107,10 +5223,12 @@ export class AnalyticsOperationalReportService {
     actor: AuthenticatedUser,
     definition: OperationalReportDefinition,
     query: AnalyticsOperationalReportQueryDto,
+    employeeIds: number[] | null,
   ) {
     const rows = await this.workActivityReportingService.exportPendingReports(
       actor,
       this.toWorkActivityQuery(query, 1, 50000),
+      employeeIds,
     );
     return this.serializePendingActivityExport(rows, definition, query);
   }
@@ -5322,17 +5440,15 @@ export class AnalyticsOperationalReportService {
     };
   }
 
-  private requireDefinition(actor: AuthenticatedUser, code: string) {
-    const definition = this.getDefinition(code);
-    const allowed = definition.permissions.some((permission) =>
-      hasPermission(actor.permissions, permission),
+  private authorizeRead(
+    actor: AuthenticatedUser,
+    definition: OperationalReportDefinition,
+  ) {
+    return companyPermissionDecision(
+      actor,
+      [['analytics:reports'], definition.permissions],
+      'employee',
     );
-    if (!allowed) {
-      throw new BadRequestException(
-        'You do not have permission to run this report.',
-      );
-    }
-    return definition;
   }
 }
 

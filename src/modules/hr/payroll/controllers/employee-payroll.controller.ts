@@ -31,6 +31,10 @@ import {
 } from '../dto/employee-salary.dto';
 import { PayrollWorkflowOverrideDto } from '../dto/payroll-run.dto';
 import {
+  AuthorizeCompanyAction,
+  SALARY_APPROVER_MANAGE,
+} from '../../../../common/authorization/company-action-policy';
+import {
   EmployeePayrollProfileService,
   EmployeeSalaryService,
 } from '../services/employee-salary.service';
@@ -71,20 +75,20 @@ export class EmployeePayrollController {
     'payroll:salary-approve',
     'payroll:profiles',
     'employee_salary:assign',
-    'company_users:update',
+    SALARY_APPROVER_MANAGE,
   )
   listSalaryApprovers(@Req() req: AuthedRequest) {
     return this.salaryService.listEligibleApprovers(req.user);
   }
 
   @Get('salary-approver-candidates')
-  @PermissionsAny('payroll:salary-approve', 'company_users:update')
+  @AuthorizeCompanyAction('payroll.salary-approver.manage')
   listSalaryApproverCandidates(@Req() req: AuthedRequest) {
     return this.salaryService.listApproverCandidates(req.user);
   }
 
   @Post('salary-approvers/assign')
-  @PermissionsAny('payroll:salary-approve', 'company_users:update')
+  @AuthorizeCompanyAction('payroll.salary-approver.manage')
   assignSalaryApprovers(
     @Req() req: AuthedRequest,
     @Body() dto: AssignSalaryApproversDto,
@@ -96,7 +100,7 @@ export class EmployeePayrollController {
   }
 
   @Delete('salary-approvers/:companyUserId')
-  @PermissionsAny('payroll:salary-approve', 'company_users:update')
+  @AuthorizeCompanyAction('payroll.salary-approver.manage')
   removeSalaryApprover(
     @Req() req: AuthedRequest,
     @Param('companyUserId', ParseIntPipe) companyUserId: number,

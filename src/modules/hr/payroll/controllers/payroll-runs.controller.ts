@@ -15,6 +15,10 @@ import {
 import { AuthGuard } from '@nestjs/passport';
 import type { Request } from 'express';
 import {
+  AuthorizeCompanyAction,
+  RequireCompanyWidePermissions,
+} from '../../../../common/authorization/company-action-policy';
+import {
   Permissions,
   PermissionsAny,
 } from '../../../../common/decorators/permissions.decorator';
@@ -35,6 +39,7 @@ type Authed = Request & { user: AuthenticatedUser };
 
 @Controller('payroll/runs')
 @UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
+@RequireCompanyWidePermissions()
 export class PayrollRunsController {
   constructor(private readonly runs: PayrollRunService) {}
 
@@ -45,7 +50,7 @@ export class PayrollRunsController {
   }
 
   @Get('periods/:periodId/report.xlsx')
-  @Permissions('payroll:runs-read')
+  @AuthorizeCompanyAction('payroll.run.export')
   @Header('Cache-Control', 'private, no-store')
   async exportReport(
     @Req() req: Authed,
@@ -187,6 +192,7 @@ export class PayrollRunsController {
   }
 
   @Get('employees/:employeeId/inputs')
+  @RequireCompanyWidePermissions(false)
   @PermissionsAny(
     'payroll:inputs-read',
     'payroll:inputs',
@@ -200,6 +206,7 @@ export class PayrollRunsController {
   }
 
   @Get('employees/:employeeId/inputs/history')
+  @RequireCompanyWidePermissions(false)
   @PermissionsAny(
     'payroll:inputs-read',
     'payroll:inputs',
@@ -218,6 +225,7 @@ export class PayrollRunsController {
   }
 
   @Post('employees/:employeeId/inputs')
+  @RequireCompanyWidePermissions(false)
   @Permissions('payroll:inputs')
   addInput(
     @Req() req: Authed,
@@ -228,6 +236,7 @@ export class PayrollRunsController {
   }
 
   @Post('employees/:employeeId/inputs/:inputId/approve')
+  @RequireCompanyWidePermissions(false)
   @PermissionsAny('payroll:inputs-approve', 'payroll:workflow-manage')
   approveInput(
     @Req() req: Authed,
@@ -245,6 +254,7 @@ export class PayrollRunsController {
   }
 
   @Post('employees/:employeeId/inputs/:inputId/cancel')
+  @RequireCompanyWidePermissions(false)
   @Permissions('payroll:inputs')
   cancelInput(
     @Req() req: Authed,

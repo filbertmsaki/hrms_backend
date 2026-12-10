@@ -28,7 +28,7 @@ The npm script list contains routine development, CI and deployment commands. Th
 - **db:drop-import-migrate-seed**: `node dist/scripts/drop-import-migrate-seed.js`
 - **db:drop-import-migrate-seed:source**: `npx ts-node -r tsconfig-paths/register src/scripts/drop-import-migrate-seed.ts`
 - **reconcile:leave-cycle**: `npx ts-node -r tsconfig-paths/register src/scripts/reconcile-leave-cycle.ts`
-- **report:daily:setup-send**: `npx ts-node -r tsconfig-paths/register src/scripts/setup-and-send-daily-attendance-report.ts`
+- **Daily attendance report setup and send** uses `npx ts-node -r tsconfig-paths/register src/scripts/setup-and-send-daily-attendance-report.ts`. Set `REPORT_COMPANY_ID` and `REPORT_OWNER_MEMBERSHIP_ID`. The owner needs company-wide scheduled report run, create, update, SMTP management, and attendance dataset access. The recipient and any configured delivery override addresses need company-wide download access for the attendance dataset.
 - **validate:push**: `node scripts/validate-pre-push.mjs`
 - **leave:allocation-backfill**: `npx ts-node -r tsconfig-paths/register src/scripts/leave-allocation-backfill.ts`
 - **leave:config-readiness**: `npx ts-node -r tsconfig-paths/register src/scripts/leave-config-readiness.ts`

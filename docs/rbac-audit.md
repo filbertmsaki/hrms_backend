@@ -1,5 +1,15 @@
 # Roles and permissions audit
 
+## Company module controls and scoped authorization, 10 December 2026
+
+Platform administrators can configure company modules and submodules under **Companies**. An enabled module requires the relevant role permission on each request. Company-wide payroll runs and role administration require company-wide grants for the operation. Scoped record queries use the employee, reporting hierarchy, department, or branch assigned to each grant. Where an action requires multiple permissions, the record must be in scope for each permission.
+
+Apply migrations `1798940000000` and `1798940000001` before releasing these backend and frontend changes. The standard Company Administrator role receives salary approver management, the Payroll Officer role receives payroll run export, and the Payroll Approver role receives recruitment finance review. Existing custom roles acquire these capabilities through explicit assignments. Review older direct assignments and set their intended reach before using them for actions that require a scoped grant.
+
+Active schedules need an owner with current company-wide access to the report dataset and permission to run scheduled reports. Save legacy schedules with an authorized owner before enabling them. Report recipients also need current company-wide download and dataset access. If the deployment rewrites email recipients, the same checks apply to the rewritten addresses.
+
+Employee photos are delivered through the signed-in frontend and the tenant-scoped backend endpoint. Profile photo references already stored in the database continue to identify the underlying files.
+
 ## Baseline, 23 November 2026
 
 The backend seed defines 521 unique permission keys. A read-only inspection of the configured UAT database found 591 unique keys. Of those, 112 used a bare verb, dots or more than one colon. The 70 additional database entries cover KPI and performance operations. Their presence in a database does not establish which integrations still use them. Catalogue and grant changes must account for those entries.

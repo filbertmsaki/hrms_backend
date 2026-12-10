@@ -15,6 +15,7 @@ import {
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
+import { authorizeCompanyAction } from '../../../../common/authorization/company-action-authorization';
 import { User } from '../../../users/entities/user.entity';
 import { Company } from '../../../companies/entities/company.entity';
 import { EmployeeFinanceRepayment } from '../../employee-finance/entities/employee-finance-account.entities';
@@ -110,8 +111,7 @@ export class PayrollRunService {
   ) {}
 
   async exportReport(actor: AuthenticatedUser, periodId: number) {
-    actor = narrowActorToPermissions(actor, ['payroll:runs-read']);
-    const companyId = await this.companyRunScope(actor);
+    const { companyId } = authorizeCompanyAction(actor, 'payroll.run.export');
     const data = await this.dataSource.transaction(
       'REPEATABLE READ',
       async (manager) => {

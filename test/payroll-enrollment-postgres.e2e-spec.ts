@@ -234,6 +234,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       'other',
       [
         'payroll:runs-read',
+        'payroll:runs-export',
         'payroll:payments-confirm',
         'payroll:inputs-approve',
       ],
@@ -273,6 +274,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         'payroll:workflow-manage',
         'payroll:workflow-override',
         'payroll:runs-read',
+        'payroll:runs-export',
         'payroll:runs-process',
       ],
       encoded,
@@ -281,6 +283,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       'finance',
       [
         'company_dashboard:read',
+        'payroll:runs-read',
         'payroll:inputs-approve',
         'payroll:runs-approve',
         'payroll:runs-lock',
@@ -1339,6 +1342,14 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     await call()
       .get(`${runPath}/report.xlsx`)
       .set('Authorization', hr.authorization)
+      .expect(403);
+    await call()
+      .get(runPath)
+      .set('Authorization', finance.authorization)
+      .expect(200);
+    await call()
+      .get(`${runPath}/report.xlsx`)
+      .set('Authorization', finance.authorization)
       .expect(403);
     await call()
       .get(`/api/payroll/runs/periods/${periods[1].id}/report.xlsx`)

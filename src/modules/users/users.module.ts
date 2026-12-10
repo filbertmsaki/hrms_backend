@@ -13,18 +13,27 @@ import { Employee } from '../hr/employees/entities/employee.entity';
 import { AuthSessionsModule } from '../auth/auth-sessions.module';
 import { AuthModule } from '../auth/auth.module';
 import { FilesModule } from '../files/files.module';
+import { CompanyUser } from '../companies/entities/company-user.entity';
+import { HrSharedModule } from '../hr/shared/hr-shared.module';
+import { ProfilePhotosController } from './profile-photos.controller';
 
 @Module({
   imports: [
     forwardRef(() => TwoFaModule),
-    TypeOrmModule.forFeature([User, UserTwoFactorAuditLog, Employee]),
+    TypeOrmModule.forFeature([
+      User,
+      UserTwoFactorAuditLog,
+      Employee,
+      CompanyUser,
+    ]),
     AuthSessionsModule,
     forwardRef(() => AuthModule),
     FilesModule,
     forwardRef(() => CompaniesModule),
     DefaultAvatarsModule,
+    HrSharedModule,
   ],
-  controllers: [UsersController],
+  controllers: [UsersController, ProfilePhotosController],
   providers: [UsersService, UserTwoFactorAuditService, TenantGuard],
   exports: [UsersService, UserTwoFactorAuditService, TypeOrmModule],
 })

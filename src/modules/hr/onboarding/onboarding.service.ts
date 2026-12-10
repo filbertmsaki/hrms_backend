@@ -22,7 +22,7 @@ import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user
 import type { AuditRequestContext } from '../../../common/interfaces/audit-request-context.interface';
 import { hasPermission } from '../../../common/utils/permission.util';
 import { roleDelegatedPermissions } from '../../../common/utils/access-grants.util';
-import { assertCanDelegatePermissions } from '../../../common/utils/permission-scope.util';
+import { assertCanDelegateCompanyReach } from '../../../common/utils/permission-scope.util';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import {
   onboardingPositionId,
@@ -1067,10 +1067,13 @@ export class OnboardingService {
           });
     for (const role of roles) {
       if (actor && (!existing.has(role.id) || normalizedScopes.has(role.id))) {
-        assertCanDelegatePermissions(
+        const scope = normalizedScopes.get(role.id) ?? existing.get(role.id);
+        assertCanDelegateCompanyReach(
           actor,
           roleDelegatedPermissions(role),
           companyId,
+          scope?.scope_type ?? role.default_scope_type,
+          scope?.scope_ids,
         );
       }
     }

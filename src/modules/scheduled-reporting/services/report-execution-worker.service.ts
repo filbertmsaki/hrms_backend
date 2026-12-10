@@ -9,7 +9,6 @@ import {
   type SafeSendMailOptions,
 } from '../../mail/mail-recipient-safety.util';
 import { FilesService } from '../../files/files.service';
-import { ReportDefinition } from '../entities/report-definition.entity';
 import { ReportExecution } from '../entities/report-execution.entity';
 import { ReportExecutionAttempt } from '../entities/report-execution-attempt.entity';
 import { ReportExecutionRecipient } from '../entities/report-execution-recipient.entity';
@@ -26,6 +25,7 @@ import { ReportRecipientTypeEnum } from '../enums/report-recipient-type.enum';
 import { ReportSmtpSecurityTypeEnum } from '../enums/report-smtp-security-type.enum';
 import { decryptReportSmtpSecret } from '../utils/report-smtp-secret.util';
 import { ReportRegistryService } from './report-registry.service';
+import { ReportAccessService } from './report-access.service';
 
 export const REPORT_EXECUTION_WORKER_LOCK_KEY = 'scheduled-reporting:worker';
 
@@ -69,8 +69,6 @@ export class ReportExecutionWorkerService {
     private readonly executionRepository: Repository<ReportExecution>,
     @InjectRepository(ReportTemplate)
     private readonly templateRepository: Repository<ReportTemplate>,
-    @InjectRepository(ReportDefinition)
-    private readonly reportDefinitionRepository: Repository<ReportDefinition>,
     @InjectRepository(ReportSmtpConfiguration)
     private readonly smtpConfigurationRepository: Repository<ReportSmtpConfiguration>,
     @InjectRepository(ReportTemplateRecipient)
@@ -82,6 +80,7 @@ export class ReportExecutionWorkerService {
     private readonly advisoryLockService: PostgresAdvisoryLockService,
     private readonly reportRegistryService: ReportRegistryService,
     private readonly filesService: FilesService,
+    private readonly reportAccess: ReportAccessService,
   ) {}
 
   @Interval(15000)
@@ -124,22 +123,25 @@ export class ReportExecutionWorkerService {
 
     try {
       template = await this.templateRepository.findOne({
-        where: { id: execution.templateId },
+        where: {
+          id: execution.templateId,
+          companyId: execution.companyId,
+          isActive: true,
+        },
       });
 
       if (!template) {
         throw new Error('Report template no longer exists');
       }
 
-      const reportDefinition = await this.reportDefinitionRepository.findOne({
-        where: {
-          id: execution.reportDefinitionId ?? template.reportDefinitionId,
-        },
-      });
-
-      if (!reportDefinition) {
-        throw new Error('Report definition no longer exists');
-      }
+      const reportDefinition = await this.reportAccess.requireDefinition(
+        execution.reportDefinitionId,
+      );
+      await this.reportAccess.requireMember(
+        execution.companyId,
+        execution.triggeredByCompanyUserId,
+        reportDefinition.reportCode,
+      );
 
       const runner = this.reportRegistryService.requireRunner(
         reportDefinition.reportCode,
@@ -201,6 +203,7 @@ export class ReportExecutionWorkerService {
       await this.deliverByEmail(
         execution,
         template,
+        reportDefinition.reportCode,
         result.buffer,
         result.mimeType,
       );
@@ -224,10 +227,28 @@ export class ReportExecutionWorkerService {
   private async deliverByEmail(
     execution: ReportExecution,
     template: ReportTemplate,
+    reportCode: string,
     attachmentBuffer: Buffer,
     attachmentMimeType: string,
   ): Promise<void> {
-    const recipients = await this.resolveRecipients(template.id);
+    const configured = await this.resolveRecipients(template.id);
+    const safety = resolveMailRecipientSafetyConfigFromEnv(process.env);
+    const redirected = safety.overrideEnabled
+      ? [...safety.testTo, ...safety.testCc, ...safety.testBcc]
+      : [];
+    const allowed = await this.reportAccess.eligibleRecipientAddresses(
+      execution.companyId,
+      [...configured.map((recipient) => recipient.email), ...redirected],
+      reportCode,
+    );
+    if (redirected.some((address) => !allowed.has(address.toLowerCase()))) {
+      throw new Error(
+        'A test email recipient does not have current company report access.',
+      );
+    }
+    const recipients = configured.filter((recipient) =>
+      allowed.has(recipient.email.toLowerCase()),
+    );
 
     if (recipients.length === 0) {
       execution.status = ReportExecutionStatusEnum.GENERATED;
@@ -323,11 +344,7 @@ export class ReportExecutionWorkerService {
             sourceModule: 'ReportExecutionWorkerService.deliverByEmail',
           },
         };
-        applyMailRecipientSafety(
-          mailOptions,
-          resolveMailRecipientSafetyConfigFromEnv(process.env),
-          this.logger,
-        );
+        applyMailRecipientSafety(mailOptions, safety, this.logger);
 
         const mailResult = await transporter.sendMail(mailOptions);
         if (!mailResult.accepted?.length) {

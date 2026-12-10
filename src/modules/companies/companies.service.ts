@@ -1,6 +1,6 @@
-import { PermissionScope } from '../permissions/enums/permission-scope.enum';
 import {
   BadRequestException,
+  ForbiddenException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -45,10 +45,15 @@ import {
   roleAssignmentScopeSnapshot,
   type RoleAssignmentScopeValues,
 } from './role-assignment-scope';
-import { assertNoRoleConflicts, evaluateRoleConflicts } from './role-conflicts';
+import {
+  assertNoRoleConflicts,
+  directPermissionForPolicy,
+  evaluateRoleConflicts,
+} from './role-conflicts';
 import { CompanyUserPermission } from './entities/company-user-permission.entity';
 import { initializeCompany } from './company-initialization';
 import { AddCompanyUserDto } from './dtos/add-company-user.dto';
+import { AssignCompanyUserPermissionDto } from './dtos/assign-company-user-permission.dto';
 import { UpdateCompanyDto } from './dtos/update-company.dto';
 import { CreateCompanyDto } from './dtos/create-company.dto';
 import { UpdateCompanyModulesDto } from './dtos/update-company-modules.dto';
@@ -56,11 +61,9 @@ import {
   assertCompanyScopedPermissionAssignment,
   assertCompanyScopedRoleAssignment,
   assertCanDelegatePermissions,
+  assertCanDelegateCompanyReach,
 } from '../../common/utils/permission-scope.util';
-import {
-  effectivePermissions,
-  hasPermission,
-} from '../../common/utils/permission.util';
+import { hasPermission } from '../../common/utils/permission.util';
 import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import { AuditRequestContext } from '../../common/interfaces/audit-request-context.interface';
 import {
@@ -72,16 +75,21 @@ import { SecurityEventsService } from '../security/security-events.service';
 import { SecurityEventType } from '../security/enums/security-event-type.enum';
 import { SecurityEventOutcome } from '../security/enums/security-event-outcome.enum';
 import { COMPANY_ROLE_SEEDS } from '../roles/company-role-catalog';
-import type { AccessGrant } from '../../common/interfaces/authenticated-user.interface';
 import {
   activeRoleAssignmentSql,
-  buildAccessGrant,
-  roleDelegatedPermissions,
   DATA_SCOPE_PREFIX,
+  roleDelegatedPermissions,
   isAssignmentActive,
-  todayIsoDate,
 } from '../../common/utils/access-grants.util';
+import {
+  activeCompanyRoleAssignments,
+  companyMembershipAccess,
+} from './company-membership-access';
 import { provisionRoleCatalog } from '../roles/provision-role-catalog';
+import {
+  authorizeCompanyAction,
+  companyPermissionDecision,
+} from '../../common/authorization/company-action-authorization';
 import {
   CompanyModules,
   mergeCompanyMetadata,
@@ -446,91 +454,11 @@ export class CompaniesService {
   }
 
   private getMembershipPermissions(membership: CompanyUser): string[] {
-    const permissions = new Set<string>();
-
-    membership.permission_assignments?.forEach((assignment) => {
-      if (
-        assignment.permission &&
-        assignment.permission.scope !== PermissionScope.PLATFORM
-      ) {
-        permissions.add(assignment.permission.name);
-      }
-    });
-
-    const assignments = this.activeRoleAssignments(membership);
-    assignments.forEach((assignment) => {
-      assignment.role.permissions?.forEach((permission) => {
-        if (!permission || permission.scope === PermissionScope.PLATFORM)
-          return;
-        // An explicit assignment scope replaces the role's built-in reach.
-        if (
-          assignment.scope_type &&
-          permission.name.startsWith(DATA_SCOPE_PREFIX)
-        )
-          return;
-        permissions.add(permission.name);
-      });
-      // An explicit assignment scope is part of the flat set too, so code
-      // that still reads `data_scope:*` sees the reach this assignment grants.
-      if (assignment.scope_type) {
-        permissions.add(`${DATA_SCOPE_PREFIX}${assignment.scope_type}`);
-      } else if (assignment.role.default_scope_type) {
-        // The role's default reach, as a derived `data_scope:*` label.
-        permissions.add(
-          `${DATA_SCOPE_PREFIX}${assignment.role.default_scope_type}`,
-        );
-      }
-    });
-
-    const roles = assignments
-      .map((assignment) => assignment.role.name)
-      .filter(Boolean);
-    if (roles.length > 0 && roles.every((role) => role === 'EMPLOYEE')) {
-      const employeeSeed = COMPANY_ROLE_SEEDS.find(
-        (seed) => seed.name === 'EMPLOYEE',
-      );
-      const allowed = new Set(employeeSeed?.permissionNames ?? []);
-      // The reach labels the EMPLOYEE role may carry (its default reach).
-      if (employeeSeed)
-        allowed.add(`${DATA_SCOPE_PREFIX}${employeeSeed.defaultScope}`);
-      return effectivePermissions(
-        Array.from(permissions).filter((permission) => allowed.has(permission)),
-      );
-    }
-    return effectivePermissions(permissions);
+    return companyMembershipAccess(membership).permissions;
   }
 
-  /** Role assignments of this company that are inside their validity window. */
   private activeRoleAssignments(membership: CompanyUser) {
-    const today = todayIsoDate();
-    return (membership.role_assignments ?? []).filter(
-      (assignment) =>
-        assignment.role?.company_id === membership.company_id &&
-        isAssignmentActive(assignment, today),
-    );
-  }
-
-  private getMembershipGrants(membership: CompanyUser): AccessGrant[] {
-    const permissions = new Set(this.getMembershipPermissions(membership));
-    return this.activeRoleAssignments(membership).map((assignment) => {
-      const grant = buildAccessGrant({
-        roleName: assignment.role.name,
-        permissions: (assignment.role.permissions ?? [])
-          .filter(
-            (permission) =>
-              permission && permission.scope !== PermissionScope.PLATFORM,
-          )
-          .map((permission) => permission.name),
-        scopeType: assignment.scope_type ?? null,
-        scopeIds: assignment.scope_ids ?? null,
-        defaultScope: assignment.role.default_scope_type ?? null,
-      });
-      // Respect the EMPLOYEE-only filter applied to the flat set.
-      grant.permissions = grant.permissions.filter((name) =>
-        permissions.has(name),
-      );
-      return grant;
-    });
+    return activeCompanyRoleAssignments(membership);
   }
 
   private mapMembershipSummary(membership: CompanyUser): CompanySummary {
@@ -545,11 +473,7 @@ export class CompaniesService {
       employeeNo: membership.employee?.employee_no ?? null,
       isDefault: membership.is_default,
       modules,
-      roles: this.activeRoleAssignments(membership).map(
-        (assignment) => assignment.role.name,
-      ),
-      permissions: this.getMembershipPermissions(membership),
-      grants: this.getMembershipGrants(membership),
+      ...companyMembershipAccess(membership),
       systemRoles: this.activeRoleAssignments(membership)
         .filter(({ role }) => role.is_system_generated)
         .map(({ role }) => role.name),
@@ -906,6 +830,7 @@ export class CompaniesService {
         SELECT 1 FROM company_user_permissions direct
         JOIN permissions grant_permission ON grant_permission.id = direct.permission_id
         WHERE direct.company_user_id = membership.id AND grant_permission.name = :permission
+          AND ${activeRoleAssignmentSql('direct')}
       ) OR EXISTS (
         SELECT 1 FROM company_user_roles assignment
         JOIN roles role ON role.id = assignment.role_id AND role.company_id = :companyId
@@ -1113,6 +1038,23 @@ export class CompaniesService {
       );
     }
 
+    if (
+      options?.actor &&
+      (options.roleIds?.length || options.roleNames?.length)
+    ) {
+      for (const role of requestedRoles) {
+        const scope =
+          normalizedScopes.get(role.id) ?? existingAssignments.get(role.id);
+        assertCanDelegateCompanyReach(
+          options.actor,
+          role.permissions ?? [],
+          companyId,
+          scope?.scope_type ?? role.default_scope_type,
+          scope?.scope_ids,
+        );
+      }
+    }
+
     const conflictWarnings = await assertNoRoleConflicts(
       companyUserRoleRepository.manager,
       membership.id,
@@ -1285,6 +1227,18 @@ export class CompaniesService {
     actor?: AuthenticatedUser,
     context?: AuditRequestContext,
   ) {
+    if (actor?.scope === 'company') {
+      const decision = companyPermissionDecision(
+        actor,
+        [['company_users:update']],
+        'company',
+      );
+      if (decision.companyId !== companyId || actor.id === userId) {
+        throw new ForbiddenException(
+          'A different user in the active company is required',
+        );
+      }
+    }
     const membership = await manager.findOne(CompanyUser, {
       where: { company_id: companyId, user_id: userId, status: 'active' },
       ...(dto.preview ? {} : { lock: { mode: 'pessimistic_write' as const } }),
@@ -1335,6 +1289,13 @@ export class CompaniesService {
               actor,
             )
           : roleAssignmentScopeSnapshot(assignment ?? {});
+        assertCanDelegateCompanyReach(
+          actor,
+          role.permissions ?? [],
+          companyId,
+          window.scope_type ?? role.default_scope_type,
+          window.scope_ids,
+        );
         return { role, assignment, window };
       }),
     );
@@ -1609,12 +1570,37 @@ export class CompaniesService {
     };
   }
 
-  async updateCompanyModules(companyId: number, dto: UpdateCompanyModulesDto) {
-    const saved = await this.changeCompany(companyId, (company) => {
-      company.metadata = this.mergeCompanyMetadataForWrite(company.metadata, {
-        modules: dto,
-      });
-    });
+  async updateCompanyModules(
+    companyId: number,
+    dto: UpdateCompanyModulesDto,
+    actor: AuthenticatedUser,
+    context?: AuditRequestContext,
+  ) {
+    const saved = await this.companyRepository.manager.transaction(
+      async (manager) => {
+        const company = await this.findManagedCompany(companyId, manager);
+        const previous = resolveCompanyModules(company.metadata);
+        company.metadata = this.mergeCompanyMetadataForWrite(company.metadata, {
+          modules: dto,
+        });
+        const value = await manager.save(company);
+        await this.securityEventsService.log(
+          {
+            eventType: SecurityEventType.COMPANY_MODULES_UPDATED,
+            outcome: SecurityEventOutcome.SUCCESS,
+            companyId,
+            actor,
+            resourceType: 'company',
+            resourceId: companyId,
+            oldValues: previous,
+            newValues: resolveCompanyModules(value.metadata),
+            context,
+          },
+          manager,
+        );
+        return value;
+      },
+    );
 
     return {
       message: 'Company modules updated successfully',
@@ -1698,60 +1684,18 @@ export class CompaniesService {
   async assignPermission(
     companyId: number,
     userId: number,
-    permissionId: number,
+    dto: AssignCompanyUserPermissionDto,
     actor?: AuthenticatedUser,
     context?: AuditRequestContext,
   ) {
-    const membership = await this.companyUserRepository.findOne({
-      where: { company_id: companyId, user_id: userId, status: 'active' },
-    });
-
-    if (!membership) {
-      throw new NotFoundException('User is not a member of this company');
-    }
-
-    const permission = await this.permissionRepository.findOne({
-      where: { id: permissionId },
-    });
-
-    if (!permission) {
-      throw new NotFoundException('Permission not found');
-    }
-
-    assertCompanyScopedPermissionAssignment(permission);
-    assertCanDelegatePermissions(actor, [permission], companyId);
-
-    const existing = await this.companyUserPermissionRepository.findOne({
-      where: { company_user_id: membership.id, permission_id: permissionId },
-    });
-
-    if (!existing) {
-      await this.companyUserPermissionRepository.save(
-        this.companyUserPermissionRepository.create({
-          company_user_id: membership.id,
-          permission_id: permissionId,
-        }),
-      );
-
-      if (actor) {
-        await this.securityEventsService.log({
-          eventType: SecurityEventType.DIRECT_PERMISSION_ASSIGNED,
-          outcome: SecurityEventOutcome.SUCCESS,
-          actor,
-          companyId,
-          targetUserId: userId,
-          targetCompanyUserId: membership.id,
-          permissionId,
-          newValues: {
-            permission_id: permission.id,
-            permission_name: permission.name,
-          },
-          context,
-        });
-      }
-    }
-
-    return this.getMembershipContext(userId, companyId);
+    return this.changeDirectPermission(
+      companyId,
+      userId,
+      dto.permission_id,
+      dto,
+      actor,
+      context,
+    );
   }
 
   async revokePermission(
@@ -1761,40 +1705,241 @@ export class CompaniesService {
     actor?: AuthenticatedUser,
     context?: AuditRequestContext,
   ) {
-    const membership = await this.companyUserRepository.findOne({
-      where: { company_id: companyId, user_id: userId, status: 'active' },
-    });
+    return this.changeDirectPermission(
+      companyId,
+      userId,
+      permissionId,
+      null,
+      actor,
+      context,
+    );
+  }
 
-    if (!membership) {
-      throw new NotFoundException('User is not a member of this company');
+  private async changeDirectPermission(
+    companyId: number,
+    userId: number,
+    permissionId: number,
+    assignment: RoleAssignmentScopeDto | null,
+    actor?: AuthenticatedUser,
+    context?: AuditRequestContext,
+  ) {
+    const decision = companyPermissionDecision(
+      actor,
+      [['company_users:update']],
+      'company',
+    );
+    if (companyId !== decision.companyId || actor?.id === userId) {
+      throw new ForbiddenException(
+        'A different user in the active company is required',
+      );
     }
-
-    await this.companyUserPermissionRepository.delete({
-      company_user_id: membership.id,
-      permission_id: permissionId,
+    const permission = await this.permissionRepository.findOne({
+      where: { id: permissionId },
     });
+    if (!permission) throw new NotFoundException('Permission not found');
+    assertCompanyScopedPermissionAssignment(permission);
 
-    if (actor) {
-      const permission = await this.permissionRepository.findOne({
-        where: { id: permissionId },
+    if (permission.name === 'payroll:salary-approve') {
+      if (assignment && hasRoleAssignmentScope(assignment)) {
+        throw new BadRequestException(
+          'Use salary approver management for this permission',
+        );
+      }
+      const membership = await this.companyUserRepository.findOneBy({
+        company_id: companyId,
+        user_id: userId,
+        status: 'active',
       });
-      await this.securityEventsService.log({
-        eventType: SecurityEventType.DIRECT_PERMISSION_REVOKED,
-        outcome: SecurityEventOutcome.SUCCESS,
+      if (!membership)
+        throw new NotFoundException('User is not a member of this company');
+      await this.changeSalaryApproverGrants(
         actor,
-        companyId,
-        targetUserId: userId,
-        targetCompanyUserId: membership.id,
-        permissionId,
-        oldValues: {
-          permission_id: permissionId,
-          permission_name: permission?.name ?? null,
-        },
+        [membership.id],
+        assignment !== null,
         context,
-      });
+      );
+      return this.getMembershipContext(userId, companyId);
     }
+    if (assignment && permission.name.startsWith(DATA_SCOPE_PREFIX)) {
+      throw new BadRequestException('Set reach on the permission assignment');
+    }
+    const delegableBy = [permission.name];
+    if (permission.name === 'hr_notifications:receive')
+      delegableBy.push('notifications:settings-update');
+    if (permission.name === 'privacy_requests:manage')
+      delegableBy.push('privacy_requests:assign-access');
+    if (permission.name.startsWith(DATA_SCOPE_PREFIX))
+      delegableBy[0] = 'company_users:update';
+    companyPermissionDecision(actor, [delegableBy], 'company');
+
+    await this.companyUserPermissionRepository.manager.transaction(
+      async (manager) => {
+        const membership = await manager.getRepository(CompanyUser).findOne({
+          where: { company_id: companyId, user_id: userId, status: 'active' },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!membership)
+          throw new NotFoundException('User is not a member of this company');
+        const repository = manager.getRepository(CompanyUserPermission);
+        const criteria = {
+          company_user_id: membership.id,
+          permission_id: permissionId,
+        };
+        const current = await repository.findOneBy(criteria);
+        const snapshot = (values: RoleAssignmentScopeValues) => ({
+          permission_id: permissionId,
+          permission_name: permission.name,
+          ...roleAssignmentScopeSnapshot(values),
+        });
+        let next: RoleAssignmentScopeValues | null = null;
+        if (assignment) {
+          if (current?.scope_type && !hasRoleAssignmentScope(assignment))
+            return;
+          const requested = mergeRoleAssignmentScope(current, assignment);
+          next = await normalizeRoleAssignmentScope(
+            manager,
+            companyId,
+            {
+              ...requested,
+              scope_type: requested.scope_type ?? 'company',
+            },
+            actor,
+          );
+          await assertNoRoleConflicts(manager, membership.id, [
+            directPermissionForPolicy(permission, next),
+          ]);
+          await repository.save(
+            repository.create({
+              ...current,
+              ...criteria,
+              ...next,
+              assigned_by_user_id: actor?.id,
+            }),
+          );
+        } else {
+          if (!current) return;
+          await repository.remove(current);
+        }
+        await this.securityEventsService.log(
+          {
+            eventType: assignment
+              ? SecurityEventType.DIRECT_PERMISSION_ASSIGNED
+              : SecurityEventType.DIRECT_PERMISSION_REVOKED,
+            outcome: SecurityEventOutcome.SUCCESS,
+            actor,
+            companyId,
+            targetUserId: userId,
+            targetCompanyUserId: membership.id,
+            permissionId,
+            oldValues: current ? snapshot(current) : undefined,
+            newValues: next ? snapshot(next) : undefined,
+            context,
+          },
+          manager,
+        );
+      },
+    );
 
     return this.getMembershipContext(userId, companyId);
+  }
+
+  async changeSalaryApproverGrants(
+    actor: AuthenticatedUser | undefined,
+    membershipIds: number[],
+    assign: boolean,
+    context?: AuditRequestContext,
+  ): Promise<void> {
+    const { companyId } = authorizeCompanyAction(
+      actor,
+      'payroll.salary-approver.manage',
+    );
+    const ids = [...new Set(membershipIds)];
+    if (!ids.length) return;
+
+    await this.companyUserRepository.manager.transaction(async (manager) => {
+      const permission = await manager.getRepository(Permission).findOneBy({
+        name: 'payroll:salary-approve',
+      });
+      if (!permission)
+        throw new NotFoundException('Salary approval permission not found');
+      assertCompanyScopedPermissionAssignment(permission);
+
+      const members = await manager
+        .getRepository(CompanyUser)
+        .createQueryBuilder('membership')
+        .innerJoin('membership.user', 'account')
+        .where('membership.company_id = :companyId', { companyId })
+        .andWhere('membership.id IN (:...ids)', { ids })
+        .andWhere('membership.status = :status AND account.status = :status', {
+          status: 'active',
+        })
+        .orderBy('membership.id', 'ASC')
+        .setLock('pessimistic_write', undefined, ['membership'])
+        .getMany();
+      if (members.length !== ids.length)
+        throw new NotFoundException(
+          'Select active members of the current company',
+        );
+
+      const grants = manager.getRepository(CompanyUserPermission);
+      for (const member of members) {
+        const key = {
+          company_user_id: member.id,
+          permission_id: permission.id,
+        };
+        const existing = await grants.findOneBy(key);
+        if (assign) {
+          if (actor!.id === member.user_id)
+            throw new ForbiddenException(
+              'You cannot grant yourself salary approval',
+            );
+          if (
+            existing?.scope_type === 'company' &&
+            isAssignmentActive(existing)
+          )
+            continue;
+          await assertNoRoleConflicts(manager, member.id, [
+            directPermissionForPolicy(permission),
+          ]);
+          await grants.save(
+            grants.create({
+              ...existing,
+              ...key,
+              scope_type: 'company',
+              scope_ids: null,
+              valid_from: null,
+              valid_to: null,
+              assigned_by_user_id: actor!.id,
+              reason: 'Salary approver assignment',
+            }),
+          );
+        } else {
+          if (!existing) continue;
+          await grants.delete(key);
+        }
+        const values = {
+          permission_id: permission.id,
+          permission_name: permission.name,
+          scope_type: assign ? 'company' : existing?.scope_type,
+        };
+        await this.securityEventsService.log(
+          {
+            eventType: assign
+              ? SecurityEventType.DIRECT_PERMISSION_ASSIGNED
+              : SecurityEventType.DIRECT_PERMISSION_REVOKED,
+            outcome: SecurityEventOutcome.SUCCESS,
+            actor,
+            companyId,
+            targetUserId: member.user_id,
+            targetCompanyUserId: member.id,
+            permissionId: permission.id,
+            ...(assign ? { newValues: values } : { oldValues: values }),
+            context,
+          },
+          manager,
+        );
+      }
+    });
   }
 
   async getCurrentCompanyOnboardingStatus(companyId: number) {

@@ -6,9 +6,13 @@ process.env.DB_NAME = process.env.DB_NAME ?? 'hrms_test_db';
 
 import 'reflect-metadata';
 import { INestApplication } from '@nestjs/common';
+import { METHOD_METADATA } from '@nestjs/common/constants';
+import { MetadataScanner, ModulesContainer, Reflector } from '@nestjs/core';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { createE2eApp } from './helpers/create-e2e-app';
+import { CompanyActionGuard } from '../src/common/authorization/company-action.guard';
+import { SecurityEventsService } from '../src/modules/security/security-events.service';
 
 describe('Global auth guard defaults (e2e)', () => {
   let app: INestApplication;
@@ -41,5 +45,38 @@ describe('Global auth guard defaults (e2e)', () => {
       .get('/api/users/me')
       .unset('Authorization')
       .expect(401);
+    await request(app.getHttpServer() as App)
+      .get('/api/profile-photos/1/employee-1.webp')
+      .unset('Authorization')
+      .expect(401);
+  });
+
+  it('classifies every registered HTTP route or rejects the inventory test', () => {
+    const guard = new CompanyActionGuard(
+      app.get(Reflector),
+      app.get(SecurityEventsService),
+    );
+    const scanner = new MetadataScanner();
+    const unclassified: string[] = [];
+    let routes = 0;
+    for (const module of app.get(ModulesContainer).values()) {
+      for (const { metatype: controller } of module.controllers.values()) {
+        if (!controller) continue;
+        const prototype = controller.prototype as Record<
+          string,
+          (...args: never[]) => unknown
+        >;
+        for (const method of scanner.getAllMethodNames(prototype)) {
+          const handler = prototype[method];
+          if (!Reflect.hasMetadata(METHOD_METADATA, handler)) continue;
+          routes++;
+          if (!guard.routePolicy(controller, handler)) {
+            unclassified.push(`${controller.name}.${method}`);
+          }
+        }
+      }
+    }
+    expect(routes).toBeGreaterThan(1000);
+    expect(unclassified.sort()).toEqual([]);
   });
 });

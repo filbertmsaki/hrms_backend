@@ -135,6 +135,8 @@ export class ReportScheduleDispatcherService {
             requestedOutputFormat: template.outputFormat,
           },
           maxRetryAttempts: schedule.maxRetryAttempts,
+          triggeredByCompanyUserId:
+            schedule.updatedByCompanyUserId ?? schedule.createdByCompanyUserId,
         }),
       );
     }

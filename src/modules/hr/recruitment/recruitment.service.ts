@@ -11,6 +11,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { createHash, randomBytes } from 'crypto';
 import { DataSource, In, LessThanOrEqual, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
+import { authorizeCompanyAction } from '../../../common/authorization/company-action-authorization';
+import { RECRUITMENT_FINANCE_REVIEW } from '../../../common/authorization/company-action-policy';
 import { resolveAuditContext } from '../../../common/request-context/request-context';
 import { normalizeTanzaniaPhone } from '../../../common/utils/tanzania-phone.util';
 import { MailService } from '../../mail/mail.service';
@@ -86,6 +88,23 @@ export class RecruitmentService {
   private assertManage(actor: AuthenticatedUser): void {
     if (!this.canManage(actor))
       throw new ForbiddenException('HR recruitment access required');
+  }
+
+  private canFinanceReview(actor: AuthenticatedUser): boolean {
+    return (
+      actor.permissions.includes(RECRUITMENT_FINANCE_REVIEW) &&
+      !!actor.grants?.some(
+        (grant) =>
+          grant.permissions.includes(RECRUITMENT_FINANCE_REVIEW) &&
+          grant.scopes.includes('company'),
+      )
+    );
+  }
+
+  private assertFinanceReview(actor: AuthenticatedUser): void {
+    if (!this.canFinanceReview(actor))
+      throw new ForbiddenException('Finance approval required');
+    authorizeCompanyAction(actor, 'recruitment.finance-review');
   }
 
   private async requestOrFail(
@@ -177,18 +196,36 @@ export class RecruitmentService {
 
   async listRequests(actor: AuthenticatedUser) {
     const companyId = this.companyId(actor);
-    if (this.canManage(actor) || actor.permissions.includes('payroll:config')) {
-      return this.requests.find({
-        where: { companyId },
-        order: { createdAt: 'DESC' },
-      });
-    }
-    if (!actor.employeeId)
+    const manage = this.canManage(actor);
+    const finance = this.canFinanceReview(actor);
+    const requestAccess = actor.permissions.includes('recruitment:request');
+    if (!manage && !finance && (!actor.employeeId || !requestAccess)) {
       throw new ForbiddenException('Recruitment access required');
-    return this.requests.find({
-      where: { companyId, managerEmployeeId: actor.employeeId },
+    }
+    const requests = await this.requests.find({
+      where:
+        manage || finance
+          ? { companyId }
+          : { companyId, managerEmployeeId: actor.employeeId },
       order: { createdAt: 'DESC' },
     });
+    return requests.map((request) => ({
+      ...request,
+      canDecide:
+        (request.status === RecruitmentRequestStatus.PENDING_MANAGER &&
+          requestAccess &&
+          actor.employeeId === request.managerEmployeeId) ||
+        (request.status === RecruitmentRequestStatus.PENDING_HR &&
+          manage &&
+          actor.companyMembershipId !==
+            request.managerApprovedByCompanyUserId) ||
+        (request.status === RecruitmentRequestStatus.PENDING_FINANCE &&
+          finance &&
+          ![
+            request.managerApprovedByCompanyUserId,
+            request.hrApprovedByCompanyUserId,
+          ].includes(actor.companyMembershipId!)),
+    }));
   }
 
   async approveRequest(actor: AuthenticatedUser, id: number) {
@@ -212,7 +249,10 @@ export class RecruitmentService {
             id: request.managerEmployeeId,
             company_id: companyId,
           });
-        if (reportingManager.company_user_id !== actor.companyMembershipId)
+        if (
+          !actor.permissions.includes('recruitment:request') ||
+          reportingManager.company_user_id !== actor.companyMembershipId
+        )
           throw new ForbiddenException('Assigned manager approval required');
         request.managerApprovedByCompanyUserId = actor.companyMembershipId!;
         request.status = RecruitmentRequestStatus.PENDING_HR;
@@ -225,8 +265,7 @@ export class RecruitmentService {
         request.hrApprovedByCompanyUserId = actor.companyMembershipId!;
         request.status = RecruitmentRequestStatus.PENDING_FINANCE;
       } else if (request.status === RecruitmentRequestStatus.PENDING_FINANCE) {
-        if (!actor.permissions.includes('payroll:config'))
-          throw new ForbiddenException('Finance approval required');
+        this.assertFinanceReview(actor);
         if (
           [
             request.managerApprovedByCompanyUserId,
@@ -273,7 +312,10 @@ export class RecruitmentService {
             id: request.managerEmployeeId,
             company_id: companyId,
           });
-        if (reportingManager.company_user_id !== actor.companyMembershipId)
+        if (
+          !actor.permissions.includes('recruitment:request') ||
+          reportingManager.company_user_id !== actor.companyMembershipId
+        )
           throw new ForbiddenException('Assigned manager approval required');
       } else if (request.status === RecruitmentRequestStatus.PENDING_HR) {
         this.assertManage(actor);
@@ -282,8 +324,7 @@ export class RecruitmentService {
         )
           throw new ForbiddenException('HR approval must be independent');
       } else if (request.status === RecruitmentRequestStatus.PENDING_FINANCE) {
-        if (!actor.permissions.includes('payroll:config'))
-          throw new ForbiddenException('Finance approval required');
+        this.assertFinanceReview(actor);
         if (
           [
             request.managerApprovedByCompanyUserId,
@@ -399,10 +440,29 @@ export class RecruitmentService {
   }
 
   async listCandidates(actor: AuthenticatedUser, requestId: number) {
-    this.assertManage(actor);
-    await this.requestOrFail(this.companyId(actor), requestId);
+    const manage = this.canManage(actor);
+    if (!manage) this.assertFinanceReview(actor);
+    const companyId = this.companyId(actor);
+    await this.requestOrFail(companyId, requestId);
     return this.candidates.find({
-      where: { companyId: actor.companyId!, requestId },
+      where: {
+        companyId,
+        requestId,
+        ...(manage ? {} : { status: RecruitmentCandidateStatus.OFFER_DRAFT }),
+      },
+      ...(manage
+        ? {}
+        : {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              status: true,
+              offerSalary: true,
+              offerStartDate: true,
+              offerDocumentId: true,
+            },
+          }),
       order: { createdAt: 'DESC' },
     });
   }
@@ -473,8 +533,16 @@ export class RecruitmentService {
     id: number,
     documentId: number,
   ) {
-    this.assertManage(actor);
+    const manage = this.canManage(actor);
+    if (!manage) this.assertFinanceReview(actor);
     const candidate = await this.candidateOrFail(this.companyId(actor), id);
+    if (
+      !manage &&
+      (candidate.status !== RecruitmentCandidateStatus.OFFER_DRAFT ||
+        candidate.offerDocumentId !== documentId)
+    ) {
+      throw new NotFoundException('Candidate document not found');
+    }
     const document = await this.documents.findOneForEntityOrFail(
       candidate.companyId,
       DocumentEntityTypeEnum.CANDIDATE,
@@ -650,9 +718,8 @@ export class RecruitmentService {
   }
 
   async approveOffer(actor: AuthenticatedUser, id: number) {
+    this.assertFinanceReview(actor);
     const candidate = await this.candidateOrFail(this.companyId(actor), id);
-    if (!actor.permissions.includes('payroll:config'))
-      throw new ForbiddenException('Finance offer approval required');
     if (
       candidate.status !== RecruitmentCandidateStatus.OFFER_DRAFT ||
       !candidate.offerDocumentId
@@ -677,7 +744,7 @@ export class RecruitmentService {
       throw new ConflictException(
         'The draft offer changed. Reload before approving it.',
       );
-    return { ...candidate, ...update };
+    return { id, status: update.status };
   }
 
   async sendOffer(actor: AuthenticatedUser, id: number) {

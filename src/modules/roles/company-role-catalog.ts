@@ -119,6 +119,7 @@ const COMPANY_USER_ADMIN_PERMISSIONS = [
   'company_users:read',
   'company_users:create',
   'company_users:update',
+  'company_users:manage-salary-approvers',
   'company_users:delete',
 ];
 
@@ -1331,6 +1332,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'company_dashboard:read',
       ...SELF_SERVICE_PERMISSIONS,
       ...PAYROLL_PREPARE_PERMISSIONS,
+      'payroll:runs-export',
       'employee_salary:read',
       'employee_salary:assign',
       'leave_rollover:read',
@@ -1353,6 +1355,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       ...SELF_SERVICE_PERMISSIONS,
       ...PAYROLL_READ_PERMISSIONS,
       ...PAYROLL_APPROVE_PERMISSIONS,
+      'recruitment:finance-review',
       'payroll:runs-review',
       'employee_salary:read',
       // Validate and activate enrollments, open periods (also HR_ADMIN).

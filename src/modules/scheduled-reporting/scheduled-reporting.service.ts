@@ -55,6 +55,7 @@ import { ReportSmtpConfiguration } from './entities/report-smtp-configuration.en
 import { ReportTemplateRecipient } from './entities/report-template-recipient.entity';
 import { ReportTemplate } from './entities/report-template.entity';
 import { ReportRegistryService } from './services/report-registry.service';
+import { authorizeRegisteredReport } from './services/report-access.service';
 import { ReportSmtpService } from './services/report-smtp.service';
 import { computeNextScheduleRunAt } from './utils/report-schedule-next-run.util';
 import {
@@ -112,13 +113,16 @@ export class ScheduledReportingService {
     };
   }
 
-  async listReportDefinitions() {
+  async listReportDefinitions(actor: AuthenticatedUser) {
+    const allowed = new Set(this.authorizedReportCodes(actor, 'read'));
     const definitions = await this.reportDefinitionRepository.find({
       where: { isActive: true },
       order: { name: 'ASC' },
     });
 
-    return definitions.map((definition) => this.mapDefinition(definition));
+    return definitions
+      .filter((definition) => allowed.has(definition.reportCode))
+      .map((definition) => this.mapDefinition(definition));
   }
 
   async createSmtpConfiguration(
@@ -473,6 +477,12 @@ export class ScheduledReportingService {
       smtpConfigurationId: dto.smtpConfigurationId ?? null,
       recipients: dto.recipients ?? [],
     });
+    this.authorizeReportDataset(
+      actor,
+      companyId,
+      reportDefinition.reportCode,
+      'create',
+    );
 
     const entity = this.reportTemplateRepository.create({
       companyId,
@@ -503,7 +513,11 @@ export class ScheduledReportingService {
     return this.findOneTemplate(companyId, saved.id);
   }
 
-  async findTemplates(companyId: number, query: QueryReportTemplatesDto) {
+  async findTemplates(
+    companyId: number,
+    query: QueryReportTemplatesDto,
+    actor: AuthenticatedUser,
+  ) {
     const page = Number(query.page ?? 1);
     const limit = Number(query.limit ?? 20);
     const direction = query.sortOrder === SortDirection.ASC ? 'ASC' : 'DESC';
@@ -517,7 +531,10 @@ export class ScheduledReportingService {
       .createQueryBuilder('template')
       .leftJoinAndSelect('template.reportDefinition', 'reportDefinition')
       .leftJoinAndSelect('template.smtpConfiguration', 'smtpConfiguration')
-      .where('template.company_id = :companyId', { companyId });
+      .where('template.company_id = :companyId', { companyId })
+      .andWhere('reportDefinition.report_code = ANY(:reportCodes)', {
+        reportCodes: this.authorizedReportCodes(actor, 'read'),
+      });
 
     if (query.reportDefinitionId) {
       qb.andWhere('template.report_definition_id = :reportDefinitionId', {
@@ -558,8 +575,19 @@ export class ScheduledReportingService {
     };
   }
 
-  async findOneTemplate(companyId: number, id: number) {
+  async findOneTemplate(
+    companyId: number,
+    id: number,
+    actor?: AuthenticatedUser,
+  ) {
     const item = await this.findTemplateOrFail(companyId, id, true);
+    if (actor)
+      await this.assertTemplateDataset(
+        actor,
+        companyId,
+        item.reportDefinitionId,
+        'read',
+      );
     return this.mapTemplate(item, true);
   }
 
@@ -572,6 +600,14 @@ export class ScheduledReportingService {
     const item = await this.findTemplateOrFail(companyId, id, true);
     const nextReportDefinitionId =
       dto.reportDefinitionId ?? item.reportDefinitionId;
+    if (nextReportDefinitionId !== item.reportDefinitionId) {
+      await this.assertTemplateDataset(
+        actor,
+        companyId,
+        item.reportDefinitionId,
+        'update',
+      );
+    }
     const nextOutputFormat =
       dto.outputFormat !== undefined ? dto.outputFormat : item.outputFormat;
     const nextReportFilters =
@@ -591,6 +627,12 @@ export class ScheduledReportingService {
       reportDefinition,
       nextOutputFormat,
       nextReportFilters,
+    );
+    this.authorizeReportDataset(
+      actor,
+      companyId,
+      reportDefinition.reportCode,
+      'update',
     );
 
     if (dto.name !== undefined && dto.name.trim() !== item.name) {
@@ -648,8 +690,18 @@ export class ScheduledReportingService {
     return this.findOneTemplate(companyId, saved.id);
   }
 
-  async removeTemplate(companyId: number, id: number) {
+  async removeTemplate(
+    companyId: number,
+    id: number,
+    actor: AuthenticatedUser,
+  ) {
     const item = await this.findTemplateOrFail(companyId, id);
+    await this.assertTemplateDataset(
+      actor,
+      companyId,
+      item.reportDefinitionId,
+      'delete',
+    );
     const executionCount = await this.reportExecutionRepository.count({
       where: {
         companyId,
@@ -683,6 +735,20 @@ export class ScheduledReportingService {
     );
     this.validateScheduleConfiguration(dto, normalizedTimezone);
     this.validateScheduleActivation(template, dto.isActive ?? true);
+    await this.assertTemplateDataset(
+      actor,
+      companyId,
+      template.reportDefinitionId,
+      'create',
+    );
+    if (dto.isActive ?? true) {
+      await this.assertTemplateDataset(
+        actor,
+        companyId,
+        template.reportDefinitionId,
+        'run',
+      );
+    }
 
     const entity = this.reportScheduleRepository.create({
       companyId,
@@ -728,7 +794,11 @@ export class ScheduledReportingService {
     return this.findOneSchedule(companyId, saved.id);
   }
 
-  async findSchedules(companyId: number, query: QueryReportSchedulesDto) {
+  async findSchedules(
+    companyId: number,
+    query: QueryReportSchedulesDto,
+    actor: AuthenticatedUser,
+  ) {
     const page = Number(query.page ?? 1);
     const limit = Number(query.limit ?? 20);
     const direction = query.sortOrder === SortDirection.ASC ? 'ASC' : 'DESC';
@@ -742,7 +812,11 @@ export class ScheduledReportingService {
     const qb = this.reportScheduleRepository
       .createQueryBuilder('schedule')
       .leftJoinAndSelect('schedule.template', 'template')
-      .where('schedule.company_id = :companyId', { companyId });
+      .innerJoin('template.reportDefinition', 'reportDefinition')
+      .where('schedule.company_id = :companyId', { companyId })
+      .andWhere('reportDefinition.report_code = ANY(:reportCodes)', {
+        reportCodes: this.authorizedReportCodes(actor, 'read'),
+      });
 
     if (query.templateId) {
       qb.andWhere('schedule.template_id = :templateId', {
@@ -782,8 +856,24 @@ export class ScheduledReportingService {
     };
   }
 
-  async findOneSchedule(companyId: number, id: number) {
+  async findOneSchedule(
+    companyId: number,
+    id: number,
+    actor?: AuthenticatedUser,
+  ) {
     const item = await this.findScheduleOrFail(companyId, id, true);
+    if (actor) {
+      const template = await this.findTemplateOrFail(
+        companyId,
+        item.templateId,
+      );
+      await this.assertTemplateDataset(
+        actor,
+        companyId,
+        template.reportDefinitionId,
+        'read',
+      );
+    }
     return this.mapSchedule(item, true);
   }
 
@@ -800,6 +890,24 @@ export class ScheduledReportingService {
       nextTemplateId,
       true,
     );
+    await this.assertTemplateDataset(
+      actor,
+      companyId,
+      template.reportDefinitionId,
+      'update',
+    );
+    if (nextTemplateId !== item.templateId) {
+      const previous = await this.findTemplateOrFail(
+        companyId,
+        item.templateId,
+      );
+      await this.assertTemplateDataset(
+        actor,
+        companyId,
+        previous.reportDefinitionId,
+        'update',
+      );
+    }
     const normalizedTimezone = this.validateTimezone(
       dto.timezone?.trim() || item.timezone || 'Africa/Dar_es_Salaam',
     );
@@ -832,6 +940,18 @@ export class ScheduledReportingService {
     };
     this.validateScheduleConfiguration(candidate, normalizedTimezone);
     this.validateScheduleActivation(template, candidate.isActive);
+    if (candidate.isActive) {
+      const definition = await this.ensureReportDefinition(
+        companyId,
+        template.reportDefinitionId,
+      );
+      this.authorizeReportDataset(
+        actor,
+        companyId,
+        definition.reportCode,
+        'run',
+      );
+    }
 
     if (dto.name !== undefined && dto.name.trim() !== item.name) {
       await this.ensureUniqueScheduleName(companyId, dto.name, item.id);
@@ -905,13 +1025,29 @@ export class ScheduledReportingService {
     return this.findOneSchedule(companyId, saved.id);
   }
 
-  async removeSchedule(companyId: number, id: number) {
+  async removeSchedule(
+    companyId: number,
+    id: number,
+    actor: AuthenticatedUser,
+  ) {
     const item = await this.findScheduleOrFail(companyId, id);
+    const template = await this.findTemplateOrFail(companyId, item.templateId);
+    await this.assertTemplateDataset(
+      actor,
+      companyId,
+      template.reportDefinitionId,
+      'delete',
+    );
     await this.reportScheduleRepository.remove(item);
     return { message: 'Report schedule deleted successfully' };
   }
 
-  async findExecutions(companyId: number, query: QueryReportExecutionsDto) {
+  async findExecutions(
+    actor: AuthenticatedUser,
+    query: QueryReportExecutionsDto,
+  ) {
+    const { companyId } = this.assertCompanyActor(actor);
+    const reportCodes = this.authorizedReportCodes(actor, 'view_history');
     const page = Number(query.page ?? 1);
     const limit = Number(query.limit ?? 20);
     const direction = query.sortOrder === SortDirection.ASC ? 'ASC' : 'DESC';
@@ -927,7 +1063,10 @@ export class ScheduledReportingService {
       .leftJoinAndSelect('execution.reportDefinition', 'reportDefinition')
       .leftJoinAndSelect('execution.schedule', 'schedule')
       .leftJoinAndSelect('execution.smtpConfiguration', 'smtpConfiguration')
-      .where('execution.company_id = :companyId', { companyId });
+      .where('execution.company_id = :companyId', { companyId })
+      .andWhere('reportDefinition.report_code = ANY(:reportCodes)', {
+        reportCodes,
+      });
 
     if (query.templateId) {
       qb.andWhere('execution.template_id = :templateId', {
@@ -976,7 +1115,8 @@ export class ScheduledReportingService {
     };
   }
 
-  async findOneExecution(companyId: number, id: number) {
+  async findOneExecution(actor: AuthenticatedUser, id: number) {
+    const { companyId } = this.assertCompanyActor(actor);
     const item = await this.reportExecutionRepository.findOne({
       where: {
         id,
@@ -995,6 +1135,14 @@ export class ScheduledReportingService {
     if (!item) {
       throw new NotFoundException('Report execution not found');
     }
+    if (!item.reportDefinition?.reportCode)
+      throw new NotFoundException('Report execution not found');
+    this.authorizeReportDataset(
+      actor,
+      companyId,
+      item.reportDefinition.reportCode,
+      'view_history',
+    );
 
     return this.mapExecution(item, true);
   }
@@ -1068,7 +1216,11 @@ export class ScheduledReportingService {
     return item;
   }
 
-  private async ensureReportDefinition(companyId: number, id: number) {
+  private async ensureReportDefinition(
+    companyId: number,
+    id: number,
+    requireActive = true,
+  ) {
     void companyId;
     const definition = await this.reportDefinitionRepository.findOne({
       where: {
@@ -1080,7 +1232,7 @@ export class ScheduledReportingService {
       throw new NotFoundException('Report definition not found');
     }
 
-    if (!definition.isActive) {
+    if (requireActive && !definition.isActive) {
       throw new BadRequestException(
         `The selected report "${definition.reportCode}" is inactive and cannot be scheduled.`,
       );
@@ -1089,6 +1241,55 @@ export class ScheduledReportingService {
     this.reportRegistryService.require(definition.reportCode);
 
     return definition;
+  }
+
+  private authorizedReportCodes(
+    actor: AuthenticatedUser,
+    operation: 'read' | 'view_history',
+  ) {
+    return this.reportRegistryService
+      .listDefinitions()
+      .filter((definition) => {
+        try {
+          authorizeRegisteredReport(actor, definition, operation);
+          return true;
+        } catch (error) {
+          if (!(error instanceof ForbiddenException)) throw error;
+          return false;
+        }
+      })
+      .map((definition) => definition.reportCode);
+  }
+
+  private async assertTemplateDataset(
+    actor: AuthenticatedUser,
+    companyId: number,
+    definitionId: number,
+    operation: 'read' | 'create' | 'update' | 'delete' | 'run',
+  ) {
+    const definition = await this.ensureReportDefinition(
+      companyId,
+      definitionId,
+      operation === 'run' || operation === 'create',
+    );
+    this.authorizeReportDataset(
+      actor,
+      companyId,
+      definition.reportCode,
+      operation,
+    );
+  }
+
+  private authorizeReportDataset(
+    actor: AuthenticatedUser,
+    companyId: number,
+    reportCode: string,
+    operation: 'read' | 'create' | 'update' | 'delete' | 'run' | 'view_history',
+  ) {
+    const definition = this.reportRegistryService.require(reportCode);
+    const decision = authorizeRegisteredReport(actor, definition, operation);
+    if (decision.companyId !== companyId)
+      throw new ForbiddenException('The report belongs to another company');
   }
 
   private async ensureUniqueSmtpConfigurationName(
