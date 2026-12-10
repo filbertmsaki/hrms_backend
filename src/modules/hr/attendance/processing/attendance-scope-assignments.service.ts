@@ -28,6 +28,21 @@ type ScopedAssignment = {
   policy_id: number | null;
   working_days: number[];
 };
+type ScopeAssignmentRow = ScopedAssignment & {
+  company_id: number;
+  scope_id: number;
+  effective_to: string | null;
+  reason: string;
+  assigned_by: number;
+  created_at: Date;
+};
+type ScopeAssignmentDetail = ScopeAssignmentRow & {
+  shift_name: string | null;
+  timetable_name: string | null;
+  policy_name: string | null;
+  scope_name: string | null;
+};
+type NamedOption = { id: number; name: string };
 
 @Injectable()
 export class AttendanceScopeAssignmentsService {
@@ -38,7 +53,7 @@ export class AttendanceScopeAssignmentsService {
 
   async list(actor: AuthenticatedUser) {
     const companyId = await this.companyId(actor);
-    return this.dataSource.query(
+    return this.dataSource.query<ScopeAssignmentDetail[]>(
       `SELECT a.*, a.effective_from::text AS effective_from, a.effective_to::text AS effective_to,
        s.name AS shift_name, t.name AS timetable_name, p.name AS policy_name, CASE a.scope_type
          WHEN 'COMPANY' THEN 'Company default' WHEN 'BRANCH' THEN b.name WHEN 'DEPARTMENT' THEN d.name
@@ -70,24 +85,24 @@ export class AttendanceScopeAssignmentsService {
     ] = await Promise.all([
       ...(['branches', 'departments', 'access_organizations'] as const).map(
         (table) =>
-          this.dataSource.query(
+          this.dataSource.query<NamedOption[]>(
             `SELECT id, ${table === 'access_organizations' ? 'org_name AS name' : 'name'} FROM ${table} WHERE company_id = $1 ORDER BY name`,
             [companyId],
           ),
       ),
-      this.dataSource.query(
+      this.dataSource.query<NamedOption[]>(
         `SELECT id, concat(employee_no, ' · ', concat_ws(' ', first_name, last_name)) AS name FROM employees WHERE company_id = $1 AND employment_status = 'active' ORDER BY first_name, last_name`,
         [companyId],
       ),
-      this.dataSource.query(
+      this.dataSource.query<NamedOption[]>(
         `SELECT id, name FROM shifts WHERE company_id = $1 AND deleted_at IS NULL ORDER BY name`,
         [companyId],
       ),
-      this.dataSource.query(
+      this.dataSource.query<NamedOption[]>(
         `SELECT id, name FROM attendance_policies WHERE company_id = $1 ORDER BY name`,
         [companyId],
       ),
-      this.dataSource.query(
+      this.dataSource.query<NamedOption[]>(
         `SELECT id, name FROM timetables WHERE company_id = $1 ORDER BY name`,
         [companyId],
       ),
@@ -130,7 +145,7 @@ export class AttendanceScopeAssignmentsService {
       ]);
       if (dto.scope_type !== 'COMPANY') {
         const table = scopeTables[dto.scope_type];
-        const [target] = await manager.query(
+        const [target] = await manager.query<{ id: number }[]>(
           `SELECT id FROM ${table} WHERE company_id = $1 AND id = $2`,
           [companyId, scopeId],
         );
@@ -140,7 +155,7 @@ export class AttendanceScopeAssignmentsService {
           );
       }
       if (dto.shift_id) {
-        const [shift] = await manager.query(
+        const [shift] = await manager.query<{ id: number }[]>(
           `SELECT id FROM shifts WHERE company_id = $1 AND id = $2 AND deleted_at IS NULL`,
           [companyId, dto.shift_id],
         );
@@ -148,7 +163,7 @@ export class AttendanceScopeAssignmentsService {
           throw new NotFoundException('Shift not found in this company.');
       }
       if (dto.policy_id) {
-        const [policy] = await manager.query(
+        const [policy] = await manager.query<{ id: number }[]>(
           `SELECT id FROM attendance_policies WHERE company_id = $1 AND id = $2`,
           [companyId, dto.policy_id],
         );
@@ -158,7 +173,7 @@ export class AttendanceScopeAssignmentsService {
           );
       }
       if (dto.timetable_id) {
-        const [timetable] = await manager.query(
+        const [timetable] = await manager.query<{ id: number }[]>(
           `SELECT id FROM timetables WHERE company_id = $1 AND id = $2`,
           [companyId, dto.timetable_id],
         );
@@ -203,7 +218,7 @@ export class AttendanceScopeAssignmentsService {
           [previous.id, from],
         );
       }
-      const [assignment] = await manager.query(
+      const [assignment] = await manager.query<ScopeAssignmentRow[]>(
         `INSERT INTO attendance_scope_assignments
            (company_id, scope_type, scope_id, effective_from, effective_to, shift_id, policy_id, working_days, reason, assigned_by, timetable_id)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)

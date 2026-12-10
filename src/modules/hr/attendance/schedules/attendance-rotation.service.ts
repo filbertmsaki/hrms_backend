@@ -45,6 +45,14 @@ type Rota = {
   minimum_staff: number;
   assignments: SaturdayRotationRowDto[];
 };
+type RotationListRow = Rota & {
+  company_id: number;
+  month: string;
+  department: string;
+  published_by: number;
+  published_at: Date;
+};
+type ScheduleRequestListRow = ScheduleRequest & { employee_name: string };
 
 @Injectable()
 export class AttendanceRotationService {
@@ -60,7 +68,7 @@ export class AttendanceRotationService {
 
   async departments(actor: AuthenticatedUser) {
     const companyId = await this.companyWide(actor);
-    return this.dataSource.query(
+    return this.dataSource.query<Employee[]>(
       `SELECT id, name FROM departments WHERE company_id = $1 ORDER BY name`,
       [companyId],
     );
@@ -68,7 +76,7 @@ export class AttendanceRotationService {
 
   async list(actor: AuthenticatedUser) {
     const companyId = await this.companyWide(actor);
-    return this.dataSource.query(
+    return this.dataSource.query<RotationListRow[]>(
       `SELECT r.*, r.month::text AS month, d.name AS department FROM attendance_saturday_rotations r
       JOIN departments d ON d.id = r.department_id WHERE r.company_id = $1 ORDER BY r.month DESC, d.name`,
       [companyId],
@@ -121,7 +129,7 @@ export class AttendanceRotationService {
     const companyId = await this.companyWide(actor);
     const published = await this.dataSource.transaction(async (manager) => {
       await this.lockSchedules(manager, companyId);
-      const [existing] = await manager.query(
+      const [existing] = await manager.query<{ id: number }[]>(
         `SELECT id FROM attendance_saturday_rotations WHERE company_id = $1 AND department_id = $2 AND month = $3`,
         [companyId, dto.department_id, `${dto.month}-01`],
       );
@@ -270,7 +278,7 @@ export class AttendanceRotationService {
     const employeeIds = own
       ? [actor.employeeId!]
       : await this.access.getAccessibleEmployeeIds(actor);
-    return this.dataSource.query(
+    return this.dataSource.query<ScheduleRequestListRow[]>(
       `SELECT r.*, r.schedule_date::text AS schedule_date, r.replacement_date::text AS replacement_date,
         concat_ws(' ', e.first_name, e.last_name) AS employee_name
       FROM attendance_schedule_change_requests r JOIN employees e ON e.id = r.employee_id
@@ -282,7 +290,7 @@ export class AttendanceRotationService {
   async requestableShifts(actor: AuthenticatedUser) {
     if (!actor.companyId || !actor.employeeId)
       throw new ForbiddenException('An employee account is required.');
-    return this.dataSource.query(
+    return this.dataSource.query<Employee[]>(
       `SELECT id, name FROM shifts WHERE company_id = $1 AND status = 'ACTIVE'
        AND deleted_at IS NULL ORDER BY name`,
       [actor.companyId],
@@ -430,11 +438,11 @@ export class AttendanceRotationService {
         'The requested Saturday is a holiday, off day, or would leave staffing below the minimum.',
       );
     }
-    const source = await manager.query(
+    const [, removed] = await manager.query<[unknown[], number]>(
       `DELETE FROM employee_work_schedules WHERE company_id = $1 AND employee_id = $2 AND schedule_date = $3 AND source = 'SATURDAY_ROTATION'`,
       [companyId, request.employee_id, request.schedule_date],
     );
-    if (source[1] !== 1)
+    if (removed !== 1)
       throw new ConflictException(
         'The original Saturday assignment is no longer available.',
       );
@@ -522,7 +530,7 @@ export class AttendanceRotationService {
   }
 
   private async staff(companyId: number, departmentId: number) {
-    const [department] = await this.dataSource.query(
+    const [department] = await this.dataSource.query<{ id: number }[]>(
       `SELECT id FROM departments WHERE company_id = $1 AND id = $2`,
       [companyId, departmentId],
     );
@@ -564,7 +572,7 @@ export class AttendanceRotationService {
   }
 
   private async verifyShift(companyId: number, shiftId: number) {
-    const [shift] = await this.dataSource.query(
+    const [shift] = await this.dataSource.query<{ id: number }[]>(
       `SELECT id FROM shifts WHERE company_id = $1 AND id = $2 AND deleted_at IS NULL AND status = 'ACTIVE'`,
       [companyId, shiftId],
     );

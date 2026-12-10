@@ -1094,7 +1094,7 @@ export class AttendanceDailySummaryService {
     companyId: number,
     employeeId: number,
     attendanceDate: string,
-  ) {
+  ): Promise<AttendanceDailySummary | null> {
     if (!this.transactionManager && this.adjustmentRepository.manager) {
       return this.adjustmentRepository.manager.transaction(async (manager) => {
         const employee = await manager.getRepository(Employee).findOne({

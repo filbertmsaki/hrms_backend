@@ -24,6 +24,28 @@ type Period = {
 };
 
 type Blocker = { reason: string; count: number };
+type PeriodAction = {
+  id: number;
+  period_id: number;
+  actor_id: number;
+  action: string;
+  summary_id: number | null;
+  summary_updated_at: Date | null;
+  note: string | null;
+  created_at: Date;
+};
+type UnconfirmedAbsence = {
+  id: number;
+  employee_no: string;
+  employee_name: string;
+  attendance_date: string;
+};
+type PayrollTarget = {
+  id: number;
+  name: string;
+  start_date: string;
+  end_date: string;
+};
 
 const expectedStatuses: Record<
   AttendancePeriodTransitionDto['action'],
@@ -93,13 +115,13 @@ export class AttendancePeriodsService {
     const period = await this.findPeriod(manager, companyId, id);
     const [blockers, actions, absences] = await Promise.all([
       period.status === 'LOCKED' ? [] : this.findBlockers(manager, period),
-      manager.query(
+      manager.query<PeriodAction[]>(
         `SELECT * FROM attendance_period_actions WHERE period_id = $1 ORDER BY id DESC`,
         [id],
       ),
       period.status === 'LOCKED'
         ? []
-        : manager.query(
+        : manager.query<UnconfirmedAbsence[]>(
             `SELECT s.id, e.employee_no, concat_ws(' ', e.first_name, e.last_name) AS employee_name, s.attendance_date::text AS attendance_date
          FROM attendance_daily_summaries s JOIN employees e ON e.id = s.employee_id
          WHERE s.company_id = $1 AND s.attendance_date BETWEEN $2 AND $3 AND s.attendance_status = 'ABSENT'
@@ -119,7 +141,7 @@ export class AttendancePeriodsService {
       companyId,
       id,
     );
-    return this.dataSource.query(
+    return this.dataSource.query<PayrollTarget[]>(
       `SELECT id, name, start_date::text AS start_date, end_date::text AS end_date FROM payroll_periods WHERE company_id = $1 AND status = 'OPEN'
        AND start_date <= $2 AND end_date >= $3 ORDER BY start_date, id`,
       [companyId, period.start_date, period.end_date],

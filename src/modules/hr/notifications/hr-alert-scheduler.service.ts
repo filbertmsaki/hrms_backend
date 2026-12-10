@@ -16,6 +16,7 @@ import { ActionItemStatusEnum } from '../action-inbox/enums/action-item-status.e
 import { ActionItemTypeEnum } from '../action-inbox/enums/action-item-type.enum';
 import { AttendanceDailySummary } from '../attendance/processing/entities/attendance-daily-summary.entity';
 import { AttendanceDailyStatusEnum } from '../attendance/processing/enums/attendance-daily-status.enum';
+import { AttendancePunchStatus } from '../attendance/processing/enums/attendance-status-dimensions.enum';
 import { Employee } from '../employees/entities/employee.entity';
 import { DailyActivityReport } from '../work-activities/entities/daily-activity.entities';
 import { FieldVisit } from '../work-activities/entities/field-visit.entities';
@@ -107,12 +108,16 @@ export class HrAlertSchedulerService {
         today,
       })
       .andWhere('summary.punch_status IN (:...statuses)', {
-        statuses: ['MISSING_CHECK_IN', 'MISSING_CHECK_OUT'],
+        statuses: [
+          AttendancePunchStatus.MISSING_CHECK_IN,
+          AttendancePunchStatus.MISSING_CHECK_OUT,
+        ],
       })
       .andWhere('employee.company_user_id IS NOT NULL')
       .getMany();
     for (const row of rows) {
-      const missingIn = row.punchStatus === 'MISSING_CHECK_IN';
+      const missingIn =
+        row.punchStatus === AttendancePunchStatus.MISSING_CHECK_IN;
       const eventKey = missingIn
         ? 'attendance.missing_check_in'
         : 'attendance.missing_check_out';
