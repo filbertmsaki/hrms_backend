@@ -146,6 +146,7 @@ describe('Scheduled reporting (e2e, real Postgres)', () => {
         { name: 'scheduled_reports:read' },
         { name: 'scheduled_reports:create' },
         { name: 'scheduled_reports:run' },
+        { name: 'employees:read' },
       ],
     });
 
@@ -154,6 +155,7 @@ describe('Scheduled reporting (e2e, real Postgres)', () => {
         dataSource.getRepository(CompanyUserPermission).create({
           company_user_id: companyUserId,
           permission_id: permission.id,
+          scope_type: 'company',
         }),
       );
     }

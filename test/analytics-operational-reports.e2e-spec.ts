@@ -274,6 +274,7 @@ describe('Analytics operational reports (e2e, real Postgres)', () => {
 
     const permissionNames = new Set([
       'analytics:reports',
+      'analytics:exports',
       'analytics:dashboards-sales-field',
       'dashboard:hr',
       'dashboard:management',
@@ -288,6 +289,7 @@ describe('Analytics operational reports (e2e, real Postgres)', () => {
         dataSource.getRepository(CompanyUserPermission).create({
           company_user_id: companyUserId,
           permission_id: permission.id,
+          scope_type: name === 'data_scope:company' ? null : 'company',
         }),
       );
     }
