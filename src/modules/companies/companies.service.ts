@@ -62,6 +62,7 @@ import {
   assertCompanyScopedRoleAssignment,
   assertCanDelegatePermissions,
   assertCanDelegateCompanyReach,
+  hasCompanyAdminDelegation,
 } from '../../common/utils/permission-scope.util';
 import { hasPermission } from '../../common/utils/permission.util';
 import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
@@ -1763,14 +1764,16 @@ export class CompaniesService {
     if (assignment && permission.name.startsWith(DATA_SCOPE_PREFIX)) {
       throw new BadRequestException('Set reach on the permission assignment');
     }
-    const delegableBy = [permission.name];
-    if (permission.name === 'hr_notifications:receive')
-      delegableBy.push('notifications:settings-update');
-    if (permission.name === 'privacy_requests:manage')
-      delegableBy.push('privacy_requests:assign-access');
-    if (permission.name.startsWith(DATA_SCOPE_PREFIX))
-      delegableBy[0] = 'company_users:update';
-    companyPermissionDecision(actor, [delegableBy], 'company');
+    if (!hasCompanyAdminDelegation(actor, companyId)) {
+      const delegableBy = [permission.name];
+      if (permission.name === 'hr_notifications:receive')
+        delegableBy.push('notifications:settings-update');
+      if (permission.name === 'privacy_requests:manage')
+        delegableBy.push('privacy_requests:assign-access');
+      if (permission.name.startsWith(DATA_SCOPE_PREFIX))
+        delegableBy[0] = 'company_users:update';
+      companyPermissionDecision(actor, [delegableBy], 'company');
+    }
 
     await this.companyUserPermissionRepository.manager.transaction(
       async (manager) => {

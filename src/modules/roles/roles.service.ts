@@ -67,7 +67,7 @@ function assertNoReachPermissions(permissions: Array<{ name: string }>) {
     throw new BadRequestException("Set the role's default reach instead");
 }
 
-/** Validates a requested default reach; the actor must hold that reach. */
+/** Validates that the actor may delegate the requested default reach. */
 function resolveDefaultScope(
   value: string | null | undefined,
   companyId: number | null,
@@ -322,6 +322,12 @@ export class RolesService {
       default_scope_type: defaultScope,
       permissions,
     });
+
+    if (companyId !== null)
+      await this.assertPermissionKeepsDutiesSeparate(
+        role,
+        permissions.map(({ name }) => name),
+      );
 
     const savedRole = await this.rolesRepository.save(role);
 
@@ -771,7 +777,7 @@ export class RolesService {
    * combination of roles, break segregation of duties.
    */
   private async assertPermissionKeepsDutiesSeparate(
-    role: Role,
+    role: { id?: number; name: string },
     nextPermissions: string[],
   ): Promise<void> {
     const candidate = {
@@ -788,6 +794,7 @@ export class RolesService {
         conflicts: ownConflicts,
       });
     }
+    if (role.id === undefined) return;
     const holders = await this.companyUserRoleRepository.find({
       where: { role_id: role.id },
       select: { company_user_id: true, valid_from: true, valid_to: true },
@@ -1023,6 +1030,11 @@ export class RolesService {
           role.default_scope_type ??
           'company',
       );
+      if (updatedCompanyId !== null && added.length)
+        await this.assertPermissionKeepsDutiesSeparate(
+          role,
+          role.permissions.map(({ name }) => name),
+        );
     }
 
     if (

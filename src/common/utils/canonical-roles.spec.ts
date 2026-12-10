@@ -4,9 +4,11 @@ import {
   permissionKeyPattern,
 } from './permission.util';
 import {
+  assertCanDelegateCompanyReach,
   assertCanDelegatePermissions,
   platformAccess,
 } from './permission-scope.util';
+import { roleDelegatedPermissions } from './access-grants.util';
 import type { AuthenticatedUser } from '../interfaces/authenticated-user.interface';
 import type { User } from '../../modules/users/entities/user.entity';
 import { COMPANY_ROLE_SEEDS } from '../../modules/roles/company-role-catalog';
@@ -93,5 +95,65 @@ describe('canonical role policies', () => {
     expect(() =>
       assertCanDelegatePermissions(actor, [{ name: 'users:update' }], 2),
     ).toThrow();
+  });
+
+  const companyAdmin: AuthenticatedUser = {
+    id: 1,
+    email: 'admin@example.test',
+    scope: 'company',
+    userType: 'COMPANY_USER',
+    companyId: 2,
+    companyMembershipId: 4,
+    roles: ['COMPANY_ADMIN'],
+    systemRoles: ['COMPANY_ADMIN'],
+    permissions: ['company_users:update', 'data_scope:company'],
+    grants: [
+      {
+        role: 'COMPANY_ADMIN',
+        permissions: ['company_users:update'],
+        scopes: ['company'],
+        branchIds: null,
+        departmentIds: null,
+      },
+    ],
+  };
+
+  it.each(COMPANY_ROLE_SEEDS)(
+    'allows the Company Admin to assign $name without holding its permissions',
+    (role) => {
+      const permissions = role.permissionNames.map((name) => ({ name }));
+      expect(() =>
+        assertCanDelegateCompanyReach(
+          companyAdmin,
+          roleDelegatedPermissions({
+            permissions,
+            default_scope_type: role.defaultScope,
+          }),
+          2,
+          role.defaultScope,
+        ),
+      ).not.toThrow();
+    },
+  );
+
+  it('limits unrestricted delegation to a company-wide built-in admin in the active company', () => {
+    const permissions = [{ name: 'payroll:runs-approve' }];
+    expect(() =>
+      assertCanDelegatePermissions(companyAdmin, permissions, 3),
+    ).toThrow('Role administration requires the active tenant');
+    expect(() =>
+      assertCanDelegatePermissions(
+        { ...companyAdmin, systemRoles: [] },
+        permissions,
+        2,
+      ),
+    ).toThrow('You may only delegate permissions available to you');
+    expect(() =>
+      assertCanDelegatePermissions(
+        { ...companyAdmin, grants: [] },
+        permissions,
+        2,
+      ),
+    ).toThrow('You may only delegate permissions available to you');
   });
 });

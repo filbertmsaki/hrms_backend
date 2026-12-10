@@ -36,7 +36,23 @@ type ScopedRole = {
   name: string;
 };
 
-/** An administrator may delegate only operations already available in that context. */
+export function hasCompanyAdminDelegation(
+  actor: AuthenticatedUser | undefined,
+  companyId: number | null,
+): boolean {
+  return (
+    actor?.scope === 'company' &&
+    actor.companyId === companyId &&
+    !!actor.companyMembershipId &&
+    actor.systemRoles?.includes('COMPANY_ADMIN') === true &&
+    actor.grants?.some(
+      (grant) =>
+        grant.role === 'COMPANY_ADMIN' && grant.scopes.includes('company'),
+    ) === true
+  );
+}
+
+/** Company Admins can delegate company access independently of their own grants. */
 export function assertCanDelegatePermissions(
   actor: AuthenticatedUser | undefined,
   permissions: Array<{ name: string }>,
@@ -57,6 +73,7 @@ export function assertCanDelegatePermissions(
       'Role administration requires the active tenant',
     );
   }
+  if (hasCompanyAdminDelegation(actor, companyId)) return;
   const owned = new Set(effectivePermissions(actor.permissions));
   for (const { name } of permissions) {
     if (owned.has(name)) continue;
@@ -88,7 +105,13 @@ export function assertCanDelegateCompanyReach(
   scopeIds?: number[] | null,
 ) {
   assertCanDelegatePermissions(actor, permissions, companyId);
-  if (companyId === null || hasOwnerRole(actor) || !reach || reach === 'self')
+  if (
+    companyId === null ||
+    hasOwnerRole(actor) ||
+    hasCompanyAdminDelegation(actor, companyId) ||
+    !reach ||
+    reach === 'self'
+  )
     return;
   for (const { name } of permissions) {
     if (name.startsWith('data_scope:')) continue;
