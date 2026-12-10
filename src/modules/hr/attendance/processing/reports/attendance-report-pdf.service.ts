@@ -1,3 +1,4 @@
+import { PDF_STANDARD_MARGINS } from '../../../../../common/pdf/hr-document-kit';
 import { Injectable } from '@nestjs/common';
 import PDFDocument from 'pdfkit';
 import type { Response } from 'express';
@@ -57,7 +58,7 @@ export class AttendanceReportPdfService {
     response.setHeader('Cache-Control', 'no-store');
 
     const document = new PDFDocument({
-      margin: 32,
+      margins: PDF_STANDARD_MARGINS,
       size: 'A3',
       layout: 'landscape',
       bufferPages: true,
@@ -97,7 +98,11 @@ export class AttendanceReportPdfService {
 
         const rowHeight = this.calculateRowHeight(document, cellValues);
         if (cursorY + rowHeight > this.maxContentY(document)) {
-          document.addPage({ margin: 32, size: 'A3', layout: 'landscape' });
+          document.addPage({
+            margins: PDF_STANDARD_MARGINS,
+            size: 'A3',
+            layout: 'landscape',
+          });
           cursorY = this.drawPageHeader(document, context, false);
         }
 
@@ -240,16 +245,22 @@ export class AttendanceReportPdfService {
     const range = document.bufferedPageRange();
     for (let index = 0; index < range.count; index += 1) {
       document.switchToPage(index);
+      // Inside the 24 pt band kept above the 1 inch bottom margin (see
+      // maxContentY); the margin is lifted so pdfkit never adds a page.
+      const savedBottom = document.page.margins.bottom;
+      document.page.margins.bottom = 0;
       document.font('Helvetica').fontSize(8).fillColor('#475569');
       document.text(
         `Page ${index + 1} of ${range.count}`,
         document.page.margins.left,
-        document.page.height - document.page.margins.bottom + 8,
+        document.page.height - savedBottom - 11,
         {
           width: this.contentWidth(document),
           align: 'right',
+          lineBreak: false,
         },
       );
+      document.page.margins.bottom = savedBottom;
     }
   }
 

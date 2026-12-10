@@ -22,7 +22,7 @@ const result: PayrollRunResult = {
   grossSalary: '1477500.25',
   totalDeductions: '386511.30',
   netSalary: '1090988.95',
-  employerContributions: '135000.00',
+  employerContributions: '146500.00',
   lines: [
     line('BASIC', 'BASIC', 'Basic Salary', '1350000.00'),
     line('ALLOWANCE', 'TRANSPORT', 'Transport Allowance', '70000.11'),
@@ -31,14 +31,26 @@ const result: PayrollRunResult = {
     line('ALLOWANCE', 'TRANSPORT', 'Transport Allowance', '29999.89'),
     line('NON_CASH_BENEFIT', 'MEDICAL', 'Medical Benefit', '50000.00'),
     line('PAYE', 'PAYE', 'Income Tax', '150000.00'),
-    line('PENSION', 'NSSF_EE', 'NSSF', '135000.00'),
+    line('PENSION', 'NSSF_EE', 'National Social Security Fund', '135000.00'),
     line('OTHER_DEDUCTION', 'INSURANCE', 'Insurance Premium', '4500.12'),
     line('OTHER_DEDUCTION', 'BANK_FINANCE', 'Bank Loan Repayment', '5010.23'),
     line('LOAN', 'STAFF_LOAN', 'Staff Loan', '50000.11'),
     line('LOAN', 'STAFF_LOAN', 'Staff Loan', '10000.09'),
     line('SALARY_ADVANCE', 'ADVANCE', 'Salary Advance', '12500.50'),
     line('OTHER_DEDUCTION', 'STUDENT_BOARD', 'Education Board', '19500.25'),
-    line('EMPLOYER_CONTRIBUTION', 'NSSF_ER', 'NSSF', '135000.00'),
+    line(
+      'EMPLOYER_CONTRIBUTION',
+      'NSSF_ER',
+      'National Social Security Fund',
+      '135000.00',
+    ),
+    line(
+      'EMPLOYER_CONTRIBUTION',
+      'WCF',
+      'Workers Compensation Fund',
+      '7000.00',
+    ),
+    line('EMPLOYER_CONTRIBUTION', 'SDL', 'Skills Development Levy', '4500.00'),
   ],
   journal: [],
   recoveries: [],
@@ -114,7 +126,7 @@ function cell(
 }
 
 describe('payroll run Excel report', () => {
-  it('exports saved amounts and formula checks with non-cash benefits and contributions outside net pay', async () => {
+  it('omits the requested columns and summary rows while retaining payroll totals', async () => {
     const workbook = await loadReport([basicSalaryOnly(8), result]);
     expect(workbook.worksheets.map(({ name }) => name)).toEqual([
       'Payroll Report',
@@ -138,29 +150,64 @@ describe('payroll run Excel report', () => {
     expect(cell(report, 6, 'Staff Loan').value).toBe(60000.2);
     expect(cell(report, 6, 'Acting Allowance').value).toBe(20000);
     expect(cell(report, 6, 'Medical Benefit (Non-cash)').value).toBe(50000);
-    expect(cell(report, 6, 'Employer Contributions').value).toBe(135000);
-    expect(cell(report, 6, 'Taxable Pay').value).toBeNull();
+    expect(cell(report, 6, 'National Social Security Fund').value).toBe(135000);
+    expect(cell(report, 6, 'Skills Development Levy (Employer)').value).toBe(
+      4500,
+    );
+    expect(cell(report, 8, 'Skills Development Levy (Employer)').result).toBe(
+      4500,
+    );
     expect(cell(report, 6, 'Net Pay').value).toBe(1090988.95);
     expect(cell(report, 6, 'Total Net Pay').result).toBe(1090988.95);
-    for (const heading of [
+    const omittedHeadings = [
+      'National Social Security Fund (Employer)',
+      'Workers Compensation Fund (Employer)',
+      'Employer Contributions',
       'Gross Difference',
       'Deduction Difference',
       'Net Difference',
       'Employer Difference',
-    ])
-      expect(cell(report, 6, heading).result).toBe(0);
+      'Taxable Pay',
+    ];
+    const headings = report.columns.map(
+      (column) => report.getRow(5).getCell(column.number).text,
+    );
+    for (const heading of omittedHeadings)
+      expect(headings).not.toContain(heading);
     expect(cell(report, 8, 'Net Pay').result).toBe(2090988.95);
     const payment = workbook.getWorksheet('Payment Reconciliation')!;
     expect(payment.getCell('I4').formula).toBe('ROUND(D4-H4,2)');
     expect(payment.getCell('I4').result).toBe(1000000);
     expect(payment.getCell('I5').result).toBe(1090988.95);
     const summary = workbook.getWorksheet('Payroll Summary')!;
-    const confirmedRow = summary
-      .getColumn(2)
-      .values.indexOf('Payroll payments confirmed');
-    expect(summary.getCell(`D${confirmedRow}`).formula).toBe(
-      "'Payment Reconciliation'!H6",
-    );
+    const descriptions = summary.getColumn(2).values;
+    const summaryLabels = [...summary.getColumn(1).values, ...descriptions];
+    for (const label of [
+      'Non-cash benefits',
+      'Medical Benefit',
+      'Taxable Pay',
+      'Gross vs earnings',
+      'Deductions vs detail',
+      'Net pay vs gross less deductions',
+      'Employer contributions vs detail',
+      'Gross Pay vs register',
+      'Total Deduction vs register',
+      'Net Pay vs register',
+      'Employer Contributions vs register',
+      'Employee rows with gross difference',
+      'Employee rows with deduction difference',
+      'Employee rows with net difference',
+      'Employee rows with employer difference',
+      'Payroll payments confirmed',
+    ])
+      expect(summaryLabels).not.toContain(label);
+    const employerTotal = descriptions.indexOf('Employer Contributions');
+    expect(summary.getCell(`D${employerTotal}`).value).toBe(146500);
+    const outstanding = descriptions.indexOf('Payroll payments outstanding');
+    expect(summary.getCell(`D${outstanding}`).value).toEqual({
+      formula: "'Payment Reconciliation'!I6",
+      result: 2090988.95,
+    });
   });
 
   it('fits long text and borders the full report area on every worksheet', async () => {
@@ -294,14 +341,25 @@ describe('payroll run Excel report', () => {
   });
 
   it('keeps currency totals separate when employee currencies are interleaved', async () => {
-    const [report] = (
-      await loadReport([basicSalaryOnly(8), basicSalaryOnly(9, 'USD'), result])
-    ).worksheets;
+    const workbook = await loadReport([
+      basicSalaryOnly(8),
+      basicSalaryOnly(9, 'USD'),
+      result,
+    ]);
+    const [report] = workbook.worksheets;
     expect(cell(report, 6, 'Currency').value).toBe('USD');
     expect(cell(report, 7, 'Currency').value).toBe('TZS');
     expect(cell(report, 9, 'Net Pay').formula).toMatch(/^SUMIF/);
     expect(cell(report, 9, 'Net Pay').result).toBe(2090988.95);
     expect(cell(report, 10, 'Net Pay').result).toBe(1000000);
+    const summary = workbook.getWorksheet('Payroll Summary')!;
+    const descriptions = summary.getColumn(2).values;
+    expect(
+      summary.getCell(descriptions.indexOf('Total Net Pay'), 4).result,
+    ).toBe(2090988.95);
+    expect(
+      summary.getCell(descriptions.lastIndexOf('Total Net Pay'), 4).result,
+    ).toBe(1000000);
   });
 
   it('writes a zero total without a circular reference for an empty run', async () => {

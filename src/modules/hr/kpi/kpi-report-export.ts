@@ -1,3 +1,7 @@
+import {
+  PDF_PAGE_MARGIN,
+  PDF_STANDARD_MARGINS,
+} from '../../../common/pdf/hr-document-kit';
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 import type { KpiReportDocument } from './kpi-report.service';
@@ -74,8 +78,22 @@ export async function reportXlsx(report: KpiReportDocument): Promise<Buffer> {
   return Buffer.from(data);
 }
 
+/** Space above the 1 inch bottom margin kept for the page footer. */
+const KPI_FOOTER_BAND = 20;
+
 export async function reportPdf(report: KpiReportDocument): Promise<Buffer> {
-  const pdf = new PDFDocument({ size: 'A4', margin: 44, bufferPages: true });
+  // 1 inch frame; the page footer sits in a band inside the bottom margin.
+  const pdf = new PDFDocument({
+    size: 'A4',
+    margins: {
+      ...PDF_STANDARD_MARGINS,
+      bottom: PDF_PAGE_MARGIN + KPI_FOOTER_BAND,
+    },
+    bufferPages: true,
+  });
+  const left = pdf.page.margins.left;
+  const width = pdf.page.width - left - pdf.page.margins.right;
+  const limit = () => pdf.page.height - pdf.page.margins.bottom;
   const chunks: Buffer[] = [];
   pdf.on('data', (chunk: Buffer) => chunks.push(chunk));
   const done = new Promise<Buffer>((resolve, reject) => {
@@ -83,7 +101,8 @@ export async function reportPdf(report: KpiReportDocument): Promise<Buffer> {
     pdf.on('error', reject);
   });
   const heading = (text: string) => {
-    if (pdf.y > 740) pdf.addPage();
+    // Keep a heading with at least its first lines.
+    if (pdf.y > limit() - 60) pdf.addPage();
     pdf
       .moveDown(0.7)
       .font('Helvetica-Bold')
@@ -105,8 +124,7 @@ export async function reportPdf(report: KpiReportDocument): Promise<Buffer> {
     .text(`Generated ${report.generatedAt}  |  Page ${report.page}`)
     .text(`Filters: ${JSON.stringify(report.filters)}`);
   heading('Management summary');
-  for (const sentence of report.summary)
-    pdf.text(`• ${sentence}`, { width: 505 });
+  for (const sentence of report.summary) pdf.text(`• ${sentence}`, { width });
   for (const section of report.sections) {
     heading(section.title);
     if (!section.rows.length)
@@ -116,7 +134,7 @@ export async function reportPdf(report: KpiReportDocument): Promise<Buffer> {
         .fillColor('#1f2937');
     else {
       for (const record of section.rows) {
-        if (pdf.y > 740) pdf.addPage();
+        if (pdf.y > limit() - 30) pdf.addPage();
         pdf
           .font('Helvetica-Bold')
           .text(String(record[section.columns[0]] ?? 'Record'), {
@@ -124,7 +142,7 @@ export async function reportPdf(report: KpiReportDocument): Promise<Buffer> {
           });
         pdf.font('Helvetica').fontSize(8);
         for (const column of section.columns.slice(1))
-          pdf.text(`${column}: ${record[column] ?? '—'}`, { width: 505 });
+          pdf.text(`${column}: ${record[column] ?? '—'}`, { width });
         pdf.moveDown(0.35);
       }
       pdf.fontSize(9);
@@ -133,18 +151,23 @@ export async function reportPdf(report: KpiReportDocument): Promise<Buffer> {
       pdf.fillColor('#64748b').text(section.note).fillColor('#1f2937');
   }
   heading('Notes and limitations');
-  for (const note of report.limitations) pdf.text(`• ${note}`, { width: 505 });
+  for (const note of report.limitations) pdf.text(`• ${note}`, { width });
   const count = pdf.bufferedPageRange().count;
   for (let page = 0; page < count; page++) {
     pdf.switchToPage(page);
+    const savedBottom = pdf.page.margins.bottom;
+    pdf.page.margins.bottom = 0;
     pdf
       .font('Helvetica')
       .fontSize(8)
       .fillColor('#64748b')
-      .text(`HRMS KPI Management  •  ${page + 1} / ${count}`, 44, 805, {
-        width: 507,
-        align: 'right',
-      });
+      .text(
+        `HRMS KPI Management  •  ${page + 1} / ${count}`,
+        left,
+        pdf.page.height - PDF_PAGE_MARGIN - 10,
+        { width, align: 'right', lineBreak: false },
+      );
+    pdf.page.margins.bottom = savedBottom;
   }
   pdf.end();
   return done;

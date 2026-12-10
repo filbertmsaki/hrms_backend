@@ -43,12 +43,11 @@ const sum = (values: (bigint | undefined)[]) =>
 const order = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 const headerRow = 5;
 const first = headerRow + 1;
-const checks = [
-  'Gross Difference',
-  'Deduction Difference',
-  'Net Difference',
-  'Employer Difference',
-] as const;
+const omittedEmployerCodes = new Set(['NSSF', 'NSSF_ER', 'WCF']);
+const omittedEmployerTitles = new Set([
+  'national social security fund',
+  'workers compensation fund',
+]);
 
 function employeeIdentity(
   result: PayrollRunResult,
@@ -130,7 +129,11 @@ function registerSheet(
     ...sorted('repayments'),
   ];
   const nonCash = sorted('nonCash');
-  const employer = sorted('employer');
+  const employerColumns = sorted('employer').filter(
+    ({ code, title }) =>
+      !omittedEmployerCodes.has(code) &&
+      !omittedEmployerTitles.has(title.toLowerCase().replace(/\s+/g, ' ')),
+  );
   const fixed = [
     'Period',
     'Employee Number',
@@ -145,9 +148,6 @@ function registerSheet(
     'Total Deduction',
     'Net Pay',
     'Total Net Pay',
-    'Taxable Pay',
-    'Employer Contributions',
-    ...checks,
     'Currency',
   ];
   const used = new Set(reserved.map((heading) => heading.toLowerCase()));
@@ -168,11 +168,8 @@ function registerSheet(
     'Total Deduction',
     'Net Pay',
     'Total Net Pay',
-    'Taxable Pay',
     ...nonCash.map((item) => headerFor(item, ' (Non-cash)')),
-    ...employer.map((item) => headerFor(item, ' (Employer)')),
-    'Employer Contributions',
-    ...checks,
+    ...employerColumns.map((item) => headerFor(item, ' (Employer)')),
     'Currency',
   ];
   const currencies = [
@@ -228,11 +225,7 @@ function registerSheet(
   const totals = new Map(
     (currencies.length ? currencies : ['']).map((currency) => [
       currency,
-      {
-        values: Array<bigint>(headings.length - 4).fill(0n),
-        missingTaxable: false,
-        failures: new Map<string, number>(),
-      },
+      Array<bigint>(headings.length - 4).fill(0n),
     ]),
   );
   for (const { result, amounts, number, name } of rows) {
@@ -242,13 +235,6 @@ function registerSheet(
     const gross = cents(result.grossSalary);
     const deducted = cents(result.totalDeductions);
     const net = cents(result.netSalary);
-    const contributions = cents(result.employerContributions);
-    const gaps = [
-      gross - basic - sum(valuesOf([...arrears, ...acting, ...earnings])),
-      deducted - sum(valuesOf(deductions)),
-      net - gross + deducted,
-      contributions - sum(valuesOf(employer)),
-    ];
     const values = [
       sum(valuesOf(arrears)),
       sum(valuesOf(acting)),
@@ -259,16 +245,12 @@ function registerSheet(
       deducted,
       net,
       net,
-      result.report ? cents(result.report.taxableIncome) : undefined,
       ...valuesOf(nonCash),
-      ...valuesOf(employer),
-      contributions,
-      ...gaps,
+      ...valuesOf(employerColumns),
     ];
-    const currency = totals.get(result.currency)!;
-    currency.missingTaxable ||= !result.report;
+    const totalsForCurrency = totals.get(result.currency)!;
     values.forEach((value, index) => {
-      if (value !== undefined) currency.values[index] += value;
+      if (value !== undefined) totalsForCurrency[index] += value;
     });
     // An absent component has no amount for this employee. Leaving its cell
     // empty keeps wide registers sparse while Excel's totals still treat it as zero.
@@ -292,30 +274,6 @@ function registerSheet(
       formula: at('Net Pay', n),
       result: excelPayrollAmount(net),
     };
-    const rangeSum = (start: number, end: number) =>
-      start > end
-        ? '0'
-        : `SUM(${sheet.getColumn(start).letter}${n}:${sheet.getColumn(end).letter}${n})`;
-    const formulas = [
-      `${at('Gross Pay', n)}-${rangeSum(4, headings.indexOf('Gross Pay'))}`,
-      `${at('Total Deduction', n)}-${rangeSum(headings.indexOf('Gross Pay') + 2, headings.indexOf('Total Deduction'))}`,
-      `${at('Net Pay', n)}-${at('Gross Pay', n)}+${at('Total Deduction', n)}`,
-      `${at('Employer Contributions', n)}-${rangeSum(headings.indexOf('Taxable Pay') + 2 + nonCash.length, headings.indexOf('Employer Contributions'))}`,
-    ];
-    checks.forEach((heading, index) => {
-      const cell = sheet.getCell(at(heading, n));
-      cell.value = {
-        formula: `ROUND(${formulas[index]},2)`,
-        result: excelPayrollAmount(gaps[index]),
-      };
-      if (gaps[index]) {
-        currency.failures.set(
-          heading,
-          (currency.failures.get(heading) ?? 0) + 1,
-        );
-        cell.font = { ...font, bold: true, color: { argb: 'FFB91C1C' } };
-      }
-    });
   }
   const last = first + rows.length - 1;
   const currencyRange = `$${currencyColumn.letter}$${first}:$${currencyColumn.letter}$${last}`;
@@ -328,28 +286,20 @@ function registerSheet(
     headings.slice(0, -1).forEach((heading, index) => {
       const cell = row.getCell(index + 1);
       cell.font = { ...font, bold: true, color: { argb: 'FFFFFFFF' } };
-      if (
-        index < 3 ||
-        (heading === 'Taxable Pay' && totalsForCurrency.missingTaxable)
-      )
-        return;
+      if (index < 3) return;
       const range = `${columnFor(heading)}${first}:${columnFor(heading)}${last}`;
       cell.numFmt = money;
       cell.value = {
         formula: mixed
           ? `SUMIF(${currencyRange},"${currency}",${range})`
           : `SUM(${rows.length ? range : '0'})`,
-        result: excelPayrollAmount(totalsForCurrency.values[index - 3]),
+        result: excelPayrollAmount(totalsForCurrency[index - 3]),
       };
     });
     stylePayrollReportGrandTotal(row, headings.length, true);
     references.set(currency, {
       row: row.number,
       columnFor,
-      firstEmployeeRow: first,
-      lastEmployeeRow: last,
-      currencyColumn: currencyColumn.letter,
-      failedRows: Object.fromEntries(totalsForCurrency.failures),
     });
   }
   const payDate = details.context?.period.paymentDate;

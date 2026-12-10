@@ -40,14 +40,7 @@ export type RenderDetails = PayrollWorkbookDetails & {
 
 export type RegisterTotals = Map<
   string,
-  {
-    row: number;
-    columnFor: (label: string) => string;
-    firstEmployeeRow: number;
-    lastEmployeeRow: number;
-    currencyColumn?: string;
-    failedRows: Record<string, number>;
-  }
+  { row: number; columnFor: (label: string) => string }
 >;
 
 export function reportLineGroup(
@@ -154,6 +147,7 @@ function summaryLines(sheet: ExcelJS.Worksheet, rows: PayrollRunResult[]) {
   for (const row of rows) {
     for (const line of row.lines) {
       const group = reportLineGroup(row, line) ?? 'earnings';
+      if (group === 'nonCash') continue;
       if (!groups.has(group)) groups.set(group, new Map());
       const codes = groups.get(group)!;
       if (!codes.has(line.code))
@@ -167,7 +161,6 @@ function summaryLines(sheet: ExcelJS.Worksheet, rows: PayrollRunResult[]) {
   }
   const section = (group: string, label: string) => {
     bold(sheet.addRow([label]));
-    const first = sheet.rowCount + 1;
     for (const [code, item] of [...(groups.get(group) ?? [])].sort(
       ([left], [right]) => left.localeCompare(right, 'en', { numeric: true }),
     )) {
@@ -179,20 +172,15 @@ function summaryLines(sheet: ExcelJS.Worksheet, rows: PayrollRunResult[]) {
         amount(values.reduce((total, value) => total + value, 0n)),
       ]);
     }
-    return sheet.rowCount < first ? '0' : `SUM(D${first}:D${sheet.rowCount})`;
   };
-  const earnings = section('earnings', 'Earnings');
+  section('earnings', 'Earnings');
   const gross = add(rows, (row) => row.grossSalary);
-  const grossRow = bold(
-    sheet.addRow([null, 'Gross Pay', rows.length, amount(gross)]),
-  ).number;
-  const statutory = section('statutory', 'Statutory deductions');
-  const deductions = section('deductions', 'Other deductions');
-  const loans = section('repayments', 'Loans and advances');
+  bold(sheet.addRow([null, 'Gross Pay', rows.length, amount(gross)]));
+  section('statutory', 'Statutory deductions');
+  section('deductions', 'Other deductions');
+  section('repayments', 'Loans and advances');
   const deducted = add(rows, (row) => row.totalDeductions);
-  const deductedRow = bold(
-    sheet.addRow([null, 'Total Deduction', rows.length, amount(deducted)]),
-  ).number;
+  bold(sheet.addRow([null, 'Total Deduction', rows.length, amount(deducted)]));
   const net = add(rows, (row) => row.netSalary);
   const netRow = bold(
     sheet.addRow([null, 'Net Pay', rows.length, amount(net)]),
@@ -206,73 +194,16 @@ function summaryLines(sheet: ExcelJS.Worksheet, rows: PayrollRunResult[]) {
     ]),
   );
   stylePayrollReportGrandTotal(totalNetPay, sheet.columnCount);
-  const employer = section('employer', 'Employer contributions');
+  section('employer', 'Employer contributions');
   const contributed = add(rows, (row) => row.employerContributions);
-  const employerRow = bold(
+  bold(
     sheet.addRow([
       null,
       'Employer Contributions',
       rows.length,
       amount(contributed),
     ]),
-  ).number;
-  section('nonCash', 'Non-cash benefits');
-  const taxable = rows.every((row) => row.report)
-    ? add(rows, (row) => row.report?.taxableIncome)
-    : null;
-  sheet.addRow([
-    null,
-    'Taxable Pay',
-    taxable === null ? null : rows.length,
-    taxable === null ? null : amount(taxable),
-  ]);
-  function check(label: string, formula: string, difference: bigint) {
-    const row = sheet.addRow([
-      null,
-      label,
-      difference === 0n ? 'OK' : 'Review',
-      { formula: `ROUND(${formula},2)`, result: amount(difference) },
-    ]);
-    if (difference)
-      row.getCell(4).font = {
-        ...font,
-        bold: true,
-        color: { argb: 'FFB91C1C' },
-      };
-  }
-  const byGroup = (group: string) =>
-    [...(groups.get(group)?.values() ?? [])]
-      .flatMap((item) => [...item.amounts.values()])
-      .reduce((total, value) => total + value, 0n);
-  check(
-    'Gross vs earnings',
-    `D${grossRow}-${earnings}`,
-    gross - byGroup('earnings'),
   );
-  check(
-    'Deductions vs detail',
-    `D${deductedRow}-${statutory}-${deductions}-${loans}`,
-    deducted -
-      byGroup('statutory') -
-      byGroup('deductions') -
-      byGroup('repayments'),
-  );
-  check(
-    'Net pay vs gross less deductions',
-    `D${netRow}-D${grossRow}+D${deductedRow}`,
-    net - gross + deducted,
-  );
-  check(
-    'Employer contributions vs detail',
-    `D${employerRow}-${employer}`,
-    contributed - byGroup('employer'),
-  );
-  return {
-    'Gross Pay': grossRow,
-    'Total Deduction': deductedRow,
-    'Net Pay': netRow,
-    'Employer Contributions': employerRow,
-  };
 }
 
 export function addPayrollReportSchedules(
@@ -377,45 +308,10 @@ export function addPayrollReportSchedules(
       (row) => row.currency === currency,
     );
     bold(summary.addRow([`Currency: ${currency}`]));
-    const summaryRefs = summaryLines(summary, rows);
-    const registerRef = (column: string) => {
-      const ref = register.get(currency);
-      return ref ? `'Payroll Report'!${ref.columnFor(column)}${ref.row}` : '0';
-    };
-    for (const [column, row] of Object.entries(summaryRefs))
-      summary.addRow([
-        null,
-        `${column} vs register`,
-        null,
-        { formula: `ROUND(D${row}-${registerRef(column)},2)`, result: 0 },
-      ]);
+    summaryLines(summary, rows);
     const ref = register.get(currency);
-    if (ref?.currencyColumn && ref.firstEmployeeRow <= ref.lastEmployeeRow) {
-      const range = (column: string) =>
-        `'Payroll Report'!${column}${ref.firstEmployeeRow}:${column}${ref.lastEmployeeRow}`;
-      for (const control of [
-        'Gross Difference',
-        'Deduction Difference',
-        'Net Difference',
-        'Employer Difference',
-      ]) {
-        const count = ref.failedRows[control] ?? 0;
-        const returned = summary.addRow([
-          null,
-          `Employee rows with ${control.toLowerCase()}`,
-          {
-            formula: `COUNTIFS(${range(ref.currencyColumn)},"${currency}",${range(ref.columnFor(control))},"<>0")`,
-            result: count,
-          },
-        ]);
-        if (count)
-          returned.getCell(3).font = {
-            ...font,
-            bold: true,
-            color: { argb: 'FFB91C1C' },
-          };
-      }
-    }
+    const registerRef = (column: string) =>
+      ref ? `'Payroll Report'!${ref.columnFor(column)}${ref.row}` : '0';
 
     bold(bridge.addRow([`Currency: ${currency}`]));
     const priorName = details.previous?.reportContext?.period.name;
@@ -648,15 +544,6 @@ export function addPayrollReportSchedules(
       null,
       currency,
       { formula: `ROUND(D${check}-${registerRef('Net Pay')},2)`, result: 0 },
-    ]);
-    summary.addRow([
-      null,
-      'Payroll payments confirmed',
-      null,
-      {
-        formula: `'Payment Reconciliation'!H${check}`,
-        result: amount(confirmed),
-      },
     ]);
     summary.addRow([
       null,

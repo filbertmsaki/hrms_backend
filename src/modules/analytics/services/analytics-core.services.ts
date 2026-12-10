@@ -1,3 +1,4 @@
+import { PDF_STANDARD_MARGINS } from '../../../common/pdf/hr-document-kit';
 import {
   BadRequestException,
   Injectable,
@@ -527,7 +528,7 @@ async function serializeXlsx(rows: Record<string, unknown>[]) {
 function serializePdf(rows: Record<string, unknown>[], title: string) {
   return new Promise<Buffer>((resolve, reject) => {
     const document = new PDFDocument({
-      margin: 36,
+      margins: PDF_STANDARD_MARGINS,
       layout: 'landscape',
       size: 'A4',
     });
@@ -580,19 +581,22 @@ function serializePdf(rows: Record<string, unknown>[], title: string) {
     columnGroups.forEach((group, groupIndex) => {
       startColumnGroup(groupIndex, groupIndex > 0);
       printableRows.forEach((row) => {
-        if (document.y > 530) {
+        const line = group
+          .map((column) =>
+            reportCellText(row[column]).replace(/\s+/g, ' ').slice(0, 32),
+          )
+          .join(' | ');
+        document.fontSize(7);
+        // Break before a row that would cross the 1 inch bottom margin, so
+        // the title and column header repeat instead of pdfkit's bare page.
+        const height = document.heightOfString(line, { lineGap: 2 });
+        if (
+          document.y + height >
+          document.page.height - document.page.margins.bottom
+        ) {
           startColumnGroup(groupIndex, true);
         }
-        document
-          .fontSize(7)
-          .text(
-            group
-              .map((column) =>
-                reportCellText(row[column]).replace(/\s+/g, ' ').slice(0, 32),
-              )
-              .join(' | '),
-            { lineGap: 2 },
-          );
+        document.fontSize(7).text(line, { lineGap: 2 });
       });
     });
 

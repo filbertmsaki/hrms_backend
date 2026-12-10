@@ -1403,12 +1403,15 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       hireReportRow?.getCell(reportColumns.get('Total Net Pay')!).result,
     ).toBe(Number(newResult.netSalary));
     for (const label of [
+      'National Social Security Fund (Employer)',
+      'Workers Compensation Fund (Employer)',
+      'Employer Contributions',
       'Gross Difference',
       'Deduction Difference',
       'Net Difference',
       'Employer Difference',
     ])
-      expect(hireReportRow?.getCell(reportColumns.get(label)!).result).toBe(0);
+      expect(reportColumns.has(label)).toBe(false);
     const movementRows = workbook
       .getWorksheet('Movement Detail')
       ?.getSheetValues();

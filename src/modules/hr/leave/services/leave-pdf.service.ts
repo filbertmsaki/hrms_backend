@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
+import {
+  HR_DOC_A4_MARGINS,
+  HR_DOC_FOOTER_BAND,
+} from '../../../../common/pdf/hr-document-kit';
 
 /**
  * Leave Application Form renderer.
@@ -213,12 +217,8 @@ const TONES: Record<string, Tone> = {
   draft: { fg: '#111111', bg: '#FFFFFF', border: '#111111' },
 };
 
-const A4_FORM_MARGINS = {
-  top: (2 * 72) / 2.54,
-  bottom: (2 * 72) / 2.54,
-  right: (2 * 72) / 2.54,
-  left: (2.5 * 72) / 2.54,
-};
+/** Company standard: 1 inch on every side, footer inside the frame. */
+const A4_FORM_MARGINS = HR_DOC_A4_MARGINS;
 const NOT_RECORDED = 'Not recorded';
 /** Shrink steps tried to keep a non-medical form on one page (80% floor keeps values ≥ 6.8 pt). */
 const ONE_PAGE_SCALES = [0.92, 0.86, 0.8];
@@ -245,8 +245,8 @@ const SIGNATURE_STRIP = 55;
 const QR_MIN = 66; // ≈ 2.3 cm printed — still reliable for phone cameras.
 const QR_PAD = 6;
 const QR_CAPTION = 14;
-/** Footer band, measured from the bottom margin edge downwards. */
-const FOOTER_OFFSET = 10;
+/** Footer text top, below the body margin; its last line ends on the 1 inch inset. */
+const FOOTER_OFFSET = HR_DOC_FOOTER_BAND - 18;
 
 type Cell = {
   label: string;
@@ -777,8 +777,9 @@ export class LeavePdfService {
     fmt: Formatters,
   ): void {
     const { left, width } = this.frame(doc);
-    // The letterhead sits above the 2 cm content margin on page 1 only.
-    const top = 30;
+    // The letterhead starts on the 1 inch top margin (page 1 only); the
+    // margin is in scaled units on a compact form, so physically constant.
+    const top = doc.page.margins.top;
     // Oversized so it still bleeds edge to edge when the form is scaled.
     doc.rect(0, 0, doc.page.width * 2, 6).fill(C.navy);
 

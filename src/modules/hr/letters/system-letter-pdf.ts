@@ -28,6 +28,8 @@ export type SystemLetter = {
   signatoryName?: string | null;
   signatoryTitle?: string | null;
   includeAcknowledgement?: boolean;
+  /** Fixed letter date (yyyy-mm-dd), e.g. frozen at approval; default today. */
+  issueDate?: string | null;
   now?: Date;
 };
 
@@ -61,7 +63,10 @@ export async function renderSystemLetterPdf(
     logoUrl: brand.logoUrl,
     timezone,
     referenceNo: letter.referenceNo,
-    dateLabel: formatLetterDate(isoDateInTimezone(now, timezone), timezone),
+    dateLabel: formatLetterDate(
+      letter.issueDate?.slice(0, 10) || isoDateInTimezone(now, timezone),
+      timezone,
+    ),
     letterTypeLabel: letter.letterTypeLabel,
     recipient: {
       name: letter.recipient.name,
