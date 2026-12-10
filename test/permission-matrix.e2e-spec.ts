@@ -1874,7 +1874,11 @@ describe('Permission matrix (e2e, real Postgres)', () => {
         .set(headers)
         .send({ ...roleChange, preview: true })
         .expect(200);
-      await http.patch(`${member}/roles`).set(headers).send(roleChange).expect(200);
+      await http
+        .patch(`${member}/roles`)
+        .set(headers)
+        .send(roleChange)
+        .expect(200);
       await http
         .post(`${member}/permissions`)
         .set(headers)
@@ -1912,9 +1916,14 @@ describe('Permission matrix (e2e, real Postgres)', () => {
         where: { id: custom.id },
         relations: { permissions: true },
       });
-      expect(updatedRole.permissions.map(({ id }) => id)).toEqual([approval.id]);
+      expect(updatedRole.permissions.map(({ id }) => id)).toEqual([
+        approval.id,
+      ]);
     } finally {
-      await memberships.delete({ user_id: recipient.id, company_id: companyId });
+      await memberships.delete({
+        user_id: recipient.id,
+        company_id: companyId,
+      });
       await users.delete(recipient.id);
     }
   });
