@@ -9,6 +9,7 @@ import {
   MinLength,
 } from 'class-validator';
 import { NotificationDeliveryEvidenceService } from './notification-delivery-evidence.service';
+import { Public } from '../../common/decorators/public.decorator';
 
 class ProviderReceiptDto {
   @IsInt()
@@ -34,6 +35,7 @@ export class NotificationProviderReceiptsController {
   constructor(private readonly evidence: NotificationDeliveryEvidenceService) {}
 
   @Post(':provider')
+  @Public() // The receipt service authenticates the provider's signature.
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
   receipt(
     @Param('provider') provider: string,

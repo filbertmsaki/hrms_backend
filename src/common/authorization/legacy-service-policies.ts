@@ -200,6 +200,13 @@ const legacyServicePolicies: Readonly<Record<string, readonly string[]>> = {
     'uploadProfilePhoto',
     'validate',
   ],
+  NotificationAutomationController: [
+    'calendar',
+    'greet',
+    'groupReport',
+    'preferences',
+    'updatePreferences',
+  ],
   NotificationsController: [
     'removeAll',
     'findMine',

@@ -246,12 +246,14 @@ describe('Company role and permission modules (e2e)', () => {
       .getMany();
     const config = app.get(ConfigService);
     const previousUrls = config.get<string>('SMS_GATEWAY_ALLOWED_URLS', '');
+    const previousTestRecipient = config.get<string>('SMS_TEST_TO', '');
     const url = 'https://sms.example.invalid/send';
     const password = randomBytes(24).toString('hex');
     const adapter = jest.spyOn(axios, 'get').mockResolvedValue({
       data: '<response><error_code>200</error_code><message>Accepted</message></response>',
     });
     config.set('SMS_GATEWAY_ALLOWED_URLS', url);
+    config.set('SMS_TEST_TO', '+255712345678');
     installFieldEncryptionKeys({ test: randomBytes(32) }, 'test');
     const gateway = {
       enabled: true,
@@ -394,6 +396,7 @@ describe('Company role and permission modules (e2e)', () => {
       adapter.mockRestore();
       resetFieldEncryptionKeys();
       config.set('SMS_GATEWAY_ALLOWED_URLS', previousUrls);
+      config.set('SMS_TEST_TO', previousTestRecipient);
       await repo.delete([
         { key: GLOBAL_SMS_SETTING_KEY },
         { key: 'SMS_GATEWAY' },

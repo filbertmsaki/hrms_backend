@@ -902,7 +902,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
     expect(await reminders.notifyExpiring(today)).toBe(0);
     const alert = await source.getRepository(AppNotification).findOneByOrFail({
       company_id: companyId,
-      dedupe_key: `contract:expiry:${signed.id}:30:${hr.companyMembershipId}`,
+      dedupe_key: `contract:expiry:${signed.id}:${signed.endDate}:30:${hr.companyMembershipId}`,
     });
     expect(alert.title).toContain('30 days');
 

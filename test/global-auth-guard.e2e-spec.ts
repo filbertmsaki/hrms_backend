@@ -51,6 +51,18 @@ describe('Global auth guard defaults (e2e)', () => {
       .expect(401);
   });
 
+  it('requires a provider signature for delivery receipts', async () => {
+    await request(app.getHttpServer() as App)
+      .post('/api/notifications/provider-receipts/email')
+      .send({
+        companyId: 1,
+        eventId: 'unsigned-receipt',
+        reference: 'receipt-fixture',
+        status: 'DELIVERED',
+      })
+      .expect(401);
+  });
+
   it('classifies every registered HTTP route or rejects the inventory test', () => {
     const guard = new CompanyActionGuard(
       app.get(Reflector),
