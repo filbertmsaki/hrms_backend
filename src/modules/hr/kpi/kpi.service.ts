@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, IsNull, Repository } from 'typeorm';
+import Decimal from 'decimal.js';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { Company } from '../../companies/entities/company.entity';
 import { Branch } from '../branches/entities/branch.entity';
@@ -56,6 +57,17 @@ import {
 const administrators = [P.administer];
 const assigners = [P.manage];
 const readers = [P.read];
+function validateActivityAggregation(
+  dto: Pick<DefinitionDto, 'activityAggregation' | 'measurementType'>,
+) {
+  if (dto.activityAggregation === 'sum' && dto.measurementType !== 'numeric')
+    throw new BadRequestException('Activity sums require a numeric KPI.');
+  if (
+    dto.activityAggregation === 'ratio' &&
+    dto.measurementType !== 'percentage'
+  )
+    throw new BadRequestException('Activity ratios require a percentage KPI.');
+}
 const unavailableSubjectMessages = new Set([
   'Employee does not belong to active company',
   'Department does not belong to active company',
@@ -192,6 +204,7 @@ export class KpiService {
       measurementUnit: dto.measurementUnit?.trim() || null,
       direction: dto.direction,
       frequency: dto.frequency,
+      activityAggregation: dto.activityAggregation ?? 'manual',
       ...(includePreferredPeriod
         ? { preferredPeriodId: dto.preferredPeriodId ?? null }
         : {}),
@@ -221,6 +234,7 @@ export class KpiService {
       dto.measurementUnit,
       dto.direction,
     );
+    validateActivityAggregation(dto);
     const ownerEmployeeId = await this.owner(companyId, dto.ownerEmployeeId);
     const code = this.normalizeCode(dto.code);
     try {
@@ -361,6 +375,7 @@ export class KpiService {
       dto.direction,
     );
     validateTarget(dto.measurementType, dto.direction, dto.target);
+    validateActivityAggregation(dto);
     return { companyId, employee, period };
   }
 
@@ -797,6 +812,7 @@ export class KpiService {
       this.company(actor),
       dto.ownerEmployeeId,
     );
+    validateActivityAggregation(dto);
     const code = this.normalizeCode(dto.code);
     if (code !== definition.code)
       throw new ConflictException(
@@ -831,6 +847,7 @@ export class KpiService {
         measurementUnit: latest.measurementUnit,
         direction: latest.direction,
         frequency: latest.frequency,
+        activityAggregation: latest.activityAggregation,
         preferredPeriodId: latest.preferredPeriodId,
         ownerEmployeeId: latest.ownerEmployeeId,
         publishedAt: null,
@@ -962,6 +979,7 @@ export class KpiService {
   }
   async createTemplate(actor: AuthenticatedUser, dto: TemplateDto) {
     this.requireCompanyWrite(actor);
+    validateActivityAggregation(dto);
     validateMeasurement(
       dto.measurementType,
       dto.measurementUnit,
@@ -1012,6 +1030,7 @@ export class KpiService {
     if (!template) throw new NotFoundException('KPI template not found');
     if (template.status !== 'draft')
       throw new ConflictException('Published template is immutable');
+    validateActivityAggregation(dto);
     validateMeasurement(
       dto.measurementType,
       dto.measurementUnit,
@@ -1071,6 +1090,7 @@ export class KpiService {
       measurementUnit: template.measurementUnit ?? undefined,
       direction: template.direction,
       frequency: template.frequency,
+      activityAggregation: template.activityAggregation,
       preferredPeriodId,
     });
   }
@@ -1612,6 +1632,155 @@ export class KpiService {
         statusRows.map((row) => [row.status, Number(row.count)]),
       ),
       recent,
+    };
+  }
+  async activityResultPreview(actor: AuthenticatedUser, assignmentId: number) {
+    if (!actor.employeeId)
+      throw new ForbiddenException('Employee profile is required.');
+    const assignment = await this.assignments.findOneBy({
+      id: assignmentId,
+      companyId: this.company(actor),
+      subjectType: 'employee',
+      subjectId: actor.employeeId,
+    });
+    if (!assignment) throw new NotFoundException('KPI assignment not found.');
+    const [version, period] = await Promise.all([
+      this.versions.findOneBy({
+        id: assignment.definitionVersionId,
+        companyId: assignment.companyId,
+      }),
+      this.periods.findOneBy({
+        id: assignment.periodId,
+        companyId: assignment.companyId,
+      }),
+    ]);
+    const mode = version?.activityAggregation ?? 'manual';
+    if (!period || !version)
+      throw new NotFoundException('KPI configuration is unavailable.');
+    if (mode === 'manual')
+      return {
+        assignmentId,
+        mode,
+        available: false,
+        value: null,
+        sources: [],
+        excluded: [],
+        reason: 'This KPI uses manual result entry.',
+      };
+    const rows = await this.db
+      .getRepository(DailyActivityEntry)
+      .createQueryBuilder('entry')
+      .innerJoin(
+        DailyActivityReport,
+        'report',
+        'report.id = entry.dailyActivityReportId AND report.companyId = entry.companyId',
+      )
+      .select('entry.id', 'id')
+      .addSelect('entry.title', 'title')
+      .addSelect('entry.kpiMeasurement', 'measurement')
+      .addSelect('entry.status', 'entryStatus')
+      .addSelect('entry.reviewStatus', 'reviewStatus')
+      .addSelect('report.status', 'reportStatus')
+      .addSelect('report.activityDate', 'activityDate')
+      .where('entry.companyId = :companyId', {
+        companyId: assignment.companyId,
+      })
+      .andWhere('entry.kpiAssignmentId = :assignmentId', { assignmentId })
+      .andWhere('report.employeeId = :employeeId', {
+        employeeId: assignment.subjectId,
+      })
+      .andWhere('report.activityDate BETWEEN :startDate AND :endDate', {
+        startDate: period.startDate,
+        endDate: period.endDate,
+      })
+      .orderBy('report.activityDate', 'ASC')
+      .addOrderBy('entry.id', 'ASC')
+      .getRawMany<{
+        id: number;
+        title: string;
+        measurement: Record<string, unknown> | null;
+        entryStatus: string;
+        reviewStatus: string;
+        reportStatus: string;
+        activityDate: string;
+      }>();
+    const sources: Array<{
+      id: number;
+      title: string;
+      activityDate: string;
+      measurement: Record<string, unknown>;
+    }> = [];
+    const excluded: Array<{ id: number; title: string; reason: string }> = [];
+    let total = new Decimal(0);
+    let numerator = new Decimal(0);
+    let denominator = new Decimal(0);
+    for (const row of rows) {
+      const reason =
+        row.reportStatus !== 'APPROVED' || row.reviewStatus !== 'APPROVED'
+          ? 'Awaiting or missing manager approval'
+          : row.entryStatus !== 'COMPLETED'
+            ? 'Activity is not completed'
+            : null;
+      const measure = row.measurement;
+      const valid =
+        mode === 'sum'
+          ? measure &&
+            typeof measure.value === 'number' &&
+            Number.isFinite(measure.value)
+          : measure &&
+            typeof measure.numerator === 'number' &&
+            Number.isFinite(measure.numerator) &&
+            typeof measure.denominator === 'number' &&
+            Number.isFinite(measure.denominator) &&
+            measure.denominator >= 0 &&
+            measure.numerator >= 0 &&
+            measure.numerator <= measure.denominator;
+      if (reason || !valid || !measure) {
+        excluded.push({
+          id: row.id,
+          title: row.title,
+          reason: reason ?? 'No valid KPI measurement recorded',
+        });
+        continue;
+      }
+      sources.push({
+        id: row.id,
+        title: row.title,
+        activityDate: row.activityDate,
+        measurement: measure,
+      });
+      if (mode === 'sum') total = total.plus(measure.value as number);
+      else {
+        numerator = numerator.plus(measure.numerator as number);
+        denominator = denominator.plus(measure.denominator as number);
+      }
+    }
+    const available =
+      sources.length > 0 && (mode === 'sum' || denominator.greaterThan(0));
+    const value = available
+      ? mode === 'sum'
+        ? total.toNumber()
+        : numerator.div(denominator).mul(100).toNumber()
+      : null;
+    return {
+      assignmentId,
+      mode,
+      available,
+      value,
+      unit: version.measurementUnit,
+      ...(mode === 'ratio'
+        ? {
+            numerator: numerator.toNumber(),
+            denominator: denominator.toNumber(),
+          }
+        : {}),
+      sources,
+      excluded,
+      reason: available
+        ? null
+        : sources.length
+          ? 'The approved denominator is zero.'
+          : 'No approved activities with KPI measurements are available.',
     };
   }
   async updateAssignment(

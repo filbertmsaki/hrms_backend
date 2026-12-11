@@ -10,6 +10,7 @@ import { EvaluationCycle, PerformanceEvaluation } from './evaluation.entities';
 import { KpiAnalyticsService } from './kpi-analytics.service';
 import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
 import { hasAnyPermission } from '../../../common/utils/permission.util';
+import { KpiPeriod } from './kpi.entities';
 
 export type KpiReportKind =
   | 'individual'
@@ -81,6 +82,8 @@ export class KpiReportService {
   constructor(
     private readonly analytics: KpiAnalyticsService,
     @InjectRepository(Company) private readonly companies: Repository<Company>,
+    @InjectRepository(KpiPeriod)
+    private readonly periods: Repository<KpiPeriod>,
     @InjectRepository(Employee)
     private readonly employees: Repository<Employee>,
     @InjectRepository(KpiAchievement)
@@ -152,6 +155,12 @@ export class KpiReportService {
     const company = actor.companyId
       ? await this.companies.findOneBy({ id: actor.companyId })
       : null;
+    const period = query.periodId
+      ? await this.periods.findOneBy({
+          id: query.periodId,
+          companyId: actor.companyId,
+        })
+      : null;
     const subject =
       kind === 'individual' && query.employeeId
         ? await this.employees.findOneBy({
@@ -173,7 +182,7 @@ export class KpiReportService {
       company: company?.name ?? actor.companyName ?? 'Company',
       generatedAt: new Date().toISOString(),
       period: filters.periodId
-        ? `Reporting period #${filters.periodId}`
+        ? (period?.label ?? `Reporting period #${filters.periodId}`)
         : 'All authorized periods',
       filters: Object.fromEntries(
         Object.entries(filters)

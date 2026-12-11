@@ -170,6 +170,9 @@ export class DailyActivityService {
         {
           id: assignment.id,
           name: version.name,
+          activityAggregation: version.activityAggregation,
+          measurementType: version.measurementType,
+          measurementUnit: version.measurementUnit,
           periodId: period.id,
           periodLabel: period.label,
           startDate: period.startDate,
@@ -209,6 +212,57 @@ export class DailyActivityService {
     }
   }
 
+  private async validateKpiMeasurement(
+    report: DailyActivityReport,
+    assignmentId: number | null | undefined,
+    measurement: Record<string, number> | null | undefined,
+  ) {
+    if (measurement == null) return;
+    if (assignmentId == null)
+      throw new BadRequestException(
+        'Link a KPI before recording a KPI measurement.',
+      );
+    const assignment = await this.kpiAssignmentRepository.findOneBy({
+      id: assignmentId,
+      companyId: report.companyId,
+      subjectType: 'employee',
+      subjectId: report.employeeId,
+      status: 'active',
+    });
+    const version =
+      assignment &&
+      (await this.kpiVersionRepository.findOneBy({
+        id: assignment.definitionVersionId,
+        companyId: report.companyId,
+      }));
+    const mode = version?.activityAggregation ?? 'manual';
+    const keys = Object.keys(measurement).sort();
+    if (
+      mode === 'sum' &&
+      keys.join(',') === 'value' &&
+      typeof measurement.value === 'number' &&
+      Number.isFinite(measurement.value)
+    )
+      return;
+    if (
+      mode === 'ratio' &&
+      keys.join(',') === 'denominator,numerator' &&
+      typeof measurement.numerator === 'number' &&
+      Number.isFinite(measurement.numerator) &&
+      measurement.numerator >= 0 &&
+      typeof measurement.denominator === 'number' &&
+      Number.isFinite(measurement.denominator) &&
+      measurement.denominator >= 0 &&
+      measurement.numerator <= measurement.denominator
+    )
+      return;
+    throw new BadRequestException(
+      mode === 'manual'
+        ? 'This KPI does not accept accumulated activity measurements.'
+        : `Enter a valid ${mode === 'sum' ? 'numeric value' : 'numerator and denominator'} for this KPI.`,
+    );
+  }
+
   async listMyKpiLinkedEntries(actor: AuthenticatedUser, assignmentId: number) {
     const companyId = this.getCompanyId(actor);
     const employeeId = this.getEmployeeId(actor);
@@ -231,6 +285,7 @@ export class DailyActivityService {
       .select('entry.id', 'id')
       .addSelect('entry.title', 'title')
       .addSelect('entry.description', 'description')
+      .addSelect('entry.kpiMeasurement', 'kpiMeasurement')
       .addSelect('entry.status', 'status')
       .addSelect('entry.reviewStatus', 'reviewStatus')
       .addSelect('report.id', 'reportId')
@@ -1116,6 +1171,11 @@ export class DailyActivityService {
 
     this.validateEntry(dto, category);
     await this.assertKpiAssignmentForReport(report, dto.kpi_assignment_id);
+    await this.validateKpiMeasurement(
+      report,
+      dto.kpi_assignment_id,
+      dto.kpi_measurement,
+    );
 
     const existingByRequest =
       dto.client_request_id &&
@@ -1136,6 +1196,7 @@ export class DailyActivityService {
         companyId: report.companyId,
         dailyActivityReportId: report.id,
         kpiAssignmentId: dto.kpi_assignment_id ?? null,
+        kpiMeasurement: dto.kpi_measurement ?? null,
         activityCategoryId: dto.activity_category_id,
         projectReference: dto.project_reference?.trim() ?? null,
         taskReference: dto.task_reference?.trim() ?? null,
@@ -1249,10 +1310,34 @@ export class DailyActivityService {
     } as unknown as CreateDailyActivityEntryDto;
 
     this.validateEntry(merged, category);
+    const resultingAssignmentId =
+      dto.kpi_assignment_id !== undefined
+        ? dto.kpi_assignment_id
+        : entry.kpiAssignmentId;
+    const resultingMeasurement =
+      dto.kpi_measurement !== undefined
+        ? dto.kpi_measurement
+        : entry.kpiMeasurement;
+    if (
+      dto.kpi_assignment_id !== undefined &&
+      dto.kpi_assignment_id !== entry.kpiAssignmentId &&
+      entry.kpiMeasurement &&
+      dto.kpi_measurement === undefined
+    )
+      throw new BadRequestException(
+        'Clear or replace the KPI measurement when changing the linked KPI.',
+      );
+    await this.validateKpiMeasurement(
+      report,
+      resultingAssignmentId,
+      resultingMeasurement,
+    );
     if (dto.kpi_assignment_id !== undefined) {
       await this.assertKpiAssignmentForReport(report, dto.kpi_assignment_id);
       entry.kpiAssignmentId = dto.kpi_assignment_id ?? null;
     }
+    if (dto.kpi_measurement !== undefined)
+      entry.kpiMeasurement = dto.kpi_measurement ?? null;
     assertDateRange(
       report.activityDate,
       merged.due_date?.slice(0, 10),

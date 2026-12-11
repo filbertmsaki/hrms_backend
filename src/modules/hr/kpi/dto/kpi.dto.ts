@@ -15,6 +15,7 @@ import type {
   KpiDirection,
   KpiFrequency,
   KpiMeasurement,
+  KpiActivityAggregation,
   KpiSubject,
 } from '../kpi.entities';
 
@@ -46,6 +47,9 @@ export class DefinitionDto {
   @IsOptional() @IsString() @MaxLength(60) measurementUnit?: string;
   @IsIn(directions) direction: KpiDirection;
   @IsIn(frequencies) frequency: KpiFrequency;
+  @IsOptional()
+  @IsIn(['manual', 'sum', 'ratio'])
+  activityAggregation?: KpiActivityAggregation;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) preferredPeriodId?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) ownerEmployeeId?: number;
 }

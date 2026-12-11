@@ -304,6 +304,14 @@ export class KpiController {
   ) {
     return this.service.dailyWorkSummary(req.user, id);
   }
+  @Get('me/assignments/:id/activity-result-preview')
+  @KpiPermissions(P.selfService, ...read)
+  activityResultPreview(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.service.activityResultPreview(req.user, id);
+  }
   @Patch('assignments/:id')
   @KpiPermissions('kpi_assignments:update', ...assign)
   updateAssignment(

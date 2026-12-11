@@ -23,6 +23,7 @@ export type KpiDirection =
   | 'range'
   | 'not_applicable';
 export type KpiFrequency = 'monthly' | 'quarterly' | 'semiannual' | 'annual';
+export type KpiActivityAggregation = 'manual' | 'sum' | 'ratio';
 export type KpiSubject = 'employee' | 'department' | 'branch' | 'manager_group';
 
 @Entity('phase1a_kpi_definitions')
@@ -66,6 +67,13 @@ export class KpiDefinitionVersion {
   measurementUnit: string | null;
   @Column({ type: 'varchar', length: 30 }) direction: KpiDirection;
   @Column({ type: 'varchar', length: 20 }) frequency: KpiFrequency;
+  @Column({
+    name: 'activity_aggregation',
+    type: 'varchar',
+    length: 12,
+    default: 'manual',
+  })
+  activityAggregation: KpiActivityAggregation;
   @Column({ name: 'preferred_period_id', type: 'int', nullable: true })
   preferredPeriodId: number | null;
   @Column({ name: 'owner_employee_id', type: 'int', nullable: true })
@@ -106,6 +114,13 @@ export class KpiTemplate {
   measurementUnit: string | null;
   @Column({ type: 'varchar', length: 30 }) direction: KpiDirection;
   @Column({ type: 'varchar', length: 20 }) frequency: KpiFrequency;
+  @Column({
+    name: 'activity_aggregation',
+    type: 'varchar',
+    length: 12,
+    default: 'manual',
+  })
+  activityAggregation: KpiActivityAggregation;
   @Column({ type: 'varchar', length: 20, default: 'draft' }) status:
     | 'draft'
     | 'published';
