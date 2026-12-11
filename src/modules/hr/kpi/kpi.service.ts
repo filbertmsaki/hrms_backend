@@ -14,6 +14,7 @@ import { Company } from '../../companies/entities/company.entity';
 import { Branch } from '../branches/entities/branch.entity';
 import { Department } from '../departments/entities/department.entity';
 import { Employee } from '../employees/entities/employee.entity';
+import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import {
   DailyActivityEntry,
   DailyActivityReport,
@@ -581,12 +582,12 @@ export class KpiService {
                 relations: { company_user: { user: true } },
               })
             : null;
+        const subjectName = row.organizationSnapshot.subjectName;
         const name = employee
           ? `${employee.first_name} ${employee.last_name}`.trim()
-          : String(
-              row.organizationSnapshot.subjectName ??
-                `${row.subjectType.replaceAll('_', ' ')} #${row.subjectId}`,
-            );
+          : typeof subjectName === 'string'
+            ? subjectName
+            : `${row.subjectType.replaceAll('_', ' ')} #${row.subjectId}`;
         const email = employee?.company_user?.user?.email;
         return {
           ...(await this.decorateAssignment(row)),
@@ -887,7 +888,7 @@ export class KpiService {
             );
           const source = item.operationalSource;
           if (source.type === 'EXTERNAL_DAILY_METRIC') {
-            const [provider] = await manager.query(
+            const [provider] = await manager.query<unknown[]>(
               "SELECT 1 FROM hr_evidence_providers WHERE company_id = $1 AND purpose = 'KPI' AND code = $2 AND active",
               [companyId, source.providerCode ?? null],
             );
@@ -962,7 +963,7 @@ export class KpiService {
         });
         if (
           !employee ||
-          employee.employment_status !== 'active' ||
+          employee.employment_status !== EmploymentStatusEnum.ACTIVE ||
           (employee.exit_date && employee.exit_date < period.startDate)
         ) {
           throw new BadRequestException(

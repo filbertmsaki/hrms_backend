@@ -20,6 +20,7 @@ import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { NotificationCategoryEnum } from '../../notifications/enums/notification-category.enum';
 import { Employee } from '../employees/entities/employee.entity';
+import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import { PerformanceEvaluation } from '../kpi/evaluation.entities';
 import { PayrollMoney } from '../payroll/services/payroll-money.util';
 import { PayrollRunService } from '../payroll/services/payroll-run.service';
@@ -568,7 +569,7 @@ export class EngagementService {
     const minimumYears = category.policy.minimumServiceYears ?? 0;
     for (const person of people) {
       if (
-        person.employment_status !== 'active' ||
+        person.employment_status !== EmploymentStatusEnum.ACTIVE ||
         (person.exit_date && person.exit_date < row.effectiveDate)
       ) {
         throw new ConflictException(
@@ -629,7 +630,7 @@ export class EngagementService {
       );
     }
     const value = recipients.reduce(
-      (sum, item) => sum + PayrollMoney.toCents(item.amount!),
+      (sum, item) => sum + PayrollMoney.toCents(item.amount),
       0n,
     );
     const revised =
@@ -797,12 +798,17 @@ export class EngagementService {
               caseId: id,
               action: 'REVIEW',
             });
-            const points = reviews.reduce(
-              (sum, item) =>
+            const points = reviews.reduce((sum, { details }) => {
+              const score = details.weightedScore;
+              return (
                 sum +
-                PayrollMoney.toCents(String(item.details.weightedScore ?? '0')),
-              0n,
-            );
+                PayrollMoney.toCents(
+                  typeof score === 'number' || typeof score === 'string'
+                    ? score
+                    : 0,
+                )
+              );
+            }, 0n);
             if (
               reviews.length !== campaign.panelIds.length ||
               points <
@@ -1424,7 +1430,7 @@ export class EngagementService {
             amount: 0n,
             items: [],
           };
-          group.amount += PayrollMoney.toCents(recipient.amount!);
+          group.amount += PayrollMoney.toCents(recipient.amount);
           group.items.push(recipient);
           groups.set(key, group);
         }

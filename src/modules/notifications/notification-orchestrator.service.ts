@@ -1,3 +1,4 @@
+import { isInternalNotificationPath } from './notification-action-path';
 import {
   BadRequestException,
   Injectable,
@@ -79,10 +80,7 @@ export class NotificationOrchestratorService {
   ) {}
 
   async create(input: CreateNotificationInput, manager?: EntityManager) {
-    if (
-      input.action_url &&
-      !/^\/(?![\/\\])[^\\\u0000-\u001f]*$/.test(input.action_url)
-    ) {
+    if (input.action_url && !isInternalNotificationPath(input.action_url)) {
       throw new BadRequestException(
         'Notification links must use an internal application path',
       );

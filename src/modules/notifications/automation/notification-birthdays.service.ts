@@ -334,7 +334,7 @@ export class NotificationBirthdaysService {
     if (!target)
       throw new NotFoundException('Birthday greeting is unavailable');
     return this.database.transaction(async (manager) => {
-      const [claim] = await manager.query(
+      const [claim] = await manager.query<unknown[]>(
         `INSERT INTO notification_birthday_greetings
         (company_id, sender_member_id, recipient_member_id, occurrence_date) VALUES ($1, $2, $3, $4::date)
         ON CONFLICT DO NOTHING RETURNING occurrence_date`,

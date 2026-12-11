@@ -7723,12 +7723,10 @@ export class LeaveService {
         'Reassignment permission and a reason are required.',
       );
     return this.dataSource.transaction(async (manager) => {
-      const request = await manager
-        .getRepository(LeaveRequest)
-        .findOne({
-          where: { id: requestId, company_id: companyId },
-          lock: { mode: 'pessimistic_write' },
-        });
+      const request = await manager.getRepository(LeaveRequest).findOne({
+        where: { id: requestId, company_id: companyId },
+        lock: { mode: 'pessimistic_write' },
+      });
       if (
         !request ||
         !LEAVE_AWAITING_DECISION_STATUSES.includes(request.status)

@@ -25,6 +25,7 @@ import { AttendanceScheduleResolverService } from '../attendance/processing/atte
 import { AttendanceRecalculationJob } from '../attendance/processing/entities/attendance-recalculation-job.entity';
 import { AttendanceProcessingJobStatusEnum } from '../attendance/processing/enums/attendance-processing-job-status.enum';
 import { Employee } from '../employees/entities/employee.entity';
+import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import { EmployeeProfessionalQualification } from '../employees/entities/employee-professional-qualification.entity';
 import { LeaveRequest } from '../leave/entities/leave-request.entity';
 import { LeaveStatusEnum } from '../leave/enums/leave-status.enum';
@@ -242,7 +243,7 @@ export class TrainingService {
           'Each performance gap can appear once per program.',
         );
       for (const rule of gapRules) {
-        const [known] = await manager.query(
+        const [known] = await manager.query<unknown[]>(
           rule.type === 'KPI'
             ? "SELECT 1 FROM phase1a_kpi_definitions WHERE company_id = $1 AND code = $2 AND status = 'published' LIMIT 1"
             : "SELECT 1 FROM phase4_evaluation_template_versions template, LATERAL jsonb_array_elements(template.config->'competencies') criterion WHERE template.company_id = $1 AND template.published_at IS NOT NULL AND criterion->>'code' = $2 LIMIT 1",
@@ -1251,15 +1252,18 @@ export class TrainingService {
       employeeIds,
       date,
     );
-    const gaps = await this.db.query(trainingGapQuery, [
-      companyId,
-      employeeIds,
-      date,
-      personal,
-      null,
-      null,
-      JSON.stringify(results),
-    ]);
+    const gaps = await this.db.query<Array<Record<string, unknown>>>(
+      trainingGapQuery,
+      [
+        companyId,
+        employeeIds,
+        date,
+        personal,
+        null,
+        null,
+        JSON.stringify(results),
+      ],
+    );
     return [...standard, ...gaps];
   }
 
@@ -1285,7 +1289,9 @@ export class TrainingService {
         [dto.employeeId],
         date,
       );
-      const [gap] = await manager.query(trainingGapQuery, [
+      const [gap] = await manager.query<
+        Array<Record<string, unknown> & { status: string }>
+      >(trainingGapQuery, [
         companyId,
         [dto.employeeId],
         date,
@@ -1363,7 +1369,7 @@ export class TrainingService {
   ) {
     const date = payrollBusinessDate(row.startsAt);
     if (
-      person.employment_status !== 'active' ||
+      person.employment_status !== EmploymentStatusEnum.ACTIVE ||
       (person.hire_date && date < person.hire_date) ||
       (person.exit_date && person.exit_date < date)
     ) {
@@ -1926,7 +1932,7 @@ export class TrainingService {
     });
     if (!employee) throw new NotFoundException('Employee not found.');
     if (!personal) await this.access.assertCanAccessEmployee(scoped, employee);
-    return this.db.query(
+    return this.db.query<Array<Record<string, unknown>>>(
       `
       SELECT qualification.id, qualification.programme_name AS title, qualification.issuing_organization AS issuer,
         qualification.issue_date::text AS "issuedOn", qualification.expiry_date::text AS "expiresOn",
@@ -2077,7 +2083,7 @@ export class TrainingService {
           throw new ConflictException(
             'This issuer reference already applies to a different credential review.',
           );
-        const [outdated] = await manager.query(
+        const [outdated] = await manager.query<unknown[]>(
           `SELECT 1 FROM training_credential_reviews
             WHERE company_id = $1 AND employee_id = $2 AND qualification_id = $3
               AND provider_code = $4 AND provider_issued_at >= $5::timestamptz LIMIT 1`,

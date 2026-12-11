@@ -32,14 +32,13 @@ function recordedWorkday(
   summary?: AttendanceDailySummary,
 ): boolean | undefined {
   if (!summary) return undefined;
-  const status = summary.primaryStatus ?? summary.attendanceStatus;
+  const status = (summary.primaryStatus ??
+    summary.attendanceStatus) as AttendanceStatus;
   if (
     summary.workMinutes > 0 ||
     status === AttendanceStatus.OFFICIAL_DUTY ||
     (!summary.isProvisional &&
-      [AttendanceStatus.PRESENT, AttendanceStatus.HALF_DAY].includes(
-        status as AttendanceStatus,
-      ))
+      [AttendanceStatus.PRESENT, AttendanceStatus.HALF_DAY].includes(status))
   )
     return true;
   if (
@@ -188,7 +187,7 @@ export class LeaveExitHistoryService {
          ORDER BY i.id`,
             [companyId, employeeId, exitDate, String(balance.id)],
           )
-        : [],
+        : Promise.resolve<Array<{ id: number; days: string | null }>>([]),
       balance
         ? manager.getRepository(LeaveBalanceAdjustment).find({
             where: {

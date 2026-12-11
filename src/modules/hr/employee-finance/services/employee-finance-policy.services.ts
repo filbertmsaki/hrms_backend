@@ -580,7 +580,7 @@ export class EmployeeFinanceNotifierService {
   ) {
     const policy = await this.automation?.find(application.companyId, code);
     if (!policy || !policyIsInEffect(policy, now)) return false;
-    const [item] = await this.employeeRepository.manager.query(
+    const [item] = await this.employeeRepository.manager.query<unknown[]>(
       `SELECT 1 FROM action_items
       WHERE company_id = $1 AND source_module = 'employee-finance' AND source_entity_type = 'EMPLOYEE_FINANCE_APPLICATION'
         AND source_entity_id = $2 AND status IN ('OPEN', 'IN_PROGRESS') AND metadata->>'workflow_state' = $3

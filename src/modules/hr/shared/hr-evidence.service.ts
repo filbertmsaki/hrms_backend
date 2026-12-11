@@ -244,7 +244,7 @@ export class HrEvidenceService {
         'Invalid signed employee, metric code, date, or decimal value.',
       );
     }
-    const [employee] = await manager.query(
+    const [employee] = await manager.query<unknown[]>(
       'SELECT 1 FROM employees WHERE company_id = $1 AND id = $2 AND (hire_date IS NULL OR hire_date <= $3) AND (exit_date IS NULL OR exit_date >= $3)',
       [companyId, record.employeeId, record.observedOn],
     );

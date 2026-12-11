@@ -5164,7 +5164,7 @@ export class OffboardingService {
     companyId: number,
     caseId: number,
   ) {
-    const [active] = await manager.query(
+    const [active] = await manager.query<unknown[]>(
       `SELECT id FROM payroll_exit_settlements
         WHERE company_id = $1 AND case_id = $2 AND status IN ('APPROVED', 'IN_PAYMENT', 'PAID')`,
       [companyId, caseId],

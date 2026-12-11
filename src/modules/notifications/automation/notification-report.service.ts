@@ -108,7 +108,7 @@ export class NotificationReportService {
   constructor(@InjectDataSource() private readonly database: DataSource) {}
 
   async groupSummary(companyId: number, memberId: number) {
-    const companies = await this.database.query(
+    const companies = await this.database.query<Array<Record<string, unknown>>>(
       `WITH allowed AS (
       SELECT g.group_key FROM notification_company_groups g
       JOIN company_users cu ON cu.company_id = g.company_id AND cu.id = $2 AND cu.status = 'active'

@@ -1065,9 +1065,10 @@ describe('Performance and development HTTP workflows', () => {
         lookupIssuer: true,
       }).expect(201);
       expect(issuerFetch).toHaveBeenCalledTimes(1);
-      expect(
-        JSON.parse(String(issuerFetch.mock.calls[0][1]?.body)),
-      ).toMatchObject({
+      const requestBody = issuerFetch.mock.calls[0][1]?.body;
+      if (typeof requestBody !== 'string')
+        throw new Error('Expected a JSON request body');
+      expect(JSON.parse(requestBody)).toMatchObject({
         companyId,
         qualificationId,
         issuerReference: fields.issuerReference,
@@ -1283,7 +1284,10 @@ describe('Performance and development HTTP workflows', () => {
       );
       await application.get(HrEvidencePollService).run();
       expect(fetch).toHaveBeenCalledTimes(1);
-      expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
+      const requestBody = fetch.mock.calls[0][1]?.body;
+      if (typeof requestBody !== 'string')
+        throw new Error('Expected a JSON request body');
+      expect(JSON.parse(requestBody)).toMatchObject({
         companyId,
         cursor: null,
       });

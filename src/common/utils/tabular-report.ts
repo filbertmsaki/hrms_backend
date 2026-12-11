@@ -68,9 +68,16 @@ export async function writeTabularReport(
         heading();
       }
       draw(
-        report.columns.map(({ key }) =>
-          typeof row[key] === 'object' ? '' : String(row[key] ?? ''),
-        ),
+        report.columns.map(({ key }) => {
+          const value = row[key];
+          return typeof value === 'string' ||
+            typeof value === 'number' ||
+            typeof value === 'boolean' ||
+            typeof value === 'bigint' ||
+            typeof value === 'symbol'
+            ? String(value)
+            : '';
+        }),
       );
     }
     document.end();

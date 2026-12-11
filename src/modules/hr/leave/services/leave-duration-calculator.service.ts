@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, IsNull, Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { AttendanceHoliday } from '../../attendance/holidays/entities/holiday.entity';
 import { AttendanceScheduleResolverService } from '../../attendance/processing/attendance-schedule-resolver.service';
 import { Employee } from '../../employees/entities/employee.entity';
@@ -44,7 +44,7 @@ export class LeaveDurationCalculatorService {
     companyId: number,
     employeeId: number,
     endDate: string,
-    manager = this.holidayRepository.manager as EntityManager,
+    manager = this.holidayRepository.manager,
   ) {
     const end = Date.parse(`${endDate}T00:00:00Z`);
     const dates = Array.from({ length: 28 }, (_, index) =>

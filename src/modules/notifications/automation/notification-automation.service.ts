@@ -1,3 +1,4 @@
+import { isInternalNotificationPath } from '../notification-action-path';
 import { Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -10,10 +11,7 @@ import {
 import { NotificationOrchestratorService } from '../notification-orchestrator.service';
 import { NotificationCategoryEnum } from '../enums/notification-category.enum';
 import { NotificationPriorityEnum } from '../enums/notification-priority.enum';
-import type {
-  NotificationAudience,
-  NotificationScheduleSlotDto,
-} from './notification-automation.dto';
+import type { NotificationScheduleSlotDto } from './notification-automation.dto';
 import { NotificationAudiencesService } from './notification-audiences.service';
 import { NotificationBirthdaysService } from './notification-birthdays.service';
 import {
@@ -412,7 +410,7 @@ export class NotificationAutomationService {
         );
         return;
       }
-      const isSafePath = path && /^\/(?![\/\\])[^\\\u0000-\u001f]*$/.test(path);
+      const isSafePath = path && isInternalNotificationPath(path);
       const swahili = preference.language === 'sw';
       const birthday = policy.event_code === BIRTHDAY_EVENT;
       const delivery = await this.orchestrator.create(

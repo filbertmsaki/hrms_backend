@@ -32,7 +32,6 @@ import type {
   FinalSettlementPolicyDto,
   PensionReferralDto,
   PrepareFinalSettlementDto,
-  SeparationReason,
 } from '../dto/final-settlement.dto';
 import { PayrollPeriod } from '../entities/payroll-calendar.entities';
 import { PayrollRun } from '../entities/payroll-run.entity';
@@ -210,7 +209,7 @@ export class FinalSettlementService {
         companyId,
         policy.rules.components,
       );
-      const [overlap] = await manager.query(
+      const [overlap] = await manager.query<unknown[]>(
         `SELECT p.id FROM payroll_exit_settlement_policies p
           JOIN payroll_exit_settlement_policies draft ON draft.company_id = p.company_id
           WHERE p.company_id = $1 AND draft.id = $2 AND p.id <> draft.id AND p.approved_at IS NOT NULL
@@ -386,7 +385,7 @@ export class FinalSettlementService {
           WHERE company_id = $1 AND case_id = $2`,
         [companyId, caseId],
       );
-      const [active] = await manager.query(
+      const [active] = await manager.query<unknown[]>(
         `SELECT 1 FROM payroll_exit_settlements WHERE company_id = $1 AND case_id = $2
           AND status IN ('DRAFT','SUBMITTED','APPROVED','IN_PAYMENT','PAID')`,
         [companyId, caseId],
@@ -497,8 +496,7 @@ export class FinalSettlementService {
         }
       }
       if (status === 'APPROVED' || status === 'SUBMITTED') {
-        const original = row.inputs.decision
-          .form as unknown as PrepareFinalSettlementDto;
+        const original = row.inputs.decision.form as PrepareFinalSettlementDto;
         const fresh = await this.build(manager, actor, request, original);
         if (
           fresh.policy.id !== row.policy_id ||
@@ -596,7 +594,7 @@ export class FinalSettlementService {
         );
       if (dto.kind === 'PAYMENT' && row.inputs.decision.prior_payroll) {
         const prior = row.inputs.decision.prior_payroll;
-        const [duplicate] = await manager.query(
+        const [duplicate] = await manager.query<unknown[]>(
           `SELECT 1 FROM payroll_settlement_entries WHERE company_id = $1 AND run_id = $2 AND target = $3
             AND kind = 'SETTLEMENT' AND upper(btrim(reference)) = $4
            UNION ALL SELECT 1 FROM published_payslips WHERE company_id = $1 AND reference = $5
@@ -828,7 +826,7 @@ export class FinalSettlementService {
       previous && linked && previousPayslip
         ? await capturePriorPayroll(manager, linked, previous, previousPayslip)
         : null;
-    const [overlapping] = await manager.query(
+    const [overlapping] = await manager.query<unknown[]>(
       `SELECT 1 FROM payroll_exit_settlements s
          JOIN payroll_periods p ON p.company_id = s.company_id AND p.id = s.period_id
         WHERE s.company_id = $1 AND s.employee_id = $2 AND s.case_id <> $3
@@ -1000,7 +998,8 @@ export class FinalSettlementService {
       const snap = item.calculation_snapshot ?? {};
       const balanceId = Number(snap.leave_balance_id);
       const leaveTypeId = Number(snap.leave_type_id);
-      const cycle = String(snap.leave_cycle ?? '');
+      const cycle =
+        typeof snap.leave_cycle === 'string' ? snap.leave_cycle : '';
       const days = Number(snap.encashment_days);
       if (
         !balanceId ||

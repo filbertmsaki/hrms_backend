@@ -259,7 +259,15 @@ export class EmployeeDeductionsService {
       'payroll:deductions-read',
     );
     const [allocations, events, refunds] = await Promise.all([
-      this.dataSource.query(
+      this.dataSource.query<
+        Array<{
+          run_id: number | null;
+          settlement_id: number | null;
+          period: string;
+          amount: string;
+          collected: boolean;
+        }>
+      >(
         `SELECT a.run_id, null::int AS settlement_id, p.name AS period, a.amount::text, a.collected
            FROM payroll_deduction_allocations a
            JOIN payroll_runs r ON r.id = a.run_id AND r.company_id = a.company_id
@@ -399,7 +407,7 @@ export class EmployeeDeductionsService {
           row.settlement_id,
           row.amount,
         );
-        const [reserved] = await manager.query(
+        const [reserved] = await manager.query<unknown[]>(
           `SELECT 1 FROM payroll_deduction_allocations WHERE company_id = $1 AND deduction_id = $2 AND NOT collected
             UNION ALL SELECT 1 FROM payroll_exit_office_allocations WHERE company_id = $1 AND deduction_id = $2 AND NOT collected LIMIT 1`,
           [company, id],
@@ -482,7 +490,7 @@ export class EmployeeDeductionsService {
         row.settlement_id,
         row.amount,
       );
-      const [duplicate] = await manager.query(
+      const [duplicate] = await manager.query<unknown[]>(
         'SELECT 1 FROM payroll_deduction_refunds WHERE company_id = $1 AND reference = $2',
         [company, reference],
       );
@@ -680,7 +688,7 @@ export class EmployeeDeductionsService {
             'A different member must approve the policy.',
           );
         await this.requireComponent(manager, company, row.component_code);
-        const [conflict] = await manager.query(
+        const [conflict] = await manager.query<unknown[]>(
           `SELECT id FROM payroll_deduction_categories
             WHERE company_id = $1 AND status = 'APPROVED'
               AND (code = $2 OR component_code = $3)
@@ -865,7 +873,7 @@ export class EmployeeDeductionsService {
         }
       }
       if (action === 'waive' || action === 'suspend' || action === 'reject') {
-        const [reserved] = await manager.query(
+        const [reserved] = await manager.query<unknown[]>(
           `SELECT 1 FROM payroll_deduction_allocations WHERE company_id = $1 AND deduction_id = $2 AND NOT collected
            UNION ALL SELECT 1 FROM payroll_exit_office_allocations WHERE company_id = $1 AND deduction_id = $2 AND NOT collected LIMIT 1`,
           [company, id],
@@ -928,7 +936,7 @@ export class EmployeeDeductionsService {
   async mine(actor: AuthenticatedUser) {
     const company = this.access.ensureActorCompanyId(actor);
     const member = this.access.ensureActorMembershipId(actor);
-    return this.dataSource.query(
+    return this.dataSource.query<Array<Record<string, unknown>>>(
       `SELECT d.id, d.version, d.reference, d.reason, d.amount::text, d.currency, d.status,
               d.notified_on::text, d.acknowledged_at, d.dispute_reason, c.name AS category
          FROM payroll_employee_deductions d JOIN employees e ON e.company_id = d.company_id AND e.id = d.employee_id
@@ -1157,7 +1165,7 @@ export class EmployeeDeductionsService {
     deductionIds: number[],
   ) {
     if (!deductionIds.length) return;
-    const [disputed] = await manager.query(
+    const [disputed] = await manager.query<unknown[]>(
       `SELECT 1 FROM payroll_employee_deductions
         WHERE company_id = $1 AND id = ANY($2::int[]) AND status = 'DISPUTED' LIMIT 1`,
       [company, deductionIds],
@@ -1175,7 +1183,7 @@ export class EmployeeDeductionsService {
     runId: number | null,
     settlementId: number | null,
   ) {
-    const [reserved] = await manager.query(
+    const [reserved] = await manager.query<unknown[]>(
       `SELECT 1 FROM payroll_deduction_refunds r
         JOIN payroll_employee_deductions d ON d.company_id = r.company_id AND d.id = r.deduction_id
        WHERE r.company_id = $1 AND d.employee_id = $2 AND (r.run_id = $3 OR r.settlement_id = $4)

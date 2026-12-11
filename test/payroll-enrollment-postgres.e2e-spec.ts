@@ -1432,31 +1432,27 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       productSnapshot: {},
       agreementSnapshot: {},
     });
-    await app
-      .get(EmployeeFinanceLedgerService)
-      .post({
+    await app.get(EmployeeFinanceLedgerService).post({
+      companyId,
+      accountId: oldLoan.id,
+      entryType: EmployeeFinanceLedgerEntryTypeEnum.PRINCIPAL_DISBURSEMENT,
+      direction: 'DEBIT',
+      principalAmount: '90000.00',
+      effectiveDate: hireDate,
+      sourceType: 'PAYROLL_FIXTURE',
+      idempotencyKey: `opening:${oldLoan.id}`,
+    });
+    await db.getRepository(EmployeeFinanceInstallment).save(
+      [1, 2, 3].map((number) => ({
         companyId,
+        employeeId: hire.id,
         accountId: oldLoan.id,
-        entryType: EmployeeFinanceLedgerEntryTypeEnum.PRINCIPAL_DISBURSEMENT,
-        direction: 'DEBIT',
-        principalAmount: '90000.00',
-        effectiveDate: hireDate,
-        sourceType: 'PAYROLL_FIXTURE',
-        idempotencyKey: `opening:${oldLoan.id}`,
-      });
-    await db
-      .getRepository(EmployeeFinanceInstallment)
-      .save(
-        [1, 2, 3].map((number) => ({
-          companyId,
-          employeeId: hire.id,
-          accountId: oldLoan.id,
-          installmentNumber: number,
-          dueDate: `${year}-0${number}-25`,
-          principalDue: '30000',
-          totalDue: '30000',
-        })),
-      );
+        installmentNumber: number,
+        dueDate: `${year}-0${number}-25`,
+        principalDue: '30000',
+        totalDue: '30000',
+      })),
+    );
     const officeComponent = await componentRepository.save({
       companyId,
       code: 'JAN_OFFICE',
@@ -2758,15 +2754,13 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       leave_balance_id: balance.id,
       leave_year: String(year),
     };
-    await db
-      .getRepository(LeaveBalanceTransaction)
-      .save({
-        ...historicalLedger,
-        effective_date: start,
-        transaction_type: LeaveBalanceTransactionTypeEnum.CARRY_FORWARD,
-        amount_days: '6.00',
-        idempotency_key: `${suffix}-carry`,
-      });
+    await db.getRepository(LeaveBalanceTransaction).save({
+      ...historicalLedger,
+      effective_date: start,
+      transaction_type: LeaveBalanceTransactionTypeEnum.CARRY_FORWARD,
+      amount_days: '6.00',
+      idempotency_key: `${suffix}-carry`,
+    });
     const priorEncashment = await db
       .getRepository(LeaveBalanceTransaction)
       .save({
@@ -2776,20 +2770,18 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         amount_days: '-1.00',
         idempotency_key: `${suffix}-encash`,
       });
-    await db
-      .getRepository(LeaveEncashmentRequest)
-      .save({
-        ...historicalLedger,
-        fiscal_year: String(year),
-        requested_days: '1.00',
-        approved_days: '1.00',
-        minimum_balance_after_encashment: '0.00',
-        reason: 'Payroll encashment from the current cycle',
-        ledger_transaction_id: priorEncashment.id,
-        status: 'approved',
-        payment_status: 'PAID',
-        paid_at: new Date(`${year}-02-18T11:00:00Z`),
-      });
+    await db.getRepository(LeaveEncashmentRequest).save({
+      ...historicalLedger,
+      fiscal_year: String(year),
+      requested_days: '1.00',
+      approved_days: '1.00',
+      minimum_balance_after_encashment: '0.00',
+      reason: 'Payroll encashment from the current cycle',
+      ledger_transaction_id: priorEncashment.id,
+      status: 'approved',
+      payment_status: 'PAID',
+      paid_at: new Date(`${year}-02-18T11:00:00Z`),
+    });
     await db.getRepository(OffboardingSettlementItem).save({
       company_id: companyId,
       offboarding_request_id: exit.id,
@@ -3562,12 +3554,10 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
           .payments,
       ).toHaveLength(1);
       expect(
-        await db
-          .getRepository(EmployeeFinanceRepayment)
-          .countBy({
-            companyId,
-            paymentReference: `PAYROLL-${locked.body.id}-${oldLoan.id}`,
-          }),
+        await db.getRepository(EmployeeFinanceRepayment).countBy({
+          companyId,
+          paymentReference: `PAYROLL-${locked.body.id}-${oldLoan.id}`,
+        }),
       ).toBe(1);
       const [oldOffice] = await db.query(
         `SELECT amount::text, collected FROM payroll_deduction_allocations WHERE company_id = $1 AND deduction_id = $2`,

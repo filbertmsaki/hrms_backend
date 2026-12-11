@@ -499,7 +499,7 @@ export class PayrollSettlementService {
         run.id,
         null,
       );
-      const [correction] = await manager.query(
+      const [correction] = await manager.query<unknown[]>(
         `SELECT 1 FROM payroll_exit_settlements WHERE company_id = $1 AND employee_id = $2
            AND inputs #>> '{decision,prior_payroll,run_id}' = $3::text
            AND status IN ('APPROVED', 'IN_PAYMENT', 'PAID') LIMIT 1`,

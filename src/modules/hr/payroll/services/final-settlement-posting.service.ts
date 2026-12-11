@@ -264,7 +264,7 @@ export class FinalSettlementPostingService {
       for (const line of settlement.inputs.lines) {
         if (!line.recoveryId || PayrollMoney.toCents(line.amount) <= 0n)
           continue;
-        const [applied] = await manager.query(
+        const [applied] = await manager.query<unknown[]>(
           `SELECT 1 FROM payroll_audit_logs WHERE company_id = $1 AND entity_type = 'EXIT_SETTLEMENT_RECOVERY'
             AND entity_id = $2 AND action = 'final_settlement.recovery_posted'`,
           [settlement.company_id, `${settlement.id}:${line.recoveryId}`],

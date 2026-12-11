@@ -64,7 +64,7 @@ export class FinalSettlementReportService {
     const scope = await this.access.getAccessibleEmployeeIds(
       narrowActorToPermissions(actor, ['payroll:exit-settlement-read']),
     );
-    return this.database.query(
+    return this.database.query<Array<Record<string, unknown>>>(
       `SELECT c.id, c.offboarding_code AS reference, c.offboarding_type AS type,
               c.last_working_date::text, c.status,
               concat_ws(' ',e.first_name,e.last_name) AS employee_name, e.employee_no

@@ -275,7 +275,7 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
         )
       ).status,
     ).toBe(403);
-    for (const _replay of [1, 2]) {
+    for (let replay = 0; replay < 2; replay++) {
       const result = await as('hr').post(
         `/api/leave/requests/${leave}/return-to-work`,
         payload,

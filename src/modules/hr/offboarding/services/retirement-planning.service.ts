@@ -128,7 +128,7 @@ export class RetirementPlanningService {
           'A different member must approve the retirement policy.',
         );
       if (row.approved_by) return row;
-      const [overlap] = await manager.query(
+      const [overlap] = await manager.query<unknown[]>(
         `SELECT p.id
            FROM offboarding_retirement_policies p
            JOIN offboarding_retirement_policies draft ON draft.company_id = p.company_id

@@ -76,7 +76,7 @@ export class SmsAdminController {
   @RequireCompanyWidePermissions()
   @Permissions('sms:settings-read')
   getCompanyGateway(@Req() req: ExpressRequest & { user: AuthenticatedUser }) {
-    return this.settings.gatewayStatus(req.user.companyId!);
+    return this.settings.gatewayStatus(req.user.companyId);
   }
 
   @Patch('gateway')
@@ -92,7 +92,7 @@ export class SmsAdminController {
       dto,
       req.user,
       context,
-      req.user.companyId!,
+      req.user.companyId,
     );
   }
 

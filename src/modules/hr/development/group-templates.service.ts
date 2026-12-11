@@ -106,18 +106,34 @@ export class GroupTemplatesService {
     const companyId = this.admin(actor);
     const [companies, kpis, appraisals, templates] = await Promise.all([
       this.companies.listUserCompanies(actor.id),
-      this.db.query(
+      this.db.query<
+        Array<{ id: number; code: string; name: string; kind: 'KPI' }>
+      >(
         `SELECT id, code, name, 'KPI' AS kind FROM phase1a_kpi_templates WHERE company_id = $1 AND status = 'published' ORDER BY name`,
         [companyId],
       ),
-      this.db.query(
+      this.db.query<
+        Array<{ id: number; code: string; name: string; kind: 'APPRAISAL' }>
+      >(
         `SELECT DISTINCT ON (template.id) template.id, template.code, version.name, 'APPRAISAL' AS kind
         FROM phase4_evaluation_templates template JOIN phase4_evaluation_template_versions version
           ON version.company_id = template.company_id AND version.template_id = template.id AND version.published_at IS NOT NULL
         WHERE template.company_id = $1 ORDER BY template.id, version.version DESC`,
         [companyId],
       ),
-      this.db.query(
+      this.db.query<
+        Array<{
+          id: number;
+          kind: 'KPI' | 'APPRAISAL';
+          code: string;
+          name: string;
+          version: number;
+          sourceCompany: string;
+          canWithdraw: boolean;
+          withdrawnAt: Date | null;
+          adoptedCode: string | null;
+        }>
+      >(
         `SELECT item.id, item.kind, item.code, item.name, item.version, company.name AS "sourceCompany",
           item.source_company_id = $1 AS "canWithdraw", item.withdrawn_at AS "withdrawnAt", adoption.code AS "adoptedCode"
         FROM hr_group_template_versions item JOIN companies company ON company.id = item.source_company_id AND company.status = 'active'
@@ -333,7 +349,7 @@ export class GroupTemplatesService {
 
   async withdraw(actor: AuthenticatedUser, id: number) {
     const companyId = this.admin(actor);
-    const rows = await this.db.query(
+    const rows = await this.db.query<Array<{ id: number }>>(
       `WITH withdrawn AS (
       UPDATE hr_group_template_versions SET withdrawn_at = COALESCE(withdrawn_at, now()), withdrawn_by = COALESCE(withdrawn_by, $3)
       WHERE id = $1 AND source_company_id = $2 RETURNING id

@@ -177,7 +177,7 @@ export class EngagementController {
       Status: row.status,
       Date: row.effectiveDate,
       Recipients: row.recipients
-        .map(({ employeeName }) => employeeName)
+        .map(({ employeeName }: { employeeName: string }) => employeeName)
         .join(', '),
     }));
     response.setHeader('Cache-Control', 'private, no-store');
@@ -278,18 +278,18 @@ export class EngagementController {
       filters,
     );
     const rows = result.rows.flatMap((reward) =>
-      reward.recipients.map((person) => {
-        const item = person as typeof person & {
-          amount?: string;
+      reward.recipients.map(
+        (item: {
+          employeeName: string;
+          amount?: string | null;
           payrollPeriodId?: number;
           paymentStatus?: string;
-          confirmedReference?: string;
+          confirmedReference?: string | null;
           recoveryAuthorized?: string;
           recoveredAmount?: string;
           paymentException?: string;
           recoveryStatus?: string;
-        };
-        return {
+        }) => ({
           Case: `ENG-${reward.id}`,
           Employee: item.employeeName,
           Date: reward.effectiveDate,
@@ -301,8 +301,8 @@ export class EngagementController {
           CollectedRecovery: item.recoveredAmount ?? null,
           PaymentException: item.paymentException ?? null,
           RecoveryStatus: item.recoveryStatus ?? null,
-        };
-      }),
+        }),
+      ),
     );
     const report: KpiReportDocument = {
       kind: 'hr',

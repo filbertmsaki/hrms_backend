@@ -296,8 +296,12 @@ export class EmployeeMovementsService {
       movement.changes?.some(
         (change) =>
           change.field === EmployeeMovementFieldEnum.BASE_SALARY &&
-          PayrollMoney.toCents(String(change.oldValue?.amount ?? '0')) >
-            PayrollMoney.toCents(String(change.newValue?.amount ?? '0')),
+          PayrollMoney.toCents(
+            this.stringFromMovementValue(change.oldValue?.amount),
+          ) >
+            PayrollMoney.toCents(
+              this.stringFromMovementValue(change.newValue?.amount),
+            ),
       )
     );
   }
@@ -417,7 +421,11 @@ export class EmployeeMovementsService {
           movement.approvedByCompanyUserId === reviewer ||
           (Array.isArray(primaryDecisions) &&
             primaryDecisions.some(
-              (decision) => decision?.approved_by_company_user_id === reviewer,
+              (decision: unknown) =>
+                typeof decision === 'object' &&
+                decision !== null &&
+                'approved_by_company_user_id' in decision &&
+                decision.approved_by_company_user_id === reviewer,
             ))
         )
           throw new ConflictException(
@@ -542,10 +550,12 @@ export class EmployeeMovementsService {
             'The previous salary version cannot be reconstructed.',
           );
         patch.salary_revision = {
-          base_salary: String(change.oldValue.amount),
-          currency: String(change.oldValue.currency),
+          base_salary: this.stringFromMovementValue(change.oldValue.amount),
+          currency: this.stringFromMovementValue(change.oldValue.currency),
           salary_structure_code: change.oldValue.salary_structure_code
-            ? String(change.oldValue.salary_structure_code)
+            ? this.stringFromMovementValue(
+                change.oldValue.salary_structure_code,
+              )
             : undefined,
           justification: `Restoration of ${original.movementNo}`,
         };
@@ -2554,12 +2564,10 @@ export class EmployeeMovementsService {
 
       const policy = await this.resolvePolicy(companyId);
       await this.assertCaseTerms(manager, movement);
-      await manager
-        .getRepository(Employee)
-        .findOne({
-          where: { id: movement.employeeId, company_id: companyId },
-          lock: { mode: 'pessimistic_write' },
-        });
+      await manager.getRepository(Employee).findOne({
+        where: { id: movement.employeeId, company_id: companyId },
+        lock: { mode: 'pessimistic_write' },
+      });
       await this.assertMovementWindow(
         manager,
         companyId,
@@ -4166,22 +4174,20 @@ export class EmployeeMovementsService {
             },
           ];
     });
-    const requests = await manager
-      .getRepository(LeaveRequest)
-      .find({
-        where: {
-          company_id: companyId,
-          employee_id: employee.id,
-          end_date: MoreThanOrEqual(movement.effectiveDate),
-          status: In([
-            LeaveStatusEnum.APPROVED,
-            LeaveStatusEnum.IN_REVIEW,
-            LeaveStatusEnum.PENDING_DEPARTMENT_MANAGER,
-            LeaveStatusEnum.PENDING_HR,
-          ]),
-        },
-        select: { id: true, status: true },
-      });
+    const requests = await manager.getRepository(LeaveRequest).find({
+      where: {
+        company_id: companyId,
+        employee_id: employee.id,
+        end_date: MoreThanOrEqual(movement.effectiveDate),
+        status: In([
+          LeaveStatusEnum.APPROVED,
+          LeaveStatusEnum.IN_REVIEW,
+          LeaveStatusEnum.PENDING_DEPARTMENT_MANAGER,
+          LeaveStatusEnum.PENDING_HR,
+        ]),
+      },
+      select: { id: true, status: true },
+    });
     return {
       effective_date: movement.effectiveDate,
       policy_changes: policyChanges,

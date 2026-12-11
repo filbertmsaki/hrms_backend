@@ -12,6 +12,7 @@ import { narrowActorToPermissions } from '../../../common/utils/access-grants.ut
 import { hasPermission } from '../../../common/utils/permission.util';
 import { Company } from '../../companies/entities/company.entity';
 import { Employee } from '../employees/entities/employee.entity';
+import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import { EmploymentHistoryService } from '../employment-history/employment-history.service';
 import { EmploymentEventTypeEnum } from '../employment-history/enums/employment-event-type.enum';
 import { lockPayrollLifecycle } from '../payroll/services/payroll-change-window';
@@ -152,7 +153,7 @@ export class IntercompanyEmploymentService {
         throw new NotFoundException(
           'Select an active source employee and receiving company.',
         );
-      if (employee.employment_status !== 'active')
+      if (employee.employment_status !== EmploymentStatusEnum.ACTIVE)
         throw new ConflictException(
           'Source employment must be active when the transfer is initiated.',
         );

@@ -12,6 +12,7 @@ import type { AuthenticatedUser } from '../../../common/interfaces/authenticated
 import { HrAccessService } from '../shared/hr-access.service';
 import { normalizeDateInput } from '../shared/hr.utils';
 import { Employee } from '../employees/entities/employee.entity';
+import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import { Company } from '../../companies/entities/company.entity';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { NotificationsService } from '../../notifications/notifications.service';
@@ -1401,7 +1402,7 @@ export class EvaluationService {
         );
       const evaluator = await this.employee(actor, dto.employeeId);
       if (
-        evaluator.employment_status !== 'active' ||
+        evaluator.employment_status !== EmploymentStatusEnum.ACTIVE ||
         !evaluator.company_user_id
       )
         throw new BadRequestException(
@@ -1448,12 +1449,10 @@ export class EvaluationService {
         const evaluation = await this.db
           .getRepository(PerformanceEvaluation)
           .findOneByOrFail({ companyId, id: event.evaluationId });
-        const employee = await this.db
-          .getRepository(Employee)
-          .findOneByOrFail({
-            company_id: companyId,
-            id: evaluation.employeeId,
-          });
+        const employee = await this.db.getRepository(Employee).findOneByOrFail({
+          company_id: companyId,
+          id: evaluation.employeeId,
+        });
         const template = await this.db
           .getRepository(EvaluationTemplateVersion)
           .findOneByOrFail({ companyId, id: evaluation.templateVersionId });

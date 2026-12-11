@@ -12,10 +12,7 @@ import {
   NotificationAutomationPolicyDto,
   UpdateNotificationAutomationPreferencesDto,
 } from './notification-automation.dto';
-import {
-  notificationSourceDefinition,
-  NOTIFICATION_SOURCES,
-} from './notification-sources.service';
+import { NOTIFICATION_SOURCES } from './notification-sources.service';
 
 export const BIRTHDAY_EVENT = 'hr.employee.birthday';
 export type AutomationConfig = Omit<
@@ -89,7 +86,7 @@ export class NotificationAutomationSettingsService {
     const definition = this.listEvents().find((event) => event.code === code);
     if (!definition)
       throw new NotFoundException('Notification event not found');
-    const { version: _version, enabled: _enabled, ...settings } = dto;
+    const { version, enabled, ...settings } = dto;
     if (
       code === 'hr.task.overdue' &&
       settings.slots.some(({ offsetMinutes }) => offsetMinutes < 0)
@@ -161,7 +158,7 @@ export class NotificationAutomationSettingsService {
         'Birthday offsets must be within 30 days of the birthday',
       );
     }
-    return { settings, audiences };
+    return { settings, audiences, version, enabled };
   }
 
   async save(
@@ -170,8 +167,10 @@ export class NotificationAutomationSettingsService {
     code: string,
     dto: NotificationAutomationPolicyDto,
   ) {
-    const { version, enabled } = dto;
-    const { settings, audiences } = this.validatedSettings(code, dto);
+    const { settings, audiences, version, enabled } = this.validatedSettings(
+      code,
+      dto,
+    );
     if (audiences.includes('CUSTOM')) {
       const ids = [...new Set(settings.companyMemberIds ?? [])];
       if (!ids.length)
@@ -477,7 +476,10 @@ export class NotificationAutomationSettingsService {
     dto: NotificationAutomationPolicyDto,
     userId: number,
   ) {
-    const { settings, audiences } = this.validatedSettings(code, dto);
+    const { settings, audiences, version, enabled } = this.validatedSettings(
+      code,
+      dto,
+    );
     if (
       audiences.some(
         (audience) => audience === 'CUSTOM' || audience === 'GROUP',
@@ -503,7 +505,7 @@ export class NotificationAutomationSettingsService {
         WHERE group_key = $1 AND event_code = $2`,
         [groupKey, code],
       );
-      if ((current?.version ?? 0) !== dto.version)
+      if ((current?.version ?? 0) !== version)
         throw new ConflictException(
           'The group policy changed. Refresh and try again',
         );
@@ -517,8 +519,8 @@ export class NotificationAutomationSettingsService {
         [
           groupKey,
           code,
-          dto.version + 1,
-          dto.enabled,
+          version + 1,
+          enabled,
           JSON.stringify(settings),
           userId,
         ],

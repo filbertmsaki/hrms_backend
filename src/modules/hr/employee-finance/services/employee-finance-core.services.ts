@@ -5101,7 +5101,7 @@ export class EmployeeFinanceExitRecoveryService {
       });
     if (!offboarding)
       throw new NotFoundException('Offboarding request not found.');
-    const [approved] = await manager.query(
+    const [approved] = await manager.query<unknown[]>(
       `SELECT 1 FROM payroll_exit_settlements WHERE company_id = $1 AND case_id = $2
         AND status IN ('APPROVED', 'IN_PAYMENT', 'PAID') LIMIT 1`,
       [companyId, offboardingRequestId],
@@ -5251,7 +5251,7 @@ export class EmployeeFinanceExitRecoveryService {
     dto: ConfirmEmployeeFinanceExitRecoveryDto,
     manager?: EntityManager,
     settlementId?: number,
-  ) {
+  ): Promise<EmployeeFinanceExitRecovery> {
     if (!manager) {
       const recovery = await this.exitRecoveryRepository.manager.transaction(
         async (transaction) => {
