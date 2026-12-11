@@ -339,6 +339,13 @@ export async function trainingOverview(
     filters.branchId || filters.departmentId || filters.employeeId,
   );
   if (!roster && organizationFiltered) return [];
+  type TrainingBudgetRow = {
+    title: string;
+    currency: string;
+    limit: string;
+    committed: string;
+    spent: string;
+  };
   const [rows, compliance, needs, programs, budgets, expiring] =
     await Promise.all([
       training.calendar(actor, true, filters.from, filters.to, filters),
@@ -359,21 +366,13 @@ export async function trainingOverview(
           )
         : [],
       finance && !organizationFiltered && !filters.status
-        ? db.query<
-            Array<{
-              title: string;
-              currency: string;
-              limit: string;
-              committed: string;
-              spent: string;
-            }>
-          >(
+        ? db.query<TrainingBudgetRow[]>(
             `
       SELECT title, currency, "limit", committed, spent FROM training_budgets WHERE company_id = $1
         AND starts_on <= $3::date AND ends_on >= $2::date ORDER BY title`,
             [companyId, filters.from, filters.to],
           )
-        : [],
+        : Promise.resolve<TrainingBudgetRow[]>([]),
       roster
         ? db.query<Array<{ total: number }>>(
             `SELECT COUNT(*)::int AS total FROM training_certificates cert
