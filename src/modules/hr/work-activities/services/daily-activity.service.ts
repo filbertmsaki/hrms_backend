@@ -1575,34 +1575,75 @@ export class DailyActivityService {
     return this.getReportResponse(report);
   }
 
-  private async myEditableEvidenceContext(actor: AuthenticatedUser, entryId: number, evidenceId: number) {
+  private async myEditableEvidenceContext(
+    actor: AuthenticatedUser,
+    entryId: number,
+    evidenceId: number,
+  ) {
     const companyId = this.getCompanyId(actor);
     const employeeId = this.getEmployeeId(actor);
-    const entry = await this.entryRepository.findOneBy({ id: entryId, companyId });
+    const entry = await this.entryRepository.findOneBy({
+      id: entryId,
+      companyId,
+    });
     if (!entry) throw new NotFoundException('Daily activity entry not found.');
-    const report = await this.reportRepository.findOneBy({ id: entry.dailyActivityReportId, companyId, employeeId });
-    if (!report) throw new ForbiddenException('You cannot change this activity’s evidence.');
+    const report = await this.reportRepository.findOneBy({
+      id: entry.dailyActivityReportId,
+      companyId,
+      employeeId,
+    });
+    if (!report)
+      throw new ForbiddenException(
+        'You cannot change this activity’s evidence.',
+      );
     await this.ensureEditableReport(report);
-    const evidence = await this.evidenceRepository.findOneBy({ id: evidenceId, companyId, dailyActivityEntryId: entryId });
+    const evidence = await this.evidenceRepository.findOneBy({
+      id: evidenceId,
+      companyId,
+      dailyActivityEntryId: entryId,
+    });
     if (!evidence) throw new NotFoundException('Activity evidence not found.');
     return { companyId, employeeId, report, evidence };
   }
 
-  async replaceMyEvidence(actor: AuthenticatedUser, entryId: number, evidenceId: number, dto: AddDailyActivityEvidenceDto) {
-    const { companyId, employeeId, report, evidence } = await this.myEditableEvidenceContext(actor, entryId, evidenceId);
+  async replaceMyEvidence(
+    actor: AuthenticatedUser,
+    entryId: number,
+    evidenceId: number,
+    dto: AddDailyActivityEvidenceDto,
+  ) {
+    const { companyId, employeeId, report, evidence } =
+      await this.myEditableEvidenceContext(actor, entryId, evidenceId);
     const document = await this.dataSource.getRepository(Document).findOneBy({
-      id: dto.document_id, company_id: companyId, entity_type: DocumentEntityTypeEnum.EMPLOYEE, entity_id: employeeId,
+      id: dto.document_id,
+      company_id: companyId,
+      entity_type: DocumentEntityTypeEnum.EMPLOYEE,
+      entity_id: employeeId,
     });
-    if (!document) throw new NotFoundException('Your uploaded document was not found.');
+    if (!document)
+      throw new NotFoundException('Your uploaded document was not found.');
     evidence.documentId = document.id;
-    if (dto.description !== undefined) evidence.description = dto.description.trim() || null;
+    if (dto.description !== undefined)
+      evidence.description = dto.description.trim() || null;
     await this.evidenceRepository.save(evidence);
     return this.getReportResponse(report);
   }
 
-  async removeMyEvidence(actor: AuthenticatedUser, entryId: number, evidenceId: number) {
-    const { companyId, report } = await this.myEditableEvidenceContext(actor, entryId, evidenceId);
-    await this.evidenceRepository.delete({ id: evidenceId, companyId, dailyActivityEntryId: entryId });
+  async removeMyEvidence(
+    actor: AuthenticatedUser,
+    entryId: number,
+    evidenceId: number,
+  ) {
+    const { companyId, report } = await this.myEditableEvidenceContext(
+      actor,
+      entryId,
+      evidenceId,
+    );
+    await this.evidenceRepository.delete({
+      id: evidenceId,
+      companyId,
+      dailyActivityEntryId: entryId,
+    });
     return this.getReportResponse(report);
   }
 
@@ -2623,16 +2664,34 @@ export class DailyActivityService {
         })
       : [];
 
-    const evidenceDocumentIds = [...new Set(evidence.map((item) => item.documentId))];
+    const evidenceDocumentIds = [
+      ...new Set(evidence.map((item) => item.documentId)),
+    ];
     const evidenceDocuments = evidenceDocumentIds.length
-      ? await manager.getRepository(Document).findBy({ id: In(evidenceDocumentIds), company_id: report.companyId })
+      ? await manager
+          .getRepository(Document)
+          .findBy({ id: In(evidenceDocumentIds), company_id: report.companyId })
       : [];
-    const evidenceDocumentById = new Map(evidenceDocuments.map((document) => [document.id, document]));
-    const evidenceByEntryId = new Map<number, Array<DailyActivityEvidence & { fileName: string | null; mimeType: string | null }>>();
+    const evidenceDocumentById = new Map(
+      evidenceDocuments.map((document) => [document.id, document]),
+    );
+    const evidenceByEntryId = new Map<
+      number,
+      Array<
+        DailyActivityEvidence & {
+          fileName: string | null;
+          mimeType: string | null;
+        }
+      >
+    >();
     for (const item of evidence) {
       const bucket = evidenceByEntryId.get(item.dailyActivityEntryId) ?? [];
       const document = evidenceDocumentById.get(item.documentId);
-      bucket.push({ ...item, fileName: document?.original_file_name ?? null, mimeType: document?.mime_type ?? null });
+      bucket.push({
+        ...item,
+        fileName: document?.original_file_name ?? null,
+        mimeType: document?.mime_type ?? null,
+      });
       evidenceByEntryId.set(item.dailyActivityEntryId, bucket);
     }
 
