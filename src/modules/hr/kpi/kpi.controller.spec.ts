@@ -304,6 +304,8 @@ describe('KPI HTTP authorization and personal identity', () => {
       12,
       true,
       2,
+      undefined,
+      undefined,
     );
   });
 });

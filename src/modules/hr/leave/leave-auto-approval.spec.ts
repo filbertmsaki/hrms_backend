@@ -60,6 +60,9 @@ function setup(request: LeaveRequest) {
     leaveBalanceLedgerService: {
       consumeReservedLeaveByYear: jest.fn().mockResolvedValue(undefined),
     },
+    leaveDurationCalculatorService: {
+      nextScheduledDay: jest.fn().mockResolvedValue('2026-11-23'),
+    },
     queueAttendanceRecalculationForLeaveWindow: jest
       .fn()
       .mockResolvedValue(undefined),
@@ -81,6 +84,7 @@ describe('LeaveService.autoApproveOverdueRequest', () => {
     );
 
     expect(saved[0].status).toBe(LeaveStatusEnum.APPROVED);
+    expect(saved[0].expected_return_date).toBe('2026-11-23');
     expect(saved[0].current_approval_level).toBe(0);
     expect(approvalUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ status: LeaveApprovalStatusEnum.PENDING }),
