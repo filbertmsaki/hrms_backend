@@ -167,6 +167,7 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder = createQueryBuilderMock();
     leaveBuilder = createQueryBuilderMock();
     tripBuilder = createQueryBuilderMock();
+    tripBuilder.getMany.mockResolvedValue([]);
     employeeFilterBuilder = createQueryBuilderMock();
     shiftScheduleExpectationBuilder = createQueryBuilderMock();
     shiftExpectationBuilder = createQueryBuilderMock();

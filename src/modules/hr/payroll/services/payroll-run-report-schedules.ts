@@ -699,6 +699,41 @@ export function addPayrollReportSchedules(
         ]);
     }
   }
+  const deductions = new Map<string, Array<{ result: PayrollRunResult; amount: string }>>();
+  for (const result of results) {
+    for (const item of result.employeeDeductions ?? []) {
+      const rows = deductions.get(item.categoryCode) ?? [];
+      rows.push({ result, amount: item.amount });
+      deductions.set(item.categoryCode, rows);
+    }
+  }
+  const deductionSheets = [...deductions.keys()].sort().map((code) => {
+    const used = new Set(workbook.worksheets.map((sheet) => sheet.name.toLowerCase()));
+    const base = `Deduction ${code}`;
+    let name = base.slice(0, 31);
+    for (let i = 2; used.has(name.toLowerCase()); i++) {
+      const suffix = ` ${i}`;
+      name = base.slice(0, 31 - suffix.length) + suffix;
+    }
+    const sheet = reportSheet(workbook, name, infoRows, [
+      ['Payroll Number', 20, '@'],
+      ['Employee', 42],
+      ['Category', 22],
+      ['Currency', 12],
+      ['Amount', 18, MONEY],
+    ]);
+    const totals = new Map<string, bigint>();
+    for (const row of deductions.get(code)!) {
+      const value = cents(row.amount);
+      const { currency, employeeId } = row.result;
+      sheet.addRow([...identity(row.result, details.context, employeeId), code, currency, amount(value)]);
+      totals.set(currency, (totals.get(currency) ?? 0n) + value);
+    }
+    for (const [currency, total] of totals) {
+      stylePayrollReportGrandTotal(sheet.addRow([null, 'Total', code, currency, amount(total)]), 5, true);
+    }
+    return sheet;
+  });
   for (const sheet of [
     summary,
     bridge,
@@ -706,6 +741,7 @@ export function addPayrollReportSchedules(
     payment,
     remittances,
     ...(settlementEntries ? [settlementEntries] : []),
+    ...deductionSheets,
   ]) {
     stylePayrollReportTable(sheet, headerRow);
     sheet.pageSetup.printArea = `A1:${sheet.getColumn(sheet.columnCount).letter}${sheet.rowCount}`;

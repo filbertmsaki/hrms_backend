@@ -9,11 +9,9 @@ import { EntityManager, In, IsNull, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import { CompanyUser } from '../companies/entities/company-user.entity';
 import { buildPaginationMeta } from '../hr/shared/hr.utils';
-import { NotificationCategoryEnum } from './enums/notification-category.enum';
 import { NotificationChannelEnum } from './enums/notification-channel.enum';
 import { NotificationDeliveryStatusEnum } from './enums/notification-delivery-status.enum';
 import { NotificationMailLogStatusEnum } from './enums/notification-mail-log-status.enum';
-import { NotificationPriorityEnum } from './enums/notification-priority.enum';
 import { NotificationDeliveryLogQueryDto } from './dto/notification-delivery-log-query.dto';
 import { NotificationMailLogQueryDto } from './dto/notification-mail-log-query.dto';
 import { NotificationQueryDto } from './dto/notification-query.dto';
@@ -21,38 +19,13 @@ import { AppNotification } from './entities/app-notification.entity';
 import { NotificationDelivery } from './entities/notification-delivery.entity';
 import { NotificationMailLog } from './entities/notification-mail-log.entity';
 import { NotificationStatusEnum } from './enums/notification-status.enum';
-import { NotificationTypeEnum } from './enums/notification-type.enum';
 import { NotificationsGateway } from './notifications.gateway';
-import { NotificationOrchestratorService } from './notification-orchestrator.service';
+import { CreateNotificationInput, NotificationOrchestratorService } from './notification-orchestrator.service';
 import { NotificationQueueService } from './notification-queue.service';
 import { onboardingNotificationVisibilitySql } from '../hr/onboarding/utils/workflow-visibility';
 import { payrollContractNotificationVisibilitySql } from '../hr/payroll/services/payroll-contract-warning';
 
-export type CreateNotificationInput = {
-  company_id: number;
-  sender_company_user_id?: number | null;
-  receiver_company_user_id: number;
-  type?: NotificationTypeEnum | string;
-  category?: NotificationCategoryEnum;
-  priority?: NotificationPriorityEnum;
-  title: string;
-  message: string;
-  related_module?: string | null;
-  entity_type?: string | null;
-  entity_id?: string | number | null;
-  branch_id?: number | null;
-  department_id?: number | null;
-  action_url?: string | null;
-  metadata?: Record<string, unknown> | null;
-  delivery_channel?: NotificationChannelEnum;
-  channels?: NotificationChannelEnum[];
-  delivery_status?: NotificationDeliveryStatusEnum;
-  dedupe_key?: string | null;
-  expires_at?: Date | null;
-  is_mandatory?: boolean;
-  event_key?: string | null;
-  template_code?: string | null;
-};
+export type { CreateNotificationInput } from './notification-orchestrator.service';
 
 @Injectable()
 export class NotificationsService {
@@ -119,6 +92,7 @@ export class NotificationsService {
         },
       );
 
+    qb.andWhere('notification.in_app_visible = true');
     qb.andWhere(onboardingNotificationVisibilitySql());
     qb.andWhere(payrollContractNotificationVisibilitySql());
 
@@ -458,6 +432,45 @@ export class NotificationsService {
     return this.mapDeliveryLog(delivery);
   }
 
+  async getDeliveryAttempts(companyId: number, deliveryId: number) {
+    await this.getDeliveryLog(companyId, deliveryId);
+    const attempts: unknown = await this.deliveryRepository.query(`
+      SELECT a.attempt_number, a.started_at, a.finished_at, a.status, a.outcome
+      FROM notification_delivery_attempts a
+      JOIN notification_deliveries d ON d.id = a.delivery_id
+      JOIN notifications n ON n.id = d.notification_id
+      WHERE a.delivery_id = $1 AND n.company_id = $2
+      ORDER BY a.attempt_number DESC LIMIT 100
+    `, [deliveryId, companyId]);
+    return attempts;
+  }
+
+  async retryFailedDelivery(companyId: number, memberId: number, deliveryId: number) {
+    await this.getDeliveryLog(companyId, deliveryId);
+    const [change] = await this.deliveryRepository.query<{ id: number }[]>(`
+      WITH candidate AS (
+        SELECT d.id, d.status FROM notification_deliveries d JOIN notifications n ON n.id = d.notification_id
+        WHERE d.id = $1 AND n.company_id = $2 AND d.status = 'PERMANENT_FAILURE'
+          AND (n.expires_at IS NULL OR n.expires_at > now())
+        FOR UPDATE OF d
+      ), updated AS (
+        UPDATE notification_deliveries d SET status = 'RETRYING', next_retry_at = now(), updated_at = now(),
+          last_error = NULL
+        FROM candidate WHERE d.id = candidate.id AND d.status = candidate.status
+        RETURNING d.id, candidate.status
+      ), audited AS (
+        INSERT INTO notification_delivery_operator_actions (
+          delivery_id, company_id, actor_company_user_id, action, previous_status
+        ) SELECT id, $2, $3, 'RETRY', status FROM updated RETURNING delivery_id
+      )
+      SELECT delivery_id AS id FROM audited
+    `, [deliveryId, companyId, memberId]);
+    if (!change) {
+      throw new BadRequestException('Only active deliveries with a confirmed permanent failure can be retried');
+    }
+    return { scheduled: true };
+  }
+
   async listMailLogs(companyId: number, query: NotificationMailLogQueryDto) {
     return this.listMailLogsWithScope(query, { companyId });
   }
@@ -614,6 +627,7 @@ export class NotificationsService {
         status: NotificationStatusEnum.UNREAD,
       })
       .andWhere('notification.archived_at IS NULL')
+      .andWhere('notification.in_app_visible = true')
       .andWhere(onboardingNotificationVisibilitySql())
       .andWhere(payrollContractNotificationVisibilitySql())
       .andWhere(
@@ -687,6 +701,7 @@ export class NotificationsService {
         receiverCompanyUserId,
       })
       .andWhere('status = :status', { status: NotificationStatusEnum.UNREAD })
+      .andWhere('in_app_visible = true')
       .andWhere('archived_at IS NULL')
       .execute();
 
@@ -711,7 +726,10 @@ export class NotificationsService {
         notificationId,
       );
 
-    await this.notificationRepository.remove(notification);
+    if (!notification.archived_at) {
+      notification.archived_at = new Date();
+      await this.notificationRepository.save(notification);
+    }
 
     const response = { id: notification.id, deleted: true };
     this.gateway.emitNotificationUpdate(receiverCompanyUserId, response);
@@ -720,10 +738,15 @@ export class NotificationsService {
   }
 
   async removeAll(companyId: number, receiverCompanyUserId: number) {
-    const result = await this.notificationRepository.delete({
-      company_id: companyId,
-      receiver_company_user_id: receiverCompanyUserId,
-    });
+    const result = await this.notificationRepository.update(
+      {
+        company_id: companyId,
+        receiver_company_user_id: receiverCompanyUserId,
+        in_app_visible: true,
+        archived_at: IsNull(),
+      },
+      { archived_at: new Date() },
+    );
     const deletedCount = result.affected ?? 0;
 
     this.gateway.emitNotificationBulkUpdate(receiverCompanyUserId, {
@@ -770,6 +793,7 @@ export class NotificationsService {
         id: notificationId,
         company_id: companyId,
         receiver_company_user_id: receiverCompanyUserId,
+        in_app_visible: true,
         archived_at: IsNull(),
       },
       relations: {
@@ -795,6 +819,7 @@ export class NotificationsService {
         id: notificationId,
         company_id: companyId,
         receiver_company_user_id: receiverCompanyUserId,
+        in_app_visible: true,
       },
     });
 
@@ -871,6 +896,7 @@ export class NotificationsService {
       last_attempt_at: delivery.lastAttemptAt,
       next_retry_at: delivery.nextRetryAt,
       delivered_at: delivery.deliveredAt,
+      accepted_at: delivery.acceptedAt,
       provider_message_id: delivery.providerMessageId,
       last_error: delivery.lastError,
       metadata: delivery.metadata,

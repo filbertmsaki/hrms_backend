@@ -32,6 +32,7 @@ import { PayrollMoney } from './payroll-money.util';
 import type { PayrollProration } from './payroll-proration';
 import { stableStringify } from '../../shared/hr.utils';
 import { payrollBusinessDate } from './payroll-setup.helpers';
+import { lockPayrollLifecycle } from './payroll-change-window';
 
 export type { FinanceSalaryLine } from '../entities/published-payslip.entity';
 
@@ -154,6 +155,7 @@ export class PublishedPayslipService {
     const companyId = this.hrAccess.ensureActorCompanyId(actor);
     const date = paymentDate(dto.payment_status, dto.payment_date);
     return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
       const repository = manager.getRepository(PublishedPayslip);
       const row = await repository.findOne({
         where: { id, companyId },
@@ -195,6 +197,12 @@ export class PublishedPayslipService {
         companyId,
         row.employeeId,
       );
+      const [correction] = await manager.query(
+        `SELECT 1 FROM payroll_exit_settlements WHERE company_id = $1 AND employee_id = $2
+          AND inputs #>> '{decision,prior_payroll,reference}' = $3 AND status IN ('APPROVED','IN_PAYMENT','PAID') LIMIT 1`,
+        [companyId, row.employeeId, row.reference],
+      );
+      if (correction) throw new ConflictException('Use the approved final settlement to reconcile the original payroll balance.');
       if (
         row.paymentStatus === dto.payment_status &&
         row.paymentDate === date &&

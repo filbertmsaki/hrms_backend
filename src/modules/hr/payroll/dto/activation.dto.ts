@@ -56,6 +56,12 @@ export class HoldEnrollmentDto {
   @MinLength(3)
   @MaxLength(2000)
   reason: string;
+
+  @IsOptional() @IsDateString({ strict: true }) @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  review_on?: string;
+
+  @IsOptional() @IsDateString({ strict: true }) @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  expected_release_on?: string;
 }
 
 export class EndEnrollmentDto extends ExpectedVersionDto {

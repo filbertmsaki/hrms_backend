@@ -33,6 +33,11 @@ import { NotificationTypeEnum } from '../enums/notification-type.enum';
 @Index('IDX_notifications_priority', ['priority'])
 @Index('IDX_notifications_entity', ['entity_type', 'entity_id'])
 @Index('IDX_notifications_dedupe_key', ['dedupe_key'])
+@Index(
+  'UQ_notifications_recipient_deduplication',
+  ['company_id', 'receiver_company_user_id', 'dedupe_key'],
+  { unique: true, where: '"dedupe_key" IS NOT NULL' },
+)
 export class AppNotification {
   @PrimaryGeneratedColumn()
   id: number;
@@ -123,6 +128,9 @@ export class AppNotification {
 
   @Column({ type: 'varchar', length: 180, nullable: true })
   dedupe_key: string | null;
+
+  @Column({ type: 'boolean', default: true })
+  in_app_visible: boolean;
 
   @Column({ type: 'timestamp', nullable: true })
   expires_at: Date | null;

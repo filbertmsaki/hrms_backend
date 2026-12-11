@@ -34,6 +34,7 @@ import {
 } from './dtos/update-my-employee-document.dto';
 import { CreateEmployeeAssetDto } from './dtos/create-employee-asset.dto';
 import { ChangeEmployeeAssignmentDto } from './dtos/change-employee-assignment.dto';
+import { payrollBusinessDate } from '../payroll/services/payroll-setup.helpers';
 import { CreateEmployeeAddressDto } from './dtos/create-employee-address.dto';
 import { CreateEmployeeAcademicQualificationDto } from './dtos/create-employee-academic-qualification.dto';
 import { CreateEmployeeBankAccountDto } from './dtos/create-employee-bank-account.dto';
@@ -728,10 +729,10 @@ export class EmployeesController {
 
   @Patch(':id/assignment')
   @UseGuards(PermissionsGuard)
-  @Permissions('employee_assignments:update')
+  @Permissions('employee_assignments:correct-record')
   @ApiOperationSummary(
-    'Change employee assignment',
-    'Updates employee branch, department, position, manager, grade and cost centre using effective-dated history.',
+    'Correct an employee assignment record',
+    'Records an authorized correction to existing assignment history. Plan future changes through Employee Movements.',
   )
   @ApiAuthRequired()
   @ApiValidationErrorResponse()
@@ -743,6 +744,9 @@ export class EmployeesController {
     @CurrentAuditContext() context: AuditRequestContext,
     @Body() changeEmployeeAssignmentDto: ChangeEmployeeAssignmentDto,
   ) {
+    if (!changeEmployeeAssignmentDto.reason?.trim() || changeEmployeeAssignmentDto.effective_date.slice(0, 10) > payrollBusinessDate()) {
+      throw new BadRequestException('Provide an auditable correction reason. Use Employee Movements for a future assignment change.');
+    }
     return this.employeeAssignmentService.changeAssignment(
       req.user.companyId!,
       id,

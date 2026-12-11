@@ -85,6 +85,8 @@ export type EnrollmentValidationInput = {
     typeof buildSalaryBreakdown
   >[0]['periodComponents'];
   periodCalculation?: PayrollPeriodCalculation;
+  /** Set only when validating an intersecting regular payroll window. */
+  earnedPayrollWindow?: boolean;
   enrollmentId: number;
   effectiveFrom: string;
   /** Defaults to now. */
@@ -98,6 +100,7 @@ export type EnrollmentValidationInput = {
     employeeNumber: string;
     employmentStatus: string;
     hireDate: string | null;
+    exitDate?: string | null;
     employmentType?: string | null;
   };
   hasVerifiedTaxId: boolean;
@@ -308,8 +311,18 @@ export function validateEnrollment(
 
   // EMPLOYEE_STATUS
   const status = (input.employee.employmentStatus ?? '').toLowerCase();
+  const earnedBeforeExit =
+    (input.earnedPayrollWindow || Boolean(input.periodCalculation)) &&
+    Boolean(
+      input.employee.exitDate &&
+        date <= input.employee.exitDate &&
+        (!input.employee.hireDate || date >= input.employee.hireDate) &&
+        ['resigned', 'terminated', 'retired', 'deceased', 'exited', 'inactive'].includes(status),
+    );
   if (status === 'active') {
     add('EMPLOYEE_STATUS', 'ERROR', true, 'The employee is active.');
+  } else if (earnedBeforeExit) {
+    add('EMPLOYEE_STATUS', 'ERROR', true, 'The employee has earned pay through the end of employment.');
   } else if (WARNING_EMPLOYMENT_STATUSES.includes(status)) {
     add(
       'EMPLOYEE_STATUS',

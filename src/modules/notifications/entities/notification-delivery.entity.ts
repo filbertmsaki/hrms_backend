@@ -53,6 +53,9 @@ export class NotificationDelivery {
   @Column({ name: 'delivered_at', type: 'timestamptz', nullable: true })
   deliveredAt: Date | null;
 
+  @Column({ name: 'accepted_at', type: 'timestamptz', nullable: true })
+  acceptedAt: Date | null;
+
   @Column({
     name: 'provider_message_id',
     type: 'varchar',

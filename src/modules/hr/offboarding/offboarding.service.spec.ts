@@ -529,7 +529,8 @@ describe('OffboardingService', () => {
     offboardingRequestRepository.findOne.mockResolvedValue({
       id: 88,
       employee_id: 501,
-      status: OffboardingRequestStatusEnum.IN_PROGRESS,
+      status: OffboardingRequestStatusEnum.READY_FOR_FINALIZATION,
+      access_terminated_at: new Date('2026-06-12T17:00:00+03:00'),
       offboarding_type: OffboardingTypeEnum.RESIGNATION,
       last_working_date: '2026-06-12',
       reason: 'Resigned',
@@ -543,7 +544,7 @@ describe('OffboardingService', () => {
     });
 
     await expect(
-      service.completeOffboardingRequest(10, 88, actor),
+      service.finalizeOffboarding(10, 88, actor),
     ).rejects.toThrow(
       'All settlement items must be resolved before finalization',
     );

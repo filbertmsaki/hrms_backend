@@ -55,6 +55,12 @@ import {
 import { CreateLeavePolicyDto } from './dtos/create-leave-policy.dto';
 import { CreateLeaveRequestDto } from './dtos/create-leave-request.dto';
 import { UpdateLeaveRequestDto } from './dtos/update-leave-request.dto';
+import { ExtendApprovedLeaveDto, RecordLeaveReturnDto, ReassignLeaveApprovalDto } from './dtos/record-leave-return.dto';
+import { LEAVE_EXECUTION_SQL, leaveBusinessDate, leaveExecution } from './utils/leave-request-execution.util';
+import { addDaysToDateOnly } from '../shared/hr.utils';
+import { companyMembershipAccess } from '../../companies/company-membership-access';
+import { narrowActorToPermissions } from '../../../common/utils/access-grants.util';
+import { lockPayrollLifecycle } from '../payroll/services/payroll-change-window';
 import { accrualPeriodEnd, roundLeaveDays } from './utils/leave-accrual.util';
 import { LeaveBalanceProjectionQueryDto } from './dtos/leave-balance-projection-query.dto';
 import { CreateLeaveTypeDto } from './dtos/create-leave-type.dto';
@@ -96,6 +102,7 @@ import { LeaveHalfDaySessionEnum } from './enums/leave-half-day-session.enum';
 import { LeaveApprovalWorkflowStep } from './entities/leave-approval-workflow-step.entity';
 import { LeaveApprovalWorkflow } from './entities/leave-approval-workflow.entity';
 import { LeaveBalanceAdjustment } from './entities/leave-balance-adjustment.entity';
+import { LeaveAuditLog } from './entities/leave-audit-log.entity';
 import { LeaveBalance } from './entities/leave-balance.entity';
 import { LeaveBalanceTransaction } from './entities/leave-balance-transaction.entity';
 import { LeaveEncashmentRequest } from './entities/leave-encashment-request.entity';
@@ -1520,6 +1527,7 @@ export class LeaveService {
     actor: AuthenticatedUser,
     manager: EntityManager,
   ): Promise<void> {
+    if (leaveRequest.extends_request_id) await this.assertExtensionSource(manager, leaveRequest);
     // Serialize submissions per employee so two concurrent requests cannot
     // both pass the overlap check before either is saved.
     await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
@@ -1685,8 +1693,10 @@ export class LeaveService {
 
     leaveRequest.status = LeaveStatusEnum.APPROVED;
     leaveRequest.approved_at = new Date();
+    leaveRequest.expected_return_date = await this.leaveDurationCalculatorService.nextScheduledDay(companyId, employee.id, leaveRequest.end_date, manager);
     leaveRequest.current_approval_level = 0;
     await repository.save(leaveRequest);
+    await this.markExtensionApproved(manager, leaveRequest);
     await this.leaveBalanceLedgerService.consumeReservedLeaveByYear(
       balances,
       {
@@ -2075,14 +2085,22 @@ export class LeaveService {
 
   /**
    * Clinical details (diagnosis, doctor, hospital, certificate link) are
-   * confidential: only the employee and HR with company-wide scope or the
-   * leave override permission see them. Managers and delegates approving the
+   * confidential: only the employee and specifically authorized reviewers
+   * can see them. Managers and delegates approving the
    * request still see that medical details exist and the treatment dates.
    */
-  private canViewClinicalDetail(
+  private getClinicalScope(actor: AuthenticatedUser): Promise<number[] | null> {
+    const permission = 'leave_requests:read-clinical';
+    return hasPermission(actor.permissions, permission)
+      ? this.hrAccessService.getAccessibleEmployeeIds(narrowActorToPermissions(actor, [permission]))
+      : Promise.resolve([]);
+  }
+
+  private async canViewClinicalDetail(
     actor: AuthenticatedUser,
     employee: Pick<Employee, 'id' | 'company_user_id'> | null | undefined,
-  ): boolean {
+    scope?: number[] | null,
+  ): Promise<boolean> {
     if (!employee) return false;
     if (actor.employeeId && actor.employeeId === employee.id) return true;
     if (
@@ -2090,11 +2108,17 @@ export class LeaveService {
       employee.company_user_id === actor.companyMembershipId
     )
       return true;
-    return (
-      // Same rule as HrAccessService.hasCompanyScope, checked directly.
-      hasPermission(actor.permissions, 'data_scope:company') ||
-      hasPermission(actor.permissions, 'leave_requests:override')
-    );
+    const allowed = scope === undefined ? await this.getClinicalScope(actor) : scope;
+    return allowed === null || allowed.includes(employee.id);
+  }
+
+  private async assertLeaveDraftAccess(request: LeaveRequest, actor: AuthenticatedUser) {
+    if (request.status !== LeaveStatusEnum.DRAFT || this.isOwnLeaveRequest(request.employee, actor)) return;
+    const permission = 'leave_requests:read-draft';
+    if (!hasPermission(actor.permissions, permission)) {
+      throw new ForbiddenException('Leave drafts require a separate read permission.');
+    }
+    await this.hrAccessService.assertCanAccessEmployee(narrowActorToPermissions(actor, [permission]), request.employee);
   }
 
   /**
@@ -2173,9 +2197,9 @@ export class LeaveService {
     };
   }
 
-  private mapLeaveRequest(entity: LeaveRequest, viewer?: AuthenticatedUser) {
-    const showClinical =
-      !viewer || this.canViewClinicalDetail(viewer, entity.employee);
+  private async mapLeaveRequest(entity: LeaveRequest, viewer: AuthenticatedUser, clinicalScope?: number[] | null) {
+    const medical = Boolean(entity.medical_detail) || /sick|medical|hospital/i.test(`${entity.leave_type?.name ?? ''} ${entity.leave_type?.code ?? ''}`);
+    const restricted = medical && !(await this.canViewClinicalDetail(viewer, entity.employee, clinicalScope));
     return {
       id: entity.id,
       company_id: entity.company_id,
@@ -2184,6 +2208,11 @@ export class LeaveService {
       leave_no: entity.leave_no,
       start_date: entity.start_date,
       end_date: entity.end_date,
+      expected_return_date: entity.expected_return_date ?? null,
+      actual_return_date: entity.actual_return_date ?? null,
+      extends_request_id: entity.extends_request_id ?? null,
+      return_superseded_by_id: entity.return_superseded_by_id ?? null,
+      execution_status: leaveExecution(entity),
       duration_type: entity.duration_type,
       half_day_session: entity.half_day_session,
       start_time: entity.start_time,
@@ -2193,7 +2222,7 @@ export class LeaveService {
       calculation_snapshot: entity.calculation_snapshot,
       calculation_hash: entity.calculation_hash,
       calculation_version: entity.calculation_version,
-      reason: entity.reason,
+      reason: restricted ? null : entity.reason,
       current_approval_level: entity.current_approval_level,
       approval_cycle: entity.approval_cycle,
       approval_progress: this.buildApprovalProgress(entity),
@@ -2204,15 +2233,18 @@ export class LeaveService {
       evidence_due_at: entity.evidence_due_at,
       evidence_received_at: entity.evidence_received_at,
       status: entity.status,
-      rejection_reason: entity.rejection_reason,
-      notice_override_reason: entity.notice_override_reason ?? null,
+      closure_disposition: entity.closure_disposition ?? null,
+      display_status: entity.status === LeaveStatusEnum.CANCELLED ? entity.closure_disposition ?? entity.status : entity.status,
+      cancellation_reason: entity.status === LeaveStatusEnum.CANCELLED && !restricted ? entity.rejection_reason : null,
+      rejection_reason: restricted ? null : entity.rejection_reason,
+      notice_override_reason: restricted ? null : entity.notice_override_reason ?? null,
       notice_overridden_at: entity.notice_overridden_at ?? null,
       notice_overridden_by_company_user_id:
         entity.notice_overridden_by_company_user_id ?? null,
       event_date: entity.event_date ?? null,
       pay_breakdown: entity.pay_breakdown ?? null,
       returned_at: entity.returned_at,
-      return_reason: entity.return_reason,
+      return_reason: restricted ? null : entity.return_reason,
       applied_at: entity.applied_at,
       approved_at: entity.approved_at,
       cancelled_at: entity.cancelled_at,
@@ -2260,7 +2292,7 @@ export class LeaveService {
           approval_cycle: approval.approval_cycle,
           approver_company_user_id: approval.approver_company_user_id,
           status: approval.status,
-          comments: approval.comments,
+          comments: restricted ? null : approval.comments,
           signature_url: approval.signature_url,
           acted_at: approval.acted_at,
           approver: approval.approver?.user
@@ -2282,28 +2314,28 @@ export class LeaveService {
       medical_detail: entity.medical_detail
         ? {
             id: entity.medical_detail.id,
-            sickness_nature: showClinical
+            sickness_nature: !restricted
               ? entity.medical_detail.sickness_nature
               : null,
-            doctor_name: showClinical
+            doctor_name: !restricted
               ? entity.medical_detail.doctor_name
               : null,
-            doctor_phone: showClinical
+            doctor_phone: !restricted
               ? entity.medical_detail.doctor_phone
               : null,
-            hospital_name: showClinical
+            hospital_name: !restricted
               ? entity.medical_detail.hospital_name
               : null,
             treatment_start_date: entity.medical_detail.treatment_start_date,
             treatment_end_date: entity.medical_detail.treatment_end_date,
-            attachment_url: showClinical
+            attachment_url: !restricted
               ? entity.medical_detail.attachment_url
               : null,
-            redacted: !showClinical,
+            redacted: restricted,
           }
         : null,
       documents:
-        entity.documents?.map((document) => ({
+        (restricted ? [] : entity.documents)?.map((document) => ({
           id: document.id,
           file_url:
             `/api/leave/requests/${entity.id}` +
@@ -6288,6 +6320,7 @@ export class LeaveService {
     companyId: number,
     dto: CreateLeaveRequestDto,
     actor: AuthenticatedUser,
+    extendsRequestId?: number,
   ) {
     const normalizedStartDate = normalizeDateInput(
       dto.start_date,
@@ -6366,7 +6399,7 @@ export class LeaveService {
       endTime: normalizedEndTime,
     });
     const totalDays = calculation.totalDays;
-    const noticeOverride = this.assertMinimumNotice(
+    const noticeOverride = extendsRequestId ? { overridden: false as const } : this.assertMinimumNotice(
       policyContext.policy,
       employee,
       normalizedStartDate,
@@ -6418,6 +6451,7 @@ export class LeaveService {
           leave_no: leaveNo,
           start_date: normalizedStartDate,
           end_date: normalizedEndDate,
+          extends_request_id: extendsRequestId ?? null,
           duration_type: durationType,
           half_day_session:
             durationType === LeaveDurationTypeEnum.HALF_DAY
@@ -6448,6 +6482,7 @@ export class LeaveService {
           event_date: dto.event_date?.slice(0, 10) ?? null,
         }),
       );
+      if (extendsRequestId) await this.assertExtensionSource(manager, created);
       if (noticeOverride.overridden) {
         await this.auditNoticeOverride(
           companyId,
@@ -6463,7 +6498,7 @@ export class LeaveService {
           companyId,
           created,
           employee,
-          policyContext,
+          extendsRequestId ? { ...policyContext, requiresApproval: true } : policyContext,
           actor,
           manager,
         );
@@ -6504,10 +6539,64 @@ export class LeaveService {
       entity_name: 'leave_request',
       entity_id: leaveRequest.id,
       actor,
-      payload: this.mapLeaveRequest(leaveRequest),
+      payload: { status: leaveRequest.status, leave_type_id: leaveRequest.leave_type_id, start_date: leaveRequest.start_date, end_date: leaveRequest.end_date },
     });
 
-    return this.mapLeaveRequest(leaveRequest);
+    return this.mapLeaveRequest(leaveRequest, actor);
+  }
+
+  private async assertExtensionSource(manager: EntityManager, extension: LeaveRequest) {
+    const source = await manager.getRepository(LeaveRequest).findOne({
+      where: { id: extension.extends_request_id!, company_id: extension.company_id, employee_id: extension.employee_id },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!source || source.status !== LeaveStatusEnum.APPROVED || source.actual_return_date ||
+      (source.return_superseded_by_id && source.return_superseded_by_id !== extension.id) ||
+      source.leave_type_id !== extension.leave_type_id || source.duration_type !== LeaveDurationTypeEnum.FULL_DAY ||
+      extension.duration_type !== LeaveDurationTypeEnum.FULL_DAY || extension.start_date !== addDaysToDateOnly(source.end_date, 1)) {
+      throw new ConflictException('The approved full-day leave no longer supports this extension.');
+    }
+    return source;
+  }
+
+  private async assertLeaveRevisionOpen(manager: EntityManager, companyId: number, employeeId: number, from: string, to: string) {
+    await lockPayrollLifecycle(manager, companyId);
+    const [locked] = await manager.query<{ id: number }[]>(`SELECT id FROM attendance_periods
+        WHERE company_id = $1 AND status = 'LOCKED' AND start_date <= $3 AND end_date >= $2
+      UNION ALL SELECT p.id FROM payroll_periods p JOIN employee_payroll_enrollments e
+        ON e.company_id = p.company_id AND e.calendar_id = p.calendar_id AND e.employee_id = $4
+        WHERE p.company_id = $1 AND p.status IN ('LOCKED','CLOSED') AND p.start_date <= $3 AND p.end_date >= $2
+        AND e.status IN ('ACTIVE','APPROVED','SCHEDULED','ENDED') AND e.effective_from <= p.end_date AND COALESCE(e.effective_to,'infinity'::date) >= p.start_date
+      LIMIT 1`, [companyId, from, to, employeeId]);
+    if (locked) throw new ConflictException('These leave dates overlap a finalized attendance or payroll period. Use the authorized period correction workflow.');
+  }
+
+  private async markExtensionApproved(manager: EntityManager, extension: LeaveRequest) {
+    if (!extension.extends_request_id) return;
+    const source = await this.assertExtensionSource(manager, extension);
+    await this.assertLeaveRevisionOpen(manager, extension.company_id, extension.employee_id, extension.start_date, extension.end_date);
+    await manager.getRepository(LeaveRequest).update({ id: source.id, company_id: source.company_id }, { return_superseded_by_id: extension.id });
+  }
+
+  async proposeLeaveExtension(companyId: number, id: number, dto: ExtendApprovedLeaveDto, actor: AuthenticatedUser) {
+    const source = await this.leaveRequestRepository.findOne({ where: { id, company_id: companyId }, relations: { employee: true } });
+    if (!source) throw new NotFoundException('Leave request not found');
+    const reason = this.normalizeOptionalString(dto.reason);
+    if (!reason) throw new BadRequestException('Enter the reason for extending leave.');
+    const existing = await this.leaveRequestRepository.findOneBy({ company_id: companyId, extends_request_id: id, status: Not(In([LeaveStatusEnum.REJECTED, LeaveStatusEnum.CANCELLED])) });
+    if (existing) throw new ConflictException(`An extension already exists for ${source.leave_no}.`);
+    try {
+      return await this.createLeaveRequest(companyId, {
+        employee_id: source.employee_id, leave_type_id: source.leave_type_id,
+        start_date: addDaysToDateOnly(source.end_date, 1), end_date: dto.end_date,
+        reason, duration_type: LeaveDurationTypeEnum.FULL_DAY, event_date: source.event_date ?? undefined, submit: true,
+      }, actor, id);
+    } catch (error) {
+      if (error instanceof QueryFailedError && (error.driverError as { constraint?: string }).constraint === 'UQ_leave_active_extension') {
+        throw new ConflictException('Another extension is already open for this request.');
+      }
+      throw error;
+    }
   }
 
   async submitLeaveRequest(
@@ -6742,7 +6831,7 @@ export class LeaveService {
       },
     });
 
-    return this.mapLeaveRequest(submitted);
+    return this.mapLeaveRequest(submitted, actor);
   }
 
   /**
@@ -6926,7 +7015,7 @@ export class LeaveService {
           medical_detail: true,
           documents: { uploaded_by: { user: true } },
         },
-      }),
+      }), actor,
     );
   }
 
@@ -7152,7 +7241,7 @@ export class LeaveService {
     });
     await this.leaveActingAssignmentService?.syncAfterCommit(resubmitted.id);
 
-    return this.mapLeaveRequest(resubmitted);
+    return this.mapLeaveRequest(resubmitted, actor);
   }
 
   /**
@@ -7197,6 +7286,9 @@ export class LeaveService {
       if (request.status !== LeaveStatusEnum.APPROVED) {
         throw new BadRequestException('Only approved leave can be ended early');
       }
+      if (request.return_superseded_by_id || request.actual_return_date || await repository.existsBy({
+        company_id: companyId, extends_request_id: request.id, status: Not(In([LeaveStatusEnum.REJECTED, LeaveStatusEnum.CANCELLED])),
+      })) throw new ConflictException('Resolve the linked extension or confirmed return before shortening this leave.');
       const start = normalizeDateInput(request.start_date, 'start_date');
       const oldEnd = normalizeDateInput(request.end_date, 'end_date');
       if (newEnd < start || newEnd >= oldEnd) {
@@ -7229,6 +7321,7 @@ export class LeaveService {
           'No leave days fall after the new last day, so nothing changes.',
         );
       }
+      await this.assertLeaveRevisionOpen(manager, companyId, request.employee_id, addDaysToDateOnly(newEnd, 1), oldEnd);
 
       const yearOf = await this.balanceYearMapper(
         companyId,
@@ -7284,6 +7377,9 @@ export class LeaveService {
       );
 
       request.end_date = newEnd;
+      request.expected_return_date = await this.leaveDurationCalculatorService.nextScheduledDay(companyId, employee.id, newEnd, manager);
+      request.actual_return_date = null;
+      request.return_confirmation_reference = null;
       request.total_days = this.leaveBalanceService.toDecimal(kept.length);
       request.calculation_snapshot = {
         ...snapshot,
@@ -7347,7 +7443,7 @@ export class LeaveService {
     return {
       message: `Leave shortened to ${newEnd}; ${result.returned} day(s) returned to the balance.`,
       returned_days: result.returned,
-      data: this.mapLeaveRequest(
+      data: await this.mapLeaveRequest(
         await this.leaveRequestRepository.findOneOrFail({
           where: { id: result.saved.id },
           relations: {
@@ -7357,9 +7453,77 @@ export class LeaveService {
             medical_detail: true,
             documents: { uploaded_by: { user: true } },
           },
-        }),
+        }), actor,
       ),
     };
+  }
+
+  async recordLeaveReturn(companyId: number, id: number, dto: RecordLeaveReturnDto, actor: AuthenticatedUser) {
+    if (!hasPermission(actor.permissions, 'leave_requests:record-return')) throw new ForbiddenException('Return recording requires a separate permission.');
+    const reference = this.normalizeOptionalString(dto.evidence_reference);
+    if (!reference || (!dto.expected_return_date && !dto.actual_return_date)) {
+      throw new BadRequestException('Enter a return date and its supporting evidence.');
+    }
+    return this.dataSource.transaction(async (manager) => {
+      const repository = manager.getRepository(LeaveRequest);
+      const request = await repository.findOne({ where: { id, company_id: companyId }, lock: { mode: 'pessimistic_write' } });
+      if (!request) throw new NotFoundException('Leave request not found');
+      const employee = await this.findEmployeeOrFail(companyId, request.employee_id);
+      await this.hrAccessService.assertCanAccessEmployee(narrowActorToPermissions(actor, ['leave_requests:record-return']), employee);
+      if (request.status !== LeaveStatusEnum.APPROVED) throw new ConflictException('Only approved leave has a return date.');
+      if (request.return_superseded_by_id) throw new ConflictException('Record the return against the latest approved extension.');
+      const expected = dto.expected_return_date ? normalizeDateInput(dto.expected_return_date, 'expected_return_date') : request.expected_return_date;
+      const actual = dto.actual_return_date ? normalizeDateInput(dto.actual_return_date, 'actual_return_date') : request.actual_return_date;
+      if ((expected && expected <= request.end_date) || (actual && (actual <= request.end_date || actual > leaveBusinessDate()))) {
+        throw new BadRequestException('Return dates must follow the last leave day. Actual return cannot be in the future. Use early return to shorten leave first.');
+      }
+      if (actual && request.actual_return_date && actual !== request.actual_return_date) {
+        throw new ConflictException('An actual return date is already confirmed.');
+      }
+      if (request.expected_return_date !== expected || request.actual_return_date !== actual) {
+        const previous = { expected: request.expected_return_date, actual: request.actual_return_date };
+        request.expected_return_date = expected;
+        request.actual_return_date = actual;
+        request.return_confirmation_reference = reference;
+        await repository.save(request);
+        await this.leaveAuditService.log({ company_id: companyId, leave_request_id: id, entity_name: 'leave_request', entity_id: id, action: 'leave_request.return_recorded', actor, payload: { previous, expected, actual, reference } }, manager);
+      }
+      return { id, expected_return_date: expected, actual_return_date: actual, execution_status: leaveExecution(request) };
+    });
+  }
+
+  async reassignLeaveApproval(companyId: number, requestId: number, approvalId: number, dto: ReassignLeaveApprovalDto, actor: AuthenticatedUser) {
+    const reason = this.normalizeOptionalString(dto.reason);
+    if (!reason || !hasPermission(actor.permissions, 'leave_requests:reassign')) throw new ForbiddenException('Reassignment permission and a reason are required.');
+    return this.dataSource.transaction(async (manager) => {
+      const request = await manager.getRepository(LeaveRequest).findOne({ where: { id: requestId, company_id: companyId }, lock: { mode: 'pessimistic_write' } });
+      if (!request || !LEAVE_AWAITING_DECISION_STATUSES.includes(request.status)) throw new ConflictException('The request has no active approval stage.');
+      const employee = await this.findEmployeeOrFail(companyId, request.employee_id);
+      await this.hrAccessService.assertCanAccessEmployee(narrowActorToPermissions(actor, ['leave_requests:reassign']), employee);
+      const target = await manager.getRepository(CompanyUser).findOne({
+        where: { id: dto.company_user_id, company_id: companyId, status: 'active' },
+        relations: { role_assignments: { role: { permissions: true } }, permission_assignments: { permission: true }, user: true, employee: true },
+      });
+      if (!target || target.id === employee.company_user_id) throw new BadRequestException('Select an active approver other than the leave applicant.');
+      const effective = companyMembershipAccess(target);
+      if (!hasPermission(effective.permissions, 'leave_requests:approve')) throw new BadRequestException('The proposed approver lacks leave approval permissions.');
+      await this.hrAccessService.assertCanAccessEmployee(narrowActorToPermissions({
+        id: target.user_id, email: target.user.email, scope: 'company', userType: 'COMPANY_USER', companyId,
+        companyMembershipId: target.id, employeeId: target.employee?.id, ...effective,
+      }, ['leave_requests:approve']), employee);
+      const approvals = manager.getRepository(LeaveRequestApproval);
+      const match = { leave_request_id: request.id, approval_level: request.current_approval_level, approval_cycle: request.approval_cycle, status: LeaveApprovalStatusEnum.PENDING };
+      const row = await approvals.findOneBy({ ...match, id: approvalId });
+      if (!row) throw new ConflictException('Only a pending approval at the active stage can be reassigned.');
+      if (row.approver_company_user_id !== target.id) {
+        if (await approvals.existsBy({ ...match, approver_company_user_id: target.id })) throw new ConflictException('This approver already has an active decision at the stage.');
+        const previous = row.approver_company_user_id;
+        row.approver_company_user_id = target.id;
+        await approvals.save(row);
+        await this.leaveAuditService.log({ company_id: companyId, leave_request_id: requestId, entity_name: 'leave_request_approval', entity_id: approvalId, action: 'leave_request.approval_reassigned', actor, payload: { previous, next: target.id, reason } }, manager);
+      }
+      return { id: row.id, approver_company_user_id: target.id };
+    });
   }
 
   /**
@@ -7429,33 +7593,30 @@ export class LeaveService {
       leave_type_id,
       department_id,
       branch_id,
+      position_id,
       manager_employee_id,
       approval_level,
       current_approver_company_user_id,
       from_date,
       to_date,
+      submitted_from,
+      submitted_to,
+      calendar_year,
     } = query;
     const status = options.ignoreStatus ? undefined : query.status;
 
     let scopedEmployeeId: number | null = null;
+    let accessibleEmployeeIds: number[] | null = null;
     if (view === 'all') {
       if (!this.actorHasAnyPermission(actor, ['leave_requests:read'])) {
         throw new ForbiddenException(
           'You do not have permission to list leave requests.',
         );
       }
-      scopedEmployeeId = await this.resolveScopedEmployeeId(
-        companyId,
-        employee_id,
-        actor,
-      );
-      if (typeof scopedEmployeeId === 'number') {
-        await this.assertCanAccessEmployeeById(
-          companyId,
-          scopedEmployeeId,
-          actor,
-        );
-      }
+      const reader = narrowActorToPermissions(actor, ['leave_requests:read']);
+      accessibleEmployeeIds = await this.hrAccessService.getAccessibleEmployeeIds(reader);
+      scopedEmployeeId = employee_id ?? null;
+      if (scopedEmployeeId !== null) await this.assertCanAccessEmployeeById(companyId, scopedEmployeeId, reader);
     } else if (view === 'mine') {
       scopedEmployeeId = await this.resolveActorEmployeeIdOrFail(
         companyId,
@@ -7475,6 +7636,9 @@ export class LeaveService {
     const qb = this.leaveRequestRepository
       .createQueryBuilder('leaveRequest')
       .where('leaveRequest.company_id = :companyId', { companyId });
+    if (accessibleEmployeeIds !== null) {
+      qb.andWhere('leaveRequest.employee_id IN (:...scopedIds)', { scopedIds: accessibleEmployeeIds.length ? accessibleEmployeeIds : [0] });
+    }
     if (options.withRelations) {
       qb.leftJoinAndSelect('leaveRequest.employee', 'employee')
         .leftJoinAndSelect('employee.company_user', 'membership')
@@ -7482,6 +7646,7 @@ export class LeaveService {
         .leftJoinAndSelect('employee.primary_position', 'position')
         .leftJoinAndSelect('employee.primary_branch', 'branch')
         .leftJoinAndSelect('leaveRequest.leave_type', 'leaveType')
+        .leftJoinAndSelect('leaveRequest.medical_detail', 'medicalDetail')
         .leftJoinAndSelect('leaveRequest.approvals', 'approvals')
         .leftJoinAndSelect('approvals.approver', 'approvalMembership')
         .leftJoinAndSelect('approvalMembership.user', 'approvalUser')
@@ -7490,7 +7655,36 @@ export class LeaveService {
       qb.leftJoin('leaveRequest.employee', 'employee').leftJoin(
         'employee.primary_department',
         'department',
-      );
+      ).leftJoin('leaveRequest.leave_type', 'leaveType');
+    }
+
+    if (view === 'all') {
+      const draftPermission = 'leave_requests:read-draft';
+      const draftScope = hasPermission(actor.permissions, draftPermission)
+        ? await this.hrAccessService.getAccessibleEmployeeIds(narrowActorToPermissions(actor, [draftPermission]))
+        : [];
+      if (draftScope !== null) qb.andWhere(`(leaveRequest.status <> 'draft' OR employee.company_user_id = :draftViewer OR employee.id = :draftEmployee OR employee.id IN (:...draftScope))`, {
+        draftViewer: actor.companyMembershipId ?? null,
+        draftEmployee: actor.employeeId ?? null,
+        draftScope: draftScope.length ? draftScope : [0],
+      });
+    }
+    if (query.execution_status) {
+      qb.andWhere(`(${LEAVE_EXECUTION_SQL}) = :executionState`, {
+        leaveToday: leaveBusinessDate(), executionState: query.execution_status,
+      });
+    }
+    if (query.employee_number?.trim()) {
+      qb.andWhere('LOWER(employee.employee_no) = LOWER(:employeeNumber)', { employeeNumber: query.employee_number.trim() });
+    }
+    if (query.expected_return_from || query.expected_return_to) {
+      qb.andWhere("leaveRequest.status = 'approved' AND leaveRequest.return_superseded_by_id IS NULL");
+      if (query.expected_return_from) qb.andWhere('leaveRequest.expected_return_date >= :returnFrom', {
+        returnFrom: normalizeDateInput(query.expected_return_from, 'expected_return_from'),
+      });
+      if (query.expected_return_to) qb.andWhere('leaveRequest.expected_return_date <= :returnTo', {
+        returnTo: normalizeDateInput(query.expected_return_to, 'expected_return_to'),
+      });
     }
 
     const activePendingFor = (param: string) =>
@@ -7524,7 +7718,18 @@ export class LeaveService {
       );
     }
 
-    if (status?.trim() === 'pending') {
+    if (status === 'evidence_overdue' || status === 'evidence_pending') {
+      qb.andWhere('leaveRequest.evidence_required = true AND leaveRequest.evidence_received_at IS NULL');
+      qb.andWhere(status === 'evidence_overdue'
+        ? 'leaveRequest.evidence_due_at <= CURRENT_TIMESTAMP'
+        : '(leaveRequest.evidence_due_at IS NULL OR leaveRequest.evidence_due_at > CURRENT_TIMESTAMP)');
+    } else if (status === 'completed') {
+      qb.andWhere(`(${LEAVE_EXECUTION_SQL}) = 'completed'`, { leaveToday: leaveBusinessDate() });
+    } else if (status === 'withdrawn' || status === 'expired') {
+      qb.andWhere(`leaveRequest.status = 'cancelled' AND leaveRequest.closure_disposition = :disposition`, { disposition: status });
+    } else if (status === 'routing_required') {
+      qb.andWhere('leaveRequest.routing_required = true');
+    } else if (status?.trim() === 'pending') {
       qb.andWhere('leaveRequest.status IN (:...pendingStatuses)', {
         pendingStatuses: LEAVE_AWAITING_DECISION_STATUSES,
       });
@@ -7532,8 +7737,8 @@ export class LeaveService {
       qb.andWhere('leaveRequest.status IN (:...openGroup)', {
         openGroup: LEAVE_OPEN_STATUSES,
       });
-    } else if (status?.trim()) {
-      qb.andWhere('leaveRequest.status = :status', { status: status.trim() });
+    } else if (status?.trim() && status !== 'all') {
+      qb.andWhere('CAST(leaveRequest.status AS text) = :status', { status: status.trim() });
     }
     if (typeof department_id === 'number') {
       qb.andWhere('employee.primary_department_id = :departmentId', {
@@ -7544,6 +7749,9 @@ export class LeaveService {
       qb.andWhere('employee.primary_branch_id = :branchId', {
         branchId: branch_id,
       });
+    }
+    if (position_id) {
+      qb.andWhere('employee.primary_position_id = :positionId', { positionId: position_id });
     }
     if (typeof manager_employee_id === 'number') {
       qb.andWhere(
@@ -7586,10 +7794,20 @@ export class LeaveService {
     if (to_date) {
       qb.andWhere('leaveRequest.start_date <= :toDate', { toDate: to_date });
     }
+    if (calendar_year) {
+      qb.andWhere('leaveRequest.end_date >= :yearStart AND leaveRequest.start_date <= :yearEnd', {
+        yearStart: `${calendar_year}-01-01`, yearEnd: `${calendar_year}-12-31`,
+      });
+    }
+    if (submitted_from) qb.andWhere('leaveRequest.applied_at >= CAST(:submittedFrom AS date)', { submittedFrom: submitted_from });
+    if (submitted_to) qb.andWhere('leaveRequest.applied_at < CAST(:submittedTo AS date) + 1', { submittedTo: submitted_to });
     if (search?.trim()) {
       qb.andWhere(
         `(leaveRequest.leave_no ILIKE :term OR employee.employee_no ILIKE :term
-          OR CONCAT(employee.first_name, ' ', employee.last_name) ILIKE :term)`,
+          OR CONCAT(employee.first_name, ' ', employee.last_name) ILIKE :term
+          OR leaveType.name ILIKE :term OR leaveType.code ILIKE :term
+          OR CAST(leaveRequest.start_date AS text) ILIKE :term
+          OR CAST(leaveRequest.end_date AS text) ILIKE :term)`,
         {
           term: `%${search.trim()}%`,
         },
@@ -7632,10 +7850,31 @@ export class LeaveService {
       .take(limit)
       .getManyAndCount();
 
+    const clinicalScope = await this.getClinicalScope(actor);
     return {
-      data: items.map((item) => this.mapLeaveRequest(item, actor)),
+      data: await Promise.all(items.map((item) => this.mapLeaveRequest(item, actor, clinicalScope))),
       meta: buildPaginationMeta(total, items.length, limit, page),
     };
+  }
+
+  async buildLeaveRequestRegister(companyId: number, query: LeaveRequestQueryDto, actor: AuthenticatedUser) {
+    const exportActor = narrowActorToPermissions(actor, ['leave_reports:export']);
+    const qb = await this.buildLeaveRequestListQuery(companyId, { ...query, view: 'all' }, actor, { withRelations: true });
+    const allowed = await this.hrAccessService.getAccessibleEmployeeIds(exportActor);
+    if (allowed !== null) qb.andWhere('leaveRequest.employee_id IN (:...reportScope)', { reportScope: allowed.length ? allowed : [0] });
+    const rows = await qb.orderBy('leaveRequest.start_date', 'DESC').addOrderBy('leaveRequest.id', 'DESC').take(5001).getMany();
+    if (rows.length > 5000) throw new BadRequestException('Choose a narrower date range for this export.');
+    const columns = [
+      { header: 'Request', key: 'reference', width: 18 }, { header: 'Employee No', key: 'employee_no', width: 13 }, { header: 'Employee', key: 'employee', width: 24 },
+      { header: 'Leave type', key: 'type', width: 20 }, { header: 'Start', key: 'from', width: 13 }, { header: 'End', key: 'to', width: 13 },
+      { header: 'Days', key: 'days', width: 7 }, { header: 'Approval', key: 'approval', width: 22 }, { header: 'Execution', key: 'execution', width: 19 },
+      { header: 'Expected return', key: 'expected', width: 15 }, { header: 'Actual return', key: 'actual', width: 15 },
+    ];
+    return { title: 'Leave request register', columns, rows: rows.map((row) => ({
+      reference: row.leave_no, employee_no: row.employee?.employee_no, employee: row.employee ? formatEmployeeDisplayName(row.employee, false) : '', type: row.leave_type?.name ?? '',
+      from: row.start_date, to: row.end_date, days: Number(row.total_days), approval: row.closure_disposition ?? row.status, execution: leaveExecution(row),
+      expected: row.expected_return_date, actual: row.actual_return_date,
+    })) };
   }
 
   /**
@@ -7654,12 +7893,23 @@ export class LeaveService {
     });
     const rows = await qb
       .select('leaveRequest.status', 'status')
+      .addSelect(LEAVE_EXECUTION_SQL, 'execution')
       .addSelect('COUNT(*)', 'count')
+      .addSelect('COUNT(DISTINCT leaveRequest.employee_id)', 'employees')
       .groupBy('leaveRequest.status')
-      .getRawMany<{ status: LeaveStatusEnum; count: string }>();
-    const byStatus = Object.fromEntries(
-      rows.map((row) => [row.status, Number(row.count)]),
-    ) as Partial<Record<LeaveStatusEnum, number>>;
+      .addGroupBy('2')
+      .setParameter('leaveToday', leaveBusinessDate())
+      .getRawMany<{ status: LeaveStatusEnum; execution: string | null; count: string; employees: string }>();
+    const byStatus: Partial<Record<LeaveStatusEnum, number>> = {};
+    const execution: Record<string, number> = {};
+    const executionEmployees: Record<string, number> = {};
+    for (const row of rows) {
+      byStatus[row.status] = (byStatus[row.status] ?? 0) + Number(row.count);
+      if (row.execution) {
+        execution[row.execution] = Number(row.count);
+        executionEmployees[row.execution] = Number(row.employees);
+      }
+    }
     const sum = (statuses: LeaveStatusEnum[]) =>
       statuses.reduce((total, s) => total + (byStatus[s] ?? 0), 0);
 
@@ -7690,6 +7940,8 @@ export class LeaveService {
       rejected: byStatus[LeaveStatusEnum.REJECTED] ?? 0,
       cancelled: byStatus[LeaveStatusEnum.CANCELLED] ?? 0,
       pending_my_approval: pendingMyApproval,
+      execution,
+      execution_employees: executionEmployees,
     };
   }
 
@@ -7915,8 +8167,9 @@ export class LeaveService {
     }
 
     const isOwnEmployee =
-      typeof actor.companyMembershipId === 'number' &&
-      leaveRequest.employee.company_user_id === actor.companyMembershipId;
+      this.isOwnLeaveRequest(leaveRequest.employee, actor);
+
+    await this.assertLeaveDraftAccess(leaveRequest, actor);
 
     if (!isOwnEmployee && !this.isReachedApprover(leaveRequest, actor)) {
       await this.hrAccessService.assertCanAccessEmployee(
@@ -7925,7 +8178,11 @@ export class LeaveService {
       );
     }
 
-    return this.mapLeaveRequest(leaveRequest, actor);
+    const activity = await this.dataSource.getRepository(LeaveAuditLog).find({
+      where: { company_id: companyId, leave_request_id: leaveRequestId },
+      select: { id: true, action: true, created_at: true }, order: { id: 'DESC' }, take: 100,
+    });
+    return { ...await this.mapLeaveRequest(leaveRequest, actor), activity };
   }
 
   /**
@@ -8014,8 +8271,10 @@ export class LeaveService {
       );
       request.status = LeaveStatusEnum.APPROVED;
       request.approved_at = now;
+      request.expected_return_date = await this.leaveDurationCalculatorService.nextScheduledDay(companyId, employee.id, request.end_date, manager);
       request.current_approval_level = 0;
       const saved = await repository.save(request);
+      await this.markExtensionApproved(manager, saved);
 
       await this.leaveBalanceLedgerService.consumeReservedLeaveByYear(
         balances,
@@ -8257,6 +8516,9 @@ export class LeaveService {
       }
 
       if (updatedRequest.status === LeaveStatusEnum.APPROVED) {
+        updatedRequest.expected_return_date = await this.leaveDurationCalculatorService.nextScheduledDay(companyId, employee.id, updatedRequest.end_date, manager);
+        await manager.getRepository(LeaveRequest).save(updatedRequest);
+        await this.markExtensionApproved(manager, updatedRequest);
         await this.queueAttendanceRecalculationForLeaveWindow(
           companyId,
           updatedRequest.employee_id,
@@ -8460,6 +8722,18 @@ export class LeaveService {
           )
         )
           throw new BadRequestException('Leave request is already closed');
+        if (leaveRequest.actual_return_date || await repository.existsBy({ company_id: companyId, extends_request_id: leaveRequest.id, status: Not(In([LeaveStatusEnum.REJECTED, LeaveStatusEnum.CANCELLED])) })) {
+          throw new ConflictException('Resolve the linked extension or confirmed return before cancelling this leave.');
+        }
+        if (leaveRequest.status === LeaveStatusEnum.APPROVED) {
+          await this.assertLeaveRevisionOpen(manager, companyId, leaveRequest.employee_id, leaveRequest.start_date, leaveRequest.end_date);
+        }
+        const own = this.isOwnLeaveRequest(employee, actor);
+        if (dto.disposition === 'expire' && (own || leaveRequest.end_date >= leaveBusinessDate() ||
+          !LEAVE_OPEN_STATUSES.includes(leaveRequest.status) || !dto.reason?.trim())) {
+          throw new BadRequestException('Expiry needs authorized HR action, an elapsed request and a recorded reason.');
+        }
+        const disposition = dto.disposition === 'expire' ? 'expired' : own && leaveRequest.status !== LeaveStatusEnum.APPROVED ? 'withdrawn' : 'cancelled';
         const fiscalYear = this.leaveBalanceService.getFiscalYearFromDate(
           leaveRequest.start_date,
         );
@@ -8582,10 +8856,12 @@ export class LeaveService {
         );
 
         leaveRequest.status = LeaveStatusEnum.CANCELLED;
+        leaveRequest.closure_disposition = disposition;
         leaveRequest.routing_required = false;
         leaveRequest.cancelled_at = new Date();
         leaveRequest.rejection_reason = dto.reason?.trim() || null;
         const savedRequest = await repository.save(leaveRequest);
+        if (savedRequest.extends_request_id) await repository.update({ id: savedRequest.extends_request_id, company_id: companyId, return_superseded_by_id: savedRequest.id }, { return_superseded_by_id: null });
         await this.queueAttendanceRecalculationForLeaveWindow(
           companyId,
           savedRequest.employee_id,
@@ -8608,7 +8884,7 @@ export class LeaveService {
       entity_name: 'leave_request',
       entity_id: cancelled.id,
       actor,
-      payload: { reason: dto.reason ?? null },
+      payload: { reason: dto.reason ?? null, disposition: cancelled.closure_disposition },
     });
 
     await this.emitLeaveCancelled(
@@ -8674,7 +8950,7 @@ export class LeaveService {
         },
         manager,
       );
-      return this.mapLeaveRequest(request);
+      return { id: request.id, evidence_due_at: request.evidence_due_at, evidence_status: evidenceStatus(request) };
     });
   }
 
@@ -8847,33 +9123,28 @@ export class LeaveService {
         },
         leave_type: true,
         approvals: true,
+        medical_detail: true,
       },
     });
 
     if (!leaveRequest) {
       throw new NotFoundException('Leave request not found');
     }
+    await this.assertLeaveDraftAccess(leaveRequest, actor);
 
     await this.hrAccessService.assertCanAccessEmployee(
       actor,
       leaveRequest.employee,
     );
 
-    // Certificates on medical leave carry the diagnosis: besides the
-    // employee and HR, only someone on this request's approval chain may
-    // open them (to check the evidence before deciding).
     if (
-      /sick|medical|hospital/i.test(
+      (leaveRequest.medical_detail || /sick|medical|hospital/i.test(
         `${leaveRequest.leave_type?.name ?? ''} ${leaveRequest.leave_type?.code ?? ''}`,
-      ) &&
-      !this.canViewClinicalDetail(actor, leaveRequest.employee) &&
-      !(leaveRequest.approvals ?? []).some(
-        (approval) =>
-          approval.approver_company_user_id === actor.companyMembershipId,
-      )
+      )) &&
+      !(await this.canViewClinicalDetail(actor, leaveRequest.employee))
     ) {
       throw new ForbiddenException(
-        'Medical documents are restricted to the employee, HR and the approvers of this request.',
+        'Medical documents require clinical evidence access.',
       );
     }
 
@@ -8936,7 +9207,7 @@ export class LeaveService {
       leaveRequest.employee,
     );
     // Whoever cannot read clinical detail must not be able to write it.
-    if (!this.canViewClinicalDetail(actor, leaveRequest.employee)) {
+    if (!(await this.canViewClinicalDetail(actor, leaveRequest.employee))) {
       throw new ForbiddenException(
         'Medical details can be recorded only by the employee or HR.',
       );
@@ -9177,6 +9448,7 @@ export class LeaveService {
     if (!leaveRequest) {
       throw new NotFoundException('Leave request not found');
     }
+    await this.assertLeaveDraftAccess(leaveRequest, actor);
 
     await this.hrAccessService.assertCanAccessEmployee(
       actor,
@@ -9342,9 +9614,9 @@ export class LeaveService {
       ]),
     );
 
-    const clinical = this.canViewClinicalDetail(actor, leaveRequest.employee);
+    const clinical = await this.canViewClinicalDetail(actor, leaveRequest.employee);
     const medicalDetail = leaveRequest.medical_detail;
-    const isMedicalType = /sick|medical|hospital/i.test(
+    const isMedicalType = Boolean(medicalDetail) || /sick|medical|hospital/i.test(
       `${leaveRequest.leave_type.name} ${leaveRequest.leave_type.code}`,
     );
     const documents = leaveRequest.documents ?? [];
@@ -9396,16 +9668,8 @@ export class LeaveService {
           .catch(() => null)
       : null;
 
-    // Supporting documents: medical ones follow the same rule as their
-    // download (employee, HR, or an approver of this request).
-    const mayOpenDocuments =
-      !isMedicalType ||
-      clinical ||
-      (leaveRequest.approvals ?? []).some(
-        (approval) =>
-          approval.approver_company_user_id === actor.companyMembershipId,
-      );
-    const orderedDocuments = [...documents].sort(
+    const mayOpenDocuments = !isMedicalType || clinical;
+    const orderedDocuments = (mayOpenDocuments ? [...documents] : []).sort(
       (a, b) =>
         new Date(a.uploaded_at).getTime() - new Date(b.uploaded_at).getTime() ||
         a.id - b.id,
@@ -9513,7 +9777,7 @@ export class LeaveService {
       employment_type: leaveRequest.employee.employment_type ?? null,
       hire_date: leaveRequest.employee.hire_date ?? null,
       resumption_date: resumptionDate,
-      notice_override_reason: leaveRequest.notice_override_reason,
+      notice_override_reason: isMedicalType && !clinical ? null : leaveRequest.notice_override_reason,
       evidence_required: leaveRequest.evidence_required,
       evidence_received_at: leaveRequest.evidence_received_at,
       // Medical section: sick / medical leave types only.
@@ -9548,15 +9812,15 @@ export class LeaveService {
       half_day_session: leaveRequest.half_day_session,
       start_time: leaveRequest.start_time,
       end_time: leaveRequest.end_time,
-      reason: leaveRequest.reason,
+      reason: isMedicalType && !clinical ? 'Restricted medical reason' : leaveRequest.reason,
       status: leaveRequest.status,
       current_approval_level: leaveRequest.current_approval_level,
       applied_at: leaveRequest.applied_at,
       approved_at: leaveRequest.approved_at,
       cancelled_at: leaveRequest.cancelled_at,
-      rejection_reason: leaveRequest.rejection_reason,
+      rejection_reason: isMedicalType && !clinical ? null : leaveRequest.rejection_reason,
       returned_at: leaveRequest.returned_at,
-      return_reason: leaveRequest.return_reason,
+      return_reason: isMedicalType && !clinical ? null : leaveRequest.return_reason,
       // Figures come from the balance ledger as stored (same formula as the
       // HRMS balance screens); the request is added back / deducted once,
       // depending on whether it currently holds a reservation.
@@ -9613,8 +9877,9 @@ export class LeaveService {
           const id = approval.comments?.match(delegationPattern)?.[1];
           return id ? (delegatorName.get(Number(id)) ?? null) : null;
         })(),
-        comments:
-          approval.comments?.replace(delegationPattern, '').trim() || null,
+        comments: isMedicalType && !clinical
+          ? null
+          : approval.comments?.replace(delegationPattern, '').trim() || null,
         acted_at: approval.acted_at,
         signature_url: approval.signature_url,
         signature: asPdfSignature(
@@ -9622,7 +9887,7 @@ export class LeaveService {
         ),
       })),
       attachments: attachmentRows(new Map()),
-      extra_remarks: [
+      extra_remarks: isMedicalType && !clinical ? [] : [
         ...(endedEarly
           ? [
               {

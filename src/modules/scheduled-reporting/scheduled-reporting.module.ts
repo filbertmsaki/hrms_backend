@@ -30,7 +30,7 @@ import { ReportExecutionWorkerService } from './services/report-execution-worker
 import { ReportRegistryService } from './services/report-registry.service';
 import { ReportAccessService } from './services/report-access.service';
 import { ReportScheduleDispatcherService } from './services/report-schedule-dispatcher.service';
-import { ReportSmtpService } from './services/report-smtp.service';
+import { CompanySmtpModule } from './company-smtp.module';
 import { AttendanceDefaultReportsProvisioningService } from './services/attendance-default-reports-provisioning.service';
 import { AttendanceSummaryReportRunner } from './services/runners/attendance-summary-report-runner.service';
 import { EmployeeMasterReportRunner } from './services/runners/employee-master-report-runner.service';
@@ -63,13 +63,13 @@ import { OperationalAnalyticsReportRunner } from './services/runners/operational
     AnalyticsModule,
     AttendanceProcessingModule,
     MailModule,
+    CompanySmtpModule,
   ],
   controllers: [ScheduledReportingController],
   providers: [
     ScheduledReportingService,
     ReportRegistryService,
     ReportAccessService,
-    ReportSmtpService,
     ReportExecutionService,
     ReportExecutionWorkerService,
     ReportScheduleDispatcherService,
@@ -85,7 +85,7 @@ import { OperationalAnalyticsReportRunner } from './services/runners/operational
   exports: [
     TypeOrmModule,
     ScheduledReportingService,
-    ReportSmtpService,
+    CompanySmtpModule,
     AttendanceDefaultReportsProvisioningService,
   ],
 })

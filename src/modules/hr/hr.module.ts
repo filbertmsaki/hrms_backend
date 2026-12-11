@@ -34,6 +34,9 @@ import { LettersModule } from './letters/letters.module';
 import { RecruitmentModule } from './recruitment/recruitment.module';
 import { ManagerRecommendationsModule } from './manager-recommendations/manager-recommendations.module';
 import { KpiModule } from './kpi/kpi.module';
+import { EngagementModule } from './engagement/engagement.module';
+import { TrainingModule } from './training/training.module';
+import { DevelopmentModule } from './development/development.module';
 
 @Module({
   imports: [
@@ -72,6 +75,9 @@ import { KpiModule } from './kpi/kpi.module';
     HrNotificationModule,
     EmployeeStatusChangeModule,
     KpiModule,
+    EngagementModule,
+    TrainingModule,
+    DevelopmentModule,
   ],
 })
 export class HrModule {}

@@ -31,7 +31,7 @@ export class NotificationQueueService {
       NotificationJobName.PROCESS_OUTBOX_EVENT,
       { outboxEventId },
       {
-        jobId: `notification-outbox:${outboxEventId}`,
+        jobId: `notification-outbox-${outboxEventId}`,
         attempts: 3,
         removeOnComplete: { age: 24 * 60 * 60, count: 1000 },
         removeOnFail: { age: 7 * 24 * 60 * 60, count: 1000 },
@@ -57,7 +57,7 @@ export class NotificationQueueService {
 
     await this.publish(
       NotificationJobName.SEND_MAIL_METHOD,
-      { method, args, mailLogId: mailLog.id },
+      { mailLogId: mailLog.id },
       {
         attempts: 3,
         removeOnComplete: { age: 24 * 60 * 60, count: 1000 },
@@ -88,6 +88,10 @@ export class NotificationQueueService {
     try {
       await this.queue.add(name, data, options);
     } catch (error) {
+      if (name === NotificationJobName.PROCESS_OUTBOX_EVENT || name === NotificationJobName.SEND_MAIL_METHOD) {
+        this.logger.warn('Notification queue unavailable. PostgreSQL will process the outbox.');
+        return;
+      }
       this.logger.warn(
         `Notification queue unavailable for ${name}; falling back to local background execution: ${
           error instanceof Error ? error.message : String(error)

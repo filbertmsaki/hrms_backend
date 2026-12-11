@@ -15,8 +15,9 @@ describe('SmsService', () => {
   const mockedAxios = axios as jest.Mocked<typeof axios>;
 
   const configMap: Record<string, string | number | boolean> = {
+    APP_ENV: 'production',
     SMS_GATEWAY_ENABLED: true,
-    SMS_GATEWAY_URL: 'http://sms-gateway.local/bulksms',
+    SMS_GATEWAY_URL: 'https://sms-gateway.local/bulksms',
     SMS_GATEWAY_USERNAME: 'gateway-user',
     SMS_GATEWAY_PASSWORD: 'gateway-pass',
     SMS_GATEWAY_SHORTCODE: 'ALLIANCE',
@@ -74,7 +75,7 @@ describe('SmsService', () => {
     );
 
     expect(mockedAxios.get).toHaveBeenCalledWith(
-      'http://sms-gateway.local/bulksms',
+      'https://sms-gateway.local/bulksms',
       expect.objectContaining({
         params: expect.objectContaining({
           msisdn: '255712345678',
@@ -102,6 +103,48 @@ describe('SmsService', () => {
         17,
       ),
     ).rejects.toThrow('SMS gateway rejected the request (500): Rejected');
+  });
+
+  it('snapshots the configured tariff for an accepted SMS in its currency', async () => {
+    const gateway = await settings.deliveryGateway(17);
+    jest
+      .spyOn(settings, 'deliveryGateway')
+      .mockResolvedValue({
+        ...gateway,
+        tariff: { currency: 'TZS', per_segment: '35.25' },
+      });
+    mockedAxios.get.mockResolvedValue({
+      data: '<response><error_code>200</error_code></response>',
+    });
+    await expect(
+      service.sendTextSms('+255712345678', 'A'.repeat(161), 17),
+    ).resolves.toMatchObject({
+      segmentCount: 2,
+      estimatedCost: { amount: '70.500000', currency: 'TZS' },
+    });
+  });
+
+  it('does not send to a real employee number in UAT', async () => {
+    configMap.APP_ENV = 'uat';
+    configMap.SMS_TEST_TO = '+255755000001';
+    mockedAxios.get.mockResolvedValue({
+      data: '<response><error_code>200</error_code></response>',
+    });
+    try {
+      await service.sendTextSms('+255712345678', 'Employee message', null);
+      expect(mockedAxios.get).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          params: expect.objectContaining({
+            msisdn: '255755000001',
+            message: '[TEST] HRMS SMS routing test',
+          }),
+        }),
+      );
+    } finally {
+      configMap.APP_ENV = 'production';
+      delete configMap.SMS_TEST_TO;
+    }
   });
   it.each([
     [false, false],

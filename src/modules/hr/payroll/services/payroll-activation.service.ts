@@ -19,6 +19,10 @@ import {
   Not,
 } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { ActionItemsService, UpsertActionItemInput } from '../../action-inbox/action-items.service';
+import { ActionItemTypeEnum } from '../../action-inbox/enums/action-item-type.enum';
+import { NotificationOrchestratorService } from '../../../notifications/notification-orchestrator.service';
+import { NotificationChannelEnum } from '../../../notifications/enums/notification-channel.enum';
 import {
   EmployeeCompensationVersion,
   EmployeeCompensationVersionStatusEnum,
@@ -58,6 +62,7 @@ import {
 } from './employee-payroll-enrollment.service';
 import { PayrollAuditService } from './payroll-audit.service';
 import { periodPayableDates } from './payroll-proration';
+import { loadPayrollExitDates } from './payroll-exit-dates';
 import {
   lockPayrollLifecycle,
   STARTED_PAYROLL_PERIODS,
@@ -102,6 +107,8 @@ export class PayrollActivationService {
     private readonly setupStatus: PayrollSetupStatusService,
     private readonly enrollmentReadiness: EnrollmentReadinessService,
     private readonly enrollments: EmployeePayrollEnrollmentService,
+    private readonly actions: ActionItemsService,
+    private readonly notifications: NotificationOrchestratorService,
   ) {}
 
   /* ---------- Enrollments ---------- */
@@ -492,8 +499,11 @@ export class PayrollActivationService {
     });
   }
 
-  async hold(actor: AuthenticatedUser, id: number, reason: string) {
-    return this.setHold(actor, id, cleanText(reason));
+  async hold(actor: AuthenticatedUser, id: number, reason: string, reviewOn?: string, releaseOn?: string) {
+    const today = payrollBusinessDate();
+    if ((reviewOn && reviewOn < today) || (releaseOn && releaseOn < today) || (reviewOn && releaseOn && releaseOn < reviewOn))
+      throw new BadRequestException('Review and expected release dates must be current and in chronological order.');
+    return this.setHold(actor, id, cleanText(reason), reviewOn, releaseOn);
   }
 
   async release(actor: AuthenticatedUser, id: number) {
@@ -732,6 +742,8 @@ export class PayrollActivationService {
     actor: AuthenticatedUser,
     id: number,
     reason: string | null,
+    reviewOn?: string,
+    releaseOn?: string,
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const holding = reason !== null;
@@ -759,7 +771,32 @@ export class PayrollActivationService {
       profile.payrollHold = holding;
       profile.payrollHoldReason = reason;
       profile.updatedByCompanyUserId = actor.companyMembershipId ?? null;
-      await repository.save(profile);
+      const savedProfile = await repository.save(profile);
+      const source = { companyId, sourceModule: 'payroll', sourceEntityType: 'PAYROLL_HOLD_REVIEW', sourceEntityId: profile.id };
+      const actions: UpsertActionItemInput[] = [];
+      if (holding && actor.companyMembershipId) {
+        const forReview = { ...source, assigneeCompanyUserId: actor.companyMembershipId,
+          assigneeEmployeeId: actor.employeeId, actionType: ActionItemTypeEnum.TASK,
+          metadata: { workflow_permission: 'payroll:activate' },
+          actionUrl: `/dashboard/payroll/activation?tab=employees&enrollment=${enrollment.id}` };
+        actions.push({ ...forReview, sourceKey: `payroll:hold:${profile.id}:review`, title: 'Review payroll hold',
+          dueAt: reviewOn ? new Date(`${reviewOn}T09:00:00+03:00`) : null });
+        if (releaseOn) actions.push({ ...forReview, sourceKey: `payroll:hold:${profile.id}:release`,
+          title: 'Review expected payroll release', dueAt: new Date(`${releaseOn}T09:00:00+03:00`) });
+      }
+      await this.actions.syncWorkflowActions(manager, source, actions);
+      if (before.payrollHold !== holding) {
+        const employee = await manager.findOneBy(Employee, { company_id: companyId, id: enrollment.employeeId });
+        if (employee?.company_user_id && employee.employment_status === EmploymentStatusEnum.ACTIVE) {
+          await this.notifications.create({ company_id: companyId, receiver_company_user_id: employee.company_user_id,
+            sender_company_user_id: actor.companyMembershipId, event_key: holding ? 'hr.payroll.hold_applied' : 'hr.payroll.hold_released',
+            related_module: 'payroll', entity_type: ENROLLMENT, entity_id: enrollment.id,
+            title: holding ? 'Payroll hold applied' : 'Payroll hold released',
+            message: 'Contact Payroll through HRMS if you have questions about this change.',
+            action_url: '/dashboard/me/finance', channels: [NotificationChannelEnum.IN_APP],
+            dedupe_key: `payroll-hold-state:${profile.id}:${savedProfile.version}`, }, manager);
+        }
+      }
       await this.auditService.log(
         {
           actor,
@@ -773,6 +810,8 @@ export class PayrollActivationService {
             employee_id: enrollment.employeeId,
             payroll_profile_id: profile.id,
             reason,
+            review_on: reviewOn ?? null,
+            expected_release_on: releaseOn ?? null,
           },
           beforeValues: before,
           afterValues: {
@@ -1079,6 +1118,9 @@ export class PayrollActivationService {
     );
     const results: Validated[] = [];
     const setupCache: SetupReadinessCache = new Map();
+    const scheduledExits = period
+      ? await loadPayrollExitDates(manager, period.companyId, rows.map((row) => row.employeeId))
+      : new Map<number, string>();
     for (const row of rows) {
       const window = period
         ? periodPayableDates(
@@ -1086,17 +1128,19 @@ export class PayrollActivationService {
             row.employee.hire_date,
             row.effectiveFrom,
             row.effectiveTo,
-            row.employee.exit_date,
+            row.employee.exit_date ?? scheduledExits.get(row.employeeId) ?? null,
           )
         : null;
+      if (window && window.from > window.to) continue;
       const start = window?.from ?? row.effectiveFrom;
       const end = window?.to;
+      const earnedPayrollWindow = Boolean(end && start <= end);
       const { validation } = await this.enrollmentReadiness.evaluate(
         actor,
         manager,
         row,
         start,
-        { allowHold: true, setupCache },
+        { allowHold: true, setupCache, earnedPayrollWindow },
       );
       let result = validation;
       if (validation.ready && end && end !== start) {
@@ -1105,7 +1149,7 @@ export class PayrollActivationService {
           manager,
           row,
           end,
-          { allowHold: true, setupCache },
+          { allowHold: true, setupCache, earnedPayrollWindow },
         );
         if (!ending.ready || ending.warningCount > validation.warningCount) {
           result = ending;

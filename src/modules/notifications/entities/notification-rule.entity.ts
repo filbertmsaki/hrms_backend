@@ -39,6 +39,9 @@ export class NotificationRule {
   @Column({ name: 'trigger_event', type: 'varchar', length: 120 })
   triggerEvent: string;
 
+  @Column({ name: 'template_code', type: 'varchar', length: 80, nullable: true })
+  templateCode: string | null;
+
   @Column({
     name: 'related_module',
     type: 'varchar',

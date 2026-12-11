@@ -15,6 +15,8 @@ import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { FilesService } from '../../files/files.service';
 import { ImageProcessingService } from '../../files/image-processing.service';
 import { NotificationsService } from '../../notifications/notifications.service';
+import { ActionItemsService } from '../action-inbox/action-items.service';
+import { ActionItemTypeEnum } from '../action-inbox/enums/action-item-type.enum';
 import { NotificationCategoryEnum } from '../../notifications/enums/notification-category.enum';
 import { NotificationChannelEnum } from '../../notifications/enums/notification-channel.enum';
 import { NotificationPriorityEnum } from '../../notifications/enums/notification-priority.enum';
@@ -156,6 +158,7 @@ export class ProfileChangeRequestsService {
     private readonly notificationsService: NotificationsService,
     private readonly identitySyncService: IdentitySyncService,
     private readonly familyContacts: FamilyContactsService,
+    private readonly actionItems: ActionItemsService,
   ) {}
 
   async getPendingSummary(companyId: number, employeeId: number) {
@@ -2152,6 +2155,19 @@ export class ProfileChangeRequestsService {
 
     const tasks = reviewers.map(async (reviewer) => {
       try {
+        const actionUrl = `/dashboard/employees/profile-change-requests?highlight=${request.id}`;
+        const action = await this.actionItems.upsertOpen({
+          companyId: request.company_id,
+          assigneeCompanyUserId: reviewer.id,
+          actionType: ActionItemTypeEnum.APPROVAL,
+          sourceModule: 'profile_change_requests',
+          sourceEntityType: 'PROFILE_CHANGE_REQUEST',
+          sourceEntityId: request.id,
+          sourceKey: 'profile-change:review:' + request.id,
+          title,
+          priority: NotificationPriorityEnum.HIGH,
+          actionUrl,
+        });
         await this.notificationsService.createAndPush({
           company_id: request.company_id,
           sender_company_user_id: actor.companyMembershipId ?? null,
@@ -2164,10 +2180,13 @@ export class ProfileChangeRequestsService {
           related_module: 'profile_change_requests',
           entity_type: 'PROFILE_CHANGE_REQUEST',
           entity_id: request.id,
+          event_key: 'hr.employee.profile_change_pending',
+          recipient_type: 'REVIEWER',
           branch_id: request.employee?.primary_branch_id ?? null,
           department_id: request.employee?.primary_department_id ?? null,
-          action_url: `/dashboard/employees/profile-change-requests?highlight=${request.id}`,
+          action_url: actionUrl,
           metadata: {
+            action_item_id: action.id,
             reference_number: request.reference_number,
             request_type: request.request_type,
             status: request.status,
@@ -2182,7 +2201,7 @@ export class ProfileChangeRequestsService {
             NotificationChannelEnum.EMAIL,
             NotificationChannelEnum.SMS,
           ],
-          dedupe_key: `profile-change-review:${request.id}:${reviewer.id}`,
+          dedupe_key: `profile-change-review:${request.id}:${request.submitted_at?.getTime() ?? 0}:${reviewer.id}`,
         });
         await this.createAudit(
           request,

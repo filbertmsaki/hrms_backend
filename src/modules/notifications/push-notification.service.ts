@@ -19,6 +19,7 @@ import { AppNotification } from './entities/app-notification.entity';
 import { PushReceipt } from './entities/push-receipt.entity';
 import { NotificationDelivery } from './entities/notification-delivery.entity';
 import { NotificationDeliveryStatusEnum } from './enums/notification-delivery-status.enum';
+import { NotificationChannelEnum } from './enums/notification-channel.enum';
 
 @Injectable()
 export class PushNotificationService {
@@ -260,15 +261,24 @@ export class PushNotificationService {
           relatedReceipts.every((receipt) =>
             ['DELIVERED', 'FAILED', 'EXPIRED'].includes(receipt.status),
           );
-        if (
+        const successful = relatedReceipts.find((receipt) => receipt.status === 'DELIVERED');
+        if (successful) {
+          delivery.status = NotificationDeliveryStatusEnum.DELIVERED;
+          delivery.deliveredAt = successful.checkedAt ?? new Date();
+          delivery.lastError = null;
+        } else if (
           receiptsTerminal &&
           relatedReceipts.every((receipt) => receipt.status !== 'DELIVERED')
         ) {
-          delivery.status = NotificationDeliveryStatusEnum.FAILED;
+          delivery.status = NotificationDeliveryStatusEnum.PERMANENT_FAILURE;
           delivery.lastError =
             'Expo could not deliver the push notification to any registered device.';
         }
         await this.deliveryRepository.save(delivery);
+        await this.deliveryRepository.manager.getRepository(AppNotification).update(
+          { id: delivery.notificationId, delivery_channel: NotificationChannelEnum.PUSH },
+          { delivery_status: delivery.status },
+        );
       }
     } catch (error) {
       this.logger.warn(

@@ -1,4 +1,5 @@
 import { Type } from 'class-transformer';
+import type { RatingBand } from '../scorecard.entities';
 import {
   IsArray,
   IsBoolean,
@@ -10,6 +11,8 @@ import {
   IsOptional,
   IsString,
   MaxLength,
+  Matches,
+  IsNumber,
   Min,
 } from 'class-validator';
 
@@ -20,6 +23,7 @@ export class EvaluationTemplateDto {
     code: string;
     name: string;
     description?: string;
+    weight?: number;
   }>;
   @IsArray() scale: Array<{
     value: number;
@@ -31,6 +35,7 @@ export class EvaluationTemplateDto {
     kpi: number;
     competency: number;
   };
+  @IsOptional() @IsArray() compositeRatingBands?: RatingBand[];
 }
 export class TemplateRevisionDto {
   @IsString() @IsNotEmpty() @MaxLength(160) name: string;
@@ -40,6 +45,7 @@ export class TemplateRevisionDto {
   @IsOptional()
   @IsObject()
   sectionWeights?: EvaluationTemplateDto['sectionWeights'];
+  @IsOptional() @IsArray() compositeRatingBands?: RatingBand[];
 }
 export class EvaluationCycleDto {
   @IsString() @IsNotEmpty() @MaxLength(80) code: string;
@@ -97,6 +103,7 @@ export class SelfAssessmentDto {
 export class ManagerAssessmentDto {
   @Type(() => Number) @IsInt() @Min(1) rowVersion: number;
   @IsObject() competencyRatings: Record<string, number>;
+  @IsOptional() @IsObject() competencyExemptions?: Record<string, string>;
   @IsString() @MaxLength(5000) strengths: string;
   @IsString() @MaxLength(5000) developmentNeeds: string;
   @IsString() @MaxLength(5000) feedback: string;
@@ -109,4 +116,24 @@ export class EvaluationActionDto {
 export class EvaluationAckDto {
   @IsIn(['acknowledged', 'disputed']) status: 'acknowledged' | 'disputed';
   @IsOptional() @IsString() @MaxLength(5000) comment?: string;
+}
+export const developmentActions = ['REVIEW_MEETING', 'CALIBRATION', 'OPEN_APPEAL', 'RESOLVE_APPEAL', 'PROPOSE_PLAN', 'APPROVE_PLAN', 'PLAN_UPDATE', 'CLOSE_PLAN'] as const;
+
+export class EvaluationDevelopmentDto {
+  @IsIn(developmentActions) action: (typeof developmentActions)[number];
+  @IsString() @Matches(/\S/) @MaxLength(3500) notes: string;
+  @IsOptional() @IsDateString({ strict: true }) dueOn?: string;
+  @IsOptional() @IsInt() @Min(1) relatedId?: number;
+  @IsOptional() @IsInt() @Min(1) trainingProgramId?: number;
+  @IsOptional() @IsIn(['UPHELD','REVIEW_REQUIRED','MET','PARTIALLY_MET','NOT_MET']) outcome?: string;
+  @IsOptional() @IsObject() adjustedRatings?: Record<string, number>;
+}
+
+export class AssignAdditionalEvaluatorDto {
+  @IsInt() @Min(1) employeeId: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) weight: number;
+}
+
+export class AdditionalAssessmentDto {
+  @IsObject() ratings: Record<string, unknown>;
 }

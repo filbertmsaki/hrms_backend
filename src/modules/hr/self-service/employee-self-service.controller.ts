@@ -65,6 +65,7 @@ import { NotificationPreferencesService } from '../../notifications/notification
 import { ProbationService } from '../probation/probation.service';
 import { SubmitProbationSelfAssessmentDto } from '../probation/dtos/submit-probation-self-assessment.dto';
 import { EmployeeMovementsService } from '../employee-movements/employee-movements.service';
+import { SubmitMovementAppealDto } from '../employee-movements/dtos/movement-case-terms.dto';
 import { OnboardingService } from '../onboarding/onboarding.service';
 import { UploadDocumentDto as OnboardingUploadDocumentDto } from '../onboarding/dtos/upload-document.dto';
 
@@ -104,6 +105,14 @@ export class EmployeeSelfServiceController {
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.employeeMovementsService.acknowledgeMyMovement(req.user, id);
+  }
+
+  @Post('movements/:id/appeals')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employee_movements:appeal-own')
+  @ApiOperation({ summary: 'Appeal an eligible movement on my employee record' })
+  appealMyMovement(@Req() req: ExpressRequest & { user: AuthenticatedUser }, @Param('id', ParseIntPipe) id: number, @Body() dto: SubmitMovementAppealDto) {
+    return this.employeeMovementsService.appealMyMovement(req.user, id, dto.reason);
   }
 
   @Get('probation')

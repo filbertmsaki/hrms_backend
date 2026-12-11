@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, IsNull, Repository } from 'typeorm';
 import { NotificationRuleQueryDto } from './dto/notification-rule-query.dto';
@@ -98,6 +98,7 @@ export class NotificationConfigurationService {
       status: dto.status ?? NotificationTemplateStatusEnum.ACTIVE,
     });
 
+    this.validateTemplateVariables(template);
     return this.templateRepository.save(template);
   }
 
@@ -129,10 +130,60 @@ export class NotificationConfigurationService {
             createdAt: undefined,
             updatedAt: undefined,
           });
-        return repo.save(Object.assign(local, patch));
+        const changed = Object.assign(local, patch);
+        this.validateTemplateVariables(changed);
+        return repo.save(changed);
       });
     }
-    return this.templateRepository.save(Object.assign(template, patch));
+    const changed = Object.assign(template, patch);
+    this.validateTemplateVariables(changed);
+    return this.templateRepository.save(changed);
+  }
+
+  async templateVersions(companyId: number, id: number) {
+    const template = await this.getTemplate(companyId, id);
+    return this.templateRepository.query<{ version: number; created_at: Date }[]>(
+      `SELECT version, created_at FROM notification_template_versions
+       WHERE template_id = $1 ORDER BY version DESC LIMIT 100`,
+      [template.id],
+    );
+  }
+
+  async previewTemplate(companyId: number, id: number) {
+    const template = await this.getTemplate(companyId, id);
+    const samples = Object.fromEntries(
+      (template.availableVariables ?? []).map((variable) => [variable, '[' + variable + ']']),
+    );
+    return this.renderTemplateContent(template, samples);
+  }
+
+  async duplicateTemplate(companyId: number, id: number, code: string) {
+    if (!/^[a-z0-9][a-z0-9_.-]{0,119}$/i.test(code)) {
+      throw new BadRequestException('Enter a valid template code');
+    }
+    const template = await this.getTemplate(companyId, id);
+    return this.createTemplate(companyId, {
+      template_code: code,
+      title: template.title,
+      system_message: template.systemMessage,
+      email_body: template.emailBody,
+      email_subject: template.emailSubject,
+      mobile_message: template.mobileMessage,
+      available_variables: template.availableVariables,
+      status: NotificationTemplateStatusEnum.INACTIVE,
+    });
+  }
+
+  async restoreTemplate(companyId: number, id: number, version: number) {
+    const template = await this.getTemplate(companyId, id);
+    const [copy] = await this.templateRepository.query<{
+      snapshot: UpdateNotificationTemplateDto;
+    }[]>(
+      'SELECT snapshot FROM notification_template_versions WHERE template_id = $1 AND version = $2',
+      [template.id, version],
+    );
+    if (!copy) throw new NotFoundException('Template version was not found');
+    return this.updateTemplate(companyId, id, copy.snapshot);
   }
 
   async resolveTemplate(
@@ -171,6 +222,10 @@ export class NotificationConfigurationService {
       return null;
     }
 
+    return this.renderTemplateContent(template, variables);
+  }
+
+  private renderTemplateContent(template: NotificationTemplate, variables: TemplateVariables) {
     return {
       template,
       title: this.renderText(template.title, variables),
@@ -185,6 +240,23 @@ export class NotificationConfigurationService {
         ? this.renderText(template.mobileMessage, variables)
         : null,
     };
+  }
+
+  private validateTemplateVariables(template: NotificationTemplate): void {
+    if (!template.title || !template.systemMessage) {
+      throw new BadRequestException('A title and in-app message are required');
+    }
+    const allowed = new Set(template.availableVariables ?? []);
+    const content = [template.title, template.systemMessage, template.emailSubject, template.emailBody,
+      template.mobileMessage].filter((value): value is string => !!value);
+    for (const text of content) {
+      for (const match of text.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)) {
+        const key = match[1].trim();
+        if (!/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(key) || !allowed.has(key)) {
+          throw new BadRequestException('Template contains an undeclared or invalid placeholder');
+        }
+      }
+    }
   }
 
   async listRules(companyId: number, query: NotificationRuleQueryDto) {
@@ -247,13 +319,15 @@ export class NotificationConfigurationService {
   async resolveRule(
     companyId: number,
     triggerEvent: string,
+    notificationType: string,
+    recipientType?: string,
   ): Promise<NotificationRule | null> {
     const event = triggerEvent.trim();
     if (!event) {
       return null;
     }
 
-    return this.ruleRepository
+    const rules = await this.ruleRepository
       .createQueryBuilder('rule')
       .where('rule.triggerEvent = :event', { event })
       .andWhere(
@@ -263,8 +337,26 @@ export class NotificationConfigurationService {
             .orWhere('rule.companyId IS NULL');
         }),
       )
-      .orderBy('rule.companyId', 'DESC', 'NULLS LAST')
-      .getOne();
+      .andWhere('rule.notificationType IN (:...types)', {
+        types: [...new Set([notificationType, 'GENERAL'])],
+      })
+      .getMany();
+    const recipient = recipientType?.trim().toUpperCase();
+    for (const scope of [companyId, null]) {
+      for (const type of new Set([notificationType, 'GENERAL'])) {
+        const candidates = rules.filter(
+          (rule) => rule.companyId === scope && rule.notificationType === type,
+        );
+        const match = candidates.find(
+          (rule) => rule.recipientType.trim().toUpperCase() === recipient,
+        ) ?? candidates.find(
+          (rule) => rule.recipientType.trim().toUpperCase() === 'ANY',
+        );
+        if (match) return match;
+        if (!recipient && candidates.length === 1) return candidates[0];
+      }
+    }
+    return null;
   }
 
   async getRule(companyId: number, id: number) {
@@ -287,6 +379,7 @@ export class NotificationConfigurationService {
       companyId,
       notificationType: dto.notification_type.trim(),
       triggerEvent: dto.trigger_event.trim(),
+      templateCode: this.trimOptional(dto.template_code),
       relatedModule: this.trimOptional(dto.related_module),
       reminderBeforeMinutes: dto.reminder_before_minutes ?? null,
       reminderAfterMinutes: dto.reminder_after_minutes ?? null,
@@ -368,6 +461,9 @@ export class NotificationConfigurationService {
     return {
       ...(dto.trigger_event !== undefined
         ? { triggerEvent: dto.trigger_event.trim() }
+        : {}),
+      ...(dto.template_code !== undefined
+        ? { templateCode: this.trimOptional(dto.template_code) }
         : {}),
       ...(dto.related_module !== undefined
         ? { relatedModule: this.trimOptional(dto.related_module) }

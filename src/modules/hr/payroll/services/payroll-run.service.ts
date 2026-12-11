@@ -15,9 +15,26 @@ import {
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
+import { loadPayrollExitDates } from './payroll-exit-dates';
+import { EmployeeDeductionsService } from './employee-deductions.service';
+import { FinalSettlementPostingService } from './final-settlement-posting.service';
+import {
+  financialFingerprint,
+  settlementPayrollSources,
+  sumSettlementInputs,
+  type FinalSettlementPreviewInput,
+} from './final-settlement-source';
 import { authorizeCompanyAction } from '../../../../common/authorization/company-action-authorization';
 import { User } from '../../../users/entities/user.entity';
 import { Company } from '../../../companies/entities/company.entity';
+import { CompanyUser } from '../../../companies/entities/company-user.entity';
+import { NotificationCategoryEnum } from '../../../notifications/enums/notification-category.enum';
+import { NotificationPriorityEnum } from '../../../notifications/enums/notification-priority.enum';
+import { NotificationsService } from '../../../notifications/notifications.service';
+import { ActionItemsService } from '../../action-inbox/action-items.service';
+import { ActionItem } from '../../action-inbox/entities/action-item.entity';
+import { ActionItemStatusEnum } from '../../action-inbox/enums/action-item-status.enum';
+import { ActionItemTypeEnum } from '../../action-inbox/enums/action-item-type.enum';
 import { EmployeeFinanceRepayment } from '../../employee-finance/entities/employee-finance-account.entities';
 import { EmployeeFinanceRepaymentStatusEnum } from '../../employee-finance/employee-finance.enums';
 import {
@@ -27,6 +44,7 @@ import {
 import { Employee } from '../../employees/entities/employee.entity';
 import { employeePayrollNumber } from '../../employees/employee-payroll-source';
 import { HrAccessService } from '../../shared/hr-access.service';
+import { getMembershipPermissions } from '../../shared/hr.utils';
 import {
   PayrollMovementDto,
   PayrollPeriodInputDto,
@@ -85,6 +103,7 @@ import {
   periodPayableDates,
 } from './payroll-proration';
 import { buildPayrollRunReport } from './payroll-run-report';
+import { allocatePayrollOrganization, loadPayrollOrganizationHistory } from './payroll-organization-allocation';
 import { loadActiveApprovalMembers } from './payroll-setup-status.service';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 import { PublishedPayslipService } from './published-payslip.service';
@@ -108,6 +127,10 @@ export class PayrollRunService {
     private readonly audit: PayrollAuditService,
     private readonly payslips: PublishedPayslipService,
     private readonly settlements: PayrollSettlementService,
+    private readonly employeeDeductions: EmployeeDeductionsService,
+    private readonly finalSettlementPosting: FinalSettlementPostingService,
+    private readonly actions: ActionItemsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async exportReport(actor: AuthenticatedUser, periodId: number) {
@@ -482,6 +505,8 @@ export class PayrollRunService {
           settlementStatus: salaryBalances.get(result.employeeId)?.status,
           confirmedAmount: salaryBalances.get(result.employeeId)?.settled,
           outstandingAmount: salaryBalances.get(result.employeeId)?.outstanding,
+          transferredAmount: salaryBalances.get(result.employeeId)?.transferred,
+          correctionReference: salaryBalances.get(result.employeeId)?.correctionReference,
         };
       }),
     };
@@ -559,6 +584,7 @@ export class PayrollRunService {
         approval_levels: approvalLevels,
         previous_calculation_version: existing?.version ?? null,
       });
+      await this.syncApprovalActions(manager, run, approvalLevels);
       return run;
     });
   }
@@ -621,6 +647,7 @@ export class PayrollRunService {
           run.approvedBy = override ? null : memberId;
         }
         const saved = await manager.getRepository(PayrollRun).save(run);
+        await this.syncApprovalActions(manager, saved, levels);
         await this.auditRun(
           manager,
           actor,
@@ -714,6 +741,8 @@ export class PayrollRunService {
         run.approvalLevels = levels;
         run.lockedBy = memberId;
         period.status = PayrollPeriodStatusEnum.LOCKED;
+        await this.employeeDeductions.reserve(manager, run);
+        await this.finalSettlementPosting.linkRun(manager, actor, run, period.paymentDate);
         await manager.getRepository(PayrollPeriod).save(period);
         const saved = await manager.getRepository(PayrollRun).save(run);
         await this.auditRun(manager, actor, saved, 'locked', {
@@ -745,12 +774,10 @@ export class PayrollRunService {
             'Lock payroll before closing the period.',
           );
         const evidenceRequired = run.reportContext?.source === 'CALCULATION';
+        const salaryBalances = (await this.settlements.balances(manager, run)).filter((item) => item.employeeId);
         if (
           evidenceRequired &&
-          (await this.settlements.balances(manager, run)).some(
-            (item) =>
-              item.employeeId && PayrollMoney.toCents(item.outstanding) !== 0n,
-          )
+          salaryBalances.some((item) => PayrollMoney.toCents(item.outstanding) !== 0n)
         )
           throw new ConflictException(
             'Verify the outstanding salary payments before closing payroll.',
@@ -758,6 +785,7 @@ export class PayrollRunService {
         for (const result of run.results) {
           if (
             !evidenceRequired &&
+            !salaryBalances.some((item) => item.employeeId === result.employeeId && item.correctionReference) &&
             PayrollMoney.toCents(result.netSalary) > 0n &&
             !(await manager.getRepository(PublishedPayslip).existsBy({
               companyId: period.companyId,
@@ -897,9 +925,10 @@ export class PayrollRunService {
     actor: AuthenticatedUser,
     employeeId: number,
     dto: PayrollPeriodInputDto,
+    transactionManager?: EntityManager,
   ) {
     const companyId = await this.employeeScope(actor, employeeId);
-    return this.dataSource.transaction(async (manager) => {
+    const stage = async (manager: EntityManager) => {
       await lockPayrollLifecycle(manager, companyId);
       const period = await this.period(manager, companyId, dto.period_id);
       this.assertInputWindow(period);
@@ -933,6 +962,9 @@ export class PayrollRunService {
       if (PayrollMoney.toCents(amount) <= 0n || !reason)
         throw new BadRequestException('Enter a positive amount and a reason.');
       const reference = dto.reference?.trim() || null;
+      if (!transactionManager && reference?.startsWith('HRMS-REWARD-')) {
+        throw new BadRequestException('Reward input references are assigned by the employee reward workflow.');
+      }
       const deduction =
         component.category === SalaryComponentCategoryEnum.DEDUCTION;
       if (
@@ -1007,7 +1039,22 @@ export class PayrollRunService {
       );
       await this.auditInput(manager, actor, row, 'drafted');
       return row;
-    });
+    };
+    return transactionManager ? stage(transactionManager) : this.dataSource.transaction(stage);
+  }
+
+  async cancelExpiredRewardInput(actor: AuthenticatedUser, row: PayrollPeriodInput, manager: EntityManager) {
+    const companyId = await this.employeeScope(actor, row.employeeId);
+    if (row.companyId !== companyId || !row.reference?.startsWith('HRMS-REWARD-') || !['DRAFT', 'APPROVED'].includes(row.status)) {
+      throw new ConflictException('Only an unprocessed reward input can be carried forward.');
+    }
+    const period = await this.period(manager, companyId, row.periodId);
+    if (this.acceptingInputs(period) || await manager.existsBy(PayrollRun, { companyId, periodId: row.periodId })) {
+      throw new ConflictException('Carry-forward requires a closed input window and no calculated payroll.');
+    }
+    row.status = 'CANCELLED';
+    const saved = await manager.save(row);
+    await this.auditInput(manager, actor, saved, 'cancelled');
   }
 
   async decideInput(
@@ -1076,10 +1123,21 @@ export class PayrollRunService {
     });
   }
 
+  async previewFinalPayroll(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    period: PayrollPeriod,
+    preview: FinalSettlementPreviewInput,
+  ) {
+    const { results } = await this.calculateResults(manager, actor, period, preview);
+    return results[0];
+  }
+
   private async calculateResults(
     manager: EntityManager,
     actor: AuthenticatedUser,
     period: PayrollPeriod,
+    preview?: FinalSettlementPreviewInput,
   ) {
     const companyId = period.companyId;
     const rows = await manager
@@ -1088,6 +1146,7 @@ export class PayrollRunService {
       .innerJoinAndSelect('enrollment.employee', 'employee')
       .where({
         companyId,
+        ...(preview && { employeeId: preview.employeeId }),
         calendarId: period.calendarId,
         status: In([
           EmployeePayrollEnrollmentStatusEnum.ACTIVE,
@@ -1101,7 +1160,7 @@ export class PayrollRunService {
       .orderBy('enrollment.employeeId', 'ASC')
       .addOrderBy('enrollment.id', 'ASC')
       .getMany();
-    const [settings, mappings, profiles, inputs, newEmployeePolicy] =
+    const [settings, mappings, profiles, rawInputs, newEmployeePolicy, finalSettlements] =
       await Promise.all([
         manager.getRepository(PayrollSettings).findOneByOrFail({ companyId }),
         manager.getRepository(PayrollAccountingMapping).find({
@@ -1117,6 +1176,7 @@ export class PayrollRunService {
         manager.getRepository(PayrollPeriodInput).findBy({
           companyId,
           periodId: period.id,
+          ...(preview && { employeeId: preview.employeeId }),
           status: In(['DRAFT', 'APPROVED']),
         }),
         manager.getRepository(PayrollPolicy).findOneBy({
@@ -1125,7 +1185,15 @@ export class PayrollRunService {
           isActive: true,
           treatment: 'NEXT_PERIOD',
         }),
+        preview ? Promise.resolve([]) : settlementPayrollSources(manager, period),
       ]);
+    const specialEmployees = new Set(
+      finalSettlements.filter((item) => item.route !== 'REGULAR').map((item) => item.employee_id),
+    );
+    const regularSettlements = new Map(
+      finalSettlements.filter((item) => item.route === 'REGULAR').map((item) => [item.employee_id, item]),
+    );
+    const inputs = rawInputs.filter((row) => !specialEmployees.has(row.employeeId));
     if (inputs.some((input) => input.status === 'DRAFT'))
       throw new ConflictException(
         'Approve or cancel outstanding period inputs before calculating payroll.',
@@ -1142,13 +1210,30 @@ export class PayrollRunService {
         employeeInputs.set(input.employeeId, []);
       employeeInputs.get(input.employeeId)!.push(input);
     }
+    const rewardInputs = inputs.filter(({ reference }) => reference?.startsWith('HRMS-REWARD-'));
+    const rewardAllocations: NonNullable<PayrollRunResult['rewardAllocations']> = rewardInputs.length
+      ? await manager.query(`SELECT r.id AS "recipientId", r.case_id AS "caseId", r.employee_id AS "employeeId",
+          r.payroll_input_id AS "inputId", r.amount::text AS amount, i.component_code AS "componentCode", c.policy->>'currency' AS currency
+        FROM engagement_recipients r
+        JOIN engagement_cases reward ON reward.id = r.case_id AND reward.company_id = r.company_id
+        JOIN engagement_category_versions c ON c.id = reward.category_id AND c.company_id = reward.company_id
+        JOIN employee_payroll_period_inputs i ON i.id = r.payroll_input_id AND i.company_id = r.company_id AND i.employee_id = r.employee_id
+        WHERE r.company_id = $1 AND r.payroll_input_id = ANY($2::int[]) AND reward.kind = 'REWARD'
+        ORDER BY r.id`, [companyId, rewardInputs.map(({ id }) => id)]) : [];
+    for (const input of rewardInputs) {
+      const allocated = rewardAllocations.filter(({ inputId }) => inputId === input.id);
+      if (!allocated.length || PayrollMoney.add(...allocated.map(({ amount }) => amount)) !== PayrollMoney.add(input.amount)) {
+        throw new ConflictException('An employee reward payroll input does not reconcile with its approved allocations.');
+      }
+    }
     const excluded = new Map(
       profiles.map((profile) => [
         profile.employeeId,
         profile.payrollHoldReason || 'Payroll hold',
       ]),
     );
-    const payableRows = rows.filter((row) => !held.has(row.employeeId));
+    const payableRows = rows.filter((row) => !held.has(row.employeeId) && !specialEmployees.has(row.employeeId));
+    for (const id of specialEmployees) excluded.set(id, 'Wages allocated to an approved final settlement');
     if (!payableRows.length)
       throw new ConflictException('No enrollment is payable for this period.');
     const results: PayrollRunResult[] = [];
@@ -1160,10 +1245,26 @@ export class PayrollRunService {
         ? await loadPayrollHolidayLookup(manager, companyId)
         : undefined;
     const paidEmployees = new Set<number>();
+    const organizationHistory = await loadPayrollOrganizationHistory(manager, companyId, payableRows.map(({ employeeId }) => employeeId), period.startDate, period.endDate);
+    const scheduledExits = await loadPayrollExitDates(
+      manager,
+      companyId,
+      payableRows.map((row) => row.employeeId),
+    );
+    const handoffs = await manager.query<{
+      employee_id: number; incoming: boolean; mode: string; status: string; effective_date: string; end_date: string | null;
+    }[]>(`SELECT employee_id, incoming, mode, status, effective_date::text, end_date::text FROM (
+      SELECT receiving_employee_id AS employee_id, true AS incoming, mode, status, effective_date, end_date
+      FROM intercompany_employment_handoffs WHERE receiving_company_id = $1 AND status IN ('RECEIVING_APPROVED','READY','COMPLETED')
+      UNION ALL
+      SELECT source_employee_id AS employee_id, false AS incoming, mode, status, effective_date, end_date
+      FROM intercompany_employment_handoffs WHERE source_company_id = $1 AND status IN ('READY','COMPLETED') AND mode <> 'SECONDMENT'
+    ) h WHERE employee_id = ANY($2::int[]) AND effective_date <= $3::date`,
+    [companyId, payableRows.map(({ employeeId }) => employeeId), period.endDate]);
     for (const row of payableRows) {
       const hireDate = row.employee.hire_date;
       if (
-        newEmployeePolicy &&
+        !preview && !regularSettlements.has(row.employeeId) && newEmployeePolicy &&
         hireDate &&
         hireDate > period.startDate &&
         hireDate <= period.endDate &&
@@ -1172,13 +1273,28 @@ export class PayrollRunService {
         excluded.set(row.employeeId, 'New joiner deferred to next payroll');
         continue;
       }
+      const finalSettlement = regularSettlements.get(row.employeeId);
+      const exitDate = preview?.exitDate ?? finalSettlement?.exit_date ?? row.employee.exit_date ?? scheduledExits.get(row.employeeId) ?? null;
       const window = periodPayableDates(
         period,
         hireDate,
         row.effectiveFrom,
         row.effectiveTo,
-        row.employee.exit_date,
+        exitDate,
       );
+      const employeeHandoffs = handoffs.filter((handoff) => handoff.employee_id === row.employeeId);
+      for (const handoff of employeeHandoffs) {
+        if (!handoff.incoming && window.to >= handoff.effective_date) {
+          const precedingDay = new Date(Date.parse(`${handoff.effective_date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+          window.to = precedingDay;
+        } else if (handoff.incoming && window.to >= handoff.effective_date) {
+          const secondment = handoff.mode === 'SECONDMENT' && (!handoff.end_date || window.from <= handoff.end_date);
+          if (secondment || handoff.status !== 'COMPLETED') {
+            throw new ConflictException(`Employee #${row.employeeId} has an intercompany payroll handoff requiring reconciliation before receiving payroll.`);
+          }
+          if (handoff.mode !== 'SECONDMENT' && window.from < handoff.effective_date) window.from = handoff.effective_date;
+        }
+      }
       if (window.from > window.to) {
         excluded.set(row.employeeId, 'Outside the payable dates');
         continue;
@@ -1245,6 +1361,8 @@ export class PayrollRunService {
             setupCache,
             periodCalculation: calculation,
             periodSalary: versions,
+            settlementInputs: sumSettlementInputs(preview?.lines ?? finalSettlement?.inputs.lines ?? []),
+            lockedFinanceDeductions: preview?.priorResult?.lines.filter(({ code }) => code === 'STAFF_LOAN' || code === 'ADVANCE'),
           },
         );
       if (
@@ -1257,6 +1375,28 @@ export class PayrollRunService {
           `Employee #${row.employeeId} is not ready for payroll. ${failedErrors(validation).join(' ')}`,
         );
       const lines = validation.preview.lines.map(toPayslipLine);
+      const lockedOffice = preview?.priorResult?.employeeDeductions ?? [];
+      const employeeDeductions = await this.employeeDeductions.applications(
+        manager, period, row.employeeId, {
+          currency: last.currency,
+          gross: validation.preview.grossPay,
+          net: PayrollMoney.fromCents(PayrollMoney.toCents(validation.preview.netPay) - PayrollMoney.toCents(preview?.priorCashPaid)),
+          componentCodes: lines.map(({ code }) => code),
+          payableThrough: calculation.snapshot.payableTo,
+          lockedApplications: lockedOffice,
+        },
+      );
+      const appliedLines = new Map<string, FinanceSalaryLine>();
+      for (const item of [...lockedOffice, ...employeeDeductions]) {
+        const current = appliedLines.get(item.componentCode);
+        appliedLines.set(item.componentCode, {
+          category: Line.OTHER_DEDUCTION,
+          code: item.componentCode,
+          label: item.name,
+          amount: PayrollMoney.add(current?.amount, item.amount),
+        });
+      }
+      lines.push(...appliedLines.values());
       const cashEarnings = PayrollMoney.add(
         ...validation.preview.lines
           .filter((line) => line.category === 'EARNING' && !line.nonCash)
@@ -1294,7 +1434,16 @@ export class PayrollRunService {
           amount: line.amount,
         };
       });
-      results.push({
+      const employeeDeducted = [...lockedOffice, ...employeeDeductions].reduce(
+        (total, item) => total + PayrollMoney.toCents(item.amount), 0n,
+      );
+      const employerContributions = PayrollMoney.add(...lines.filter((line) => line.category === Line.EMPLOYER_CONTRIBUTION).map((line) => line.amount));
+      const organizationalAllocations = preview ? undefined : allocatePayrollOrganization(organizationHistory.filter((assignment) => assignment.employee_id === row.employeeId), calculation, validation.preview.grossPay, employerContributions);
+      const employeeRewards = rewardAllocations.filter(({ employeeId }) => employeeId === row.employeeId);
+      if (employeeRewards.some(({ currency }) => currency !== last.currency)) {
+        throw new ConflictException('An approved reward uses a different currency from the payroll result.');
+      }
+      const result: PayrollRunResult = {
         employeeId: row.employeeId,
         enrollmentId: row.id,
         compensationVersionId: validation.compensationVersionId,
@@ -1302,19 +1451,19 @@ export class PayrollRunService {
         currency: last.currency,
         basicSalary: calculation.basicSalary,
         proration: calculation.snapshot,
+        ...(organizationalAllocations && { organizationalAllocations }),
         grossSalary: validation.preview.grossPay,
-        totalDeductions: validation.preview.totalDeductions,
-        netSalary: validation.preview.netPay,
-        employerContributions: PayrollMoney.add(
-          ...lines
-            .filter((line) => line.category === Line.EMPLOYER_CONTRIBUTION)
-            .map((line) => line.amount),
-        ),
+        totalDeductions: PayrollMoney.fromCents(PayrollMoney.toCents(deducted) + employeeDeducted),
+        netSalary: PayrollMoney.fromCents(PayrollMoney.toCents(validation.preview.netPay) - employeeDeducted),
+        ...(employeeDeductions.length > 0 && { employeeDeductions }),
+        ...(employeeRewards.length > 0 && { rewardAllocations: employeeRewards }),
+        ...(finalSettlement && { finalSettlementId: finalSettlement.id }),
+        employerContributions,
         lines,
         journal,
         recoveries,
         report: {
-          identity: reportIdentity(row.employee, last.baseSalary),
+          identity: { ...reportIdentity(row.employee, last.baseSalary), exitDate },
           taxableIncome: validation.preview.taxableIncome,
           statutory: validation.statutoryDetails ?? [],
           components: Object.fromEntries(
@@ -1350,7 +1499,11 @@ export class PayrollRunService {
             }),
           ),
         },
-      });
+      };
+      if (finalSettlement && financialFingerprint(result) !== finalSettlement.fingerprint) {
+        throw new ConflictException(`The final settlement ${finalSettlement.reference} changed. Review and approve a new calculation.`);
+      }
+      results.push(result);
       fingerprints.push(fingerprint);
       legacyFingerprints.push(legacyFingerprint);
       paidEmployees.add(row.employeeId);
@@ -1359,6 +1512,9 @@ export class PayrollRunService {
       throw new ConflictException(
         'An approved period input belongs to an employee omitted from this run.',
       );
+    if ([...regularSettlements.keys()].some((id) => !paidEmployees.has(id))) {
+      throw new ConflictException('An approved final settlement is missing from its scheduled payroll.');
+    }
     if (!results.length)
       throw new ConflictException(
         'No enrollment has payable days for this period.',
@@ -1572,6 +1728,68 @@ export class PayrollRunService {
     return members.get(level)?.has(memberId) ?? false;
   }
 
+  private async syncApprovalActions(
+    manager: EntityManager,
+    run: PayrollRun,
+    levels: PayrollRunApprovalLevel[],
+  ) {
+    const pending = run.status === 'CALCULATED' ? levels.find((level) => !level.decision) : undefined;
+    const repo = manager.getRepository(ActionItem);
+    const sourceKey = 'payroll-run:' + run.id + ':stage:' + (pending?.levelOrder ?? 0);
+    const eligible = new Set<number>();
+    if (pending) {
+      const assignments = await loadActiveApprovalMembers(manager, run.companyId, [pending]);
+      const acted = new Set(levels.flatMap(({ decision }) =>
+        decision && !decision.overrideReason ? [decision.companyUserId] : []));
+      const ids = [...(assignments.get(pending) ?? [])].filter((id) =>
+        id !== run.preparedBy && !acted.has(id));
+      const members = ids.length ? await manager.getRepository(CompanyUser).find({
+        where: { id: In(ids), company_id: run.companyId, status: 'active' },
+        relations: { role_assignments: { role: { permissions: true } },
+          permission_assignments: { permission: true } },
+      }) : [];
+      const required = pending.name === 'Review' ? 'payroll:runs-review' : 'payroll:runs-approve';
+      for (const member of members) {
+        if (hasPermission(getMembershipPermissions(member), required)) eligible.add(member.id);
+      }
+    }
+    const previous = await repo.find({
+      where: { companyId: run.companyId, sourceModule: 'payroll',
+        sourceEntityType: 'PAYROLL_RUN', sourceEntityId: String(run.id),
+        status: In([ActionItemStatusEnum.OPEN, ActionItemStatusEnum.IN_PROGRESS]) },
+    });
+    for (const item of previous) {
+      if (item.sourceKey === sourceKey && eligible.has(item.assigneeCompanyUserId)) continue;
+      item.status = levels.some((level) => level.decision &&
+        item.sourceKey === 'payroll-run:' + run.id + ':stage:' + level.levelOrder)
+        ? ActionItemStatusEnum.COMPLETED : ActionItemStatusEnum.CANCELLED;
+      item.completedAt = new Date();
+      await repo.save(item);
+    }
+    if (!pending) return;
+    const url = '/dashboard/payroll/activation?tab=periods&period=' + run.periodId;
+    const title = pending.name === 'Review' ? 'Payroll review required' : 'Payroll approval required';
+    for (const recipient of eligible) {
+      const item = await this.actions.upsertOpen({
+        companyId: run.companyId, assigneeCompanyUserId: recipient,
+        actionType: ActionItemTypeEnum.APPROVAL, sourceModule: 'payroll',
+        sourceEntityType: 'PAYROLL_RUN', sourceEntityId: run.id, sourceKey,
+        priority: NotificationPriorityEnum.HIGH, title, actionUrl: url,
+        metadata: { period_id: run.periodId, stage: pending.name },
+      }, {}, manager);
+      await this.notifications.createAndPush({
+        company_id: run.companyId, receiver_company_user_id: recipient,
+        category: NotificationCategoryEnum.HR, priority: NotificationPriorityEnum.HIGH,
+        type: 'PAYROLL_RUN_APPROVAL_PENDING', event_key: 'hr.payroll.approval_pending',
+        recipient_type: 'APPROVER', title,
+        message: 'Open Payroll Activation to review the pending workflow stage.',
+        related_module: 'payroll', entity_type: 'PAYROLL_RUN', entity_id: run.id,
+        action_url: url, metadata: { action_item_id: item.id },
+        dedupe_key: `payroll:run:${run.id}:${run.version}:${pending.levelOrder}:${recipient}`,
+      }, manager);
+    }
+  }
+
   private canLock(actor: AuthenticatedUser, run: PayrollRun) {
     return (
       hasPermission(actor.permissions, 'payroll:workflow-manage') ||
@@ -1608,14 +1826,15 @@ export class PayrollRunService {
     return period;
   }
 
+  acceptingInputs(period: PayrollPeriod) {
+    return [
+      PayrollPeriodStatusEnum.SCHEDULED,
+      PayrollPeriodStatusEnum.OPEN,
+    ].includes(period.status) && period.cutoffDate >= payrollBusinessDate();
+  }
+
   private assertInputWindow(period: PayrollPeriod) {
-    if (
-      ![
-        PayrollPeriodStatusEnum.SCHEDULED,
-        PayrollPeriodStatusEnum.OPEN,
-      ].includes(period.status) ||
-      period.cutoffDate < payrollBusinessDate()
-    )
+    if (!this.acceptingInputs(period))
       throw new ConflictException(
         'Select a payroll period still accepting inputs.',
       );

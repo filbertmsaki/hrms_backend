@@ -201,7 +201,7 @@ export class LeaveBalanceLedgerService {
       .addSelect('SUM(transaction.pending_delta_days)', 'pending_days')
       .addSelect(
         // An encashment reversal restores adjusted_days, so it counts here too.
-        "SUM(CASE WHEN transaction.transaction_type IN ('ADJUSTMENT', 'ENCASHMENT', 'MANUAL_CORRECTION') OR (transaction.transaction_type = 'CANCELLED_REVERSAL' AND transaction.metadata ->> 'encashment_request_id' IS NOT NULL) THEN transaction.amount_days ELSE 0 END)",
+        "SUM(CASE WHEN transaction.transaction_type IN ('ADJUSTMENT', 'ENCASHMENT', 'MANUAL_CORRECTION') OR (transaction.transaction_type = 'CANCELLED_REVERSAL' AND (transaction.metadata ->> 'encashment_request_id' IS NOT NULL OR transaction.metadata ->> 'exit_settlement_id' IS NOT NULL)) THEN transaction.amount_days ELSE 0 END)",
         'adjusted_days',
       )
       .addSelect('COUNT(transaction.id)', 'transaction_count')
@@ -987,6 +987,7 @@ export class LeaveBalanceLedgerService {
       effectiveDate: string;
       days: number;
       requestId: number;
+      exitSettlementId?: number;
       createdByCompanyUserId?: number | null;
       reason?: string | null;
       idempotencyKey: string;
@@ -1015,7 +1016,9 @@ export class LeaveBalanceLedgerService {
         createdByCompanyUserId: params.createdByCompanyUserId ?? null,
         reason: params.reason ?? 'Leave balance encashment approved',
         metadata: {
-          encashment_request_id: params.requestId,
+          ...(params.exitSettlementId
+            ? { exit_settlement_id: params.exitSettlementId }
+            : { encashment_request_id: params.requestId }),
           encashed_days: params.days,
           payroll_handoff_required: true,
         },
@@ -1044,6 +1047,7 @@ export class LeaveBalanceLedgerService {
       companyId: number;
       days: number;
       requestId: number;
+      exitSettlementId?: number;
       createdByCompanyUserId?: number | null;
       reason: string;
       idempotencyKey: string;
@@ -1069,7 +1073,9 @@ export class LeaveBalanceLedgerService {
         reason: params.reason,
         isReversal: true,
         metadata: {
-          encashment_request_id: params.requestId,
+          ...(params.exitSettlementId
+            ? { exit_settlement_id: params.exitSettlementId }
+            : { encashment_request_id: params.requestId }),
           reversed_days: params.days,
         },
       },

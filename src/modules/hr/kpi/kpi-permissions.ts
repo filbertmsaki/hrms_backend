@@ -25,6 +25,9 @@ export const KPI_PERMISSIONS = {
   evaluationHrReview: 'kpi_evaluations:hr-review',
   /** Act on HR reviews assigned to another reviewer. */
   evaluationHrOverride: 'kpi_evaluations:hr-override',
+  evaluationReadConfidential: 'kpi_evaluations:read-confidential',
+  exportReports: 'kpi_reports:export',
+  exportOwnReports: 'kpi_reports:export-own',
 } as const;
 
 export const kpiCan = (actor: AuthenticatedUser, permission: string) =>

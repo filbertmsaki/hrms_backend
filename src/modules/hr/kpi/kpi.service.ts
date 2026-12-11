@@ -7,7 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, IsNull, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { Company } from '../../companies/entities/company.entity';
 import { Branch } from '../branches/entities/branch.entity';
@@ -19,16 +19,22 @@ import {
 } from '../work-activities/entities/daily-activity.entities';
 import { User } from '../../users/entities/user.entity';
 import { HrAccessService } from '../shared/hr-access.service';
+import { normalizeDateInput } from '../shared/hr.utils';
+import { Position } from '../positions/entities/position.entity';
 import { KpiPeriodNotificationService } from './kpi-period-notification.service';
 import { KpiAssignmentNotificationService } from './kpi-assignment-notification.service';
 import { ScorecardTemplate } from './scorecard.entities';
+import { draftScorecardReplacements, lockScorecardPeriod } from './scorecard-replacement';
 import {
   AssignmentDto,
   AssignmentUpdateDto,
   DefinitionDto,
   EmployeeKpiProposalDto,
+  GeneratePositionKpisDto,
+  KpiInitiativeDto,
   PeriodDto,
   PeriodTimezoneDto,
+  PositionKpiMappingDto,
   ReviseKpiProposalDto,
   TargetRevisionDto,
   TemplateDto,
@@ -505,7 +511,7 @@ export class KpiService {
   ) {
     const where = this.ownProposalWhere(actor, id);
     const proposal = await this.assignments.findOneBy(where);
-    if (!proposal || proposal.proposalRevision == null)
+    if (!proposal || proposal.proposalRevision == null || proposal.organizationSnapshot?.generation || proposal.organizationSnapshot?.assignmentProposal)
       throw new NotFoundException('KPI proposal not found');
     const update = await this.assignments.update(
       {
@@ -545,13 +551,13 @@ export class KpiService {
     });
     return Promise.all(
       rows.map(async (row) => {
-        const employee = await this.employees.findOne({
+        const employee = row.subjectType === 'employee' ? await this.employees.findOne({
           where: { id: row.subjectId, company_id: row.companyId },
           relations: { company_user: { user: true } },
-        });
+        }) : null;
         const name = employee
           ? `${employee.first_name} ${employee.last_name}`.trim()
-          : `Employee #${row.subjectId}`;
+          : String(row.organizationSnapshot.subjectName ?? `${row.subjectType.replaceAll('_', ' ')} #${row.subjectId}`);
         const email = employee?.company_user?.user?.email;
         return {
           ...(await this.decorateAssignment(row)),
@@ -567,6 +573,7 @@ export class KpiService {
     approve: boolean,
     expectedRevision?: number,
     reason?: string,
+    replacementTarget?: Record<string, unknown>,
   ) {
     this.requireAssignmentPermission(actor, 'kpi_assignments:update');
     const companyId = this.company(actor);
@@ -578,27 +585,32 @@ export class KpiService {
     if (!proposal)
       throw new NotFoundException('Pending KPI proposal not found');
     if (
-      proposal.subjectId === actor.employeeId ||
+      (proposal.subjectType === 'employee' && proposal.subjectId === actor.employeeId) ||
       proposal.createdBy === actor.id
     ) {
       throw new ForbiddenException('You cannot review your own KPI proposal.');
     }
     if (
-      proposal.managerEmployeeId !== actor.employeeId &&
+      (!actor.employeeId || proposal.managerEmployeeId !== actor.employeeId) &&
       !(
         hasAnyPermission(actor.permissions, administrators) &&
         this.access.hasCompanyScope(actor)
       )
     )
       throw new ForbiddenException(
-        'Only the responsible manager may review this KPI proposal',
+        'Only the responsible manager or a company KPI administrator may review this proposal.',
       );
     const version = await this.versions.findOneBy({
       id: proposal.definitionVersionId,
       companyId,
     });
-    if (!version || version.publishedAt)
+    const usesPublishedDefinition = Boolean(proposal.organizationSnapshot?.generation || proposal.organizationSnapshot?.assignmentProposal);
+    if (!version || (usesPublishedDefinition ? !version.publishedAt : Boolean(version.publishedAt)))
       throw new ConflictException('KPI proposal has already changed');
+    if (replacementTarget) {
+      if (!usesPublishedDefinition || !approve) throw new BadRequestException('Only a proposed assignment of a published KPI can have its target adjusted during approval.');
+      validateTarget(version.measurementType, version.direction, replacementTarget);
+    }
     const explanation = reason?.trim();
     if (!approve && (!explanation || explanation.length > 2000)) {
       throw new BadRequestException(
@@ -612,6 +624,7 @@ export class KpiService {
       );
     }
     const status = approve ? 'active' : 'rejected';
+    const replacesId = proposal.organizationSnapshot?.replacesAssignmentId as number | undefined;
     const proposalHistory = [
       ...(proposal.proposalHistory ?? []),
       this.proposalEvent(
@@ -622,6 +635,31 @@ export class KpiService {
       ),
     ];
     await this.db.transaction(async (manager) => {
+      if (usesPublishedDefinition && approve) {
+        await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`kpi:${companyId}:${version.definitionId}:${proposal.subjectType}:${proposal.subjectId}`]);
+        const period = await manager.findOneByOrFail(KpiPeriod, { companyId, id: proposal.periodId });
+        const overlaps = await manager.getRepository(KpiAssignment).createQueryBuilder('a')
+          .innerJoin(KpiPeriod, 'p', 'p.id = a.periodId AND p.companyId = a.companyId')
+          .innerJoin(KpiDefinitionVersion, 'v', 'v.id = a.definitionVersionId AND v.companyId = a.companyId')
+          .where(`a.companyId = :companyId AND a.subjectType = :subjectType AND a.subjectId = :subjectId
+            AND a.status = 'active' AND v.definitionId = :definitionId AND p.startDate <= :end AND p.endDate >= :start`,
+          { companyId, subjectType: proposal.subjectType, subjectId: proposal.subjectId, definitionId: version.definitionId, start: period.startDate, end: period.endDate })
+          .getMany();
+        if (replacesId) {
+          await lockScorecardPeriod(manager, companyId, proposal.periodId);
+          if (overlaps.length !== 1 || overlaps[0].id !== replacesId || overlaps[0].periodId !== proposal.periodId)
+            throw new ConflictException('The original assignment changed. Generate a new replacement proposal.');
+          const retired = await manager.update(KpiAssignment, { id: replacesId, companyId, status: 'active' }, { status: 'inactive' });
+          if (!retired.affected) throw new ConflictException('The original assignment changed while reviewing the proposal.');
+        } else if (overlaps.length) {
+          throw new ConflictException('An active assignment already covers this KPI and period.');
+        }
+        if (!await manager.existsBy(KpiDefinition, { companyId, id: version.definitionId, status: 'published' })) {
+          throw new ConflictException('The source definition is no longer available for activation.');
+        }
+        if (replacementTarget) await manager.save(KpiTargetRevision, { companyId, assignmentId: id, revision: 2,
+          target: replacementTarget, reason: 'Target set at assignment approval', changedBy: actor.id });
+      }
       const update = await manager.update(
         KpiAssignment,
         {
@@ -636,7 +674,8 @@ export class KpiService {
         throw new ConflictException(
           'KPI proposal was reviewed by someone else',
         );
-      if (approve) {
+      if (approve && replacesId) await draftScorecardReplacements(manager, replacesId, proposal, actor.id);
+      if (approve && !usesPublishedDefinition) {
         const published = await manager.update(
           KpiDefinitionVersion,
           { id: version.id, companyId, publishedAt: IsNull() },
@@ -658,12 +697,207 @@ export class KpiService {
       proposalRevision: revision + 1,
       proposalHistory,
     };
-    void this.assignmentNotifications.notifyProposalDecision(
+    if (proposal.subjectType === 'employee') void this.assignmentNotifications.notifyProposalDecision(
       reviewed,
       version.name,
       approve,
     );
     return this.decorateAssignment(reviewed);
+  }
+
+  async createPositionMapping(actor: AuthenticatedUser, dto: PositionKpiMappingDto) {
+    const companyId = this.company(actor);
+    if (!kpiCan(actor, P.administer) || !this.access.hasCompanyScope(actor)) throw new ForbiddenException('Company KPI administration is required.');
+    const effectiveFrom = normalizeDateInput(dto.effectiveFrom, 'effectiveFrom');
+    return this.db.transaction(async (manager) => {
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`position-kpi:${companyId}:${dto.positionId}`]);
+      const position = await manager.findOneBy(Position, { company_id: companyId, id: dto.positionId });
+      const template = await manager.findOneBy(ScorecardTemplate, { companyId, id: dto.templateId, status: 'published' });
+      if (!position || !template) throw new NotFoundException('Choose a company position and published scorecard template.');
+      const definitions = new Set(dto.responsibilities.map(({ definitionId }) => definitionId));
+      if (definitions.size !== dto.responsibilities.length || definitions.size !== template.items.length ||
+          template.items.some(({ definitionId }) => !definitions.has(definitionId))) throw new BadRequestException('Map each template KPI to one responsibility and deliverable.');
+      const existing = await manager.query<{ effective_from: string }[]>(
+        'SELECT effective_from::text FROM position_kpi_mapping_versions WHERE company_id = $1 AND position_id = $2 ORDER BY effective_from DESC LIMIT 1',
+        [companyId, dto.positionId]);
+      if (existing[0]?.effective_from >= effectiveFrom) throw new ConflictException('Use an effective date after the existing job mapping.');
+      for (const item of dto.responsibilities) {
+        const version = await manager.findOne(KpiDefinitionVersion, { where: { companyId, definitionId: item.definitionId },
+          order: { version: 'DESC' } });
+        if (!version?.publishedAt || !await manager.existsBy(KpiDefinition, { companyId, id: item.definitionId, status: 'published' })) {
+          throw new BadRequestException('All mapped definitions must be published.');
+        }
+        validateTarget(version.measurementType, version.direction, item.target);
+        if (item.operationalSource) {
+          if (item.trainingProgramCode || version.measurementType !== 'numeric')
+            throw new BadRequestException('Use one verified source per numeric KPI.');
+          const source = item.operationalSource;
+          if (source.type === 'EXTERNAL_DAILY_METRIC') {
+            const [provider] = await manager.query(
+              "SELECT 1 FROM hr_evidence_providers WHERE company_id = $1 AND purpose = 'KPI' AND code = $2 AND active",
+              [companyId, source.providerCode ?? null],
+            );
+            if (!provider || !source.metricCode) throw new BadRequestException('Select an active KPI provider and metric code.');
+          }
+        }
+        if (item.trainingProgramCode) {
+          const [program] = await manager.query<{ id: number }[]>(
+            'SELECT id FROM training_program_versions WHERE company_id = $1 AND code = $2 AND effective_from <= $3 ORDER BY effective_from DESC LIMIT 1',
+            [companyId, item.trainingProgramCode, effectiveFrom],
+          );
+          if (version.measurementType !== 'numeric' || !program)
+            throw new BadRequestException('A training completion count requires a numeric KPI and a program effective on the mapping date.');
+        }
+      }
+      const responsibilities = dto.responsibilities.map((item) => ({ ...item, responsibility: item.responsibility.trim(), deliverable: item.deliverable.trim(),
+        weight: template.items.find(({ definitionId }) => definitionId === item.definitionId)!.weight }));
+      const [row] = await manager.query<Array<{ id: number }>>(`INSERT INTO position_kpi_mapping_versions
+        (company_id,position_id,template_id,effective_from,job_purpose,responsibilities,created_by) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7) RETURNING id`,
+        [companyId, position.id, template.id, effectiveFrom, dto.jobPurpose.trim(), JSON.stringify(responsibilities), actor.id]);
+      return { ...row, effectiveFrom, responsibilities };
+    });
+  }
+
+  async generatePositionAssignments(actor: AuthenticatedUser, dto: GeneratePositionKpisDto, preview: boolean) {
+    this.requireAssignmentPermission(actor, 'kpi_assignments:create');
+    const companyId = this.company(actor);
+    const period = await this.periods.findOneBy({ companyId, id: dto.periodId });
+    if (!period) throw new NotFoundException('KPI reporting period not found.');
+    const rows = await this.db.transaction(async (manager) => {
+      const result: Array<{ employeeId: number; status: string; assignmentId?: number; source?: Record<string, unknown> }> = [];
+      for (const employeeId of [...dto.employeeIds].sort((left, right) => left - right)) {
+        await this.subject(actor, 'employee', employeeId);
+        const employee = await manager.findOneBy(Employee, { company_id: companyId, id: employeeId });
+        if (!employee || employee.employment_status !== 'active' || (employee.exit_date && employee.exit_date < period.startDate)) {
+          throw new BadRequestException('All selected employees must be eligible for the period.');
+        }
+        const [role] = await manager.query<Array<{ position_id: number | null }>>(`
+          SELECT COALESCE(
+            (SELECT history.position_id FROM employee_positions history
+              WHERE history.company_id = $1 AND history.employee_id = $2 AND history.assignment_type = 'PRIMARY'
+                AND history.start_date <= $3 AND (history.end_date IS NULL OR history.end_date >= $3)
+                AND history.status IN ('ACTIVE','COMPLETED')
+              ORDER BY history.start_date DESC,history.id DESC LIMIT 1),
+            CASE WHEN NOT EXISTS (SELECT 1 FROM employee_positions WHERE company_id = $1 AND employee_id = $2 AND assignment_type = 'PRIMARY')
+            THEN $4::int ELSE NULL END
+          ) AS position_id
+        `, [companyId, employeeId, period.endDate, employee.primary_position_id]);
+        const [mapping] = await manager.query<Array<{ id: number; template_id: number; effective_from: string; job_purpose: string;
+          responsibilities: Array<{ definitionId: number; weight: string; responsibility: string; deliverable: string; target: Record<string, unknown>; trainingProgramCode?: string; operationalSource?: unknown }> }>>(
+          `SELECT id, template_id, effective_from::text, job_purpose, responsibilities FROM position_kpi_mapping_versions
+            WHERE company_id = $1 AND position_id = $2 AND effective_from <= $3 ORDER BY effective_from DESC LIMIT 1`,
+          [companyId, role.position_id, period.endDate]);
+        if (!mapping) { result.push({ employeeId, status: 'MAPPING_REQUIRED' }); continue; }
+        for (const item of [...mapping.responsibilities].sort((left, right) => left.definitionId - right.definitionId)) {
+          if (!preview) await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`kpi:${companyId}:${item.definitionId}:employee:${employeeId}`]);
+          const existing = await manager.getRepository(KpiAssignment).createQueryBuilder('a')
+            .innerJoin(KpiDefinitionVersion, 'v', 'v.id = a.definitionVersionId AND v.companyId = a.companyId')
+            .where(`a.companyId = :companyId AND a.subjectType = 'employee' AND a.subjectId = :employeeId AND a.periodId = :periodId
+              AND v.definitionId = :definitionId AND a.status IN ('pending_approval','active')`,
+            { companyId, employeeId, periodId: period.id, definitionId: item.definitionId }).getMany();
+          const source = { ...item, mappingId: mapping.id, templateId: mapping.template_id, positionId: role.position_id,
+            effectiveFrom: mapping.effective_from, jobPurpose: mapping.job_purpose };
+          const original = existing.length === 1 && existing[0].status === 'active' ? existing[0] : undefined;
+          const replacement = original && dto.replacementReason?.trim();
+          if (existing.length && !replacement) { result.push({ employeeId, status: 'EXISTS', source }); continue; }
+          if (preview) {
+            result.push({ employeeId, status: replacement ? 'REPLACEMENT_SUGGESTED' : 'SUGGESTED',
+              source: { ...source, replacesAssignmentId: replacement ? original?.id : undefined } });
+            continue;
+          }
+          const assignment = await this.createAssignment(actor, { definitionId: item.definitionId, periodId: period.id,
+            subjectType: 'employee', subjectId: employeeId, target: item.target },
+          { manager, source, replacement: replacement && original ? { id: original.id, reason: replacement } : undefined });
+          result.push({ employeeId, status: assignment.status, assignmentId: assignment.id, source });
+        }
+      }
+      return result;
+    });
+    for (const row of rows) {
+      if (!row.assignmentId) continue;
+      const result = await this.decorateAssignment(await this.assignments.findOneByOrFail({ companyId, id: row.assignmentId }));
+      void this.assignmentNotifications.notifyProposal(result, result.definitionVersion?.name ?? 'Position KPI');
+    }
+    return rows;
+  }
+
+  async positionMovementReviews(actor: AuthenticatedUser) {
+    this.requireAssignmentPermission(actor, 'kpi_assignments:create');
+    const companyId = this.company(actor);
+    const scope = await this.access.getAccessibleEmployeeIds(actor);
+    return this.db.query<Array<{ employeeId: number | null; employeeName: string; movementId: number | null;
+      effectiveOn: string; mappingId: number | null; sourceType: string; sourceId: number }>>(`
+      WITH scoped_employee AS (
+        SELECT id, primary_position_id, CONCAT(first_name, ' ', last_name) AS name FROM employees
+        WHERE company_id = $1 AND ($2::int[] IS NULL OR id = ANY($2::int[]))
+      ), review AS (
+        SELECT employee.id AS employee_id, employee.name, movement.effective_on,
+          movement.mapping_id, movement.movement_id, 'MOVEMENT' AS source_type, movement.movement_id AS source_id
+        FROM position_kpi_movement_reviews movement
+        JOIN scoped_employee employee ON employee.id = movement.employee_id
+        WHERE movement.company_id = $1
+        UNION ALL
+        SELECT employee.id, employee.name, event.effective_on,
+          mapping.id, NULL, event.source_type, event.source_id
+        FROM position_kpi_employment_reviews event
+        JOIN scoped_employee employee ON employee.id = event.employee_id
+        LEFT JOIN LATERAL (SELECT id FROM position_kpi_mapping_versions WHERE company_id = $1
+          AND position_id = employee.primary_position_id AND effective_from <= event.effective_on
+          ORDER BY effective_from DESC LIMIT 1) mapping ON true
+        WHERE event.company_id = $1
+        UNION ALL
+        SELECT employee.id, employee.name, mapping.effective_from, mapping.id, NULL, 'MAPPING', mapping.id
+        FROM position_kpi_mapping_versions mapping
+        JOIN scoped_employee employee ON employee.primary_position_id = mapping.position_id
+        WHERE mapping.company_id = $1
+        UNION ALL
+        SELECT NULL, label, start_date, NULL, NULL, 'PERIOD', id FROM phase1a_kpi_periods
+        WHERE company_id = $1 AND $2::int[] IS NULL
+        UNION ALL
+        SELECT NULL, name, start_date, NULL, NULL, 'OBJECTIVE', id FROM kpi_initiatives
+        WHERE company_id = $1 AND type = 'objective' AND $2::int[] IS NULL
+      )
+      SELECT employee_id AS "employeeId", name AS "employeeName", effective_on::text AS "effectiveOn",
+        mapping_id AS "mappingId", movement_id AS "movementId", source_type AS "sourceType", source_id AS "sourceId"
+      FROM review ORDER BY effective_on DESC, source_id DESC, employee_id LIMIT 100
+    `, [companyId, scope]);
+  }
+
+  async initiativeSubjects(actor: AuthenticatedUser) {
+    const companyId = this.company(actor);
+    if (!kpiCan(actor, P.administer) || !this.access.hasCompanyScope(actor)) throw new ForbiddenException('Company KPI administration is required.');
+    const company = await this.companies.findOneByOrFail({ id: companyId });
+    const initiatives = await this.db.query<Array<{ id: number; type: 'project' | 'objective'; name: string; code: string }>>(
+      'SELECT id,type,name,code FROM kpi_initiatives WHERE company_id = $1 ORDER BY name LIMIT 500', [companyId]);
+    return [{ id: companyId, name: company.name, type: 'company', code: company.slug }, ...initiatives];
+  }
+
+  async createInitiative(actor: AuthenticatedUser, dto: KpiInitiativeDto) {
+    const companyId = this.company(actor);
+    if (!kpiCan(actor, P.administer) || !this.access.hasCompanyScope(actor)) throw new ForbiddenException('Company KPI administration is required.');
+    const start = normalizeDateInput(dto.startDate, 'startDate');
+    const end = dto.endDate ? normalizeDateInput(dto.endDate, 'endDate') : null;
+    if (end && end < start) throw new BadRequestException('The initiative must end on or after its start.');
+    const [row] = await this.db.query<Array<{ id: number }>>(`INSERT INTO kpi_initiatives (company_id,type,code,name,description,start_date,end_date,created_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (company_id,type,code) DO NOTHING RETURNING id`,
+      [companyId, dto.type, dto.code, dto.name.trim(), dto.description.trim(), start, end, actor.id]);
+    if (!row) throw new ConflictException('This KPI initiative code already exists.');
+    return row;
+  }
+
+  async acknowledgeAssignment(actor: AuthenticatedUser, id: number) {
+    const companyId = this.company(actor);
+    if (!kpiCan(actor, P.selfService) || !actor.employeeId) throw new ForbiddenException('Employee KPI access is required.');
+    return this.db.transaction(async (manager) => {
+      const row = await manager.findOne(KpiAssignment, { where: { companyId, id, subjectType: 'employee', subjectId: actor.employeeId!, status: 'active' },
+        lock: { mode: 'pessimistic_write' } });
+      if (!row) throw new NotFoundException('Active personal assignment not found.');
+      if (!row.acknowledgedAt) {
+        row.acknowledgedAt = new Date();
+        await manager.save(row);
+      }
+      return { id, acknowledgedAt: row.acknowledgedAt };
+    });
   }
   async listDefinitions(
     actor: AuthenticatedUser,
@@ -1143,6 +1377,19 @@ export class KpiService {
   ) {
     const companyId = this.company(actor);
     const companyWriter = hasAnyPermission(actor.permissions, administrators);
+    if (type === 'company' || type === 'project' || type === 'objective') {
+      if (!companyWriter || !this.access.hasCompanyScope(actor)) throw new ForbiddenException('Company KPI administration is required.');
+      if (type === 'company') {
+        if (id !== companyId) throw new NotFoundException('Company KPI subject not found.');
+        const company = await this.companies.findOneByOrFail({ id: companyId });
+        return { companyId, subjectName: company.name };
+      }
+      const [initiative] = await this.db.query<Array<{ name: string; code: string; start: string; end: string | null }>>(`
+        SELECT name,code,start_date::text AS start,end_date::text AS end FROM kpi_initiatives WHERE company_id = $1 AND id = $2 AND type = $3
+      `, [companyId, id, type]);
+      if (!initiative) throw new NotFoundException('KPI initiative not found.');
+      return { companyId, subjectName: initiative.name, initiativeCode: initiative.code, initiativeStart: initiative.start, initiativeEnd: initiative.end };
+    }
     const departmentManager =
       kpiCan(actor, P.manage) &&
       !companyWriter &&
@@ -1301,7 +1548,11 @@ export class KpiService {
       throw error;
     }
   }
-  async createAssignment(actor: AuthenticatedUser, dto: AssignmentDto) {
+  async createAssignment(actor: AuthenticatedUser, dto: AssignmentDto, generation?: {
+    manager: EntityManager;
+    source: Record<string, unknown>;
+    replacement?: { id: number; reason: string };
+  }) {
     this.requireAssignmentPermission(actor, 'kpi_assignments:create');
     const companyId = this.company(actor);
     if (
@@ -1359,6 +1610,10 @@ export class KpiService {
     )
       throw new ForbiddenException('Cannot assign a KPI to yourself');
     const snapshot = await this.subject(actor, dto.subjectType, dto.subjectId);
+    if ('initiativeStart' in snapshot && snapshot.initiativeStart &&
+        (snapshot.initiativeStart > period.endDate || (snapshot.initiativeEnd && snapshot.initiativeEnd < period.startDate))) {
+      throw new BadRequestException('The reporting period does not overlap the initiative dates.');
+    }
     const reportingManagerId = (
       snapshot as { managerEmployeeId?: number | null }
     ).managerEmployeeId;
@@ -1374,33 +1629,35 @@ export class KpiService {
       );
     if (responsibleManagerId) await this.owner(companyId, responsibleManagerId);
     validateTarget(published.measurementType, published.direction, dto.target);
-    const result = await this.db.transaction(async (manager) => {
+    const save = async (manager: EntityManager) => {
       await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `kpi:${companyId}:${definition.id}:${dto.subjectType}:${dto.subjectId}`,
       ]);
-      const overlap = await manager
+      const overlaps = await manager
         .getRepository(KpiAssignment)
         .createQueryBuilder('a')
         .innerJoin(KpiPeriod, 'p', 'p.id = a.periodId')
         .innerJoin(KpiDefinitionVersion, 'v', 'v.id = a.definitionVersionId')
         .where(
-          'a.companyId = :companyId AND v.definition_id = :definitionId AND a.subjectType = :subjectType AND a.subjectId = :subjectId AND a.status = :status',
+          'a.companyId = :companyId AND v.definition_id = :definitionId AND a.subjectType = :subjectType AND a.subjectId = :subjectId AND a.status IN (:...statuses)',
           {
             companyId,
             definitionId: definition.id,
             subjectType: dto.subjectType,
             subjectId: dto.subjectId,
-            status: 'active',
+            statuses: ['active', 'pending_approval'],
           },
         )
         .andWhere('p.start_date <= :endDate AND p.end_date >= :startDate', {
           startDate: period.startDate,
           endDate: period.endDate,
         })
-        .getOne();
-      if (overlap)
+        .getMany();
+      const original = generation?.replacement;
+      if (original ? (overlaps.length !== 1 || overlaps[0].id !== original.id ||
+        overlaps[0].status !== 'active' || overlaps[0].periodId !== period.id) : overlaps.length > 0)
         throw new ConflictException(
-          'Active KPI assignment overlaps this period',
+          'A pending or active KPI assignment overlaps this period',
         );
       const assignment = await manager.save(
         KpiAssignment,
@@ -1411,8 +1668,13 @@ export class KpiService {
           subjectType: dto.subjectType,
           subjectId: dto.subjectId,
           managerEmployeeId: responsibleManagerId ?? null,
-          organizationSnapshot: snapshot,
-          status: 'active',
+          organizationSnapshot: generation ? {
+            ...snapshot, generation: generation.source,
+            ...(original ? { replacesAssignmentId: original.id, replacementReason: original.reason } : {}),
+          } : { ...snapshot, assignmentProposal: true },
+          status: 'pending_approval',
+          proposalRevision: 1,
+          proposalHistory: [this.proposalEvent(actor, 'submitted', published.id, original?.reason)],
           createdBy: actor.id,
         }),
       );
@@ -1423,7 +1685,7 @@ export class KpiService {
           assignmentId: assignment.id,
           revision: 1,
           target: dto.target,
-          reason: 'Initial target',
+          reason: generation ? 'Position responsibility proposal' : 'Initial target',
           changedBy: actor.id,
         }),
       );
@@ -1433,9 +1695,10 @@ export class KpiService {
         period,
         currentTarget: target,
       };
-    });
-    if (dto.subjectType === 'employee')
-      void this.assignmentNotifications.notify(result);
+    };
+    const result = generation ? await save(generation.manager) : await this.db.transaction(save);
+    if (!generation && result.managerEmployeeId)
+      void this.assignmentNotifications.notifyProposal(result, published.name);
     return result;
   }
   async listAssignments(actor: AuthenticatedUser) {

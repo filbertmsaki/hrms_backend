@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { EntityManager, IsNull, Repository } from 'typeorm';
 import { AttendanceHoliday } from '../../attendance/holidays/entities/holiday.entity';
 import { AttendanceScheduleResolverService } from '../../attendance/processing/attendance-schedule-resolver.service';
 import { Employee } from '../../employees/entities/employee.entity';
@@ -39,6 +39,39 @@ export class LeaveDurationCalculatorService {
     private readonly scheduleResolver: AttendanceScheduleResolverService,
     private readonly configService: ConfigService,
   ) {}
+
+  async nextScheduledDay(
+    companyId: number,
+    employeeId: number,
+    endDate: string,
+    manager = this.holidayRepository.manager as EntityManager,
+  ) {
+    const end = Date.parse(`${endDate}T00:00:00Z`);
+    const dates = Array.from({ length: 28 }, (_, index) =>
+      new Date(end + (index + 1) * 86_400_000).toISOString().slice(0, 10),
+    );
+    const [schedule, blocked] = await Promise.all([
+      this.scheduleResolver.resolveForDateRange(companyId, employeeId, dates),
+      manager.query<{ date: string }[]>(`
+        SELECT day::date::text date FROM unnest($3::date[]) day
+        WHERE EXISTS (
+          SELECT 1 FROM leave_requests r WHERE r.company_id = $1 AND r.employee_id = $2
+            AND r.status = 'approved' AND r.duration_type = 'FULL_DAY'
+            AND day BETWEEN r.start_date AND r.end_date
+        ) OR EXISTS (
+          SELECT 1 FROM attendance_business_trips duty WHERE duty.company_id = $1
+            AND duty.employee_id = $2 AND lower(duty.status) = 'approved'
+            AND day BETWEEN duty.start_date AND duty.end_date AND duty.activity_type <> 'FIELD_VISIT'
+            AND COALESCE(duty.metadata->>'training_partial', 'false') <> 'true'
+        )
+      `, [companyId, employeeId, dates]),
+    ]);
+    const absent = new Set(blocked.map((row) => row.date));
+    return schedule.find((day) =>
+      !day.isOffDay && !day.isHoliday && day.scheduleStartAt && day.scheduleEndAt
+      && !absent.has(day.scheduleDate),
+    )?.scheduleDate ?? null;
+  }
 
   private dateRange(startDate: string, endDate: string): string[] {
     const start = new Date(`${startDate}T00:00:00.000Z`);

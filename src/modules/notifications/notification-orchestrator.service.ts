@@ -1,6 +1,11 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, IsNull, Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { CompanyUser } from '../companies/entities/company-user.entity';
 import { normalizeTanzaniaPhone } from '../../common/utils/tanzania-phone.util';
 import { NotificationCategoryEnum } from './enums/notification-category.enum';
@@ -47,6 +52,10 @@ export type CreateNotificationInput = {
   is_mandatory?: boolean;
   payload?: Record<string, unknown> | null;
   channels?: NotificationChannelEnum[];
+  recipient_type?: string;
+  managed_occurrence_id?: number;
+  fallback_channel?: NotificationChannelEnum;
+  use_company_smtp?: boolean;
 };
 
 @Injectable()
@@ -70,6 +79,42 @@ export class NotificationOrchestratorService {
   ) {}
 
   async create(input: CreateNotificationInput, manager?: EntityManager) {
+    if (
+      input.action_url &&
+      !/^\/(?![\/\\])[^\\\u0000-\u001f]*$/.test(input.action_url)
+    ) {
+      throw new BadRequestException(
+        'Notification links must use an internal application path',
+      );
+    }
+    if (manager?.queryRunner?.isTransactionActive) {
+      return this.persist(input, manager);
+    }
+    let outboxId: number | undefined;
+    const notification = await (
+      manager ?? this.notificationRepository.manager
+    ).transaction((transaction) =>
+      this.persist(input, transaction, (id) => {
+        outboxId = id;
+      }),
+    );
+    if (outboxId !== undefined) {
+      void this.notificationQueueService
+        .enqueueOutboxEvent(outboxId)
+        .catch(() =>
+          this.logger.warn(
+            'Notification queue hint failed. PostgreSQL will pick up the outbox event.',
+          ),
+        );
+    }
+    return notification;
+  }
+
+  private async persist(
+    input: CreateNotificationInput,
+    manager: EntityManager,
+    onOutboxCreated?: (id: number) => void,
+  ) {
     const notifications =
       manager?.getRepository(AppNotification) ?? this.notificationRepository;
     const memberships =
@@ -82,6 +127,7 @@ export class NotificationOrchestratorService {
       where: {
         id: input.receiver_company_user_id,
         company_id: input.company_id,
+        status: 'active',
       },
       relations: {
         user: true,
@@ -95,12 +141,22 @@ export class NotificationOrchestratorService {
     const dedupeKey = input.dedupe_key?.trim() || null;
 
     if (dedupeKey) {
+      await manager.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [
+          JSON.stringify([
+            'notification',
+            input.company_id,
+            input.receiver_company_user_id,
+            dedupeKey,
+          ]),
+        ],
+      );
       const existing = await notifications.findOne({
         where: {
           company_id: input.company_id,
           receiver_company_user_id: input.receiver_company_user_id,
           dedupe_key: dedupeKey,
-          archived_at: IsNull(),
         },
         relations: {
           sender_company_user: { user: true },
@@ -118,7 +174,7 @@ export class NotificationOrchestratorService {
     const payload = input.payload ?? input.metadata ?? {};
     // Older callers put template_code inside metadata; accept both.
     const metadataTemplateCode = input.metadata?.template_code;
-    const templateCode =
+    const callerTemplateCode =
       input.template_code?.trim() ||
       (typeof metadataTemplateCode === 'string'
         ? metadataTemplateCode.trim()
@@ -128,16 +184,20 @@ export class NotificationOrchestratorService {
 
     // An admin-managed rule for the event overrides channels and priority,
     // and a disabled rule suppresses the notification entirely.
-    const rule = eventKey
-      ? await this.notificationConfigurationService.resolveRule(
-          input.company_id,
-          eventKey,
-        )
-      : null;
+    const rule =
+      eventKey && !input.managed_occurrence_id
+        ? await this.notificationConfigurationService.resolveRule(
+            input.company_id,
+            eventKey,
+            type,
+            input.recipient_type,
+          )
+        : null;
     if (rule && !rule.enabled && !input.is_mandatory) {
       return null;
     }
 
+    const templateCode = rule?.templateCode ?? callerTemplateCode;
     const renderedTemplate = templateCode
       ? await this.notificationConfigurationService.renderTemplate(
           input.company_id,
@@ -145,23 +205,22 @@ export class NotificationOrchestratorService {
           payload,
         )
       : null;
-    let requestedChannels = rule?.channels?.length
+    const requestedChannels = rule?.channels?.length
       ? rule.channels
       : input.channels?.length
         ? input.channels
         : [input.delivery_channel ?? NotificationChannelEnum.IN_APP];
     const priority =
       rule?.priority ?? input.priority ?? NotificationPriorityEnum.MEDIUM;
-    if (
-      !requestedChannels.includes(NotificationChannelEnum.PUSH) &&
-      (await this.notificationChannelManagementService.isChannelGloballyEnabled(
-        NotificationChannelEnum.PUSH,
-      ))
-    ) {
-      requestedChannels = [...requestedChannels, NotificationChannelEnum.PUSH];
-    }
+    const fallback =
+      input.fallback_channel &&
+      !requestedChannels.includes(input.fallback_channel)
+        ? input.fallback_channel
+        : undefined;
     const { supported: supportedRequestedChannels, unsupported } =
-      partitionNotificationChannels(requestedChannels);
+      partitionNotificationChannels(
+        fallback ? [...requestedChannels, fallback] : requestedChannels,
+      );
 
     const {
       enabledChannels: systemEnabledChannels,
@@ -183,80 +242,84 @@ export class NotificationOrchestratorService {
           systemEnabledChannels,
         );
 
-    let created: AppNotification;
-
-    try {
-      created = await notifications.save(
-        notifications.create({
-          company_id: input.company_id,
-          sender_company_user_id: input.sender_company_user_id ?? null,
-          receiver_company_user_id: input.receiver_company_user_id,
-          type,
-          category: input.category ?? NotificationCategoryEnum.GENERAL,
-          priority,
-          title: renderedTemplate?.title ?? input.title,
-          message: renderedTemplate?.systemMessage ?? input.message,
-          related_module: input.related_module ?? null,
-          entity_type: input.entity_type ?? null,
-          entity_id:
-            input.entity_id === undefined || input.entity_id === null
-              ? null
-              : String(input.entity_id),
-          branch_id: input.branch_id ?? null,
-          department_id: input.department_id ?? null,
-          action_url: input.action_url ?? null,
-          metadata: {
-            ...(input.metadata ?? {}),
-            ...(renderedTemplate?.emailSubject
-              ? { email_subject: renderedTemplate.emailSubject }
-              : {}),
-            ...(renderedTemplate?.emailBody
-              ? { email_body: renderedTemplate.emailBody }
-              : {}),
-            ...(renderedTemplate?.mobileMessage
-              ? { mobile_message: renderedTemplate.mobileMessage }
-              : {}),
-          },
-          status: NotificationStatusEnum.UNREAD,
-          seen_at: null,
-          read_at: null,
-          delivery_channel:
-            requestedChannels[0] ?? NotificationChannelEnum.IN_APP,
-          delivery_status:
-            input.delivery_status ?? NotificationDeliveryStatusEnum.PENDING,
-          dedupe_key: dedupeKey,
-          expires_at: input.expires_at ?? null,
-          archived_at: null,
-          event_key: eventKey,
-          template_code: templateCode,
-          is_mandatory: input.is_mandatory ?? false,
-          payload: input.payload ?? null,
-        }),
-      );
-    } catch (error) {
-      if (!manager && dedupeKey && this.isUniqueViolation(error)) {
-        const existing = await notifications.findOneOrFail({
-          where: {
-            company_id: input.company_id,
-            receiver_company_user_id: input.receiver_company_user_id,
-            dedupe_key: dedupeKey,
-          },
-          relations: {
-            sender_company_user: { user: true },
-            receiver_company_user: { user: true },
-          },
-        });
-        return this.mapNotification(existing);
-      }
-      throw error;
-    }
+    const created = await notifications.save(
+      notifications.create({
+        company_id: input.company_id,
+        sender_company_user_id: input.sender_company_user_id ?? null,
+        receiver_company_user_id: input.receiver_company_user_id,
+        type,
+        category: input.category ?? NotificationCategoryEnum.GENERAL,
+        priority,
+        title: renderedTemplate?.title ?? input.title,
+        message: renderedTemplate?.systemMessage ?? input.message,
+        related_module: input.related_module ?? null,
+        entity_type: input.entity_type ?? null,
+        entity_id:
+          input.entity_id === undefined || input.entity_id === null
+            ? null
+            : String(input.entity_id),
+        branch_id: input.branch_id ?? null,
+        department_id: input.department_id ?? null,
+        action_url: input.action_url ?? null,
+        metadata: {
+          ...(input.metadata ?? {}),
+          ...(input.managed_occurrence_id
+            ? { managed_occurrence_id: input.managed_occurrence_id }
+            : {}),
+          ...(input.use_company_smtp ? { use_company_smtp: true } : {}),
+          ...(renderedTemplate
+            ? {
+                notification_template_id: renderedTemplate.template.id,
+                notification_template_version:
+                  renderedTemplate.template.version ?? 1,
+              }
+            : {}),
+          ...(renderedTemplate?.emailSubject
+            ? { email_subject: renderedTemplate.emailSubject }
+            : {}),
+          ...(renderedTemplate?.emailBody
+            ? { email_body: renderedTemplate.emailBody }
+            : {}),
+          ...(renderedTemplate?.mobileMessage
+            ? { mobile_message: renderedTemplate.mobileMessage }
+            : {}),
+        },
+        status: NotificationStatusEnum.UNREAD,
+        seen_at: null,
+        read_at: null,
+        delivery_channel:
+          requestedChannels[0] ?? NotificationChannelEnum.IN_APP,
+        delivery_status:
+          input.delivery_status ?? NotificationDeliveryStatusEnum.PENDING,
+        dedupe_key: dedupeKey,
+        in_app_visible:
+          !input.managed_occurrence_id &&
+          allowedChannels.includes(NotificationChannelEnum.IN_APP),
+        expires_at: input.expires_at ?? null,
+        archived_at: null,
+        event_key: eventKey,
+        template_code: templateCode,
+        is_mandatory: input.is_mandatory ?? false,
+        payload: input.payload ?? null,
+      }),
+    );
 
     await this.createDeliveryRows(
       created.id,
-      allowedChannels,
+      allowedChannels.filter((channel) => channel !== fallback),
       receiver,
       deliveries,
     );
+    if (fallback && allowedChannels.includes(fallback)) {
+      await deliveries.save(
+        deliveries.create({
+          notificationId: created.id,
+          channel: fallback,
+          recipientAddress: this.resolveRecipientAddress(fallback, receiver),
+          status: NotificationDeliveryStatusEnum.WAITING_FALLBACK,
+        }),
+      );
+    }
 
     for (const { channel, reason } of systemDisabledChannels) {
       await deliveries.save(
@@ -300,8 +363,7 @@ export class NotificationOrchestratorService {
       outbox.create({ notificationId: created.id }),
     );
     // The outbox sweep will pick up transactional events after commit.
-    if (!manager)
-      void this.notificationQueueService.enqueueOutboxEvent(outboxEvent.id);
+    onOutboxCreated?.(outboxEvent.id);
 
     const notification = await notifications.findOneOrFail({
       where: { id: created.id },
@@ -359,14 +421,6 @@ export class NotificationOrchestratorService {
     }
 
     return null;
-  }
-
-  private isUniqueViolation(error: unknown): boolean {
-    return (
-      typeof error === 'object' &&
-      error !== null &&
-      (error as { code?: string }).code === '23505'
-    );
   }
 
   mapNotification(

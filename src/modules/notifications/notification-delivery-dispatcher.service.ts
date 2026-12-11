@@ -1,12 +1,13 @@
 import { SmsDeliveryDisabledError } from '../sms/sms-settings.service';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
-import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, LessThanOrEqual, Repository } from 'typeorm';
+import { InjectRepository } from '@nestjs/typeorm';
+import { In, LessThanOrEqual, Repository } from 'typeorm';
 import { PostgresAdvisoryLockService } from '../../common/database/postgres-advisory-lock.service';
 import { MailService } from '../mail/mail.service';
 import { SmsService } from '../sms/sms.service';
 import { normalizeTanzaniaPhone } from '../../common/utils/tanzania-phone.util';
+import { onboardingNotificationVisibilitySql } from '../hr/onboarding/utils/workflow-visibility';
 import { payrollContractNotificationVisibilitySql } from '../hr/payroll/services/payroll-contract-warning';
 import { NotificationsGateway } from './notifications.gateway';
 import { AppNotification } from './entities/app-notification.entity';
@@ -19,9 +20,17 @@ import { unsupportedNotificationChannelMessage } from './notification-channel-po
 import { NotificationChannelManagementService } from './notification-channel-management.service';
 import { PushNotificationService } from './push-notification.service';
 import { WebPushService } from './web-push.service';
+import { NotificationPreferencesService } from './notification-preferences.service';
+import {
+  classifyDeliveryFailure,
+  nextDeliveryAttempt,
+} from './notification-retry';
+import { NotificationEligibilityService } from './automation/notification-eligibility.service';
+import { NotificationDeliveryEvidenceService } from './notification-delivery-evidence.service';
+import { ReportSmtpService } from '../scheduled-reporting/services/report-smtp.service';
+import { NotificationEmployeeAttachmentsService } from './notification-employee-attachments.service';
 
-export const NOTIFICATION_OUTBOX_DISPATCH_LOCK_KEY =
-  'notifications:outbox-dispatch';
+const MAX_OUTBOX_ATTEMPTS = 5;
 
 @Injectable()
 export class NotificationDeliveryDispatcherService {
@@ -30,8 +39,6 @@ export class NotificationDeliveryDispatcherService {
   );
 
   constructor(
-    @InjectDataSource()
-    private readonly dataSource: DataSource,
     @InjectRepository(NotificationOutboxEvent)
     private readonly outboxRepository: Repository<NotificationOutboxEvent>,
     @InjectRepository(NotificationDelivery)
@@ -45,97 +52,140 @@ export class NotificationDeliveryDispatcherService {
     private readonly notificationChannelManagementService: NotificationChannelManagementService,
     private readonly pushNotificationService: PushNotificationService,
     private readonly webPushService: WebPushService,
+    private readonly preferencesService: NotificationPreferencesService,
+    private readonly eligibility: NotificationEligibilityService,
+    private readonly evidence: NotificationDeliveryEvidenceService,
+    private readonly companySmtp: ReportSmtpService,
+    @Optional() private readonly employeeAttachments?: NotificationEmployeeAttachmentsService,
   ) {}
 
   @Interval(10000)
   async dispatch(): Promise<void> {
-    await this.advisoryLockService.runWithLock(
-      NOTIFICATION_OUTBOX_DISPATCH_LOCK_KEY,
-      async () => this.processDue(),
-    );
-  }
-
-  private async processDue(): Promise<void> {
+    const now = new Date();
     const candidates = await this.outboxRepository.find({
-      where: { status: 'PENDING' },
+      where: [
+        { status: 'PENDING' },
+        { status: 'PROCESSING' },
+        { status: 'FAILED', nextAttemptAt: LessThanOrEqual(now) },
+      ],
       order: { id: 'ASC' },
       take: 20,
     });
-
     for (const candidate of candidates) {
       await this.processOutboxEvent(candidate.id);
     }
+    await this.releaseFallbackDeliveries();
 
     const retryable = await this.deliveryRepository.find({
-      where: {
-        status: NotificationDeliveryStatusEnum.FAILED,
-        nextRetryAt: LessThanOrEqual(new Date()),
-      },
-      order: { id: 'ASC' },
+      where: [
+        {
+          status: In([
+            NotificationDeliveryStatusEnum.FAILED,
+            NotificationDeliveryStatusEnum.RETRYING,
+          ]),
+          nextRetryAt: LessThanOrEqual(now),
+        },
+        {
+          status: NotificationDeliveryStatusEnum.SENDING,
+          lastAttemptAt: LessThanOrEqual(new Date(now.getTime() - 300_000)),
+        },
+      ],
+      order: { nextRetryAt: 'ASC', id: 'ASC' },
       take: 20,
     });
-
     for (const delivery of retryable) {
       await this.deliverOne(delivery.id);
     }
   }
 
-  async processOutboxEvent(id: number): Promise<void> {
-    try {
-      await this.dataSource.transaction(async (manager) => {
-        const repository = manager.getRepository(NotificationOutboxEvent);
-        const event = await repository
-          .createQueryBuilder('event')
-          .setLock('pessimistic_write')
-          .where('event.id = :id', { id })
-          .getOne();
+  private async releaseFallbackDeliveries() {
+    await this.deliveryRepository.query(`
+      WITH ready AS (
+        SELECT fallback.id,
+          bool_or(primary_delivery.status = 'PERMANENT_FAILURE') any_failure,
+          bool_or(primary_delivery.status IN ('ACCEPTED', 'DELIVERED', 'UNKNOWN')) any_sufficient
+        FROM notification_deliveries fallback JOIN notification_deliveries primary_delivery
+          ON primary_delivery.notification_id = fallback.notification_id AND primary_delivery.id <> fallback.id
+        WHERE fallback.status = 'WAITING_FALLBACK'
+        GROUP BY fallback.id
+        HAVING NOT bool_or(
+          primary_delivery.status IN ('PENDING', 'SENDING', 'FAILED', 'RETRYING', 'WAITING_FALLBACK')
+        )
+        ORDER BY fallback.id LIMIT 100
+      )
+      UPDATE notification_deliveries fallback
+      SET status = CASE WHEN ready.any_failure AND NOT ready.any_sufficient THEN 'RETRYING' ELSE 'SKIPPED' END,
+        next_retry_at = CASE WHEN ready.any_failure AND NOT ready.any_sufficient THEN now() ELSE NULL END,
+        last_error = CASE WHEN ready.any_failure AND NOT ready.any_sufficient THEN NULL
+          ELSE 'Fallback is unnecessary or provider outcome is uncertain' END,
+        updated_at = now()
+      FROM ready WHERE fallback.id = ready.id AND fallback.status = 'WAITING_FALLBACK'
+    `);
+  }
 
-        if (!event || event.status !== 'PENDING') {
+  async processOutboxEvent(id: number): Promise<void> {
+    await this.advisoryLockService.runWithLock(
+      'notification-outbox:' + id,
+      async () => {
+        const event = await this.outboxRepository.findOneBy({ id });
+        if (
+          !event ||
+          ['PROCESSED', 'ABANDONED'].includes(event.status) ||
+          (event.nextAttemptAt && event.nextAttemptAt.getTime() > Date.now())
+        ) {
           return;
         }
 
-        event.status = 'PROCESSING';
-        await repository.save(event);
-      });
-
-      const deliveries = await this.deliveryRepository.find({
-        where: {
-          notificationId: (
-            await this.outboxRepository.findOneOrFail({ where: { id } })
-          ).notificationId,
-          status: NotificationDeliveryStatusEnum.PENDING,
-        },
-      });
-
-      for (const delivery of deliveries) {
-        await this.deliverOne(delivery.id);
-      }
-
-      await this.outboxRepository.update(id, {
-        status: 'PROCESSED',
-        processedAt: new Date(),
-      });
-    } catch (error) {
-      this.logger.error(
-        `Failed to process notification outbox event ${id}: ${(error as Error).message}`,
-        error instanceof Error ? error.stack : undefined,
-      );
-
-      await this.outboxRepository
-        .createQueryBuilder()
-        .update(NotificationOutboxEvent)
-        .set({
-          attemptCount: () => '"attempt_count" + 1',
-          status: 'FAILED',
-          lastError:
-            error instanceof Error ? error.message : 'Outbox processing failed',
-        } as never)
-        .where('id = :id', { id })
-        .execute();
-    }
+        try {
+          await this.outboxRepository.update(id, {
+            status: 'PROCESSING',
+            nextAttemptAt: null,
+          });
+          const deliveries = await this.deliveryRepository.find({
+            where: {
+              notificationId: event.notificationId,
+              status: In([
+                NotificationDeliveryStatusEnum.PENDING,
+                NotificationDeliveryStatusEnum.SENDING,
+              ]),
+            },
+          });
+          for (const delivery of deliveries) {
+            await this.deliverOne(delivery.id);
+          }
+          await this.outboxRepository.update(id, {
+            status: 'PROCESSED',
+            processedAt: new Date(),
+            lastError: null,
+          });
+        } catch {
+          const attemptCount = event.attemptCount + 1;
+          await this.outboxRepository.update(id, {
+            attemptCount,
+            status:
+              attemptCount >= MAX_OUTBOX_ATTEMPTS ? 'ABANDONED' : 'FAILED',
+            nextAttemptAt:
+              attemptCount >= MAX_OUTBOX_ATTEMPTS
+                ? null
+                : nextDeliveryAttempt(attemptCount),
+            lastError: 'Outbox processing failed',
+          });
+          this.logger.error(
+            'Notification outbox processing failed for event ' + id,
+          );
+        }
+      },
+    );
   }
 
   async deliverOne(deliveryId: number): Promise<void> {
+    await this.advisoryLockService.runWithLock(
+      'notification-delivery:' + deliveryId,
+      () => this.processDelivery(deliveryId),
+    );
+  }
+
+  private async processDelivery(deliveryId: number): Promise<void> {
     const delivery = await this.deliveryRepository.findOne({
       where: { id: deliveryId },
       relations: {
@@ -145,26 +195,83 @@ export class NotificationDeliveryDispatcherService {
       },
     });
 
-    if (!delivery) {
+    if (
+      !delivery ||
+      ![
+        NotificationDeliveryStatusEnum.PENDING,
+        NotificationDeliveryStatusEnum.SENDING,
+        NotificationDeliveryStatusEnum.FAILED,
+        NotificationDeliveryStatusEnum.RETRYING,
+      ].includes(delivery.status)
+    ) {
+      return;
+    }
+    if (delivery.status === NotificationDeliveryStatusEnum.SENDING) {
+      await this.finishDelivery(
+        delivery,
+        delivery.channel === NotificationChannelEnum.IN_APP
+          ? NotificationDeliveryStatusEnum.DELIVERED
+          : NotificationDeliveryStatusEnum.UNKNOWN,
+        delivery.channel === NotificationChannelEnum.IN_APP
+          ? null
+          : 'Provider submission could not be confirmed after worker interruption',
+      );
+      return;
+    }
+    if (delivery.nextRetryAt && delivery.nextRetryAt.getTime() > Date.now())
+      return;
+
+    const notification = delivery.notification;
+    const receiver = notification?.receiver_company_user;
+    const sendBy = notification?.metadata?.delivery_window_ends_at;
+    if (
+      !receiver ||
+      receiver.status !== 'active' ||
+      receiver.user?.status !== 'active' ||
+      receiver.company_id !== notification.company_id ||
+      (notification.expires_at && notification.expires_at <= new Date()) ||
+      (typeof sendBy === 'string' && Date.parse(sendBy) <= Date.now())
+    ) {
+      await this.finishDelivery(
+        delivery,
+        NotificationDeliveryStatusEnum.CANCELLED,
+        'Recipient is inactive or the notification has expired',
+      );
       return;
     }
 
-    delivery.attemptCount += 1;
-    delivery.lastAttemptAt = new Date();
-    delivery.recipientAddress = this.resolveRecipientAddress(delivery);
-
     if (
-      delivery.notification?.type ===
-        NotificationTypeEnum.PAYROLL_CONTRACT_WARNING &&
+      (notification.type === NotificationTypeEnum.PAYROLL_CONTRACT_WARNING ||
+        notification.related_module === 'onboarding') &&
       !(await this.notificationRepository
         .createQueryBuilder('notification')
         .where('notification.id = :id', { id: delivery.notificationId })
         .andWhere(payrollContractNotificationVisibilitySql())
+        .andWhere(onboardingNotificationVisibilitySql())
         .getExists())
     ) {
-      await this.skipDelivery(
+      await this.finishDelivery(
         delivery,
-        'Employment contract now covers the payroll dates',
+        NotificationDeliveryStatusEnum.CANCELLED,
+        'The source activity is no longer actionable for the recipient',
+      );
+      return;
+    }
+
+    if (
+      !notification.is_mandatory &&
+      !(
+        await this.preferencesService.filterEnabledChannels(
+          receiver.id,
+          notification.type,
+          [delivery.channel],
+        )
+      ).includes(delivery.channel)
+    ) {
+      await this.finishDelivery(
+        delivery,
+        NotificationDeliveryStatusEnum.SKIPPED,
+        'Channel disabled by the recipient',
       );
       return;
     }
@@ -191,21 +298,44 @@ export class NotificationDeliveryDispatcherService {
         );
 
       if (!verdict.enabled) {
-        await this.skipDelivery(
+        await this.finishDelivery(
           delivery,
+          NotificationDeliveryStatusEnum.SKIPPED,
           verdict.reason ?? 'Notification channel is disabled',
         );
         return;
       }
     }
 
+    delivery.attemptCount += 1;
+    delivery.lastAttemptAt = new Date();
+    delivery.recipientAddress = this.resolveRecipientAddress(delivery);
+    delivery.nextRetryAt = null;
+    delivery.status = NotificationDeliveryStatusEnum.SENDING;
+    await this.deliveryRepository.save(delivery);
+    await this.evidence.start(delivery);
+    if (!(await this.eligibility.isCurrent(notification, delivery.channel))) {
+      await this.finishDelivery(
+        delivery,
+        NotificationDeliveryStatusEnum.CANCELLED,
+        'The scheduled source, policy or recipient changed',
+      );
+      return;
+    }
+
     try {
       if (delivery.channel === NotificationChannelEnum.EMAIL) {
+        const requiresAttachment = delivery.notification.metadata?.employee_attachment_id !== undefined;
+        const secured = requiresAttachment ? await this.employeeAttachments?.prepare(delivery.notification) : null;
+        if (requiresAttachment && !secured) {
+          await this.finishDelivery(delivery, NotificationDeliveryStatusEnum.CANCELLED, 'The employee attachment or its authorization is no longer available');
+          return;
+        }
         const recipientEmail =
-          delivery.notification?.receiver_company_user?.user?.email;
+          secured?.email ?? delivery.notification?.receiver_company_user?.user?.email;
 
         if (!recipientEmail) {
-          delivery.status = NotificationDeliveryStatusEnum.FAILED;
+          delivery.status = NotificationDeliveryStatusEnum.PERMANENT_FAILURE;
           delivery.lastError = 'Recipient has no email address';
         } else {
           const emailSubject =
@@ -218,23 +348,45 @@ export class NotificationDeliveryDispatcherService {
               delivery.notification,
               'email_body',
             ) ?? delivery.notification.message;
+          const label =
+            this.readNotificationMetadataString(
+              delivery.notification,
+              'action_label',
+            ) ?? 'View details';
+          const actionUrl = delivery.notification.action_url;
           const mailResult =
-            await this.mailService.sendGenericNotificationEmail(
-              recipientEmail,
-              emailSubject,
-              emailBody,
-              delivery.notification.action_url,
-              this.readNotificationMetadataString(
-                delivery.notification,
-                'action_label',
-              ) ?? 'View details',
-            );
-          delivery.status = NotificationDeliveryStatusEnum.DELIVERED;
-          delivery.deliveredAt = new Date();
+            secured || delivery.notification.metadata?.use_company_smtp === true
+              ? await this.companySmtp.sendCompanyEmail(
+                  delivery.notification.company_id,
+                  {
+                    to: recipientEmail,
+                    subject: emailSubject,
+                    sourceModule: 'notifications',
+                    requireTls: true,
+                    ...(secured && { attachments: [secured.attachment] }),
+                    ...this.mailService.renderGenericNotificationEmail(
+                      emailBody,
+                      actionUrl,
+                      label,
+                    ),
+                  },
+                )
+              : await this.mailService.sendGenericNotificationEmail(
+                  recipientEmail,
+                  emailSubject,
+                  emailBody,
+                  actionUrl,
+                  label,
+                );
+          delivery.status = NotificationDeliveryStatusEnum.ACCEPTED;
+          delivery.acceptedAt = new Date();
           delivery.providerMessageId = mailResult.messageId;
           delivery.metadata = {
             ...(delivery.metadata ?? {}),
-            provider_response: mailResult.response,
+            provider_code:
+              delivery.notification.metadata?.use_company_smtp === true
+                ? 'COMPANY_SMTP'
+                : 'PLATFORM_MAIL',
           };
           delivery.lastError = null;
         }
@@ -243,7 +395,7 @@ export class NotificationDeliveryDispatcherService {
           delivery.notification?.receiver_company_user?.user?.phone;
 
         if (!recipientPhone) {
-          delivery.status = NotificationDeliveryStatusEnum.FAILED;
+          delivery.status = NotificationDeliveryStatusEnum.PERMANENT_FAILURE;
           delivery.lastError = 'Recipient has no phone number';
         } else {
           const smsResult = await this.smsService.sendGenericNotificationSms(
@@ -253,13 +405,15 @@ export class NotificationDeliveryDispatcherService {
             delivery.notification.action_url,
             delivery.notification.company_id,
           );
-          delivery.status = NotificationDeliveryStatusEnum.DELIVERED;
-          delivery.deliveredAt = new Date();
+          delivery.status = NotificationDeliveryStatusEnum.ACCEPTED;
+          delivery.acceptedAt = new Date();
           delivery.providerMessageId = smsResult.reference;
           delivery.metadata = {
             ...(delivery.metadata ?? {}),
             provider_code: smsResult.providerCode,
-            provider_message: smsResult.providerMessage,
+            sms_segments: smsResult.segmentCount,
+            ...(smsResult.estimatedCost && { sms_estimated_cost: smsResult.estimatedCost.amount,
+              sms_cost_currency: smsResult.estimatedCost.currency }),
           };
           delivery.lastError = null;
         }
@@ -273,16 +427,23 @@ export class NotificationDeliveryDispatcherService {
             notification,
             delivery.id,
           );
-          delivery.status = NotificationDeliveryStatusEnum.DELIVERED;
-          delivery.deliveredAt = new Date();
+          const browserAccepted = await this.webPushService
+            .sendToNotification(notification)
+            .catch(() => 0);
+          const accepted = result.accepted + browserAccepted;
+          delivery.status =
+            accepted > 0
+              ? NotificationDeliveryStatusEnum.ACCEPTED
+              : NotificationDeliveryStatusEnum.SKIPPED;
+          delivery.acceptedAt = accepted > 0 ? new Date() : null;
           delivery.providerMessageId =
             result.ticketIds.slice(0, 3).join(',') || null;
           delivery.metadata = {
             ...(delivery.metadata ?? {}),
             accepted_devices: result.accepted,
+            accepted_web_subscriptions: browserAccepted,
             rejected_devices: result.rejected,
             expo_ticket_ids: result.ticketIds,
-            expo_device_tickets: result.deviceTickets,
           };
           delivery.lastError = null;
         }
@@ -292,6 +453,11 @@ export class NotificationDeliveryDispatcherService {
           delivery.channel,
         );
       } else {
+        if (!notification.in_app_visible) {
+          await this.notificationRepository.update(notification.id, {
+            in_app_visible: true,
+          });
+        }
         this.gateway.emitToCompanyUser(
           delivery.notification.receiver_company_user_id,
           {
@@ -304,8 +470,7 @@ export class NotificationDeliveryDispatcherService {
             receiver_company_user_id:
               delivery.notification.receiver_company_user_id,
             receiver_name: null,
-            receiver_email:
-              delivery.notification.receiver_company_user?.user?.email ?? null,
+            receiver_email: null,
             type: delivery.notification.type,
             category: delivery.notification.category,
             priority: delivery.notification.priority,
@@ -341,59 +506,99 @@ export class NotificationDeliveryDispatcherService {
               delivery.notification.receiver_company_user_id,
             status: 'UNREAD',
           })
+          .andWhere(
+            'notification.in_app_visible = true AND notification.archived_at IS NULL',
+          )
+          .andWhere(
+            '(notification.expires_at IS NULL OR notification.expires_at > now())',
+          )
+          .andWhere(onboardingNotificationVisibilitySql())
           .andWhere(payrollContractNotificationVisibilitySql())
           .getCount();
         this.gateway.emitUnreadCount(
           delivery.notification.receiver_company_user_id,
           unreadCount,
         );
-        try {
-          await this.webPushService.sendToNotification(delivery.notification);
-        } catch (error) {
-          this.logger.warn(
-            `Browser push delivery could not be queued for notification ${delivery.notification.id}: ${error instanceof Error ? error.message : 'unknown error'}`,
-          );
+        if (!notification.metadata?.managed_occurrence_id) {
+          await this.webPushService
+            .sendToNotification(notification)
+            .catch(() => {
+              this.logger.warn(
+                'Browser push delivery could not be queued for notification ' +
+                  notification.id,
+              );
+            });
         }
         delivery.status = NotificationDeliveryStatusEnum.DELIVERED;
         delivery.deliveredAt = new Date();
       }
     } catch (error) {
-      delivery.status =
+      const failure =
         error instanceof SmsDeliveryDisabledError
-          ? NotificationDeliveryStatusEnum.SKIPPED
-          : NotificationDeliveryStatusEnum.FAILED;
-      delivery.lastError =
-        error instanceof Error ? error.message : 'Delivery failed';
+          ? {
+              status: NotificationDeliveryStatusEnum.SKIPPED,
+              reason: 'SMS delivery is disabled',
+            }
+          : classifyDeliveryFailure(error, delivery.attemptCount);
+      delivery.status = failure.status;
+      delivery.lastError = failure.reason;
       delivery.nextRetryAt =
-        error instanceof SmsDeliveryDisabledError
-          ? null
-          : new Date(Date.now() + 5 * 60 * 1000);
+        failure.status === NotificationDeliveryStatusEnum.RETRYING
+          ? nextDeliveryAttempt(delivery.attemptCount)
+          : null;
     }
 
-    await this.deliveryRepository.save(delivery);
-
-    if (
-      delivery.notification &&
-      delivery.channel === delivery.notification.delivery_channel
-    ) {
-      await this.notificationRepository.update(delivery.notificationId, {
-        delivery_status: delivery.status,
-      });
-    }
+    await this.finishDelivery(
+      delivery,
+      delivery.status,
+      delivery.lastError,
+      delivery.nextRetryAt,
+    );
   }
 
-  private async skipDelivery(delivery: NotificationDelivery, reason: string) {
-    delivery.status = NotificationDeliveryStatusEnum.SKIPPED;
+  private async finishDelivery(
+    delivery: NotificationDelivery,
+    status: NotificationDeliveryStatusEnum,
+    reason: string | null,
+    nextRetryAt: Date | null = null,
+  ) {
+    delivery.status = status;
     delivery.lastError = reason;
-    delivery.nextRetryAt = null;
-    await this.deliveryRepository.save(delivery);
+    delivery.nextRetryAt = nextRetryAt;
     if (
-      delivery.notification &&
-      delivery.channel === delivery.notification.delivery_channel
+      status === NotificationDeliveryStatusEnum.DELIVERED &&
+      !delivery.deliveredAt
     ) {
-      await this.notificationRepository.update(delivery.notificationId, {
-        delivery_status: delivery.status,
-      });
+      delivery.deliveredAt = new Date();
+    }
+    await this.deliveryRepository.save(delivery);
+    await this.evidence.finish(delivery);
+    const notification = delivery.notification;
+    if (!notification) return;
+
+    const update: Partial<
+      Pick<AppNotification, 'delivery_status' | 'in_app_visible'>
+    > = {};
+    if (delivery.channel === notification.delivery_channel) {
+      update.delivery_status = status;
+    }
+    if (
+      delivery.channel === NotificationChannelEnum.IN_APP &&
+      [
+        NotificationDeliveryStatusEnum.SKIPPED,
+        NotificationDeliveryStatusEnum.CANCELLED,
+      ].includes(status)
+    ) {
+      update.in_app_visible = false;
+    }
+    if (
+      delivery.channel === NotificationChannelEnum.IN_APP &&
+      status === NotificationDeliveryStatusEnum.DELIVERED
+    ) {
+      update.in_app_visible = true;
+    }
+    if (Object.keys(update).length) {
+      await this.notificationRepository.update(delivery.notificationId, update);
     }
   }
 

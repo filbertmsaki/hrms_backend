@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
@@ -18,6 +19,7 @@ import { NotificationCategoryEnum } from '../../../notifications/enums/notificat
 import { NotificationChannelEnum } from '../../../notifications/enums/notification-channel.enum';
 import { NotificationPriorityEnum } from '../../../notifications/enums/notification-priority.enum';
 import { NotificationsService } from '../../../notifications/notifications.service';
+import { NotificationAutomationSettingsService, policyIsInEffect } from '../../../notifications/automation/notification-automation-settings.service';
 import { Department } from '../../departments/entities/department.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import {
@@ -430,6 +432,7 @@ export class EmployeeFinanceNotifierService {
     private readonly employeeRepository: Repository<Employee>,
     @InjectRepository(Department)
     private readonly departmentRepository: Repository<Department>,
+    @Optional() private readonly automation?: NotificationAutomationSettingsService,
   ) {}
 
   /** Never throws: a failed alert must not roll back a finance decision. */
@@ -555,6 +558,7 @@ export class EmployeeFinanceNotifierService {
     stage: EmployeeFinanceRoutableStage,
     notice: Omit<EmployeeFinanceNotice, 'entityType' | 'entityId'>,
   ) {
+    if (await this.usesCentralReminders(application, 'hr.task.pending')) return [];
     const recipients = await this.approverMembershipIds(application, stage);
     return this.notifyMemberships(application.companyId, recipients, {
       ...notice,
@@ -562,6 +566,17 @@ export class EmployeeFinanceNotifierService {
       entityId: application.id,
       actionUrl: notice.actionUrl ?? '/dashboard/finance/applications',
     });
+  }
+
+  async usesCentralReminders(application: EmployeeFinanceApplication, code: string, now = new Date()) {
+    const policy = await this.automation?.find(application.companyId, code);
+    if (!policy || !policyIsInEffect(policy, now)) return false;
+    const [item] = await this.employeeRepository.manager.query(`SELECT 1 FROM action_items
+      WHERE company_id = $1 AND source_module = 'employee-finance' AND source_entity_type = 'EMPLOYEE_FINANCE_APPLICATION'
+        AND source_entity_id = $2 AND status IN ('OPEN', 'IN_PROGRESS') AND metadata->>'workflow_state' = $3
+        AND metadata->>'workflow_cycle' = $4 LIMIT 1`,
+      [application.companyId, String(application.id), application.status, String(application.approvalCycle ?? 1)]);
+    return !!item;
   }
 }
 

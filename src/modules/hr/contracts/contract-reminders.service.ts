@@ -9,6 +9,7 @@ import {
   todayInTanzania,
 } from './contract-exit.service';
 import { ContractNotifierService } from './contract-notifier.service';
+import { NotificationAutomationSettingsService } from '../../notifications/automation/notification-automation-settings.service';
 import { ContractSignatory } from './entities/contract-signatory.entity';
 import {
   EmploymentContract,
@@ -48,6 +49,7 @@ export class ContractRemindersService {
     private readonly signatories: Repository<ContractSignatory>,
     private readonly notifier: ContractNotifierService,
     private readonly exits: ContractExitService,
+    private readonly automation: NotificationAutomationSettingsService,
   ) {}
 
   @Cron('0 0 8 * * *', { timeZone: 'Africa/Dar_es_Salaam' })
@@ -96,7 +98,12 @@ export class ContractRemindersService {
       })
       .getMany();
     let sent = 0;
+    const managed = new Map<number, boolean>();
     for (const contract of contracts) {
+      if (!managed.has(contract.companyId)) {
+        managed.set(contract.companyId, await this.automation.isManaged(contract.companyId, 'hr.contract.expiring'));
+      }
+      if (managed.get(contract.companyId)) continue;
       const window = expiryWindow(daysBetween(today, contract.endDate!));
       if (window === null) continue;
       const employee = await this.employees.findOneBy({
@@ -130,7 +137,7 @@ export class ContractRemindersService {
               ? `${name}'s contract ${contract.referenceNo} ends today (${contract.endDate}). Renew it or start offboarding.`
               : `${name}'s contract ${contract.referenceNo} ends on ${contract.endDate}. Plan a renewal or exit.`,
           actionUrl: `/dashboard/employees/contracts/${contract.id}`,
-          dedupeKey: `contract:expiry:${contract.id}:${window}:${receiver}`,
+          dedupeKey: `contract:expiry:${contract.id}:${contract.endDate}:${window}:${receiver}`,
           metadata: { window_days: window, employee_id: employee.id },
         });
         if (created) sent += 1;

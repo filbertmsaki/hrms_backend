@@ -18,6 +18,23 @@ export function safeSpreadsheetText(value: unknown): string {
   return /^\s*[=+@-]/.test(text) ? `'${text}` : text;
 }
 
+export function reportCsv(report: KpiReportDocument): string {
+  const cell = (value: unknown) => `"${(typeof value === 'number' ? String(value) : safeSpreadsheetText(value)).replaceAll('"', '""')}"`;
+  const rows: unknown[][] = [
+    [report.title], ['Company', report.company], ['Period', report.period],
+    ['Generated', report.generatedAt], ['Page', report.page],
+    ['Filters', report.filters], ...report.summary.map((line) => [line]), [],
+  ];
+  for (const section of report.sections) {
+    rows.push([section.title], section.columns);
+    rows.push(...section.rows.map((row) => section.columns.map((column) => row[column])));
+    if (section.note) rows.push([section.note]);
+    rows.push([]);
+  }
+  rows.push(...report.limitations.map((line) => [line]));
+  return `\uFEFF${rows.map((row) => row.map(cell).join(',')).join('\r\n')}`;
+}
+
 export async function reportXlsx(report: KpiReportDocument): Promise<Buffer> {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'HRMS KPI Management';

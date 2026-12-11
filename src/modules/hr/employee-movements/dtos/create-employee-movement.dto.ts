@@ -14,6 +14,7 @@ import {
 import { EmploymentTypeEnum } from '../../employees/enums/employment-type.enum';
 import { EmployeeMovementTypeEnum } from '../enums/employee-movement-type.enum';
 import { MovementCompensationInputDto } from './movement-compensation-input.dto';
+import { MovementCaseTermsDto } from './movement-case-terms.dto';
 
 export class CreateEmployeeMovementDto {
   @Type(() => Number)
@@ -83,6 +84,11 @@ export class CreateEmployeeMovementDto {
   @Type(() => MovementCompensationInputDto)
   @IsOptional()
   salary_revision?: MovementCompensationInputDto;
+
+  @ValidateNested()
+  @Type(() => MovementCaseTermsDto)
+  @IsOptional()
+  case_terms?: MovementCaseTermsDto;
 
   @IsObject()
   @IsOptional()

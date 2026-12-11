@@ -20,7 +20,7 @@ const LETTER_DOCUMENT_TYPES: Record<OffboardingLetterTypeEnum, string> = {
 
 const LETTER_TITLES: Record<OffboardingLetterTypeEnum, string> = {
   [OffboardingLetterTypeEnum.RELIEVING]: 'Relieving Letter',
-  [OffboardingLetterTypeEnum.SERVICE]: 'Service Letter',
+  [OffboardingLetterTypeEnum.SERVICE]: 'Certificate of Service',
 };
 
 @Injectable()
@@ -71,7 +71,10 @@ export class OffboardingLetterService {
         ]
       : [
           `This is to certify that **${input.employeeName}** (Employee No. ${input.employeeNumber}) was employed by ${input.companyName}${input.hireDate ? ` from **${systemLetterDate(input.hireDate)}**` : ''} to ${last}${role ? `, serving ${role}` : ''}.`,
-          'This certificate is issued for whatever lawful purpose it may serve.',
+          'LAIF. 10 · Employment and Labour Relations (General) Regulations, 2017, regulation 17',
+          'Signatory name: ____________________   Signature: ____________________',
+          'Designation: ____________________   Date: ____________________',
+          'Employer’s seal or stamp: ____________________',
         ];
     return renderSystemLetterPdf(
       {

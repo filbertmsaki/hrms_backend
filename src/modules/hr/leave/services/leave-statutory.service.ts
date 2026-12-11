@@ -772,6 +772,11 @@ export class LeaveStatutoryService {
   }
 
   /** Statutory minimum annual leave for this employee and leave type. */
+  async annualLeaveTypeFor(companyId: number, employee: EmployeeLike, asOf: string, manager?: EntityManager) {
+    const found = await this.ruleFor<AnnualLeaveStatutorySettings>(companyId, employee, 'annual_leave', asOf, manager);
+    return found?.rule.leave_type_id ?? null;
+  }
+
   async annualMinimum(
     companyId: number,
     employee: EmployeeLike,

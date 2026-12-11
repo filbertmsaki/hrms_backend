@@ -7,7 +7,8 @@ import { PostgresAdvisoryLockService } from '../../../../common/database/postgre
 import { Employee } from '../../employees/entities/employee.entity';
 import { ActionItemsService } from '../../action-inbox/action-items.service';
 import { ActionItemTypeEnum } from '../../action-inbox/enums/action-item-type.enum';
-import { formatDateOnly } from '../../shared/hr.utils';
+import { payrollBusinessDate } from '../../payroll/services/payroll-setup.helpers';
+import { addDaysToDateOnly } from '../../shared/hr.utils';
 import { EmployeeMovement } from '../entities/employee-movement.entity';
 import { EmployeeMovementStatusEnum } from '../enums/employee-movement-status.enum';
 import { EmployeeMovementsService } from '../employee-movements.service';
@@ -29,7 +30,7 @@ export class EmployeeMovementSchedulerService {
     private readonly employeeMovementsService: EmployeeMovementsService,
   ) {}
 
-  @Cron(CronExpression.EVERY_DAY_AT_6AM)
+  @Cron(CronExpression.EVERY_DAY_AT_6AM, { timeZone: 'Africa/Dar_es_Salaam' })
   async run(): Promise<void> {
     const { acquired } = await this.advisoryLockService.runWithLock(
       EMPLOYEE_MOVEMENTS_SCHEDULER_LOCK_KEY,
@@ -50,7 +51,7 @@ export class EmployeeMovementSchedulerService {
   }
 
   private async autoApplyDueMovements(): Promise<void> {
-    const today = formatDateOnly(new Date());
+    const today = payrollBusinessDate();
 
     const movements = await this.movementRepository
       .createQueryBuilder('movement')
@@ -76,6 +77,31 @@ export class EmployeeMovementSchedulerService {
     }
   }
 
+  @Cron('40 7 * * *', { timeZone: 'Africa/Dar_es_Salaam' })
+  async remindTemporaryReturns() {
+    await this.advisoryLockService.runWithLock('employee-movements:return-reminders', async () => {
+      const today = payrollBusinessDate();
+      const cases = await this.movementRepository.createQueryBuilder('movement')
+        .where('movement.status = :status', { status: EmployeeMovementStatusEnum.APPLIED })
+        .andWhere('movement.temporary_end_date BETWEEN :today AND :upcoming', { today, upcoming: addDaysToDateOnly(today, 7) })
+        .andWhere(`NOT EXISTS (SELECT 1 FROM employee_movements child WHERE child.company_id = movement.company_id
+          AND child.reverses_movement_id = movement.id AND child.status IN ('APPROVED','SCHEDULED','APPLYING','APPLIED'))`)
+        .getMany();
+      for (const movement of cases) {
+        if (!movement.requestedByCompanyUserId) continue;
+        try {
+          await this.actionItemsService.upsertOpen({ companyId: movement.companyId, assigneeCompanyUserId: movement.requestedByCompanyUserId,
+            actionType: ActionItemTypeEnum.REMINDER, sourceModule: 'employee_movements', sourceEntityType: 'EMPLOYEE_MOVEMENT',
+            sourceEntityId: movement.id, sourceKey: `employee_movements:return:${movement.id}:${movement.temporaryEndDate}`,
+            title: 'Temporary assignment return needs review', description: `Review restoration for movement ${movement.movementNo}.`, actionUrl: '/dashboard/movements/cases',
+          });
+        } catch (error) {
+          this.logger.warn(`Temporary return reminder failed for movement ${movement.id}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    });
+  }
+
   private getApprovalReminderDays(): number {
     return (
       this.configService.get<number>('MOVEMENT_APPROVAL_REMINDER_DAYS') ?? 3
@@ -86,7 +112,7 @@ export class EmployeeMovementSchedulerService {
     const reminderDays = this.getApprovalReminderDays();
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - reminderDays);
-    const today = formatDateOnly(new Date());
+    const today = payrollBusinessDate();
 
     const movements = await this.movementRepository
       .createQueryBuilder('movement')

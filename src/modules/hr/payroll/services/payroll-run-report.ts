@@ -340,5 +340,32 @@ export async function buildPayrollRunReport(
   };
   const references = registerSheet(workbook, period, run.results, details);
   addPayrollReportSchedules(workbook, period, run.results, details, references);
+  const allocated = run.results.filter((row) => row.organizationalAllocations?.length);
+  if (allocated.length) {
+    const sheet = workbook.addWorksheet('Organization allocations', { views: [{ state: 'frozen', ySplit: 1 }] });
+    sheet.columns = ['Employee', 'Name', 'From', 'Through', 'Branch', 'Department', 'Cost centre', 'Currency', 'Gross', 'Employer contributions']
+      .map((header, index) => ({ header, width: [16, 24, 14, 14, 21, 21, 16, 10, 18, 22][index] }));
+    for (const result of allocated) {
+      const identity = employeeIdentity(result, details);
+      for (const item of result.organizationalAllocations ?? []) {
+        sheet.addRow([identity.number, identity.name, item.from, item.to, item.branch, item.department, item.costCentre, result.currency, Number(item.gross), Number(item.employerContributions)]);
+      }
+    }
+    sheet.getColumn(9).numFmt = money;
+    sheet.getColumn(10).numFmt = money;
+    stylePayrollReportTable(sheet, 1);
+  }
+  const rewards = run.results.flatMap((result) => (result.rewardAllocations ?? []).map((allocation) => ({
+    ...allocation, employee: employeeIdentity(result, details), status: run.status === 'LOCKED' ? 'Processed' : 'Provisional',
+  })));
+  if (rewards.length) {
+    const sheet = workbook.addWorksheet('Employee Rewards', { views: [{ state: 'frozen', ySplit: 1 }] });
+    sheet.columns = ['Employee No', 'Employee', 'Reward case', 'Allocation', 'Payroll input', 'Component', 'Currency', 'Amount', 'Payroll status']
+      .map((header) => ({ header, width: 19 }));
+    for (const item of rewards) sheet.addRow([item.employee.number, item.employee.name, item.caseId, item.recipientId,
+      item.inputId, item.componentCode, item.currency, Number(item.amount), item.status]);
+    sheet.getColumn(8).numFmt = money;
+    stylePayrollReportTable(sheet, 1);
+  }
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }

@@ -38,6 +38,22 @@ import { NotificationsController } from './notifications.controller';
 import { NotificationsGateway } from './notifications.gateway';
 import { NotificationsService } from './notifications.service';
 import { ConditionalBullModule } from '../../infrastructure/queues/conditional-bull.module';
+import { NotificationAutomationController } from './automation/notification-automation.controller';
+import { NotificationAutomationService } from './automation/notification-automation.service';
+import { NotificationAutomationSettingsService } from './automation/notification-automation-settings.service';
+import { NotificationAudiencesService } from './automation/notification-audiences.service';
+import { NotificationBirthdaysService } from './automation/notification-birthdays.service';
+import { NotificationSourcesService } from './automation/notification-sources.service';
+import { NotificationEligibilityService } from './automation/notification-eligibility.service';
+import { NotificationDeliveryEvidenceService } from './notification-delivery-evidence.service';
+import { NotificationProviderReceiptsController } from './notification-provider-receipts.controller';
+import { NotificationGroupsController } from './automation/notification-groups.controller';
+import { CompanySmtpModule } from '../scheduled-reporting/company-smtp.module';
+import { HrSharedModule } from '../hr/shared/hr-shared.module';
+import { NotificationReportService } from './automation/notification-report.service';
+import { NotificationQueueMonitorService } from './automation/notification-queue-monitor.service';
+import { FilesModule } from '../files/files.module';
+import { NotificationEmployeeAttachmentsService } from './notification-employee-attachments.service';
 
 @Global()
 @Module({
@@ -74,9 +90,17 @@ import { ConditionalBullModule } from '../../infrastructure/queues/conditional-b
     TokenBlacklistModule,
     AuthSessionsModule,
     MailModule,
+    CompanySmtpModule,
+    HrSharedModule,
+    FilesModule,
     SmsModule,
   ],
-  controllers: [NotificationsController],
+  controllers: [
+    NotificationsController,
+    NotificationAutomationController,
+    NotificationProviderReceiptsController,
+    NotificationGroupsController,
+  ],
   providers: [
     NotificationsGateway,
     NotificationsService,
@@ -90,6 +114,16 @@ import { ConditionalBullModule } from '../../infrastructure/queues/conditional-b
     NotificationQueuedTaskRunnerService,
     NotificationQueueService,
     NotificationProcessor,
+    NotificationAutomationService,
+    NotificationAutomationSettingsService,
+    NotificationAudiencesService,
+    NotificationBirthdaysService,
+    NotificationSourcesService,
+    NotificationEligibilityService,
+    NotificationDeliveryEvidenceService,
+    NotificationReportService,
+    NotificationQueueMonitorService,
+    NotificationEmployeeAttachmentsService,
     PostgresAdvisoryLockService,
   ],
   exports: [
@@ -101,6 +135,7 @@ import { ConditionalBullModule } from '../../infrastructure/queues/conditional-b
     PushNotificationService,
     WebPushService,
     NotificationQueueService,
+    NotificationAutomationSettingsService,
   ],
 })
 export class NotificationsModule {}

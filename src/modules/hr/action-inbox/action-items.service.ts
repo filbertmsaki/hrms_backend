@@ -9,7 +9,7 @@ import { ActionItemIssueReportedEvent } from '../notifications/events/action-ite
 import { OffboardingRequest } from '../offboarding/entities/offboarding-request.entity';
 import { LeaveRequest } from '../leave/entities/leave-request.entity';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Not, Repository } from 'typeorm';
+import { EntityManager, In, Not, Repository } from 'typeorm';
 import { OnboardingRequest } from '../onboarding/entities/onboarding-request.entity';
 import { Employee } from '../employees/entities/employee.entity';
 import { isOnboardingTaskReady } from '../onboarding/utils/workflow-readiness';
@@ -19,6 +19,7 @@ import { ActionItem } from './entities/action-item.entity';
 import { ActionItemStatusEnum } from './enums/action-item-status.enum';
 import { ActionItemTypeEnum } from './enums/action-item-type.enum';
 import { ActionItemQueryDto } from './dtos/action-item-query.dto';
+import { workflowActionVisibilitySql } from './workflow-action-visibility';
 
 export interface UpsertActionItemInput {
   companyId: number;
@@ -53,12 +54,32 @@ export class ActionItemsService {
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
+  async syncWorkflowActions(manager: EntityManager, source: Pick<UpsertActionItemInput, 'companyId' | 'sourceModule' | 'sourceEntityType' | 'sourceEntityId'>,
+    desired: UpsertActionItemInput[]) {
+    const repository = manager.getRepository(ActionItem);
+    const open = await repository.findBy({ ...source, sourceEntityId: String(source.sourceEntityId),
+      status: In([ActionItemStatusEnum.OPEN, ActionItemStatusEnum.IN_PROGRESS]) });
+    const identity = (row: { sourceKey: string; assigneeCompanyUserId: number }) => `${row.sourceKey}:${row.assigneeCompanyUserId}`;
+    const active = new Map(open.map(row => [identity(row), row]));
+    const keep = new Set(desired.map(identity));
+    const stale = open.filter(row => !keep.has(identity(row))).map(row => row.id);
+    if (stale.length) await repository.update({ id: In(stale), status: In([ActionItemStatusEnum.OPEN, ActionItemStatusEnum.IN_PROGRESS]) },
+      { status: ActionItemStatusEnum.CANCELLED, completedAt: new Date() });
+    for (const assignment of desired) {
+      const previous = active.get(identity(assignment));
+      if (previous && previous.dueAt?.getTime() === assignment.dueAt?.getTime() &&
+          Object.entries(assignment.metadata ?? {}).every(([key, value]) => previous.metadata?.[key] === value)) continue;
+      await this.upsertOpen(assignment, { reopenCompleted: false }, manager);
+    }
+  }
+
   async upsertOpen(
     input: UpsertActionItemInput,
     options: { reopenCompleted?: boolean; reopenCancelled?: boolean } = {},
+    transaction?: EntityManager,
   ): Promise<ActionItem> {
     let changed = false;
-    const item = await this.repository.manager.transaction(async (manager) => {
+    const update = async (manager: EntityManager) => {
       const repository = manager.getRepository(ActionItem);
       const existing = await repository.findOne({
         where: {
@@ -121,8 +142,11 @@ export class ActionItemsService {
           metadata: input.metadata ?? null,
         }),
       );
-    });
-    if (changed) this.notifyChanged(input.companyId);
+    };
+    const item = transaction
+      ? await update(transaction)
+      : await this.repository.manager.transaction(update);
+    if (changed && !transaction) this.notifyChanged(input.companyId);
     return item;
   }
 
@@ -213,7 +237,8 @@ export class ActionItemsService {
       .andWhere(
         "item.source_key NOT LIKE 'daily-activity:missing-escalation:%'",
       )
-      .andWhere(onboardingActionVisibilitySql());
+      .andWhere(onboardingActionVisibilitySql())
+      .andWhere(workflowActionVisibilitySql());
 
     if (query.status) {
       qb.andWhere('item.status = :status', { status: query.status });
@@ -437,6 +462,7 @@ export class ActionItemsService {
         "item.source_key NOT LIKE 'daily-activity:missing-escalation:%'",
       )
       .andWhere(onboardingActionVisibilitySql())
+      .andWhere(workflowActionVisibilitySql())
       .getCount();
   }
 

@@ -456,6 +456,9 @@ export class SmsNotificationManagementService implements OnModuleInit {
       log.providerReference = providerResult.reference;
       log.providerResponseCode = providerResult.providerCode;
       log.providerResponse = providerResult.rawResponse;
+      log.segmentCount = providerResult.segmentCount ?? null;
+      log.estimatedCost = providerResult.estimatedCost?.amount ?? null;
+      log.costCurrency = providerResult.estimatedCost?.currency ?? null;
       log.sentAt = new Date();
       log.errorMessage = null;
       await this.logRepository.save(log);
@@ -592,6 +595,9 @@ export class SmsNotificationManagementService implements OnModuleInit {
       retry.providerReference = providerResult.reference;
       retry.providerResponseCode = providerResult.providerCode;
       retry.providerResponse = providerResult.rawResponse;
+      retry.segmentCount = providerResult.segmentCount ?? null;
+      retry.estimatedCost = providerResult.estimatedCost?.amount ?? null;
+      retry.costCurrency = providerResult.estimatedCost?.currency ?? null;
       retry.sentAt = new Date();
       retry.errorMessage = null;
       await this.logRepository.save(retry);
@@ -690,6 +696,9 @@ export class SmsNotificationManagementService implements OnModuleInit {
       log.providerReference = providerResult.reference;
       log.providerResponseCode = providerResult.providerCode;
       log.providerResponse = providerResult.rawResponse;
+      log.segmentCount = providerResult.segmentCount ?? null;
+      log.estimatedCost = providerResult.estimatedCost?.amount ?? null;
+      log.costCurrency = providerResult.estimatedCost?.currency ?? null;
       log.sentAt = new Date();
       log.errorMessage = null;
       await this.logRepository.save(log);

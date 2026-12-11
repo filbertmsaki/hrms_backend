@@ -153,10 +153,19 @@ export class AttendanceBusinessTripsService {
   }
 
   private assertManagedHere(activity: OfficialDutyAssignment) {
+    if (activity.metadata?.training_participant_id) {
+      throw new ConflictException('Correct verified training attendance from Training and Development.');
+    }
     if (activity.fieldManaged) {
       throw new ConflictException(
         'Manage this existing visit plan from Field Visits.',
       );
+    }
+  }
+
+  private assertUnmanagedMetadata(metadata: Record<string, unknown> | null | undefined) {
+    if (metadata && ('training_participant_id' in metadata || 'training_partial' in metadata)) {
+      throw new BadRequestException('Training attendance metadata is maintained by Training and Development.');
     }
   }
 
@@ -296,6 +305,7 @@ export class AttendanceBusinessTripsService {
     actor: AuthenticatedUser,
     unified = false,
   ) {
+    this.assertUnmanagedMetadata(dto.metadata);
     if (
       !unified &&
       dto.activity_type &&
@@ -462,6 +472,7 @@ export class AttendanceBusinessTripsService {
     actor: AuthenticatedUser,
     unified = false,
   ) {
+    this.assertUnmanagedMetadata(dto.metadata);
     return this.businessTripRepository.manager.transaction(async (manager) => {
       const trip = await this.findOneOrFail(companyId, id, manager, unified);
       this.assertManagedHere(trip);

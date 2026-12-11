@@ -1,23 +1,38 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import ExcelJS from 'exceljs';
 import type { Response } from 'express';
+import { writeTabularReport } from '../../../../common/utils/tabular-report';
 import { DataSource, SelectQueryBuilder } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
+import { hasPermission } from '../../../../common/utils/permission.util';
 import { HrAccessService } from '../../shared/hr-access.service';
+import { LeaveBalanceTransaction } from '../entities/leave-balance-transaction.entity';
 import { LeaveBalance } from '../entities/leave-balance.entity';
+import { LeaveEncashmentRequest } from '../entities/leave-encashment-request.entity';
+import { LeaveRequestApproval } from '../entities/leave-request-approval.entity';
 import { LeaveRequest } from '../entities/leave-request.entity';
+import { LeaveBalanceTransactionTypeEnum } from '../enums/leave-balance-transaction-type.enum';
 import { LeaveStatusEnum } from '../enums/leave-status.enum';
 import {
   openingOrCarriedDays,
   calculateAvailableLeaveDays,
 } from '../utils/leave-balance-rules.util';
+import { leaveBusinessDate } from '../utils/leave-request-execution.util';
+import { potentialMissedLeaveReturnSql } from '../utils/leave-return-evidence';
 
 export type LeaveReportType =
   | 'balances'
   | 'taken'
   | 'pending'
-  | 'by-department';
-export type LeaveReportFormat = 'xlsx' | 'csv';
+  | 'by-department'
+  | 'by-company'
+  | 'utilization'
+  | 'unpaid'
+  | 'approval-history'
+  | 'return-monitoring'
+  | 'adjustments'
+  | 'encashments';
+export type LeaveReportFormat = 'xlsx' | 'csv' | 'pdf';
 
 export type LeaveReportQuery = {
   fiscal_year?: string;
@@ -47,6 +62,11 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 const MAX_ROWS = 50_000;
+const EMPLOYEE_COLUMNS: Column[] = [
+  { header: 'Employee No', key: 'employee_no', width: 14 },
+  { header: 'Employee', key: 'employee', width: 24 },
+  { header: 'Leave Type', key: 'leave_type', width: 18 },
+];
 
 /** Server-side leave reports, scoped to what the actor may see. */
 @Injectable()
@@ -64,80 +84,128 @@ export class LeaveReportService {
   ): Promise<ReportData> {
     const year = /^\d{4}$/.test(query.fiscal_year ?? '')
       ? query.fiscal_year!
-      : new Date().toISOString().slice(0, 4);
+      : leaveBusinessDate().slice(0, 4);
     const from = query.from_date?.slice(0, 10) ?? `${year}-01-01`;
     const to = query.to_date?.slice(0, 10) ?? `${year}-12-31`;
+    for (const date of [from, to]) {
+      const parsed = new Date(`${date}T00:00:00.000Z`);
+      if (
+        !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+        !Number.isFinite(parsed.getTime()) ||
+        parsed.toISOString().slice(0, 10) !== date
+      ) {
+        throw new BadRequestException('Use valid YYYY-MM-DD report dates');
+      }
+    }
     if (from > to) throw new BadRequestException('from_date is after to_date');
     const allowed = await this.hrAccessService.getAccessibleEmployeeIds(actor);
 
-    if (type === 'balances') {
-      return this.balances(companyId, year, query, allowed);
+    if (type === 'balances' || type === 'utilization') {
+      return this.balances(
+        companyId,
+        year,
+        query,
+        allowed,
+        type === 'utilization',
+      );
     }
-    if (type === 'by-department') {
-      return this.byDepartment(companyId, from, to, query, allowed);
+    if (type === 'by-department' || type === 'by-company') {
+      return this.organizationSummary(
+        companyId,
+        from,
+        to,
+        query,
+        allowed,
+        type === 'by-department',
+      );
+    }
+    if (type === 'approval-history')
+      return this.approvalHistory(companyId, from, to, query, allowed);
+    if (type === 'adjustments')
+      return this.adjustments(companyId, from, to, query, allowed);
+    if (type === 'return-monitoring')
+      return this.returnMonitoring(companyId, from, to, query, allowed);
+    if (type === 'encashments') {
+      const permission = 'leave_encashment:finance_confirm';
+      const financialScope = hasPermission(actor.permissions, permission)
+        ? await this.hrAccessService.getAccessibleEmployeeIds(
+            narrowActorToPermissions(actor, [permission]),
+          )
+        : undefined;
+      return this.encashments(
+        companyId,
+        year,
+        from,
+        to,
+        query,
+        allowed,
+        financialScope,
+      );
     }
     return this.requests(companyId, type, from, to, query, allowed);
   }
 
-  /** Writes the report as an Excel or CSV download. */
   async send(
     response: Response,
     report: ReportData,
     format: LeaveReportFormat,
     filenameBase: string,
   ): Promise<void> {
-    response.setHeader('Cache-Control', 'no-store');
-    if (format === 'csv') {
-      const escape = (value: unknown) => {
-        const text =
-          value === null || value === undefined
-            ? ''
-            : typeof value === 'object'
-              ? JSON.stringify(value)
-              : // eslint-disable-next-line @typescript-eslint/no-base-to-string
-                String(value);
-        // Neutralise spreadsheet formula injection.
-        const safe = /^[=+\-@]/.test(text) ? `'${text}` : text;
-        return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
-      };
-      const lines = [
-        report.columns.map((column) => escape(column.header)).join(','),
-        ...report.rows.map((row) =>
-          report.columns.map((column) => escape(row[column.key])).join(','),
-        ),
-      ];
-      response.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      response.setHeader(
-        'Content-Disposition',
-        `attachment; filename="${filenameBase}.csv"`,
-      );
-      response.status(200).send(`\uFEFF${lines.join('\r\n')}`);
-      return;
-    }
+    await writeTabularReport(response, report, format, filenameBase);
+  }
 
-    response.status(200);
-    response.setHeader(
-      'Content-Type',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    );
-    response.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${filenameBase}.xlsx"`,
-    );
-    const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
-      stream: response,
-      useStyles: true,
-      useSharedStrings: false,
-    });
-    const sheet = workbook.addWorksheet(report.title.slice(0, 31), {
-      views: [{ state: 'frozen', ySplit: 1 }],
-    });
-    sheet.columns = report.columns;
-    sheet.getRow(1).font = { bold: true };
-    sheet.getRow(1).commit();
-    for (const row of report.rows) sheet.addRow(row).commit();
-    sheet.commit();
-    await workbook.commit();
+  private async returnMonitoring(
+    companyId: number, from: string, to: string, query: LeaveReportQuery, allowed: number[] | null,
+  ): Promise<ReportData> {
+    const builder = this.dataSource.getRepository(LeaveRequest).createQueryBuilder('r')
+      .innerJoin('r.employee', 'employee')
+      .leftJoin('employee.primary_department', 'department')
+      .select('r.leave_no', 'reference')
+      .addSelect('employee.employee_no', 'employee_no')
+      .addSelect("concat_ws(' ', employee.first_name, employee.last_name)", 'employee')
+      .addSelect('department.name', 'department')
+      .addSelect('r.end_date::text', 'leave_end')
+      .addSelect('r.expected_return_date::text', 'expected')
+      .addSelect('r.actual_return_date::text', 'confirmed')
+      .addSelect(`(SELECT MIN(s.attendance_date)::text FROM attendance_daily_summaries s
+        WHERE s.company_id = r.company_id AND s.employee_id = r.employee_id
+          AND s.attendance_date > r.end_date AND s.attendance_date <= :today
+          AND (s.check_in_at IS NOT NULL OR s.check_out_at IS NOT NULL
+            OR COALESCE(s.primary_status, s.attendance_status) IN ('PRESENT','HALF_DAY')))`, 'attendance_observed')
+      .addSelect(`r.expected_return_date < :today AND ${potentialMissedLeaveReturnSql}`, 'needs_review')
+      .where('r.company_id = :companyId', { companyId })
+      .andWhere("r.status = 'approved' AND r.return_superseded_by_id IS NULL")
+      .andWhere('COALESCE(r.expected_return_date, r.end_date) BETWEEN :from AND :to', { from, to })
+      .setParameter('today', leaveBusinessDate())
+      .orderBy('r.expected_return_date', 'ASC', 'NULLS LAST')
+      .addOrderBy('r.id', 'ASC')
+      .limit(MAX_ROWS);
+    if (query.leave_type_id) builder.andWhere('r.leave_type_id = :leaveType', { leaveType: query.leave_type_id });
+    const rows = await this.scope(builder, 'employee', query, allowed)
+      .getRawMany<Record<string, string | boolean | null>>();
+    const today = leaveBusinessDate();
+    return {
+      title: 'Leave return monitoring',
+      columns: [
+        { header: 'Leave No', key: 'reference', width: 18 },
+        { header: 'Employee No', key: 'employee_no', width: 16 },
+        { header: 'Employee', key: 'employee', width: 28 },
+        { header: 'Department', key: 'department', width: 23 },
+        { header: 'Leave end', key: 'leave_end', width: 14 },
+        { header: 'Expected return', key: 'expected', width: 17 },
+        { header: 'Attendance observed', key: 'attendance_observed', width: 22 },
+        { header: 'Confirmed return', key: 'confirmed', width: 20 },
+        { header: 'Review status', key: 'review_status', width: 27 },
+      ],
+      rows: rows.map(row => ({ ...row,
+        review_status: row.confirmed ? 'Confirmed'
+          : row.attendance_observed ? 'Attendance observed'
+          : row.needs_review ? 'Review needed'
+          : row.expected === today ? 'Expected today'
+          : typeof row.expected === 'string' && row.expected > today ? 'Expected'
+          : 'Unconfirmed',
+      })),
+    };
   }
 
   private scope<T extends object>(
@@ -159,11 +227,201 @@ export class LeaveReportService {
     return qb;
   }
 
+  private employeeColumns(row: Pick<LeaveRequest, 'employee' | 'leave_type'>) {
+    return {
+      employee_no: row.employee.employee_no,
+      employee: `${row.employee.first_name} ${row.employee.last_name}`,
+      leave_type: row.leave_type.name,
+    };
+  }
+
+  private async approvalHistory(
+    companyId: number,
+    from: string,
+    to: string,
+    query: LeaveReportQuery,
+    allowed: number[] | null,
+  ): Promise<ReportData> {
+    const qb = this.dataSource
+      .getRepository(LeaveRequestApproval)
+      .createQueryBuilder('approval')
+      .innerJoinAndSelect('approval.leave_request', 'request')
+      .innerJoinAndSelect('request.employee', 'employee')
+      .innerJoinAndSelect('request.leave_type', 'leaveType')
+      .where('request.company_id = :companyId', { companyId })
+      .andWhere('request.start_date <= :to AND request.end_date >= :from', {
+        from,
+        to,
+      })
+      .andWhere('approval.acted_at IS NOT NULL');
+    if (query.leave_type_id)
+      qb.andWhere('request.leave_type_id = :leaveTypeId', {
+        leaveTypeId: query.leave_type_id,
+      });
+    const decisions = await this.scope(qb, 'employee', query, allowed)
+      .orderBy('approval.acted_at', 'DESC')
+      .addOrderBy('approval.id', 'DESC')
+      .take(MAX_ROWS)
+      .getMany();
+    return {
+      title: 'Leave approval history',
+      columns: [
+        { header: 'Request', key: 'reference', width: 16 },
+        ...EMPLOYEE_COLUMNS,
+        { header: 'Cycle', key: 'cycle', width: 7 },
+        { header: 'Stage', key: 'stage', width: 7 },
+        { header: 'Approver ID', key: 'approver', width: 12 },
+        { header: 'Decision', key: 'decision', width: 18 },
+        { header: 'Decided at (UTC)', key: 'decided_at', width: 24 },
+      ],
+      rows: decisions.map((approval) => ({
+        ...this.employeeColumns(approval.leave_request),
+        reference: approval.leave_request.leave_no,
+        cycle: approval.approval_cycle,
+        stage: approval.approval_level,
+        approver: approval.approver_company_user_id,
+        decision: approval.action ?? approval.status,
+        decided_at: approval.acted_at?.toISOString(),
+      })),
+    };
+  }
+
+  private async adjustments(
+    companyId: number,
+    from: string,
+    to: string,
+    query: LeaveReportQuery,
+    allowed: number[] | null,
+  ): Promise<ReportData> {
+    const qb = this.dataSource
+      .getRepository(LeaveBalanceTransaction)
+      .createQueryBuilder('entry')
+      .innerJoinAndSelect('entry.employee', 'employee')
+      .innerJoinAndSelect('entry.leave_type', 'leaveType')
+      .where('entry.company_id = :companyId', { companyId })
+      .andWhere('entry.effective_date BETWEEN :from AND :to', { from, to })
+      .andWhere('entry.transaction_type IN (:...types)', {
+        types: [
+          LeaveBalanceTransactionTypeEnum.ADJUSTMENT,
+          LeaveBalanceTransactionTypeEnum.MANUAL_CORRECTION,
+        ],
+      });
+    if (query.leave_type_id)
+      qb.andWhere('entry.leave_type_id = :leaveTypeId', {
+        leaveTypeId: query.leave_type_id,
+      });
+    const entries = await this.scope(qb, 'employee', query, allowed)
+      .orderBy('entry.effective_date', 'DESC')
+      .addOrderBy('entry.id', 'DESC')
+      .take(MAX_ROWS)
+      .getMany();
+    return {
+      title: 'Leave balance adjustments',
+      columns: [
+        { header: 'Ledger ID', key: 'id', width: 11 },
+        ...EMPLOYEE_COLUMNS,
+        { header: 'Effective', key: 'effective', width: 12 },
+        { header: 'Type', key: 'type', width: 20 },
+        { header: 'Before', key: 'before', width: 10 },
+        { header: 'Change', key: 'change', width: 10 },
+        { header: 'After', key: 'after', width: 10 },
+        { header: 'Reverses ledger ID', key: 'reversed', width: 17 },
+      ],
+      rows: entries.map((entry) => ({
+        ...this.employeeColumns(entry),
+        id: entry.id,
+        effective: entry.effective_date,
+        type: entry.transaction_type,
+        before: Number(entry.previous_balance_days),
+        change: Number(entry.amount_days),
+        after: Number(entry.new_balance_days),
+        reversed: entry.reversed_transaction_id,
+      })),
+    };
+  }
+
+  private async encashments(
+    companyId: number,
+    year: string,
+    from: string,
+    to: string,
+    query: LeaveReportQuery,
+    allowed: number[] | null,
+    financialScope: number[] | null | undefined,
+  ): Promise<ReportData> {
+    const qb = this.dataSource
+      .getRepository(LeaveEncashmentRequest)
+      .createQueryBuilder('entry')
+      .innerJoinAndSelect('entry.employee', 'employee')
+      .innerJoinAndSelect('entry.leave_type', 'leaveType')
+      .where('entry.company_id = :companyId', { companyId })
+      .andWhere('entry.fiscal_year = :year', { year });
+    if (query.from_date)
+      qb.andWhere('entry.created_at >= CAST(:from AS date)', { from });
+    if (query.to_date)
+      qb.andWhere("entry.created_at < CAST(:to AS date) + INTERVAL '1 day'", {
+        to,
+      });
+    if (query.leave_type_id)
+      qb.andWhere('entry.leave_type_id = :leaveTypeId', {
+        leaveTypeId: query.leave_type_id,
+      });
+    const entries = await this.scope(qb, 'employee', query, allowed)
+      .orderBy('entry.created_at', 'DESC')
+      .addOrderBy('entry.id', 'DESC')
+      .take(MAX_ROWS)
+      .getMany();
+    const financialEmployeeIds = new Set(financialScope ?? []);
+    return {
+      title: 'Leave encashment requests',
+      columns: [
+        { header: 'Request ID', key: 'id', width: 11 },
+        ...EMPLOYEE_COLUMNS,
+        { header: 'Requested days', key: 'requested', width: 14 },
+        { header: 'Approved days', key: 'approved', width: 14 },
+        { header: 'Decision', key: 'status', width: 13 },
+        { header: 'Payment state', key: 'payment_status', width: 16 },
+        { header: 'Payroll period', key: 'period', width: 14 },
+        { header: 'Paid date', key: 'paid', width: 12 },
+        ...(financialScope === undefined
+          ? []
+          : [
+              { header: 'Currency', key: 'currency', width: 8 },
+              { header: 'Payable amount', key: 'payable', width: 14 },
+              { header: 'Payment reference', key: 'payment_ref', width: 18 },
+            ]),
+      ],
+      rows: entries.map((entry) => ({
+        ...this.employeeColumns(entry),
+        id: entry.id,
+        requested: Number(entry.requested_days),
+        approved:
+          entry.approved_days === null ? null : Number(entry.approved_days),
+        status: entry.status,
+        payment_status: entry.payment_status,
+        period: entry.payroll_period_code,
+        paid: entry.paid_at?.toISOString().slice(0, 10),
+        ...(financialScope === null ||
+        financialEmployeeIds.has(entry.employee_id)
+          ? {
+              currency: entry.currency,
+              payable:
+                entry.payable_amount === null
+                  ? null
+                  : Number(entry.payable_amount),
+              payment_ref: entry.payment_reference,
+            }
+          : {}),
+      })),
+    };
+  }
+
   private async balances(
     companyId: number,
     year: string,
     query: LeaveReportQuery,
     allowed: number[] | null,
+    utilization: boolean,
   ): Promise<ReportData> {
     const qb = this.dataSource
       .getRepository(LeaveBalance)
@@ -184,7 +442,7 @@ export class LeaveReportService {
       .getMany();
     const n = (value: string | null | undefined) => Number(value ?? 0);
     return {
-      title: `Leave balances ${year}`,
+      title: `${utilization ? 'Leave utilization' : 'Leave balances'} ${year}`,
       columns: [
         { header: 'Employee No', key: 'employee_no', width: 14 },
         { header: 'Employee', key: 'employee', width: 28 },
@@ -198,27 +456,45 @@ export class LeaveReportService {
         { header: 'Pending', key: 'pending', width: 9 },
         { header: 'Expired', key: 'expired', width: 9 },
         { header: 'Available', key: 'available', width: 10 },
+        ...(utilization
+          ? [{ header: 'Used (%)', key: 'used_percent', width: 11 }]
+          : []),
       ],
-      rows: rows.map((balance) => ({
-        employee_no: balance.employee.employee_no,
-        employee: `${balance.employee.first_name} ${balance.employee.last_name}`,
-        department: balance.employee.primary_department?.name ?? '',
-        leave_type: balance.leave_type.name,
-        entitlement: n(balance.entitlement_days),
-        accrued: n(balance.accrued_days),
-        carried: openingOrCarriedDays(balance),
-        adjusted: n(balance.adjusted_days),
-        used: n(balance.used_days),
-        pending: n(balance.pending_days),
-        expired: n(balance.expired_days),
-        available: Math.round(calculateAvailableLeaveDays(balance) * 100) / 100,
-      })),
+      rows: rows.map((balance) => {
+        const available = calculateAvailableLeaveDays(balance);
+        const used = n(balance.used_days);
+        const total =
+          available +
+          used +
+          n(balance.pending_days) +
+          n(balance.approved_future_days);
+        return {
+          employee_no: balance.employee.employee_no,
+          employee: `${balance.employee.first_name} ${balance.employee.last_name}`,
+          department: balance.employee.primary_department?.name ?? '',
+          leave_type: balance.leave_type.name,
+          entitlement: n(balance.entitlement_days),
+          accrued: n(balance.accrued_days),
+          carried: openingOrCarriedDays(balance),
+          adjusted: n(balance.adjusted_days),
+          used,
+          pending: n(balance.pending_days),
+          expired: n(balance.expired_days),
+          available: Math.round(available * 100) / 100,
+          ...(utilization
+            ? {
+                used_percent:
+                  total > 0 ? Math.round((used / total) * 10_000) / 100 : null,
+              }
+            : {}),
+        };
+      }),
     };
   }
 
   private async requests(
     companyId: number,
-    type: 'taken' | 'pending',
+    type: 'taken' | 'pending' | 'unpaid',
     from: string,
     to: string,
     query: LeaveReportQuery,
@@ -234,8 +510,9 @@ export class LeaveReportService {
       .andWhere('request.start_date <= :to', { to })
       .andWhere('request.end_date >= :from', { from })
       .andWhere('request.status IN (:...statuses)', {
-        statuses: type === 'taken' ? [LeaveStatusEnum.APPROVED] : PENDING,
+        statuses: type === 'pending' ? PENDING : [LeaveStatusEnum.APPROVED],
       });
+    if (type === 'unpaid') qb.andWhere('leaveType.is_paid = false');
     if (query.leave_type_id) {
       qb.andWhere('request.leave_type_id = :leaveTypeId', {
         leaveTypeId: query.leave_type_id,
@@ -247,7 +524,11 @@ export class LeaveReportService {
       .getMany();
     const now = Date.now();
     return {
-      title: type === 'taken' ? 'Leave taken' : 'Pending leave approvals',
+      title: {
+        taken: 'Leave taken',
+        pending: 'Pending leave approvals',
+        unpaid: 'Approved unpaid leave',
+      }[type],
       columns: [
         { header: 'Leave No', key: 'leave_no', width: 16 },
         { header: 'Employee No', key: 'employee_no', width: 14 },
@@ -288,20 +569,26 @@ export class LeaveReportService {
     };
   }
 
-  private async byDepartment(
+  private async organizationSummary(
     companyId: number,
     from: string,
     to: string,
     query: LeaveReportQuery,
     allowed: number[] | null,
+    byDepartment: boolean,
   ): Promise<ReportData> {
+    const group = byDepartment
+      ? "COALESCE(department.name, 'No department')"
+      : 'company.name';
+    const groupKey = byDepartment ? 'department' : 'company';
     const qb = this.dataSource
       .getRepository(LeaveRequest)
       .createQueryBuilder('request')
       .innerJoin('request.employee', 'employee')
       .leftJoin('employee.primary_department', 'department')
+      .innerJoin('request.company', 'company')
       .innerJoin('request.leave_type', 'leaveType')
-      .select("COALESCE(department.name, 'No department')", 'department')
+      .select(group, 'organization')
       .addSelect('leaveType.name', 'leave_type')
       .addSelect('COUNT(DISTINCT request.employee_id)', 'employees')
       .addSelect(
@@ -320,9 +607,10 @@ export class LeaveReportService {
       .andWhere('request.start_date <= :to', { to })
       .andWhere('request.end_date >= :from', { from })
       .setParameters({ approved: LeaveStatusEnum.APPROVED, pending: PENDING })
-      .groupBy('department.name')
+      .groupBy(group)
+      .addGroupBy(byDepartment ? 'department.id' : 'company.id')
       .addGroupBy('leaveType.name')
-      .orderBy('department', 'ASC');
+      .orderBy('organization', 'ASC');
     if (query.leave_type_id) {
       qb.andWhere('request.leave_type_id = :leaveTypeId', {
         leaveTypeId: query.leave_type_id,
@@ -332,9 +620,13 @@ export class LeaveReportService {
       Record<string, string>
     >();
     return {
-      title: 'Leave by department',
+      title: byDepartment ? 'Leave by department' : 'Leave by company',
       columns: [
-        { header: 'Department', key: 'department', width: 26 },
+        {
+          header: byDepartment ? 'Department' : 'Company',
+          key: groupKey,
+          width: 26,
+        },
         { header: 'Leave Type', key: 'leave_type', width: 22 },
         { header: 'Employees', key: 'employees', width: 11 },
         { header: 'Approved Requests', key: 'approved_requests', width: 17 },
@@ -342,7 +634,7 @@ export class LeaveReportService {
         { header: 'Pending Requests', key: 'pending_requests', width: 16 },
       ],
       rows: rows.map((row) => ({
-        department: row.department,
+        [groupKey]: row.organization,
         leave_type: row.leave_type,
         employees: Number(row.employees),
         approved_requests: Number(row.approved_requests),

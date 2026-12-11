@@ -1,4 +1,7 @@
 import { Module } from '@nestjs/common';
+import { ActionInboxModule } from '../action-inbox/action-inbox.module';
+import { PostgresAdvisoryLockService } from '../../../common/database/postgres-advisory-lock.service';
+import { EmployeeFinanceActionQueueService } from './services/employee-finance-action-queue.service';
 import { ConfigModule } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { EmployeeCompensationVersion } from '../employee-movements/entities/employee-compensation-version.entity';
@@ -152,6 +155,8 @@ const employeeFinanceProviders = [
   EmployeeFinanceDelegationService,
   EmployeeFinanceAccountStatusService,
   EmployeeFinanceEscalationService,
+  EmployeeFinanceActionQueueService,
+  PostgresAdvisoryLockService,
   EmployeeFinanceAdjustmentService,
   EmployeeFinanceLoanReportsService,
   EmployeeFinanceIntegrationService,
@@ -163,6 +168,7 @@ const employeeFinanceProviders = [
     ConfigModule,
     TypeOrmModule.forFeature(employeeFinanceEntities),
     HrSharedModule,
+    ActionInboxModule,
     FilesModule,
   ],
   controllers: [

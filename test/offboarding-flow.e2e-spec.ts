@@ -203,6 +203,8 @@ describe('Offboarding flow endpoints (e2e)', () => {
         'offboarding_requests:submit',
         'offboarding_requests:read',
         'offboarding_requests:update',
+        'offboarding_settlements:prepare',
+        'offboarding_settlements:verify',
         'offboarding_requests:complete',
         'offboarding_requests:finalize',
         'offboarding_access:read',

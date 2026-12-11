@@ -706,7 +706,7 @@ export class OffboardingController {
 
   @Get('requests/:id/settlements')
   @UseGuards(PermissionsGuard)
-  @Permissions('offboarding_requests:read')
+  @Permissions('offboarding_settlements:read')
   @ApiOperation({ summary: 'List offboarding settlement items' })
   listSettlementItems(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
@@ -721,7 +721,7 @@ export class OffboardingController {
 
   @Post('requests/:id/settlements')
   @UseGuards(PermissionsGuard)
-  @Permissions('offboarding_requests:update')
+  @Permissions('offboarding_settlements:prepare')
   @ApiOperation({ summary: 'Create offboarding settlement item' })
   createSettlementItem(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
@@ -739,7 +739,11 @@ export class OffboardingController {
 
   @Patch('requests/:id/settlements/:itemId')
   @UseGuards(PermissionsGuard)
-  @Permissions('offboarding_requests:update')
+  @PermissionsAny(
+    'offboarding_settlements:prepare',
+    'offboarding_settlements:verify',
+    'offboarding_settlements:waive',
+  )
   @ApiOperation({ summary: 'Update offboarding settlement item' })
   updateSettlementItem(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },

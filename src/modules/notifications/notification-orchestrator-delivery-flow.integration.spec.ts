@@ -1,709 +1,283 @@
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { EntityManager, FindOperator, Repository } from 'typeorm';
 import { CompanyUser } from '../companies/entities/company-user.entity';
-import { MailService } from '../mail/mail.service';
-import { SmsService } from '../sms/sms.service';
 import { AppNotification } from './entities/app-notification.entity';
 import { NotificationDelivery } from './entities/notification-delivery.entity';
 import { NotificationOutboxEvent } from './entities/notification-outbox-event.entity';
 import { NotificationChannelEnum } from './enums/notification-channel.enum';
 import { NotificationDeliveryStatusEnum } from './enums/notification-delivery-status.enum';
-import { NotificationTypeEnum } from './enums/notification-type.enum';
 import { NotificationDeliveryDispatcherService } from './notification-delivery-dispatcher.service';
-import { NotificationChannelManagementService } from './notification-channel-management.service';
-import { NotificationQueueService } from './notification-queue.service';
 import { NotificationOrchestratorService } from './notification-orchestrator.service';
-import { NotificationPreferencesService } from './notification-preferences.service';
-import { NotificationsGateway } from './notifications.gateway';
 
-/**
- * Exercises the real orchestrator + dispatcher together (not just each in
- * isolation) to prove that a notification created with an EMAIL channel
- * actually gets an outbox event, a pending delivery row, and that the
- * dispatcher picks it up, sends it, and marks it DELIVERED end to end.
- */
-describe('Notification orchestrator -> delivery flow (integration)', () => {
-  const notificationChannelManagementService = {
-    resolveEnabledChannels: jest.fn(
-      async ({ channels }: { channels: NotificationChannelEnum[] }) => ({
-        enabledChannels: channels,
-        disabledChannels: [],
-      }),
-    ),
-    evaluateChannel: jest.fn(async (channel: NotificationChannelEnum) => ({
-      enabled: channel !== NotificationChannelEnum.PUSH,
-      reason: null,
-    })),
-    isChannelGloballyEnabled: jest.fn(async () => false),
-    resolveDeliveryCode: jest.fn(
-      ({ type }: { type?: string | null }) =>
-        type ?? NotificationTypeEnum.GENERAL,
-    ),
-  } as unknown as NotificationChannelManagementService;
+const receiver = {
+  id: 8,
+  company_id: 4,
+  status: 'active',
+  user: {
+    email: 'staff@example.test',
+    phone: '+255712345678',
+    status: 'active',
+  },
+};
+const base = {
+  company_id: receiver.company_id,
+  receiver_company_user_id: receiver.id,
+  title: 'A pending activity',
+  message: 'Open HRMS for details.',
+};
 
-  const buildQueryBuilder = (overrides: Record<string, unknown> = {}) => {
-    const builder: Record<string, jest.Mock> = {
-      setLock: jest.fn(),
-      update: jest.fn(),
-      set: jest.fn(),
-      where: jest.fn(),
-      andWhere: jest.fn(),
-      execute: jest.fn().mockResolvedValue(undefined),
-      getOne: jest.fn().mockResolvedValue(null),
-    };
-    builder.setLock.mockReturnValue(builder);
-    builder.update.mockReturnValue(builder);
-    builder.set.mockReturnValue(builder);
-    builder.where.mockReturnValue(builder);
-    builder.andWhere.mockReturnValue(builder);
-    Object.assign(builder, overrides);
-    return builder;
+function fixture(canSend = true) {
+  const notifications = new Map<number, AppNotification>();
+  const deliveries = new Map<number, NotificationDelivery>();
+  const outbox = new Map<number, NotificationOutboxEvent>();
+
+  function save<T extends { id: number }>(rows: Map<number, T>, row: T) {
+    const saved = { ...row, id: row.id ?? rows.size + 1 };
+    rows.set(saved.id, saved);
+    return saved;
+  }
+  const packet = (id: number) => ({
+    ...notifications.get(id)!,
+    receiver_company_user: receiver,
+  });
+  const notificationRepository = {
+    findOne: jest.fn(
+      async ({ where }: { where: Partial<AppNotification> }) =>
+        [...notifications.values()].find((row) =>
+          Object.entries(where).every(
+            ([key, value]) => row[key as keyof AppNotification] === value,
+          ),
+        ) ?? null,
+    ),
+    create: (input: AppNotification) => input,
+    save: async (row: AppNotification) => save(notifications, row),
+    findOneOrFail: async ({ where }: { where: { id: number } }) =>
+      packet(where.id),
+    update: async (id: number, data: Partial<AppNotification>) =>
+      Object.assign(notifications.get(id)!, data),
+    createQueryBuilder: () => {
+      const builder = {
+        where: jest.fn(),
+        andWhere: jest.fn(),
+        getCount: async () => 1,
+      };
+      builder.where.mockReturnValue(builder);
+      builder.andWhere.mockReturnValue(builder);
+      return builder;
+    },
+    manager: {
+      transaction: <T>(callback: (manager: EntityManager) => Promise<T>) =>
+        callback({
+          query: jest.fn(),
+          getRepository: (entity: unknown) => repos.get(entity),
+        } as unknown as EntityManager),
+    },
   };
-
-  it('creates a pending EMAIL delivery and the dispatcher delivers it', async () => {
-    const companyId = 4;
-    const receiverCompanyUserId = 8;
-
-    const receiver = {
-      id: receiverCompanyUserId,
-      company_id: companyId,
-      user: {
-        email: 'receiver@example.com',
-        phone: '+255712345678',
-        first_name: 'Rita',
-        last_name: 'Receiver',
-      },
-    } as unknown as CompanyUser;
-
-    const notificationStore = new Map<number, AppNotification>();
-    let nextNotificationId = 1;
-    const notificationRepository = {
-      findOne: jest.fn().mockResolvedValue(null),
-      create: jest.fn(
-        (input: Partial<AppNotification>) => input as AppNotification,
+  const companyUsers = { findOne: jest.fn().mockResolvedValue(receiver) };
+  const deliveryRepository = {
+    create: (row: NotificationDelivery) => ({ attemptCount: 0, ...row }),
+    save: async (row: NotificationDelivery) => save(deliveries, row),
+    findOne: async ({ where }: { where: { id: number } }) => {
+      const row = deliveries.get(where.id);
+      return row ? { ...row, notification: packet(row.notificationId) } : null;
+    },
+    find: async ({
+      where,
+    }: {
+      where: { notificationId?: number; status?: FindOperator<unknown> };
+    }) =>
+      [...deliveries.values()].filter(
+        (row) =>
+          row.notificationId === where.notificationId &&
+          (!where.status ||
+            (where.status.value as unknown[]).includes(row.status)),
       ),
-      save: jest.fn(async (entity: AppNotification) => {
-        const saved = {
-          ...entity,
-          id: entity.id ?? nextNotificationId++,
-        };
-        notificationStore.set(saved.id, saved);
-        return saved;
-      }),
-      findOneOrFail: jest.fn(async ({ where }: { where: { id: number } }) => {
-        const found = notificationStore.get(where.id);
-        if (!found) throw new Error('not found');
-        return {
-          ...found,
-          sender_company_user: null,
-          receiver_company_user: receiver,
-        };
-      }),
-      update: jest.fn(async (id: number, patch: Partial<AppNotification>) => {
-        const found = notificationStore.get(id);
-        if (found) Object.assign(found, patch);
-      }),
-      count: jest.fn().mockResolvedValue(0),
-    };
+  };
+  const outboxRepository = {
+    create: (row: NotificationOutboxEvent) => ({
+      ...row,
+      status: 'PENDING',
+      attemptCount: 0,
+    }),
+    save: async (row: NotificationOutboxEvent) => save(outbox, row),
+    findOneBy: async ({ id }: { id: number }) => outbox.get(id),
+    update: async (id: number, data: Partial<NotificationOutboxEvent>) =>
+      Object.assign(outbox.get(id)!, data),
+  };
+  const repos = new Map<unknown, unknown>([
+    [AppNotification, notificationRepository],
+    [CompanyUser, companyUsers],
+    [NotificationDelivery, deliveryRepository],
+    [NotificationOutboxEvent, outboxRepository],
+  ]);
+  const preferences = {
+    filterEnabledChannels: async (
+      _id: number,
+      _type: string,
+      channels: string[],
+    ) => channels,
+  };
+  const channelPolicy = {
+    resolveEnabledChannels: async ({ channels }: { channels: string[] }) => ({
+      enabledChannels: channels,
+      disabledChannels: [],
+    }),
+    resolveDeliveryCode: () => null,
+    evaluateChannel: async () => ({ enabled: true }),
+  };
+  const gateway = { emitToCompanyUser: jest.fn(), emitUnreadCount: jest.fn() };
+  const locked = new Set<string>();
+  const locks = {
+    runWithLock: async (key: string, callback: () => Promise<void>) => {
+      if (locked.has(key)) return { acquired: false };
+      locked.add(key);
+      try {
+        return { acquired: true, result: await callback() };
+      } finally {
+        locked.delete(key);
+      }
+    },
+  };
+  const mail = {
+    sendGenericNotificationEmail: jest
+      .fn()
+      .mockResolvedValue({ messageId: 'mail-1' }),
+  };
+  const sms = {
+    sendGenericNotificationSms: jest
+      .fn()
+      .mockResolvedValue({ reference: 'sms-1', providerCode: '200' }),
+  };
+  const push = { sendToNotification: jest.fn() };
+  const eligibility = { isCurrent: jest.fn().mockResolvedValue(canSend) };
+  const evidence = { start: jest.fn(), finish: jest.fn() };
+  const queue = { enqueueOutboxEvent: jest.fn().mockResolvedValue(undefined) };
+  const orchestrator = new NotificationOrchestratorService(
+    notificationRepository as unknown as Repository<AppNotification>,
+    companyUsers as unknown as Repository<CompanyUser>,
+    deliveryRepository as unknown as Repository<NotificationDelivery>,
+    outboxRepository as unknown as Repository<NotificationOutboxEvent>,
+    gateway as never,
+    preferences as never,
+    channelPolicy as never,
+    queue as never,
+    {} as never,
+  );
+  const dispatcher = new NotificationDeliveryDispatcherService(
+    outboxRepository as unknown as Repository<NotificationOutboxEvent>,
+    deliveryRepository as unknown as Repository<NotificationDelivery>,
+    notificationRepository as unknown as Repository<AppNotification>,
+    locks as never,
+    mail as never,
+    sms as never,
+    gateway as never,
+    channelPolicy as never,
+    push as never,
+    push as never,
+    preferences as never,
+    eligibility as never,
+    evidence as never,
+    {} as never,
+  );
+  return {
+    orchestrator,
+    dispatcher,
+    notifications,
+    deliveries,
+    outbox,
+    mail,
+    sms,
+    gateway,
+    eligibility,
+    evidence,
+  };
+}
 
-    const companyUserRepository = {
-      findOne: jest.fn().mockResolvedValue(receiver),
-    };
+describe('Notification workflow and provider submission', () => {
+  it.each([NotificationChannelEnum.EMAIL, NotificationChannelEnum.SMS])(
+    'records %s as accepted and claims only once',
+    async (channel) => {
+      const system = fixture();
+      const notice = await system.orchestrator.create({
+        ...base,
+        channels: [channel],
+      });
+      expect(notice?.id).toBe(1);
+      expect(system.notifications.get(1)?.in_app_visible).toBe(false);
+      expect(system.deliveries.get(1)?.status).toBe(
+        NotificationDeliveryStatusEnum.PENDING,
+      );
 
-    const deliveryStore = new Map<number, NotificationDelivery>();
-    let nextDeliveryId = 1;
-    const deliveryRepository = {
-      create: jest.fn(
-        (input: Partial<NotificationDelivery>) =>
-          ({ ...input }) as NotificationDelivery,
-      ),
-      save: jest.fn(async (entity: NotificationDelivery) => {
-        const saved = {
-          ...entity,
-          id: entity.id ?? nextDeliveryId++,
-        };
-        deliveryStore.set(saved.id, saved);
-        return saved;
-      }),
-      find: jest.fn(async ({ where }: { where: Record<string, unknown> }) =>
-        Array.from(deliveryStore.values()).filter((delivery) => {
-          if (
-            where.notificationId !== undefined &&
-            delivery.notificationId !== where.notificationId
-          ) {
-            return false;
-          }
-          if (where.status !== undefined && delivery.status !== where.status) {
-            return false;
-          }
-          return true;
-        }),
-      ),
-      findOne: jest.fn(async ({ where }: { where: { id: number } }) => {
-        const found = deliveryStore.get(where.id);
-        if (!found) return null;
-        return {
-          ...found,
-          notification: {
-            ...notificationStore.get(found.notificationId)!,
-            receiver_company_user: receiver,
-          },
-        };
-      }),
-    };
+      await Promise.all([
+        system.dispatcher.processOutboxEvent(1),
+        system.dispatcher.processOutboxEvent(1),
+      ]);
+      await system.dispatcher.processOutboxEvent(1);
 
-    const outboxStore = new Map<number, NotificationOutboxEvent>();
-    let nextOutboxId = 1;
-    const outboxRepository = {
-      create: jest.fn(
-        (input: Partial<NotificationOutboxEvent>) =>
-          ({
-            status: 'PENDING',
-            attemptCount: 0,
-            ...input,
-          }) as NotificationOutboxEvent,
-      ),
-      save: jest.fn(async (entity: NotificationOutboxEvent) => {
-        const saved = {
-          ...entity,
-          id: entity.id ?? nextOutboxId++,
-        };
-        outboxStore.set(saved.id, saved);
-        return saved;
-      }),
-      find: jest.fn(async ({ where }: { where: { status: string } }) =>
-        Array.from(outboxStore.values()).filter(
-          (event) => event.status === where.status,
-        ),
-      ),
-      findOneOrFail: jest.fn(async ({ where }: { where: { id: number } }) => {
-        const found = outboxStore.get(where.id);
-        if (!found) throw new Error('not found');
-        return found;
-      }),
-      update: jest.fn(
-        async (id: number, patch: Partial<NotificationOutboxEvent>) => {
-          const found = outboxStore.get(id);
-          if (found) Object.assign(found, patch);
-        },
-      ),
-      createQueryBuilder: jest.fn(() =>
-        buildQueryBuilder({
-          getOne: jest.fn(() => Promise.resolve(outboxStore.get(1) ?? null)),
-        }),
-      ),
-    };
+      const expectedProvider =
+        channel === NotificationChannelEnum.EMAIL
+          ? system.mail.sendGenericNotificationEmail
+          : system.sms.sendGenericNotificationSms;
+      expect(expectedProvider).toHaveBeenCalledTimes(1);
+      expect(system.outbox.get(1)?.status).toBe('PROCESSED');
+      expect(system.deliveries.get(1)).toMatchObject({
+        status: NotificationDeliveryStatusEnum.ACCEPTED,
+        acceptedAt: expect.any(Date),
+      });
+      expect(system.deliveries.get(1)?.deliveredAt).toBeNull();
+      expect(system.evidence.start).toHaveBeenCalledTimes(1);
+    },
+  );
 
-    const gateway = {
-      emitToCompanyUser: jest.fn(),
-      emitUnreadCount: jest.fn(),
-    } as unknown as NotificationsGateway;
+  it('deduplicates a replay after the recipient archives the item', async () => {
+    const system = fixture();
+    const input = { ...base, dedupe_key: 'source:14:stage:1' };
+    const notice = await system.orchestrator.create(input);
+    system.notifications.get(notice!.id)!.archived_at = new Date();
+    expect((await system.orchestrator.create(input))?.id).toBe(notice!.id);
+    expect(system.outbox.size).toBe(1);
+  });
 
-    const preferencesService = {
-      filterEnabledChannels: jest.fn(
-        async (
-          _id: number,
-          _type: NotificationTypeEnum,
-          channels: NotificationChannelEnum[],
-        ) => channels,
-      ),
-    } as unknown as NotificationPreferencesService;
-    const notificationQueueService = {
-      enqueueOutboxEvent: jest.fn().mockResolvedValue(undefined),
-    } as unknown as NotificationQueueService;
-    const notificationConfigurationService = {
-      renderTemplate: jest.fn().mockResolvedValue(null),
-    };
-
-    const orchestrator = new NotificationOrchestratorService(
-      notificationRepository as unknown as Repository<AppNotification>,
-      companyUserRepository as unknown as Repository<CompanyUser>,
-      deliveryRepository as unknown as Repository<NotificationDelivery>,
-      outboxRepository as unknown as Repository<NotificationOutboxEvent>,
-      gateway,
-      preferencesService,
-      notificationChannelManagementService,
-      notificationQueueService,
-      notificationConfigurationService as never,
-    );
-
-    const created = await orchestrator.create({
-      company_id: companyId,
-      receiver_company_user_id: receiverCompanyUserId,
-      type: NotificationTypeEnum.GENERAL,
-      title: 'Your report is ready',
-      message: 'Your scheduled report has been generated.',
-      channels: [NotificationChannelEnum.IN_APP, NotificationChannelEnum.EMAIL],
+  it('cancels delivery when a source no longer permits it', async () => {
+    const system = fixture(false);
+    await system.orchestrator.create({
+      ...base,
+      channels: [NotificationChannelEnum.EMAIL],
     });
-
-    expect(created.id).toBeDefined();
-
-    const emailDelivery = Array.from(deliveryStore.values()).find(
-      (delivery) => delivery.channel === NotificationChannelEnum.EMAIL,
+    await system.dispatcher.processOutboxEvent(1);
+    expect(system.eligibility.isCurrent).toHaveBeenCalled();
+    expect(system.mail.sendGenericNotificationEmail).not.toHaveBeenCalled();
+    expect(system.deliveries.get(1)?.status).toBe(
+      NotificationDeliveryStatusEnum.CANCELLED,
     );
-    expect(emailDelivery).toBeDefined();
-    expect(emailDelivery!.status).toBe(NotificationDeliveryStatusEnum.PENDING);
-    expect(emailDelivery!.recipientAddress).toBe('receiver@example.com');
+  });
 
-    const outboxEvent = Array.from(outboxStore.values())[0];
-    expect(outboxEvent.status).toBe('PENDING');
-    expect(outboxEvent.notificationId).toBe(created.id);
-
-    // Rewire the query-builder mock so processOutboxEvent's transaction path
-    // actually finds and claims this outbox event.
-    outboxRepository.createQueryBuilder.mockImplementation(() =>
-      buildQueryBuilder({
-        getOne: jest.fn(() =>
-          Promise.resolve(outboxStore.get(outboxEvent.id) ?? null),
-        ),
-      }),
+  it('keeps interrupted provider submissions in unknown state without resending', async () => {
+    const system = fixture();
+    await system.orchestrator.create({
+      ...base,
+      channels: [NotificationChannelEnum.EMAIL],
+    });
+    Object.assign(system.outbox.get(1)!, { status: 'PROCESSING' });
+    Object.assign(system.deliveries.get(1)!, {
+      status: NotificationDeliveryStatusEnum.SENDING,
+      attemptCount: 1,
+    });
+    await system.dispatcher.processOutboxEvent(1);
+    expect(system.mail.sendGenericNotificationEmail).not.toHaveBeenCalled();
+    expect(system.deliveries.get(1)?.status).toBe(
+      NotificationDeliveryStatusEnum.UNKNOWN,
     );
+  });
 
-    const dataSource = {
-      transaction: jest.fn(
-        (callback: (manager: EntityManager) => Promise<unknown>) => {
-          const manager = {
-            getRepository: jest.fn(() => outboxRepository),
-          } as unknown as EntityManager;
-          return callback(manager);
-        },
-      ),
-    } as unknown as DataSource;
-
-    const mailService = {
-      sendGenericNotificationEmail: jest
-        .fn()
-        .mockResolvedValue({ messageId: 'msg-1', response: '250 queued' }),
-    } as unknown as MailService;
-    const smsService = {
-      isConfigured: jest.fn().mockReturnValue(true),
-      getConfigurationError: jest.fn().mockReturnValue(null),
-      sendGenericNotificationSms: jest.fn(),
-    } as unknown as SmsService;
-
-    const dispatcher = new NotificationDeliveryDispatcherService(
-      dataSource,
-      outboxRepository as unknown as Repository<NotificationOutboxEvent>,
-      deliveryRepository as unknown as Repository<NotificationDelivery>,
-      notificationRepository as unknown as Repository<AppNotification>,
-      {
-        runWithLock: jest.fn(
-          async (_key: string, callback: () => Promise<unknown>) => ({
-            acquired: true,
-            result: await callback(),
-          }),
-        ),
-      } as never,
-      mailService,
-      smsService,
-      gateway,
-      notificationChannelManagementService,
-      { sendToNotification: jest.fn() } as never,
-      { sendToNotification: jest.fn() } as never,
-    );
-
-    await dispatcher.dispatch();
-
-    expect(mailService.sendGenericNotificationEmail).toHaveBeenCalledWith(
-      'receiver@example.com',
-      'Your report is ready',
-      'Your scheduled report has been generated.',
-      null,
-      'View details',
-    );
-
-    const deliveredEmail = deliveryStore.get(emailDelivery!.id);
-    expect(deliveredEmail!.status).toBe(
+  it('publishes a visible notification only through its in-app delivery', async () => {
+    const system = fixture();
+    await system.orchestrator.create({ ...base, managed_occurrence_id: 7 });
+    expect(system.notifications.get(1)?.in_app_visible).toBe(false);
+    await system.dispatcher.processOutboxEvent(1);
+    expect(system.notifications.get(1)?.in_app_visible).toBe(true);
+    expect(system.gateway.emitToCompanyUser).toHaveBeenCalledTimes(1);
+    expect(system.deliveries.get(1)?.status).toBe(
       NotificationDeliveryStatusEnum.DELIVERED,
     );
-    expect(deliveredEmail!.recipientAddress).toBe('receiver@example.com');
-    expect(outboxStore.get(outboxEvent.id)!.status).toBe('PROCESSED');
-  });
-
-  it('creates a pending SMS delivery and the dispatcher delivers it', async () => {
-    const companyId = 5;
-    const receiverCompanyUserId = 9;
-
-    const receiver = {
-      id: receiverCompanyUserId,
-      company_id: companyId,
-      user: {
-        email: 'receiver@example.com',
-        phone: '+255754000111',
-        first_name: 'Rita',
-        last_name: 'Receiver',
-      },
-    } as unknown as CompanyUser;
-
-    const notificationStore = new Map<number, AppNotification>();
-    let nextNotificationId = 1;
-    const notificationRepository = {
-      findOne: jest.fn().mockResolvedValue(null),
-      create: jest.fn(
-        (input: Partial<AppNotification>) => input as AppNotification,
-      ),
-      save: jest.fn(async (entity: AppNotification) => {
-        const saved = {
-          ...entity,
-          id: entity.id ?? nextNotificationId++,
-        };
-        notificationStore.set(saved.id, saved);
-        return saved;
-      }),
-      findOneOrFail: jest.fn(async ({ where }: { where: { id: number } }) => {
-        const found = notificationStore.get(where.id);
-        if (!found) throw new Error('not found');
-        return {
-          ...found,
-          sender_company_user: null,
-          receiver_company_user: receiver,
-        };
-      }),
-      update: jest.fn(async (id: number, patch: Partial<AppNotification>) => {
-        const found = notificationStore.get(id);
-        if (found) Object.assign(found, patch);
-      }),
-      count: jest.fn().mockResolvedValue(0),
-    };
-
-    const companyUserRepository = {
-      findOne: jest.fn().mockResolvedValue(receiver),
-    };
-
-    const deliveryStore = new Map<number, NotificationDelivery>();
-    let nextDeliveryId = 1;
-    const deliveryRepository = {
-      create: jest.fn(
-        (input: Partial<NotificationDelivery>) =>
-          ({ ...input }) as NotificationDelivery,
-      ),
-      save: jest.fn(async (entity: NotificationDelivery) => {
-        const saved = {
-          ...entity,
-          id: entity.id ?? nextDeliveryId++,
-        };
-        deliveryStore.set(saved.id, saved);
-        return saved;
-      }),
-      find: jest.fn(async ({ where }: { where: Record<string, unknown> }) =>
-        Array.from(deliveryStore.values()).filter((delivery) => {
-          if (
-            where.notificationId !== undefined &&
-            delivery.notificationId !== where.notificationId
-          ) {
-            return false;
-          }
-          if (where.status !== undefined && delivery.status !== where.status) {
-            return false;
-          }
-          return true;
-        }),
-      ),
-      findOne: jest.fn(async ({ where }: { where: { id: number } }) => {
-        const found = deliveryStore.get(where.id);
-        if (!found) return null;
-        return {
-          ...found,
-          notification: {
-            ...notificationStore.get(found.notificationId)!,
-            receiver_company_user: receiver,
-          },
-        };
-      }),
-    };
-
-    const outboxStore = new Map<number, NotificationOutboxEvent>();
-    let nextOutboxId = 1;
-    const outboxRepository = {
-      create: jest.fn(
-        (input: Partial<NotificationOutboxEvent>) =>
-          ({
-            status: 'PENDING',
-            attemptCount: 0,
-            ...input,
-          }) as NotificationOutboxEvent,
-      ),
-      save: jest.fn(async (entity: NotificationOutboxEvent) => {
-        const saved = {
-          ...entity,
-          id: entity.id ?? nextOutboxId++,
-        };
-        outboxStore.set(saved.id, saved);
-        return saved;
-      }),
-      find: jest.fn(async ({ where }: { where: { status: string } }) =>
-        Array.from(outboxStore.values()).filter(
-          (event) => event.status === where.status,
-        ),
-      ),
-      findOneOrFail: jest.fn(async ({ where }: { where: { id: number } }) => {
-        const found = outboxStore.get(where.id);
-        if (!found) throw new Error('not found');
-        return found;
-      }),
-      update: jest.fn(
-        async (id: number, patch: Partial<NotificationOutboxEvent>) => {
-          const found = outboxStore.get(id);
-          if (found) Object.assign(found, patch);
-        },
-      ),
-      createQueryBuilder: jest.fn(() =>
-        buildQueryBuilder({
-          getOne: jest.fn(() => Promise.resolve(outboxStore.get(1) ?? null)),
-        }),
-      ),
-    };
-
-    const gateway = {
-      emitToCompanyUser: jest.fn(),
-      emitUnreadCount: jest.fn(),
-    } as unknown as NotificationsGateway;
-
-    const preferencesService = {
-      filterEnabledChannels: jest.fn(
-        async (
-          _id: number,
-          _type: NotificationTypeEnum,
-          channels: NotificationChannelEnum[],
-        ) => channels,
-      ),
-    } as unknown as NotificationPreferencesService;
-    const notificationQueueService = {
-      enqueueOutboxEvent: jest.fn().mockResolvedValue(undefined),
-    } as unknown as NotificationQueueService;
-    const notificationConfigurationService = {
-      renderTemplate: jest.fn().mockResolvedValue(null),
-    };
-
-    const orchestrator = new NotificationOrchestratorService(
-      notificationRepository as unknown as Repository<AppNotification>,
-      companyUserRepository as unknown as Repository<CompanyUser>,
-      deliveryRepository as unknown as Repository<NotificationDelivery>,
-      outboxRepository as unknown as Repository<NotificationOutboxEvent>,
-      gateway,
-      preferencesService,
-      notificationChannelManagementService,
-      notificationQueueService,
-      notificationConfigurationService as never,
-    );
-
-    await orchestrator.create({
-      company_id: companyId,
-      receiver_company_user_id: receiverCompanyUserId,
-      type: NotificationTypeEnum.GENERAL,
-      title: 'SMS only',
-      message: 'Payroll ready for review.',
-      channels: [NotificationChannelEnum.SMS],
-    });
-
-    const smsDelivery = Array.from(deliveryStore.values()).find(
-      (delivery) => delivery.channel === NotificationChannelEnum.SMS,
-    );
-
-    expect(smsDelivery).toBeDefined();
-    expect(smsDelivery!.status).toBe(NotificationDeliveryStatusEnum.PENDING);
-    expect(smsDelivery!.recipientAddress).toBe('+255754000111');
-    expect(gateway.emitToCompanyUser).not.toHaveBeenCalled();
-    expect(preferencesService.filterEnabledChannels).toHaveBeenCalledWith(
-      receiverCompanyUserId,
-      NotificationTypeEnum.GENERAL,
-      [NotificationChannelEnum.SMS],
-    );
-
-    const outboxEvent = Array.from(outboxStore.values())[0];
-
-    outboxRepository.createQueryBuilder.mockImplementation(() =>
-      buildQueryBuilder({
-        getOne: jest.fn(() =>
-          Promise.resolve(outboxStore.get(outboxEvent.id) ?? null),
-        ),
-      }),
-    );
-
-    const dataSource = {
-      transaction: jest.fn(
-        (callback: (manager: EntityManager) => Promise<unknown>) => {
-          const manager = {
-            getRepository: jest.fn(() => outboxRepository),
-          } as unknown as EntityManager;
-          return callback(manager);
-        },
-      ),
-    } as unknown as DataSource;
-
-    const mailService = {
-      sendGenericNotificationEmail: jest.fn(),
-    } as unknown as MailService;
-    const smsService = {
-      isConfigured: jest.fn().mockReturnValue(true),
-      getConfigurationError: jest.fn().mockReturnValue(null),
-      sendGenericNotificationSms: jest
-        .fn()
-        .mockResolvedValue({ providerCode: '200' }),
-    } as unknown as SmsService;
-
-    const dispatcher = new NotificationDeliveryDispatcherService(
-      dataSource,
-      outboxRepository as unknown as Repository<NotificationOutboxEvent>,
-      deliveryRepository as unknown as Repository<NotificationDelivery>,
-      notificationRepository as unknown as Repository<AppNotification>,
-      {
-        runWithLock: jest.fn(
-          async (_key: string, callback: () => Promise<unknown>) => ({
-            acquired: true,
-            result: await callback(),
-          }),
-        ),
-      } as never,
-      mailService,
-      smsService,
-      gateway,
-      notificationChannelManagementService,
-      { sendToNotification: jest.fn() } as never,
-      { sendToNotification: jest.fn() } as never,
-    );
-
-    await dispatcher.dispatch();
-
-    expect(smsService.sendGenericNotificationSms).toHaveBeenCalledWith(
-      '+255754000111',
-      'SMS only',
-      'Payroll ready for review.',
-      null,
-      companyId,
-    );
-
-    const deliveredSms = deliveryStore.get(smsDelivery!.id);
-    expect(deliveredSms!.status).toBe(NotificationDeliveryStatusEnum.DELIVERED);
-    expect(deliveredSms!.recipientAddress).toBe('+255754000111');
-    expect(outboxStore.get(outboxEvent.id)!.status).toBe('PROCESSED');
-  });
-
-  it('creates a pending PUSH delivery for registered-device dispatch', async () => {
-    const companyId = 6;
-    const receiverCompanyUserId = 10;
-
-    const receiver = {
-      id: receiverCompanyUserId,
-      company_id: companyId,
-      user: {
-        email: 'receiver@example.com',
-        phone: '+255754000222',
-        first_name: 'Rita',
-        last_name: 'Receiver',
-      },
-    } as unknown as CompanyUser;
-
-    const notificationStore = new Map<number, AppNotification>();
-    let nextNotificationId = 1;
-    const notificationRepository = {
-      findOne: jest.fn().mockResolvedValue(null),
-      create: jest.fn(
-        (input: Partial<AppNotification>) => input as AppNotification,
-      ),
-      save: jest.fn(async (entity: AppNotification) => {
-        const saved = {
-          ...entity,
-          id: entity.id ?? nextNotificationId++,
-        };
-        notificationStore.set(saved.id, saved);
-        return saved;
-      }),
-      findOneOrFail: jest.fn(async ({ where }: { where: { id: number } }) => {
-        const found = notificationStore.get(where.id);
-        if (!found) throw new Error('not found');
-        return {
-          ...found,
-          sender_company_user: null,
-          receiver_company_user: receiver,
-        };
-      }),
-      update: jest.fn(async (id: number, patch: Partial<AppNotification>) => {
-        const found = notificationStore.get(id);
-        if (found) Object.assign(found, patch);
-      }),
-      count: jest.fn().mockResolvedValue(0),
-    };
-
-    const companyUserRepository = {
-      findOne: jest.fn().mockResolvedValue(receiver),
-    };
-
-    const deliveryStore = new Map<number, NotificationDelivery>();
-    let nextDeliveryId = 1;
-    const deliveryRepository = {
-      create: jest.fn(
-        (input: Partial<NotificationDelivery>) =>
-          ({ ...input }) as NotificationDelivery,
-      ),
-      save: jest.fn(async (entity: NotificationDelivery) => {
-        const saved = {
-          ...entity,
-          id: entity.id ?? nextDeliveryId++,
-        };
-        deliveryStore.set(saved.id, saved);
-        return saved;
-      }),
-    };
-
-    const outboxRepository = {
-      create: jest.fn(
-        (input: Partial<NotificationOutboxEvent>) =>
-          ({
-            status: 'PENDING',
-            attemptCount: 0,
-            ...input,
-          }) as NotificationOutboxEvent,
-      ),
-      save: jest.fn(async (entity: NotificationOutboxEvent) => entity),
-    };
-
-    const gateway = {
-      emitToCompanyUser: jest.fn(),
-      emitUnreadCount: jest.fn(),
-    } as unknown as NotificationsGateway;
-
-    const preferencesService = {
-      filterEnabledChannels: jest.fn(
-        async (
-          _id: number,
-          _type: NotificationTypeEnum,
-          channels: NotificationChannelEnum[],
-        ) => channels,
-      ),
-    } as unknown as NotificationPreferencesService;
-    const notificationQueueService = {
-      enqueueOutboxEvent: jest.fn().mockResolvedValue(undefined),
-    } as unknown as NotificationQueueService;
-    const notificationConfigurationService = {
-      renderTemplate: jest.fn().mockResolvedValue(null),
-    };
-
-    const orchestrator = new NotificationOrchestratorService(
-      notificationRepository as unknown as Repository<AppNotification>,
-      companyUserRepository as unknown as Repository<CompanyUser>,
-      deliveryRepository as unknown as Repository<NotificationDelivery>,
-      outboxRepository as unknown as Repository<NotificationOutboxEvent>,
-      gateway,
-      preferencesService,
-      notificationChannelManagementService,
-      notificationQueueService,
-      notificationConfigurationService as never,
-    );
-
-    await orchestrator.create({
-      company_id: companyId,
-      receiver_company_user_id: receiverCompanyUserId,
-      type: NotificationTypeEnum.GENERAL,
-      title: 'Push only',
-      message: 'Push notification delivery is ready.',
-      channels: [NotificationChannelEnum.PUSH],
-    });
-
-    const pushDelivery = Array.from(deliveryStore.values()).find(
-      (delivery) => delivery.channel === NotificationChannelEnum.PUSH,
-    );
-
-    expect(pushDelivery).toBeDefined();
-    expect(pushDelivery!.status).toBe(NotificationDeliveryStatusEnum.PENDING);
   });
 });

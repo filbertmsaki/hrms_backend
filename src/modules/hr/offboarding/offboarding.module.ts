@@ -25,6 +25,8 @@ import { EmployeeFinanceModule } from '../employee-finance/employee-finance.modu
 import { AccessGroupsModule } from '../../access-control/access-groups/access-groups.module';
 import { PostgresAdvisoryLockService } from '../../../common/database/postgres-advisory-lock.service';
 import { OffboardingController } from './offboarding.controller';
+import { RetirementPlanningController } from './controllers/retirement-planning.controller';
+import { RetirementPlanningService } from './services/retirement-planning.service';
 import { OffboardingService } from './offboarding.service';
 import { OffboardingApproval } from './entities/offboarding-approval.entity';
 import { OffboardingAction } from './entities/offboarding-action.entity';
@@ -91,9 +93,10 @@ import { OffboardingAccessTerminationDispatcherService } from './services/offboa
     EmployeeFinanceModule,
     AccessGroupsModule,
   ],
-  controllers: [OffboardingController],
+  controllers: [OffboardingController, RetirementPlanningController],
   providers: [
     OffboardingService,
+    RetirementPlanningService,
     OffboardingAuditService,
     OffboardingNoticeService,
     OffboardingWorkflowService,

@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Controller,
+  ForbiddenException,
   Get,
   Param,
   Query,
@@ -14,10 +15,11 @@ import type { Request, Response } from 'express';
 import { TenantGuard } from '../../../common/guards/tenant.guard';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { KpiReportQueryDto } from './dto/kpi-report.dto';
-import { reportPdf, reportXlsx } from './kpi-report-export';
+import { reportCsv, reportPdf, reportXlsx } from './kpi-report-export';
 import { KpiReportService, type KpiReportKind } from './kpi-report.service';
 import { KpiPermissions, KpiRolesGuard } from './kpi-roles.guard';
-import { KPI_PERMISSIONS as P } from './kpi-permissions';
+import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
+import { narrowActorToPermissions } from '../../../common/utils/access-grants.util';
 
 type SessionRequest = Request & { user: AuthenticatedUser };
 
@@ -43,19 +45,31 @@ export class KpiReportController {
     const format = query.format;
     const { format: ignoredFormat, ...reportQuery } = query;
     void ignoredFormat;
+    let actor = request.user;
+    if (format && format !== 'json') {
+      if (kpiCan(actor, P.exportReports)) {
+        actor = narrowActorToPermissions(actor, [P.exportReports]);
+      } else if (kind === 'individual' && kpiCan(actor, P.exportOwnReports) && actor.employeeId &&
+        (!reportQuery.employeeId || reportQuery.employeeId === actor.employeeId)) {
+        reportQuery.employeeId = actor.employeeId;
+      } else {
+        throw new ForbiddenException('Authorization to export this KPI report is required.');
+      }
+    }
     const document = await this.reports.create(
-      request.user,
+      actor,
       kind as KpiReportKind,
       reportQuery,
     );
     if (!format || format === 'json') return response.json(document);
-    const bytes =
-      format === 'pdf' ? await reportPdf(document) : await reportXlsx(document);
+    const bytes = format === 'csv' ? reportCsv(document)
+      : format === 'pdf' ? await reportPdf(document) : await reportXlsx(document);
     response.setHeader(
       'Content-Type',
       format === 'pdf'
         ? 'application/pdf'
-        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        : format === 'csv' ? 'text/csv; charset=utf-8'
+          : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
     response.setHeader(
       'Content-Disposition',

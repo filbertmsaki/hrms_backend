@@ -188,9 +188,9 @@ export class HrInAppNotificationListener {
     description?: string | null;
     actionUrl?: string | null;
     metadata?: Record<string, unknown> | null;
-  }): Promise<void> {
+  }): Promise<number | null> {
     try {
-      await this.actionItemsService.upsertOpen({
+      const item = await this.actionItemsService.upsertOpen({
         companyId: input.companyId,
         assigneeCompanyUserId: input.approverCompanyUserId,
         assigneeEmployeeId: input.approverEmployeeId ?? null,
@@ -207,11 +207,13 @@ export class HrInAppNotificationListener {
         actionUrl: input.actionUrl ?? null,
         metadata: input.metadata ?? null,
       });
+      return item?.id ?? null;
     } catch (error) {
       this.logger.error(
         'Failed to open approval action item',
         error instanceof Error ? error.stack : String(error),
       );
+      return null;
     }
   }
 
@@ -2122,7 +2124,6 @@ export class HrInAppNotificationListener {
           from_status: event.fromStatus,
           to_status: event.toStatus,
           employee_name: employeeName,
-          comment: event.comment,
         },
       };
 
@@ -2149,21 +2150,37 @@ export class HrInAppNotificationListener {
         reviewerIds = await this.resolveHrCompanyUserIds(event.companyId);
       }
 
-      await this.sendMany(
-        reviewerIds
-          .filter((id) => id !== event.actorCompanyUserId)
-          .map((receiverCompanyUserId) => ({
-            ...base,
-            receiver_company_user_id: receiverCompanyUserId,
-            priority: NotificationPriorityEnum.HIGH,
-            title: 'Approval Required',
-            message: isFamily
-              ? 'A family contact change is awaiting HR review.'
-              : `${employeeName} has a ${label} awaiting your review.`,
-            action_url: reviewerUrl,
-            dedupe_key: `self-service:${event.requestKind}:${event.requestId}:${event.toStatus}:${receiverCompanyUserId}`,
-          })),
-      );
+      const actionModule = 'self_service:' + event.requestKind;
+      if (event.fromStatus !== event.toStatus) {
+        await this.closeActionItems(event.companyId, actionModule, entityType, event.requestId);
+      }
+      for (const receiverCompanyUserId of [...new Set(reviewerIds)]) {
+        if (receiverCompanyUserId === event.actorCompanyUserId) continue;
+        const title = 'Approval Required';
+        const actionItemId = await this.openApprovalActionItem({
+          companyId: event.companyId,
+          approverCompanyUserId: receiverCompanyUserId,
+          sourceModule: actionModule,
+          sourceEntityType: entityType,
+          sourceEntityId: event.requestId,
+          title,
+          actionUrl: reviewerUrl,
+        });
+        await this.sendOne({
+          ...base,
+          receiver_company_user_id: receiverCompanyUserId,
+          event_key: isAttendance ? 'hr.attendance.correction_pending' : 'hr.self_service.approval_pending',
+          recipient_type: 'APPROVER',
+          priority: NotificationPriorityEnum.HIGH,
+          title,
+          message: isFamily
+            ? 'A family contact change is awaiting HR review.'
+            : `${employeeName} has a ${label} awaiting your review.`,
+          action_url: reviewerUrl,
+          metadata: { ...base.metadata, action_item_id: actionItemId },
+          dedupe_key: `self-service:${event.requestKind}:${event.requestId}:${event.toStatus}:${receiverCompanyUserId}`,
+        });
+      }
 
       const employeeMessages: Record<
         string,

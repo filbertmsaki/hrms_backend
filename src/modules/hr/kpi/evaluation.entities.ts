@@ -8,6 +8,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import type { KpiFrequency } from './kpi.entities';
+import type { RatingBand } from './scorecard.entities';
 
 export type EvaluationStatus =
   | 'self_draft'
@@ -40,10 +41,11 @@ export class EvaluationTemplateVersion {
   @Column({ type: 'int' }) version: number;
   @Column({ type: 'varchar', length: 160 }) name: string;
   @Column({ type: 'jsonb' }) config: {
-    competencies: Array<{ code: string; name: string; description?: string }>;
+    competencies: Array<{ code: string; name: string; description?: string; weight?: number }>;
     scale: Array<{ value: number; label: string; description?: string }>;
     requireHrReview: boolean;
     sectionWeights?: { kpi: number; competency: number } | null;
+    compositeRatingBands?: RatingBand[] | null;
   };
   @Column({ name: 'published_at', type: 'timestamptz', nullable: true })
   publishedAt: Date | null;

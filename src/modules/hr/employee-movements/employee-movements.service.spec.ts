@@ -23,6 +23,8 @@ import { EmployeeMovementOperationTypeEnum } from './enums/employee-movement-ope
 import { EmployeeMovementStatusEnum } from './enums/employee-movement-status.enum';
 import { EmployeeMovementFieldEnum } from './enums/employee-movement-field.enum';
 import { Employee } from '../employees/entities/employee.entity';
+import { PerformanceEvaluation } from '../kpi/evaluation.entities';
+import type { EntityManager } from 'typeorm';
 import { EmployeePosition } from '../employees/entities/employee-position.entity';
 import { Position } from '../positions/entities/position.entity';
 import { Branch } from '../branches/entities/branch.entity';
@@ -174,6 +176,39 @@ describe('EmployeeMovementsService', () => {
       {} as never,
       companiesService as never,
     );
+  });
+
+  it('requires current, undisputed performance evidence scoped to the employee and company', async () => {
+    const movement = Object.assign(new EmployeeMovement(), {
+      companyId: 10,
+      employeeId: 2,
+      movementType: EmployeeMovementTypeEnum.DEMOTION,
+      effectiveDate: '2026-12-01',
+      caseTerms: {
+        demotion_category: 'PERFORMANCE',
+        legal_basis: 'Independent review required by the employment policy',
+        consultation_reference: 'CONSULT-19',
+        related_case_reference: 'PIP-19',
+        performance_evaluation_id: 19,
+      },
+    });
+    const evaluations = { findOne: jest.fn(), existsBy: jest.fn() };
+    dataSource.manager.getRepository.mockReturnValue(evaluations);
+    const manager = dataSource.manager as unknown as EntityManager;
+    const validate = () => service['assertCaseTerms'](manager, movement);
+    evaluations.findOne.mockResolvedValueOnce(null);
+    await expect(validate()).rejects.toThrow('finalized for this employee');
+    expect(dataSource.manager.getRepository).toHaveBeenCalledWith(PerformanceEvaluation);
+    expect(evaluations.findOne).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 19, companyId: 10, employeeId: 2, status: 'finalized' },
+    }));
+    const evaluation = { id: 19, cycleId: 6, finalizedAt: new Date('2026-11-15T08:00:00Z'), ackStatus: 'acknowledged' };
+    evaluations.findOne.mockResolvedValueOnce({ ...evaluation, ackStatus: 'disputed' });
+    await expect(validate()).rejects.toThrow('any dispute must be resolved');
+    evaluations.findOne.mockResolvedValue(evaluation);
+    evaluations.existsBy.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(validate()).rejects.toThrow('current finalized evaluation');
+    await expect(validate()).resolves.toBeUndefined();
   });
 
   describe('create — field validation', () => {

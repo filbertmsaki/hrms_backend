@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import {
   EntityManager,
@@ -178,7 +178,10 @@ export class EnrollmentReadinessService {
       allowHold?: boolean;
       setupCache?: SetupReadinessCache;
       periodCalculation?: PayrollPeriodCalculation;
+      earnedPayrollWindow?: boolean;
       periodSalary?: EmployeeCompensationVersion[];
+      settlementInputs?: { componentCode: string; amount: string }[];
+      lockedFinanceDeductions?: { code: string; label: string; amount: string }[];
     },
   ) {
     const { companyId, employeeId } = row;
@@ -339,8 +342,9 @@ export class EnrollmentReadinessService {
       firstPeriod,
       inputs?.deductions ?? [],
       !compensation || !settings || compensation.currency === settings.currency,
+      options?.lockedFinanceDeductions,
     );
-    const periodInputs = firstPeriod
+    const approvedPeriodInputs = firstPeriod
       ? await manager.getRepository(PayrollPeriodInput).find({
           where: {
             companyId,
@@ -351,6 +355,12 @@ export class EnrollmentReadinessService {
           order: { id: 'ASC' },
         })
       : [];
+    const ordinaryCodes = new Set(approvedPeriodInputs.map((item) => item.componentCode));
+    const settlementInputs = options?.settlementInputs ?? [];
+    if (settlementInputs.some((item) => ordinaryCodes.has(item.componentCode))) {
+      throw new ConflictException('A final settlement component is already present in ordinary payroll inputs.');
+    }
+    const periodInputs = [...approvedPeriodInputs, ...settlementInputs];
     const inputComponents = periodInputs.length
       ? await manager.getRepository(SalaryComponent).findBy({
           companyId,
@@ -453,6 +463,7 @@ export class EnrollmentReadinessService {
         employeeNumber: employee.employee_no,
         employmentStatus: employee.employment_status,
         hireDate: employee.hire_date,
+        exitDate: employee.exit_date,
         employmentType: employee.employment_type,
       },
       hasVerifiedTaxId: Boolean(taxId),
@@ -525,6 +536,7 @@ export class EnrollmentReadinessService {
           : []),
       ],
       periodCalculation: options?.periodCalculation,
+      earnedPayrollWindow: options?.earnedPayrollWindow,
       negativeNetSalaryPolicy: settings?.negativeNetSalaryPolicy ?? null,
       additionalLines: adjustments.lines.map(
         ({ code, name, amount, category }) => ({
@@ -1198,6 +1210,7 @@ export class EnrollmentReadinessService {
     period: PayrollPeriod | null,
     authorized: NonNullable<PayrollEnrollmentInputs['payload']['deductions']>,
     currencyMatchesCompany: boolean,
+    lockedFinanceDeductions?: { code: string; label: string; amount: string }[],
   ) {
     const { companyId, employeeId } = row;
     const active = authorized.filter((item) =>
@@ -1250,6 +1263,17 @@ export class EnrollmentReadinessService {
             ? 'DEDUCTION'
             : 'EMPLOYER_CONTRIBUTION',
       });
+    }
+    if (lockedFinanceDeductions) {
+      for (const item of lockedFinanceDeductions) {
+        if (!components.some(({ code }) => code === item.code)) {
+          problems.push(`The locked payroll deduction component ${item.code} is unavailable.`);
+          continue;
+        }
+        lines.push({ code: item.code, name: item.label, amount: item.amount, outstandingBalance: null,
+          source: 'EMPLOYEE_FINANCE', category: 'DEDUCTION' });
+      }
+      return { lines, problems };
     }
     if (!period) return { lines, problems };
     const accounts = await manager.getRepository(EmployeeFinanceAccount).find({

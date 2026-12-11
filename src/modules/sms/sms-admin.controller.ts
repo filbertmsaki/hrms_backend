@@ -17,6 +17,7 @@ import { AuthGuard } from '@nestjs/passport';
 import type { Request as ExpressRequest } from 'express';
 import { CurrentAuditContext } from '../../common/decorators/audit-request-context.decorator';
 import { Permissions } from '../../common/decorators/permissions.decorator';
+import { RequireCompanyWidePermissions } from '../../common/authorization/company-action-policy';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { PlatformGuard } from '../../common/guards/platform.guard';
 import { TenantGuard } from '../../common/guards/tenant.guard';
@@ -68,6 +69,34 @@ export class SmsAdminController {
     return this.smsNotificationManagementService.listRegistry(
       req.user.companyId,
     );
+  }
+
+  @Get('gateway')
+  @UseGuards(TenantGuard, PermissionsGuard)
+  @RequireCompanyWidePermissions()
+  @Permissions('sms:settings-read')
+  getCompanyGateway(@Req() req: ExpressRequest & { user: AuthenticatedUser }) {
+    return this.settings.gatewayStatus(req.user.companyId!);
+  }
+
+  @Patch('gateway')
+  @UseGuards(TenantGuard, PermissionsGuard)
+  @RequireCompanyWidePermissions()
+  @Permissions('sms:settings-update')
+  updateCompanyGateway(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @CurrentAuditContext() context: AuditRequestContext,
+    @Body() dto: UpdateSmsGatewayDto,
+  ) {
+    return this.settings.updateGateway(dto, req.user, context, req.user.companyId!);
+  }
+
+  @Post('gateway/inherit')
+  @UseGuards(TenantGuard, PermissionsGuard)
+  @RequireCompanyWidePermissions()
+  @Permissions('sms:settings-update')
+  inheritGateway(@Req() req: ExpressRequest & { user: AuthenticatedUser }, @CurrentAuditContext() context: AuditRequestContext) {
+    return this.settings.usePlatformGateway(req.user.companyId!, req.user, context);
   }
 
   @Get('registry/:code')

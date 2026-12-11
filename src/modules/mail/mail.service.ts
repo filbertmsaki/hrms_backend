@@ -851,12 +851,31 @@ export class MailService {
     actionUrl?: string | null,
     actionLabel = 'View details',
   ): Promise<MailSendResult> {
-    const resolvedActionUrl = this.resolveNotificationActionUrl(actionUrl);
-    const safeMessage = this.escapeHtml(message).replace(/\r?\n/g, '<br>');
-    const safeActionLabel = this.escapeHtml(actionLabel);
+    const mail = this.renderGenericNotificationEmail(message, actionUrl, actionLabel);
     const safeOptions: SafeSendMailOptions = {
       to,
       subject,
+      ...mail,
+      mailSafetyContext: { sourceModule: 'Notifications.sendGenericNotificationEmail' },
+    };
+    const result = (await this.mailerService.sendMail(safeOptions)) as
+      | { messageId?: string; response?: string }
+      | undefined;
+    return {
+      messageId: result?.messageId ?? null,
+      response: result?.response ?? null,
+    };
+  }
+
+  renderGenericNotificationEmail(
+    message: string,
+    actionUrl?: string | null,
+    actionLabel = 'View details',
+  ) {
+    const resolvedActionUrl = this.resolveNotificationActionUrl(actionUrl);
+    const safeMessage = this.escapeHtml(message).replace(/\r?\n/g, '<br>');
+    const safeActionLabel = this.escapeHtml(actionLabel);
+    return {
       html: `<p>${safeMessage}</p>${
         resolvedActionUrl
           ? `<p><a href="${this.escapeHtml(resolvedActionUrl)}">${safeActionLabel}</a></p>`
@@ -865,18 +884,6 @@ export class MailService {
       text: resolvedActionUrl
         ? `${message}\n\n${actionLabel}: ${resolvedActionUrl}`
         : message,
-      mailSafetyContext: {
-        sourceModule: 'Notifications.sendGenericNotificationEmail',
-      },
-    };
-
-    const result = (await this.mailerService.sendMail(safeOptions)) as
-      | { messageId?: string; response?: string }
-      | undefined;
-
-    return {
-      messageId: result?.messageId ?? null,
-      response: result?.response ?? null,
     };
   }
 

@@ -1,4 +1,3 @@
-import { openingOrCarriedDays } from '../utils/leave-balance-rules.util';
 import {
   BadRequestException,
   Injectable,
@@ -35,7 +34,6 @@ import { LeaveRequest } from '../entities/leave-request.entity';
 import { LeaveStatusEnum } from '../enums/leave-status.enum';
 import { LeaveService } from '../leave.service';
 import {
-  dailyProRataAccrual,
   roundLeaveDays,
 } from '../utils/leave-accrual.util';
 import { LeaveAuditService } from './leave-audit.service';
@@ -399,8 +397,6 @@ export class LeaveExitSettlementService {
     }
     const repository = this.dataSource.getRepository(LeaveExitSettlement);
     const rows: LeaveExitSettlement[] = [];
-    const n = (value: string | null | undefined) =>
-      this.leaveBalanceService.toNumber(value);
 
     for (const balance of balances) {
       const assignment = await this.leaveBalanceService.resolvePolicyAssignment(
@@ -412,30 +408,9 @@ export class LeaveExitSettlementService {
       const accruing = this.leaveBalanceService.isAccruingPolicy(accrual);
       if (!accruing && !assignment?.policyType?.encashment_enabled) continue;
 
-      const year = balance.fiscal_year;
-      const entitlement = n(balance.entitlement_days);
-      // Accruing types use their method; others are pro-rated by days employed.
-      const earned = accruing
-        ? this.leaveBalanceService.accruedDaysAsOf(
-            entitlement,
-            accrual,
-            year,
-            employee,
-            exitDate,
-          )
-        : dailyProRataAccrual({
-            entitlementDays: entitlement,
-            year,
-            asOf: exitDate,
-            employmentStartDate: employee.hire_date ?? null,
-          });
-      const carried = openingOrCarriedDays(balance);
-      const adjusted = n(balance.adjusted_days);
-      const used = n(balance.used_days) + n(balance.approved_future_days);
-      const deducted =
-        n(balance.expired_days) + n(balance.attendance_deduction_days);
-      const settlement = roundLeaveDays(
-        carried + earned + adjusted - used - deducted,
+      const { entitlement, earned, carried, adjusted, used, deducted, settlement } =
+        this.leaveBalanceService.exitBalance(
+          balance, accrual, employee, exitDate,
       );
 
       const existing = await repository.findOne({

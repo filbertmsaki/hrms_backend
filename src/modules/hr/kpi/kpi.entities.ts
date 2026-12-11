@@ -23,7 +23,7 @@ export type KpiDirection =
   | 'range'
   | 'not_applicable';
 export type KpiFrequency = 'monthly' | 'quarterly' | 'semiannual' | 'annual';
-export type KpiSubject = 'employee' | 'department' | 'branch' | 'manager_group';
+export type KpiSubject = 'employee' | 'department' | 'branch' | 'manager_group' | 'company' | 'project' | 'objective';
 
 @Entity('phase1a_kpi_definitions')
 @Unique('UQ_phase1a_kpi_definition_code', ['companyId', 'code'])
@@ -183,6 +183,7 @@ export class KpiAssignment {
     reason?: string;
     definitionVersionId: number;
   }[];
+  @Column({ name: 'acknowledged_at', type: 'timestamptz', nullable: true }) acknowledgedAt: Date | null;
   @Column({ name: 'created_by', type: 'int' }) createdBy: number;
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

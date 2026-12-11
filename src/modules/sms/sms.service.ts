@@ -2,16 +2,16 @@ import { Injectable, Logger } from '@nestjs/common';
 import { SmsSettingsService } from './sms-settings.service';
 import axios from 'axios';
 import { XMLParser } from 'fast-xml-parser';
-import {
-  normalizeTanzaniaPhone,
-  toSmsGatewayMsisdn,
-} from '../../common/utils/tanzania-phone.util';
+import Decimal from 'decimal.js';
+import { normalizeTanzaniaPhone } from '../../common/utils/tanzania-phone.util';
 
 export type SmsSendResult = {
   reference: string;
   providerCode: string | null;
   providerMessage: string | null;
   rawResponse: string;
+  segmentCount: number;
+  estimatedCost?: { amount: string; currency: string };
 };
 
 @Injectable()
@@ -40,20 +40,27 @@ export class SmsService {
     smsMessage: string,
     companyId: number | null,
   ): Promise<SmsSendResult> {
-    const { url, password, username, shortcode, channel, timeoutMs } =
+    const { url, password, username, shortcode, channel, timeoutMs, testRecipient, allowInternational, tariff } =
       await this.settings.deliveryGateway(companyId);
     const reference = String(Date.now());
-    const normalizedPhone = normalizeTanzaniaPhone(phone);
+    const international = phone.trim().replace(/[\s()-]/g, '');
+    const normalizedPhone = normalizeTanzaniaPhone(phone) ??
+      (allowInternational && /^\+[1-9]\d{6,14}$/.test(international) && !international.startsWith('+255')
+        ? international : null);
     if (!normalizedPhone) {
-      throw new Error(
-        'Phone number must be a valid Tanzanian number in +255 format',
-      );
+      throw Object.assign(new Error('Phone number must be valid and permitted by the SMS gateway policy'),
+        { code: 'INVALID_RECIPIENT' });
     }
-    const gatewayMsisdn = toSmsGatewayMsisdn(normalizedPhone);
+    const gatewayMsisdn = (testRecipient ?? normalizedPhone).slice(1);
+    const content = testRecipient ? '[TEST] HRMS SMS routing test' : smsMessage;
+    const segmentCount = smsSegmentCount(content);
+    if (segmentCount > 6) {
+      throw Object.assign(new Error('SMS exceeds six message segments'), { code: 'PROVIDER_REJECTED' });
+    }
 
     const response = await axios.get<string>(url, {
       params: {
-        message: smsMessage,
+        message: content,
         msisdn: gatewayMsisdn,
         channel,
         shortcode,
@@ -95,15 +102,15 @@ export class SmsService {
     const safeResponse = redact(rawResponse);
 
     if (providerCode !== '200') {
-      throw new Error(
+      throw Object.assign(new Error(
         providerMessage
           ? `SMS gateway rejected the request (${providerCode ?? 'unknown'}): ${providerMessage}`
           : `SMS gateway rejected the request (${providerCode ?? 'unknown'})`,
-      );
+      ), { code: providerCode ? 'PROVIDER_REJECTED' : 'SUBMISSION_UNKNOWN' });
     }
 
     this.logger.log(
-      `SMS sent to ${normalizedPhone}. Reference: ${reference}. Provider code: ${providerCode}.`,
+      `SMS gateway accepted reference ${reference} (${segmentCount} segment(s)).`,
     );
 
     return {
@@ -111,6 +118,8 @@ export class SmsService {
       providerCode,
       providerMessage,
       rawResponse: safeResponse,
+      segmentCount,
+      ...(tariff && { estimatedCost: { amount: new Decimal(tariff.per_segment).mul(segmentCount).toFixed(6), currency: tariff.currency } }),
     };
   }
 
@@ -166,4 +175,23 @@ export class SmsService {
 
     return {};
   }
+}
+
+export function smsSegmentCount(message: string): number {
+  const basic = new Set(
+    '@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?¡' +
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà',
+  );
+  const extended = new Set('\f^{}\\[~]|€');
+  let septets = 0;
+  for (const value of message) {
+    if (basic.has(value)) {
+      septets++;
+    } else if (extended.has(value)) {
+      septets += 2;
+    } else {
+      return message.length <= 70 ? 1 : Math.ceil(message.length / 67);
+    }
+  }
+  return septets <= 160 ? 1 : Math.ceil(septets / 153);
 }

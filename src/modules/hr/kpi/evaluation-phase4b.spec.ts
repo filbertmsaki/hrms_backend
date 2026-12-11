@@ -235,6 +235,7 @@ describe('Phase 4B review inbox and deadlines', () => {
               findOneByOrFail: jest
                 .fn()
                 .mockResolvedValue({ config: { requireHrReview: true } }),
+              findBy: jest.fn().mockResolvedValue([]),
             },
             subject,
           );

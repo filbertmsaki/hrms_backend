@@ -667,8 +667,13 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'offboarding_assets:waive',
       'offboarding_letters:read',
       'offboarding_requests:finalize',
+      'offboarding_settlements:read',
+      'offboarding_settlements:prepare',
+      'offboarding_retirement:policy',
       'offboarding_settlements:verify',
       'offboarding_settlements:waive',
+      'payroll:exit-settlement-read',
+      'payroll:exit-settlement-policy',
       // Dashboards & analytics
       'analytics:audit-read',
       'analytics:dashboards-hr',
@@ -838,8 +843,14 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'offboarding_access:read',
       'offboarding_access:retry',
       'offboarding_assets:verify',
+      'offboarding_settlements:read',
+      'offboarding_settlements:prepare',
+      'offboarding_retirement:policy',
       'offboarding_settlements:verify',
       'offboarding_letters:read',
+      'payroll:exit-settlement-read',
+      'payroll:exit-settlement-prepare',
+      'payroll:exit-settlement-policy',
       // KPI (permission-based)
       'kpi:administer',
       'kpi:manage',
@@ -1333,6 +1344,11 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       ...SELF_SERVICE_PERMISSIONS,
       ...PAYROLL_PREPARE_PERMISSIONS,
       'payroll:runs-export',
+      'payroll:deductions-read',
+      'payroll:deductions-prepare',
+      'payroll:exit-settlement-read',
+      'payroll:exit-settlement-prepare',
+      'payroll:exit-settlement-policy',
       'employee_salary:read',
       'employee_salary:assign',
       'leave_rollover:read',
@@ -1356,6 +1372,13 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       ...PAYROLL_READ_PERMISSIONS,
       ...PAYROLL_APPROVE_PERMISSIONS,
       'recruitment:finance-review',
+      'payroll:deductions-read',
+      'payroll:deductions-approve',
+      'payroll:deductions-adjust',
+      'payroll:exit-settlement-read',
+      'payroll:exit-settlement-approve',
+      'payroll:exit-settlement-pay',
+      'payroll:exit-settlement-policy',
       'payroll:runs-review',
       'employee_salary:read',
       // Validate and activate enrollments, open periods (also HR_ADMIN).
@@ -1611,6 +1634,35 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
   },
 ];
 
+const leaveGovernanceGrants: Record<string, string[]> = {
+  COMPANY_ADMIN: ['leave_requests:read-draft', 'leave_requests:record-return', 'leave_requests:reassign', 'leave_reports:export', 'employee_assignments:correct-record'],
+  HR_MANAGER: ['leave_requests:read-draft', 'leave_requests:read-clinical', 'leave_requests:record-return', 'leave_requests:reassign', 'leave_reports:export', 'employee_assignments:correct-record'],
+  LEAVE_ADMIN: ['leave_requests:read-draft', 'leave_requests:record-return', 'leave_requests:reassign', 'leave_reports:export'],
+  EMPLOYEE: ['employee_movements:appeal-own'],
+};
+const performanceRecordGrants: Record<string, string[]> = {
+  COMPANY_ADMIN: ['kpi_evaluations:read-confidential', 'kpi_reports:export'],
+  HR_MANAGER: ['kpi_evaluations:read-confidential', 'kpi_reports:export'],
+  EMPLOYEE: ['kpi_reports:export-own'],
+};
+const engagementManagement = ['engagement:configure', 'engagement:read', 'engagement:nominate', 'engagement:review', 'engagement:approve', 'engagement:publish', 'engagement:export', 'engagement:own'];
+const engagementRoleGrants: Record<string, string[]> = {
+  COMPANY_ADMIN: engagementManagement,
+  HR_MANAGER: engagementManagement,
+  MANAGER: ['engagement:read', 'engagement:nominate', 'engagement:own'],
+  EMPLOYEE: ['engagement:nominate', 'engagement:own'],
+  PAYROLL_APPROVER: ['engagement:finance', 'engagement:reward-export'],
+  PAYROLL_OFFICER: ['engagement:schedule'],
+};
+const trainingManagement = ['training:configure', 'training:manage', 'training:approve', 'training:verify', 'training:read-feedback', 'training:certify', 'training:export', 'training:own'];
+const trainingRoleGrants: Record<string, string[]> = {
+  COMPANY_ADMIN: trainingManagement,
+  HR_MANAGER: trainingManagement,
+  MANAGER: ['training:own'],
+  EMPLOYEE: ['training:own'],
+  PAYROLL_APPROVER: ['training:budget'],
+};
+
 /** Role seeds with duplicate grants removed (shared bundles overlap). */
 export const COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = RAW_COMPANY_ROLE_SEEDS.map(
   (role) => ({
@@ -1619,6 +1671,10 @@ export const COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = RAW_COMPANY_ROLE_SEEDS.map(
       new Set([
         ...role.permissionNames,
         ...(FAMILY_CONTACT_ROLE_GRANTS[role.name] ?? []),
+        ...(leaveGovernanceGrants[role.name] ?? []),
+        ...(performanceRecordGrants[role.name] ?? []),
+        ...(engagementRoleGrants[role.name] ?? []),
+        ...(trainingRoleGrants[role.name] ?? []),
       ]),
     ),
   }),

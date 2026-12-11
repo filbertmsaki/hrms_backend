@@ -361,6 +361,20 @@ describe('validateEnrollment', () => {
     }
   });
 
+  it('allows earned payroll for a finalized leaver only through the exit date', () => {
+    const validate = (effectiveFrom: string, earnedPayrollWindow: boolean) =>
+      run((input) => {
+        input.employee.employmentStatus = 'retired';
+        input.employee.exitDate = '2027-01-15';
+        input.effectiveFrom = effectiveFrom;
+        input.earnedPayrollWindow = earnedPayrollWindow;
+      });
+
+    expect(check(validate('2027-01-15', true), 'EMPLOYEE_STATUS').passed).toBe(true);
+    expect(check(validate('2027-01-16', true), 'EMPLOYEE_STATUS').passed).toBe(false);
+    expect(check(validate('2027-01-15', false), 'EMPLOYEE_STATUS').passed).toBe(false);
+  });
+
   it('EFFECTIVE_DATE fails before the hire date, outside the periods or on an inactive calendar', () => {
     expect(
       check(

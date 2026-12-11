@@ -57,6 +57,16 @@ export class AchievementController {
   ) {
     return this.service.create(req.user, dto);
   }
+  @Get('assignments/:id/verified-training')
+  @KpiPermissions(...readers, ...managers)
+  verifiedTraining(@Req() req: SessionRequest, @Param('id', ParseIntPipe) id: number) {
+    return this.service.verifiedTraining(req.user, id);
+  }
+  @Get('assignments/:id/verified-operational')
+  @KpiPermissions(...readers, ...managers)
+  verifiedOperational(@Req() req: SessionRequest, @Param('id', ParseIntPipe) id: number) {
+    return this.service.verifiedOperational(req.user, id);
+  }
   @Get('achievements/:id') @KpiPermissions(...readers) get(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,

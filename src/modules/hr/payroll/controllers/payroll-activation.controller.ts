@@ -96,7 +96,7 @@ export class PayrollActivationController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: HoldEnrollmentDto,
   ) {
-    return this.activation.hold(req.user, id, dto.reason);
+    return this.activation.hold(req.user, id, dto.reason, dto.review_on, dto.expected_release_on);
   }
 
   @Post('enrollments/:id/release')

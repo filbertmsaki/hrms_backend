@@ -5,6 +5,9 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  Max,
+  MaxLength,
+  Min,
 } from 'class-validator';
 import { PaginationDto } from '../../../../common/dto/pagination.dto';
 
@@ -23,6 +26,14 @@ export const LEAVE_REQUEST_VIEWS = [
   'my_approval_history',
 ] as const;
 export type LeaveRequestView = (typeof LEAVE_REQUEST_VIEWS)[number];
+export const LEAVE_EXECUTION_STATES = [
+  'upcoming',
+  'ongoing',
+  'due_today',
+  'overdue_return',
+  'completed',
+] as const;
+export type LeaveExecutionState = (typeof LEAVE_EXECUTION_STATES)[number];
 
 export class LeaveRequestQueryDto extends PaginationDto {
   @IsOptional()
@@ -33,6 +44,19 @@ export class LeaveRequestQueryDto extends PaginationDto {
   @IsInt()
   @IsOptional()
   employee_id?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  employee_number?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  expected_return_from?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  expected_return_to?: string;
 
   @Type(() => Number)
   @IsInt()
@@ -50,6 +74,12 @@ export class LeaveRequestQueryDto extends PaginationDto {
   @IsInt()
   @IsOptional()
   branch_id?: number;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  position_id?: number;
 
   /** Requests from this manager's direct reports or managed department. */
   @Type(() => Number)
@@ -73,6 +103,25 @@ export class LeaveRequestQueryDto extends PaginationDto {
   @IsOptional()
   @IsString()
   status?: string;
+
+  @IsOptional()
+  @IsIn(LEAVE_EXECUTION_STATES)
+  execution_status?: LeaveExecutionState;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1900)
+  @Max(9998)
+  @IsOptional()
+  calendar_year?: number;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  submitted_from?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  submitted_to?: string;
 
   @IsOptional()
   @IsDateString()

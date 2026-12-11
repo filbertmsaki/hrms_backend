@@ -5,16 +5,20 @@ import { CompaniesModule } from '../../companies/companies.module';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { CompanyUserPermission } from '../../companies/entities/company-user-permission.entity';
 import { NotificationsModule } from '../../notifications/notifications.module';
+import { ActionInboxModule } from '../action-inbox/action-inbox.module';
 import { Permission } from '../../permissions/entities/permission.entity';
 import { Role } from '../../roles/entities/role.entity';
 import { AttendanceDailySummary } from '../attendance/processing/entities/attendance-daily-summary.entity';
 import { DefaultAvatarsModule } from '../default-avatars/default-avatars.module';
 import { EmployeeFinanceModule } from '../employee-finance/employee-finance.module';
+import { LeaveModule } from '../leave/leave.module';
+import { OffboardingModule } from '../offboarding/offboarding.module';
 import { EmployeeCompensationVersion } from '../employee-movements/entities/employee-compensation-version.entity';
 import { EmployeeBankAccount } from '../employees/entities/employee-bank-account.entity';
 import { Employee } from '../employees/entities/employee.entity';
 import { HrSharedModule } from '../shared/hr-shared.module';
 import { EmployeePayrollController } from './controllers/employee-payroll.controller';
+import { EmployeeDeductionsController } from './controllers/employee-deductions.controller';
 import { EmployeePayrollComponentsController } from './controllers/employee-payroll-components.controller';
 import { EmployeePayrollEnrollmentsController } from './controllers/employee-payroll-enrollments.controller';
 import { MyFinancePayrollController } from './controllers/my-finance-payroll.controller';
@@ -68,6 +72,7 @@ import {
 } from './services/employee-salary.service';
 import { EmployeePayrollEnrollmentService } from './services/employee-payroll-enrollment.service';
 import { EmployeePayrollComponentsService } from './services/employee-payroll-components.service';
+import { EmployeeDeductionsService } from './services/employee-deductions.service';
 import { EnrollmentReadinessService } from './services/enrollment-readiness.service';
 import { MyFinanceOverviewService } from './services/my-finance-overview.service';
 import { FilesModule } from '../../files/files.module';
@@ -78,6 +83,10 @@ import { PayrollAuditService } from './services/payroll-audit.service';
 import { PayrollOvertimeRequestService } from './services/payroll-overtime-request.service';
 import { PayrollRunService } from './services/payroll-run.service';
 import { PayrollSettlementService } from './services/payroll-settlement.service';
+import { FinalSettlementPostingService } from './services/final-settlement-posting.service';
+import { FinalSettlementService } from './services/final-settlement.service';
+import { FinalSettlementReportService } from './services/final-settlement-report.service';
+import { FinalSettlementController } from './controllers/final-settlement.controller';
 import { PayrollSettingsService } from './services/payroll-settings.service';
 import { PayrollSetupStatusService } from './services/payroll-setup-status.service';
 import { PublishedPayslipService } from './services/published-payslip.service';
@@ -134,8 +143,11 @@ export const PAYROLL_ENTITIES = [
     HrSharedModule,
     CompaniesModule,
     NotificationsModule,
+    ActionInboxModule,
     DefaultAvatarsModule,
     EmployeeFinanceModule,
+    LeaveModule,
+    OffboardingModule,
     FilesModule,
   ],
   controllers: [
@@ -143,6 +155,8 @@ export const PAYROLL_ENTITIES = [
     EmployeePayrollSourceController,
     EmployeePayrollController,
     EmployeePayrollComponentsController,
+    EmployeeDeductionsController,
+    FinalSettlementController,
     PayrollOvertimeRequestsController,
     EmployeePayrollEnrollmentsController,
     PayrollActivationController,
@@ -166,6 +180,7 @@ export const PAYROLL_ENTITIES = [
     PayrollOvertimeRequestService,
     EmployeePayrollEnrollmentService,
     EmployeePayrollComponentsService,
+    EmployeeDeductionsService,
     EnrollmentReadinessService,
     PayrollActivationService,
     MyFinanceOverviewService,
@@ -173,12 +188,16 @@ export const PAYROLL_ENTITIES = [
     PublishedPayslipService,
     PayrollRunService,
     PayrollSettlementService,
+    FinalSettlementPostingService,
+    FinalSettlementService,
+    FinalSettlementReportService,
   ],
   exports: [
     EmployeePayrollProfileService,
     EmployeeSalaryService,
     SalaryStructureResolver,
     StatutoryConfigurationService,
+    PayrollRunService,
   ],
 })
 export class PayrollModule {}

@@ -24,7 +24,7 @@ import {
 import { formatEmployeeDisplayName } from '../../employees/employee-name.util';
 import { LeaveStatusEnum } from '../../leave/enums/leave-status.enum';
 import { LeaveDurationTypeEnum } from '../../leave/enums/leave-duration-type.enum';
-import { LeaveHalfDaySessionEnum } from '../../leave/enums/leave-half-day-session.enum';
+import { attendanceLeaveInterval } from '../../leave/utils/attendance-leave-interval';
 import { LeaveRequest } from '../../leave/entities/leave-request.entity';
 import { LeaveType } from '../../leave/entities/leave-type.entity';
 import { LeaveBalanceService } from '../../leave/services/leave-balance.service';
@@ -560,6 +560,7 @@ export class AttendanceDailySummaryService {
     const partial = approvedLeave.partial;
     let expectedBreakMinutes = scheduledBreakMinutes;
     let authorizedMinutes = 0;
+    let leaveInterval: [number, number] | null = null;
     if (
       partial &&
       schedule.scheduleStartAt &&
@@ -572,27 +573,9 @@ export class AttendanceDailySummaryService {
       const net =
         schedule.expectedWorkMinutes ??
         Math.max(0, (end - start) / 60_000 - scheduledBreakMinutes);
-      let from: number;
-      let to: number;
-      if (partial.duration_type === LeaveDurationTypeEnum.HALF_DAY) {
-        const midpoint = start + (end - start) / 2;
-        const firstHalf =
-          partial.half_day_session === LeaveHalfDaySessionEnum.FIRST_HALF;
-        from = firstHalf ? start : midpoint;
-        to = firstHalf ? midpoint : end;
-      } else {
-        const midnight = zonedDayBounds(
-          normalizedAttendanceDate,
-          schedule.timezone,
-        ).start.getTime();
-        const timeOfDay = (time: string) => {
-          const [hours, minutes] = time.split(':').map(Number);
-          return midnight + (hours * 60 + minutes) * 60_000;
-        };
-        from = Math.max(start, timeOfDay(partial.start_time!));
-        to = Math.min(end, timeOfDay(partial.end_time!));
-      }
+      const [from, to] = attendanceLeaveInterval(partial, start, end, normalizedAttendanceDate, schedule.timezone);
       if (to > from) {
+        leaveInterval = [from, to];
         authorizedMinutes = Math.min(
           net,
           partial.duration_type === LeaveDurationTypeEnum.HALF_DAY
@@ -647,6 +630,45 @@ export class AttendanceDailySummaryService {
         scheduleStartAt: new Date(start),
         scheduleEndAt: new Date(schedule.scheduleEndAt.getTime() + delta),
       };
+    }
+    let trainingMinutes = 0;
+    if (!approvedDuty && !leaveStatus && !schedule.isHoliday && !schedule.isOffDay &&
+        schedule.scheduleStartAt && schedule.scheduleEndAt) {
+      const approvedTraining = await this.officialDutyRepository.createQueryBuilder('duty')
+        .where('duty.companyId = :companyId AND duty.employeeId = :employeeId', { companyId, employeeId })
+        .andWhere("LOWER(duty.status) = 'approved' AND duty.startDate = :date", { date: normalizedAttendanceDate })
+        .andWhere("duty.metadata->>'training_partial' = 'true'").getMany();
+      const start = schedule.scheduleStartAt.getTime();
+      const end = schedule.scheduleEndAt.getTime();
+      const intervals = approvedTraining
+        .filter(({ fieldStartAt, fieldEndAt }) => fieldStartAt && fieldEndAt)
+        .map(({ fieldStartAt, fieldEndAt }) => [Math.max(start, fieldStartAt!.getTime()), Math.min(end, fieldEndAt!.getTime())])
+        .flatMap(([from, to]) => leaveInterval
+          ? [[from, Math.min(to, leaveInterval[0])], [Math.max(from, leaveInterval[1]), to]]
+          : [[from, to]])
+        .filter(([from, to]) => from < to)
+        .sort(([left], [right]) => left - right);
+      const merged: number[][] = [];
+      for (const interval of intervals) {
+        const previous = merged.at(-1);
+        if (previous && interval[0] <= previous[1]) previous[1] = Math.max(previous[1], interval[1]);
+        else merged.push(interval);
+      }
+      if (merged.length) {
+        const net = schedule.expectedWorkMinutes ?? Math.max(0, (end - start) / 60_000 - expectedBreakMinutes);
+        const elapsedTraining = merged.reduce((sum, [from, to]) => sum + (to - from) / 60_000, 0);
+        trainingMinutes = Math.min(net, Math.floor(elapsedTraining));
+        const first = merged[0];
+        const last = merged.at(-1)!;
+        schedule = {
+          ...schedule,
+          scheduleStartAt: first[0] === start ? new Date(first[1]) : schedule.scheduleStartAt,
+          scheduleEndAt: last[1] === end ? new Date(last[0]) : schedule.scheduleEndAt,
+          expectedWorkMinutes: Math.max(0, net - trainingMinutes),
+          fullDayWorkMinutes: Math.max(0, (schedule.fullDayWorkMinutes ?? net) - trainingMinutes),
+          halfDayWorkMinutes: Math.max(0, (schedule.halfDayWorkMinutes ?? 0) - trainingMinutes),
+        };
+      }
     }
     const effectiveBreakMinutes =
       punchAnalysis.breakMinutes > 0
@@ -707,6 +729,7 @@ export class AttendanceDailySummaryService {
       policyId: schedule.policyId ?? null,
       scheduledBreakMinutes: expectedBreakMinutes,
       observedBreakMinutes: punchAnalysis.breakMinutes,
+      approvedTrainingMinutes: trainingMinutes || null,
       approvedTimeOffMinutes: authorizedMinutes || null,
       approvedTimeOffType: authorizedMinutes ? approvedLeave.typeName : null,
       unpaidTimeOffMinutes:

@@ -143,6 +143,7 @@ describe('employee KPI proposals', () => {
       id: 12,
       companyId: 3,
       subjectId: 20,
+      subjectType: 'employee',
       managerEmployeeId: 30,
       definitionVersionId: 6,
       status: 'pending_approval',

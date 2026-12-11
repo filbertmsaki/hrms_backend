@@ -13,6 +13,7 @@ import type { ApprovalLevelInput } from '../services/enrollment-approval';
 import type { PayrollProration } from '../services/payroll-proration';
 import type { PayrollRunStage } from '../payroll.enums';
 import type { StatutoryLine } from '../services/statutory-calculator';
+import type { PayrollDeductionApplication } from '../services/employee-deductions.service';
 
 export const payrollMovementTypes = [
   'Transfer',
@@ -82,6 +83,7 @@ export type PayrollRunResult = {
   currency: string;
   basicSalary: string;
   proration?: PayrollProration;
+  organizationalAllocations?: import('../services/payroll-organization-allocation').PayrollOrganizationAllocation[];
   grossSalary: string;
   totalDeductions: string;
   netSalary: string;
@@ -94,6 +96,9 @@ export type PayrollRunResult = {
     amount: string;
   }[];
   recoveries: { accountId: number; amount: string }[];
+  employeeDeductions?: PayrollDeductionApplication[];
+  rewardAllocations?: Array<{ inputId: number; recipientId: number; caseId: number; employeeId: number; componentCode: string; amount: string; currency: string }>;
+  finalSettlementId?: number;
   publishedPayslipId?: number;
   report?: {
     identity: PayrollReportIdentity;

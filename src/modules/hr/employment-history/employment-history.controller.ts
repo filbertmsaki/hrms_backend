@@ -3,6 +3,7 @@ import {
   Get,
   Param,
   ParseIntPipe,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -39,5 +40,12 @@ export class EmploymentHistoryController {
   @ApiOperation({ summary: 'Get my employment timeline' })
   listMine(@Req() req: AuthedRequest) {
     return this.service.listMine(req.user);
+  }
+
+  @Get('employees/:employeeId/assignments')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:read')
+  assignmentsAt(@Req() req: AuthedRequest, @Param('employeeId', ParseIntPipe) employeeId: number, @Query('as_of') asOf: string) {
+    return this.service.assignmentsAt(req.user, employeeId, asOf);
   }
 }

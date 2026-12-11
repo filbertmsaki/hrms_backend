@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, IsNull, Not, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, Not, Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { HrAccessService } from '../shared/hr-access.service';
 import {
@@ -44,6 +44,7 @@ import {
   ScoringPolicy,
   ScoringPolicyVersion,
 } from './scorecard.entities';
+import { lockScorecardPeriod } from './scorecard-replacement';
 import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
 import { hasAnyPermission } from '../../../common/utils/permission.util';
 
@@ -685,24 +686,14 @@ export class ScorecardService {
     if (dto.managerEmployeeId)
       await this.kpi.scorecardSubject(actor, 'employee', dto.managerEmployeeId);
     await this.publishedPolicy(actor, dto.policyVersionId);
-    const entries = await this.entries(
-      actor,
-      dto.subjectType,
-      dto.subjectId,
-      dto.periodId,
-      dto.entries,
-    );
-    const total = entries.reduce((sum, e) => sum + Number(e.weight), 0);
-    if (
-      entries.some(
-        (e) => !Number.isFinite(Number(e.weight)) || Number(e.weight) < 0,
-      )
-    )
-      throw new BadRequestException('Invalid KPI weight');
-    if (dto.mode === 'strategic' && total !== 0)
-      throw new BadRequestException('Strategic scorecards cannot have weights');
     try {
       const card = await this.db.transaction(async (manager) => {
+        await lockScorecardPeriod(manager, companyId, dto.periodId);
+        const entries = await this.entries(actor, dto.subjectType, dto.subjectId, dto.periodId, dto.entries);
+        if (entries.some(entry => !Number.isFinite(Number(entry.weight)) || Number(entry.weight) < 0))
+          throw new BadRequestException('Invalid KPI weight');
+        if (dto.mode === 'strategic' && entries.some(entry => Number(entry.weight) !== 0))
+          throw new BadRequestException('Strategic scorecards cannot have weights');
         const card = await manager.save(
           Scorecard,
           manager.create(Scorecard, {
@@ -741,50 +732,38 @@ export class ScorecardService {
       throw error;
     }
   }
-  async updateDraft(
-    actor: AuthenticatedUser,
-    id: number,
-    dto: ScorecardDraftDto,
-  ) {
-    const card = await this.scorecards.findOneBy({
-      id,
-      companyId: this.company(actor),
+  private async editCard(actor: AuthenticatedUser, id: number, edit: (manager: EntityManager, card: Scorecard, version: ScorecardVersion) => Promise<void>) {
+    const companyId = this.company(actor);
+    const record = await this.scorecards.findOneBy({ id, companyId });
+    if (!record) throw new NotFoundException('Scorecard not found');
+    await this.visible(actor, record, true);
+    await this.db.transaction(async manager => {
+      await lockScorecardPeriod(manager, companyId, record.periodId);
+      const card = await manager.findOneByOrFail(Scorecard, { companyId, id });
+      const version = await manager.findOne(ScorecardVersion, { where: { companyId, scorecardId: id }, order: { version: 'DESC' } });
+      if (!version) throw new NotFoundException('Scorecard version missing');
+      await edit(manager, card, version);
     });
-    if (!card) throw new NotFoundException('Scorecard not found');
-    await this.visible(actor, card, true);
-    if (card.status === 'archived')
-      throw new ConflictException('Archived scorecard cannot be edited');
-    const version = await this.latestVersion(card.id);
-    if (version.publishedAt)
-      throw new ConflictException(
-        'Published scorecard version is immutable; create a draft revision',
-      );
-    await this.publishedPolicy(actor, dto.policyVersionId);
-    version.name = dto.name.trim();
-    version.description = dto.description?.trim() || null;
-    version.mode = dto.mode;
-    version.policyVersionId = dto.policyVersionId ?? null;
-    version.entries = await this.entries(
-      actor,
-      card.subjectType,
-      card.subjectId,
-      card.periodId,
-      dto.entries,
-    );
-    await this.versions.save(version);
     return this.get(actor, id);
   }
-  async revise(actor: AuthenticatedUser, id: number) {
-    const card = await this.scorecards.findOneBy({
-      id,
-      companyId: this.company(actor),
+
+  updateDraft(actor: AuthenticatedUser, id: number, dto: ScorecardDraftDto) {
+    return this.editCard(actor, id, async (manager, card, version) => {
+      if (card.status === 'archived') throw new ConflictException('Archived scorecard cannot be edited');
+      if (version.publishedAt) throw new ConflictException('Published scorecard version is immutable; create a draft revision');
+      await this.publishedPolicy(actor, dto.policyVersionId);
+      version.name = dto.name.trim();
+      version.description = dto.description?.trim() || null;
+      version.mode = dto.mode;
+      version.policyVersionId = dto.policyVersionId ?? null;
+      version.entries = await this.entries(actor, card.subjectType, card.subjectId, card.periodId, dto.entries);
+      await manager.save(version);
     });
-    if (!card) throw new NotFoundException('Scorecard not found');
-    await this.visible(actor, card, true);
-    const current = await this.latestVersion(id);
-    if (!current.publishedAt || card.status === 'archived')
-      throw new ConflictException('Only a published scorecard can be revised');
-    await this.db.transaction(async (manager) => {
+  }
+
+  revise(actor: AuthenticatedUser, id: number) {
+    return this.editCard(actor, id, async (manager, card, current) => {
+      if (!current.publishedAt || card.status === 'archived') throw new ConflictException('Only a published scorecard can be revised');
       await manager.save(
         ScorecardVersion,
         manager.create(ScorecardVersion, {
@@ -803,76 +782,44 @@ export class ScorecardService {
       card.status = 'draft';
       await manager.save(card);
     });
-    return this.get(actor, id);
   }
-  async publish(actor: AuthenticatedUser, id: number) {
-    const card = await this.scorecards.findOneBy({
-      id,
-      companyId: this.company(actor),
-    });
-    if (!card) throw new NotFoundException('Scorecard not found');
-    await this.visible(actor, card, true);
-    const version = await this.latestVersion(id);
-    if (version.publishedAt || card.status === 'archived')
-      throw new ConflictException('Only a draft scorecard can be published');
-    validateWeights(
-      version.entries.map((e) => e.weight),
-      version.mode,
-    );
-    if (version.mode === 'weighted')
-      await this.publishedPolicy(actor, version.policyVersionId ?? undefined);
-    if (version.mode === 'weighted' && !version.policyVersionId)
-      throw new BadRequestException(
-        'Weighted scorecard requires a published scoring policy',
-      );
-    version.entries = await this.entries(
-      actor,
-      card.subjectType,
-      card.subjectId,
-      card.periodId,
-      version.entries,
-    );
-    if (card.subjectType === 'employee') {
-      const activeAssignments = await this.assignments.findBy({
-        companyId: card.companyId,
-        subjectType: 'employee',
-        subjectId: card.subjectId,
-        periodId: card.periodId,
-        status: 'active',
-      });
-      const included = new Set(
-        version.entries.map((entry) => entry.assignmentId),
-      );
-      const missing = activeAssignments.filter(
-        (assignment) => !included.has(assignment.id),
-      );
-      if (missing.length)
+  publish(actor: AuthenticatedUser, id: number) {
+    return this.editCard(actor, id, async (manager, card, version) => {
+      if (version.publishedAt || card.status === 'archived')
+        throw new ConflictException('Only a draft scorecard can be published');
+      validateWeights(version.entries.map((entry) => entry.weight), version.mode);
+      if (version.mode === 'weighted' && !(await this.publishedPolicy(actor, version.policyVersionId ?? undefined)))
         throw new BadRequestException(
-          `Add all active KPI assignments for this employee and period before publishing. Missing assignment IDs: ${missing.map((assignment) => assignment.id).join(', ')}`,
+          'Weighted scorecard requires a published scoring policy',
         );
-    }
-    await this.db.transaction(async (manager) => {
+      version.entries = await this.entries(actor, card.subjectType, card.subjectId, card.periodId, version.entries);
+      if (card.subjectType === 'employee') {
+        const activeAssignments = await manager.findBy(KpiAssignment, {
+          companyId: card.companyId,
+          subjectType: 'employee',
+          subjectId: card.subjectId,
+          periodId: card.periodId,
+          status: 'active',
+        });
+        const included = new Set(version.entries.map((entry) => entry.assignmentId));
+        const missing = activeAssignments.filter((assignment) => !included.has(assignment.id));
+        if (missing.length)
+          throw new BadRequestException(
+            `Add all active KPI assignments for this employee and period before publishing. Missing assignment IDs: ${missing.map((assignment) => assignment.id).join(', ')}`,
+          );
+      }
       version.publishedAt = new Date();
       await manager.save(version);
       card.status = 'published';
       await manager.save(card);
     });
-    return this.get(actor, id);
   }
-  async activate(actor: AuthenticatedUser, id: number) {
-    const card = await this.scorecards.findOneBy({
-      id,
-      companyId: this.company(actor),
+  activate(actor: AuthenticatedUser, id: number) {
+    return this.editCard(actor, id, async (manager, card) => {
+      if (card.status !== 'published') throw new ConflictException('Only a published scorecard can become active');
+      card.status = 'active';
+      await manager.save(card);
     });
-    if (!card) throw new NotFoundException('Scorecard not found');
-    await this.visible(actor, card, true);
-    if (card.status !== 'published')
-      throw new ConflictException(
-        'Only a published scorecard can become active',
-      );
-    card.status = 'active';
-    await this.scorecards.save(card);
-    return this.get(actor, id);
   }
   async clone(actor: AuthenticatedUser, id: number, dto: CloneDto) {
     const source = await this.get(actor, id);
@@ -895,16 +842,11 @@ export class ScorecardService {
       })),
     });
   }
-  async archive(actor: AuthenticatedUser, id: number) {
-    const card = await this.scorecards.findOneBy({
-      id,
-      companyId: this.company(actor),
+  archive(actor: AuthenticatedUser, id: number) {
+    return this.editCard(actor, id, async (manager, card) => {
+      card.status = 'archived';
+      await manager.save(card);
     });
-    if (!card) throw new NotFoundException('Scorecard not found');
-    await this.visible(actor, card, true);
-    card.status = 'archived';
-    await this.scorecards.save(card);
-    return this.get(actor, id);
   }
 
   async listPolicies(actor: AuthenticatedUser) {

@@ -299,6 +299,10 @@ export function validateEnv(env: Env) {
     '',
   );
   const SMS_GATEWAY_CHANNEL = optionalString(env, 'SMS_GATEWAY_CHANNEL', '');
+  const SMS_TEST_TO = optionalString(env, 'SMS_TEST_TO', '');
+  const SMS_ALLOW_INTERNATIONAL = optionalBool(env, 'SMS_ALLOW_INTERNATIONAL', false);
+  const NOTIFICATION_EMAIL_RECEIPT_SECRET = optionalString(env, 'NOTIFICATION_EMAIL_RECEIPT_SECRET', '');
+  const NOTIFICATION_SMS_RECEIPT_SECRET = optionalString(env, 'NOTIFICATION_SMS_RECEIPT_SECRET', '');
   const SMS_GATEWAY_TIMEOUT_MS = optionalInt(
     env,
     'SMS_GATEWAY_TIMEOUT_MS',
@@ -1888,6 +1892,10 @@ export function validateEnv(env: Env) {
     SMS_GATEWAY_PASSWORD,
     SMS_GATEWAY_SHORTCODE,
     SMS_GATEWAY_CHANNEL,
+    SMS_TEST_TO,
+    SMS_ALLOW_INTERNATIONAL,
+    NOTIFICATION_EMAIL_RECEIPT_SECRET,
+    NOTIFICATION_SMS_RECEIPT_SECRET,
     SMS_GATEWAY_TIMEOUT_MS,
     EXPO_ACCESS_TOKEN,
     WEB_PUSH_VAPID_PUBLIC_KEY,

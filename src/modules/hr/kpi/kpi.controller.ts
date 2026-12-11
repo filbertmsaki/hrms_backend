@@ -19,13 +19,17 @@ import { TenantGuard } from '../../../common/guards/tenant.guard';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import {
   AssignmentDto,
+  ApproveKpiProposalDto,
   AssignmentUpdateDto,
   CreateKpiFromTemplateDto,
   DefinitionDto,
   EmployeeKpiProposalDto,
+  GeneratePositionKpisDto,
+  KpiInitiativeDto,
   KpiProposalRevisionDto,
   PeriodDto,
   PeriodTimezoneDto,
+  PositionKpiMappingDto,
   RejectKpiProposalDto,
   ReviseKpiProposalDto,
   TargetRevisionDto,
@@ -91,26 +95,66 @@ export class KpiController {
     );
   }
   @Get('proposals')
-  @KpiPermissions(...assign)
+  @KpiPermissions('kpi_assignments:update', ...assign)
   listProposals(@Req() req: SessionRequest) {
     return this.service.listEmployeeProposals(req.user);
   }
-  @Post('proposals/:id/approve')
+  @Post('position-mappings')
+  @KpiPermissions(...admin)
+  createPositionMapping(@Req() req: SessionRequest, @Body() dto: PositionKpiMappingDto) {
+    return this.service.createPositionMapping(req.user, dto);
+  }
+  @Get('initiatives')
+  @KpiPermissions(...admin)
+  initiatives(@Req() req: SessionRequest) { return this.service.initiativeSubjects(req.user); }
+
+  @Post('initiatives')
+  @KpiPermissions(...admin)
+  createInitiative(@Req() req: SessionRequest, @Body() dto: KpiInitiativeDto) {
+    return this.service.createInitiative(req.user, dto);
+  }
+  @Post('position-suggestions/preview')
   @KpiPermissions(...assign)
-  approveProposal(
+  previewPositionSuggestions(@Req() req: SessionRequest, @Body() dto: GeneratePositionKpisDto) {
+    return this.service.generatePositionAssignments(req.user, dto, true);
+  }
+  @Get('position-suggestions/movements')
+  @KpiPermissions(...assign)
+  movementSuggestions(@Req() req: SessionRequest) {
+    return this.service.positionMovementReviews(req.user);
+  }
+  @Post('position-suggestions')
+  @KpiPermissions(...assign)
+  submitPositionSuggestions(@Req() req: SessionRequest, @Body() dto: GeneratePositionKpisDto) {
+    return this.service.generatePositionAssignments(req.user, dto, false);
+  }
+  @Post('me/assignments/:id/acknowledge')
+  @KpiPermissions(P.selfService)
+  acknowledgeAssignment(@Req() req: SessionRequest, @Param('id', ParseIntPipe) id: number) {
+    return this.service.acknowledgeAssignment(req.user, id);
+  }
+  @Post('proposals/:id/approve')
+  @KpiPermissions('kpi_assignments:update', ...assign)
+  async approveProposal(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
-    @Body() dto: KpiProposalRevisionDto,
+    @Body() dto: ApproveKpiProposalDto,
   ) {
-    return this.service.reviewEmployeeProposal(
+    const approved = await this.service.reviewEmployeeProposal(
       req.user,
       id,
       true,
       dto.expectedRevision,
+      undefined,
+      dto.target,
     );
+    if (approved.subjectType === 'employee')
+      void this.workflow.resolveIssue(req.user.companyId!, 'assignment', approved.subjectId)
+        .catch(() => this.logger.warn('KPI reminder resolution failed after assignment approval'));
+    return approved;
   }
   @Post('proposals/:id/reject')
-  @KpiPermissions(...assign)
+  @KpiPermissions('kpi_assignments:update', ...assign)
   rejectProposal(
     @Req() req: SessionRequest,
     @Param('id', ParseIntPipe) id: number,
@@ -272,16 +316,7 @@ export class KpiController {
     @Req() req: SessionRequest,
     @Body() dto: AssignmentDto,
   ) {
-    const result = await this.service.createAssignment(req.user, dto);
-    if (dto.subjectType === 'employee')
-      void this.workflow
-        .resolveIssue(req.user.companyId!, 'assignment', dto.subjectId)
-        .catch(() =>
-          this.logger.warn(
-            'KPI reminder resolution failed after a successful operation',
-          ),
-        );
-    return result;
+    return this.service.createAssignment(req.user, dto);
   }
   @Get('assignments')
   @KpiPermissions('kpi_assignments:read', ...read)

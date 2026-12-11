@@ -15,6 +15,7 @@ import { hashPassword } from '../src/common/utils/hash.util';
 import { createE2eApp } from './helpers/create-e2e-app';
 
 const EMPLOYEE = [
+  'employee_movements:appeal-own',
   'leave_requests:read',
   'leave_requests:create',
   'leave_requests:cancel',
@@ -29,10 +30,20 @@ const HR = [
   'leave_requests:read',
   'leave_requests:approve',
   'leave_requests:override',
+  'leave_requests:read-clinical',
+  'leave_requests:record-return',
+  'leave_requests:reassign',
   'leave_balances:list',
   'leave_balances:adjust-manually',
   'leave_balances:manage',
   'leave_reports:read',
+  'leave_reports:export',
+  'employee_movements:intercompany-review',
+  'employee_movements:read',
+  'employee_movements:create',
+  'employee_movements:submit',
+  'employee_movements:approve',
+  'employee_movements:apply',
   'data_scope:company',
   'leave_policies:read',
   'leave_policies:update',
@@ -167,6 +178,11 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
 
   afterAll(async () => {
     if (ds?.isInitialized) {
+      await ds.query(`DELETE FROM intercompany_employment_handoffs WHERE source_company_id = ANY($1)`, [[co.A, co.B]]);
+      await ds.query(`DELETE FROM employee_employment_events WHERE company_id = ANY($1)`, [[co.A, co.B]]);
+      await ds.query(`DELETE FROM employee_movements WHERE company_id = ANY($1) AND reverses_movement_id IS NOT NULL`, [[co.A, co.B]]);
+      await ds.query(`DELETE FROM employee_movements WHERE company_id = ANY($1)`, [[co.A, co.B]]);
+      await ds.query(`DELETE FROM employee_movement_policies WHERE company_id = ANY($1)`, [[co.A, co.B]]);
       for (const t of [
         'leave_comp_off_credits',
         'leave_comp_off_policies',
@@ -188,6 +204,194 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
     expect((await http.get(`/api/leave/requests/${sickRequest}`)).status).toBe(
       401,
     );
+  });
+
+  it('combines server-side leave execution filters, protects exports and records return once', async () => {
+    const dayBefore = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+    const number = `RETURN-${suffix}`.slice(0, 50);
+    const leave = await id(`INSERT INTO leave_requests(company_id, employee_id, leave_type_id, leave_no, start_date, end_date,
+      expected_return_date, total_days, reason, created_by_company_user_id, status, version, evidence_required, evidence_due_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,2,'return test',$8,'approved',1,true,now() - interval '1 day') RETURNING id`,
+    [co.A, emp.emp, coType, number, dayBefore(5), dayBefore(4), dayBefore(3), cu.emp]);
+    const params = `search=${number}&execution_status=overdue_return&status=evidence_overdue&employee_id=${emp.emp}&limit=1`;
+    const register = await as('hr').get(`/api/leave/requests?${params}`);
+    expect(register.status).toBe(200);
+    expect(register.body.data).toEqual([expect.objectContaining({ id: leave, execution_status: 'overdue_return' })]);
+    const summary = await as('hr').get(`/api/leave/requests/summary?${params}`);
+    expect(summary.status).toBe(200);
+    expect(summary.body.data?.execution ?? summary.body.execution).toMatchObject({ overdue_return: 1 });
+    expect((await as('mgr').get(`/api/leave/reports/request-register/csv?${params}`)).status).toBe(403);
+    const report = await as('hr').get(`/api/leave/reports/request-register/csv?${params}`);
+    expect(report.status).toBe(200);
+    expect(report.text).toContain(number);
+    const payload = { actual_return_date: dayBefore(2), evidence_reference: 'Attendance confirmation R-1' };
+    expect((await as('mgr').post(`/api/leave/requests/${leave}/return-to-work`, payload)).status).toBe(403);
+    for (const _replay of [1, 2]) {
+      const result = await as('hr').post(`/api/leave/requests/${leave}/return-to-work`, payload);
+      expect(result.status).toBe(201);
+      expect(result.body.data ?? result.body).toMatchObject({ actual_return_date: dayBefore(2), execution_status: 'completed' });
+    }
+    const [audit] = await ds.query(`SELECT COUNT(*)::int AS count FROM leave_audit_logs WHERE leave_request_id = $1 AND action = 'leave_request.return_recorded'`, [leave]);
+    expect(audit.count).toBe(1);
+  });
+
+  it('exports scoped report presets with genuine payroll, ledger and approval states', async () => {
+    const unpaid = await id(`INSERT INTO leave_types(company_id,name,code,is_paid) VALUES($1,'Unpaid Leave','UL',false) RETURNING id`, [co.A]);
+    const number = `UNPAID-${suffix}`;
+    const leave = await id(`INSERT INTO leave_requests(company_id,employee_id,leave_type_id,leave_no,start_date,end_date,
+      expected_return_date,total_days,reason,status,version,created_by_company_user_id) VALUES($1,$2,$3,$4,'2026-11-29','2026-11-30','2026-12-01',2,
+      'Private request reason','approved',1,$5) RETURNING id`, [co.A, emp.emp, unpaid, number, cu.emp]);
+    await ds.query(`INSERT INTO leave_request_approvals(leave_request_id,approval_level,approval_cycle,approver_company_user_id,status,acted_at,comments)
+      VALUES($1,1,2,$2,'approved','2026-11-28','Private decision comment')`, [leave, cu.mgr]);
+    const balance = await id(`INSERT INTO leave_balances(company_id,employee_id,leave_type_id,fiscal_year,entitlement_days,accrued_days,used_days)
+      VALUES($1,$2,$3,'2026',20,20,5) RETURNING id`, [co.A, emp.emp, unpaid]);
+    await ds.query(`INSERT INTO leave_balance_transactions(company_id,employee_id,leave_type_id,leave_balance_id,transaction_type,
+      leave_year,effective_date,previous_balance_days,amount_days,new_balance_days,idempotency_key)
+      VALUES($1,$2,$3,$4,'ADJUSTMENT','2026','2026-11-17',17,-2,15,$5)`, [co.A, emp.emp, unpaid, balance, number]);
+    await ds.query(`INSERT INTO leave_encashment_requests(company_id,employee_id,leave_type_id,leave_balance_id,fiscal_year,
+      requested_days,approved_days,minimum_balance_after_encashment,reason,status,payment_status,payable_amount,currency,created_at)
+      VALUES($1,$2,$3,$4,'2026',2,2,0,'Private reason','approved','PAID',525000,'TZS','2026-11-20')`, [co.A, emp.emp, unpaid, balance]);
+    const params = `format=json&fiscal_year=2026&leave_type_id=${unpaid}`;
+    const verify = async (report: string, expected: object) => {
+      const url = `/api/leave/reports/${report}?${params}`;
+      const result = await as('hr').get(url);
+      expect(result.status).toBe(200);
+      expect(result.body.rows).toEqual([expect.objectContaining(expected)]);
+      expect(result.text).not.toContain('Private');
+      expect((await as('hrB').get(url)).body.rows).toEqual([]);
+      return result;
+    };
+    await verify('unpaid', { leave_no: number, days: 2 });
+    await verify('approval-history', { reference: number, decision: 'approved', cycle: 2 });
+    await verify('adjustments', { before: 17, change: -2, after: 15 });
+    await verify('utilization', { used: 5, available: 15, used_percent: 25 });
+    await verify('by-company', { approved_requests: 1, approved_days: 2 });
+    expect((await verify('encashments', { requested: 2, payment_status: 'PAID' })).body.rows[0]).not.toHaveProperty('payable');
+    expect((await as('mgr').get(`/api/leave/reports/encashments?${params}`)).status).toBe(403);
+    expect((await as('hr').get('/api/leave/reports/adjustments?format=json&from_date=2026-02-30')).status).toBe(400);
+    const returning = await as('hr').get(`/api/leave/reports/request-register/csv?expected_return_from=2026-12-01&expected_return_to=2026-12-01&employee_number=emp-${suffix}`);
+    expect(returning.status).toBe(200);
+    expect(returning.text).toContain(number);
+    const pdf = await as('hr').get(`/api/leave/reports/unpaid?format=pdf&fiscal_year=2026&leave_type_id=${unpaid}`);
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers['content-type']).toContain('application/pdf');
+  });
+
+  it('approves a linked extension and charges its extra days once', async () => {
+    const monday = new Date();
+    monday.setUTCDate(monday.getUTCDate() + 14 + (8 - monday.getUTCDay()) % 7);
+    const dates = [0, 1, 2, 3].map((offset) => new Date(monday.getTime() + offset * 86_400_000).toISOString().slice(0, 10));
+    const leaveType = await id(`INSERT INTO leave_types(company_id,name,code,max_days_per_year) VALUES($1,'Personal Leave','PL',30) RETURNING id`, [co.A]);
+    const workflow = await id(`INSERT INTO leave_approval_workflows(company_id,leave_type_id,name)
+      VALUES($1,$2,'Personal leave review') RETURNING id`, [co.A, leaveType]);
+    await ds.query(`INSERT INTO leave_approval_workflow_steps(workflow_id,approval_level,approver_type,company_user_id,action_type)
+      VALUES($1,1,'company_user',$2,'recommend'),($1,2,'company_user',$3,'approve')`, [workflow, cu.mgr, cu.hr]);
+    const source = await id(`INSERT INTO leave_requests(company_id,employee_id,leave_type_id,leave_no,start_date,end_date,
+      expected_return_date,total_days,reason,status,version,created_by_company_user_id,duration_type)
+      VALUES($1,$2,$3,$4,$5,$5,$6,1,'Personal leave','approved',1,$7,'FULL_DAY') RETURNING id`,
+    [co.A, emp.emp, leaveType, `EXTEND-${suffix}`, dates[0], dates[1], cu.emp]);
+    await ds.query(`INSERT INTO leave_balances(company_id,employee_id,leave_type_id,fiscal_year,entitlement_days,accrued_days,used_days)
+      VALUES($1,$2,$3,$4,30,30,1)`, [co.A, emp.emp, leaveType, dates[1].slice(0, 4)]);
+    const url = `/api/leave/requests/${source}/extensions`;
+    const payload = { end_date: dates[2], reason: 'Additional personal leave' };
+    expect((await as('peer').post(url, payload)).status).toBe(403);
+    const response = await as('emp').post(url, payload);
+    expect(response.status === 201 ? 201 : [response.status, response.body]).toBe(201);
+    const extension = response.body.data ?? response.body;
+    expect(extension).toMatchObject({ extends_request_id: source, start_date: dates[1], end_date: dates[2] });
+    expect((await as('emp').post(url, payload)).status).toBe(409);
+    expect(extension.status).not.toBe('approved');
+    for (const reviewer of ['mgr', 'hr']) {
+      const decision = await as(reviewer).post(`/api/leave/requests/${extension.id}/approval-action`, {
+        action: 'approve', signature: { kind: 'TYPED', text: `${reviewer} Authz` },
+      });
+      expect(decision.status < 300 ? true : [decision.status, decision.body]).toBe(true);
+    }
+    const [original] = await ds.query('SELECT status, return_superseded_by_id FROM leave_requests WHERE id=$1', [source]);
+    expect(original).toMatchObject({ status: 'approved', return_superseded_by_id: extension.id });
+    const [ledger] = await ds.query(`SELECT COUNT(*)::int AS count, SUM(used_delta_days)::numeric::text AS days FROM leave_balance_transactions
+      WHERE leave_request_id=$1 AND transaction_type='TAKEN'`, [extension.id]);
+    expect(ledger.count).toBe(1);
+    expect(Number(ledger.days)).toBe(2);
+  });
+
+  it('reassigns only an active approval and retains the prior actor in the audit log', async () => {
+    const requestId = await id(`INSERT INTO leave_requests(company_id,employee_id,leave_type_id,leave_no,start_date,end_date,total_days,reason,
+      created_by_company_user_id,status,current_approval_level,version) VALUES($1,$2,$3,$4,'2026-12-20','2026-12-20',1,'Routing sample',$5,'pending_department_manager',1,1) RETURNING id`,
+    [co.A, emp.emp, coType, `REASSIGN-${suffix}`, cu.emp]);
+    const approval = await id(`INSERT INTO leave_request_approvals(leave_request_id,approval_level,approval_cycle,approver_company_user_id,status) VALUES($1,1,1,$2,'pending') RETURNING id`, [requestId, cu.mgr]);
+    const url = `/api/leave/requests/${requestId}/approvals/${approval}/reassign`;
+    expect((await as('mgr').post(url, { company_user_id: cu.hr2, reason: 'Manager is unavailable' })).status).toBe(403);
+    expect((await as('hr').post(url, { company_user_id: cu.hrB, reason: 'Company mismatch' })).status).toBe(400);
+    const reassigned = await as('hr').post(url, { company_user_id: cu.hr2, reason: 'Manager is unavailable' });
+    expect(reassigned.status).toBe(201);
+    expect(reassigned.body.data ?? reassigned.body).toMatchObject({ approver_company_user_id: cu.hr2 });
+    const [audit] = await ds.query(`SELECT payload FROM leave_audit_logs WHERE leave_request_id = $1 AND action='leave_request.approval_reassigned'`, [requestId]);
+    expect(audit.payload).toMatchObject({ previous: cu.mgr, next: cu.hr2 });
+  });
+
+  it('requires independent company and Finance decisions for a secondment handoff', async () => {
+    const finance = ['employee_movements:intercompany-finance', 'data_scope:company'];
+    await person('financeA', 'A', finance);
+    await person('financeB', 'B', finance);
+    const receivingEmployee = await id(`INSERT INTO employees(company_id, employee_no, first_name, last_name, gender,
+      version, hire_date, employment_status, employment_type) VALUES($1,$2,'Host','Worker','female',1,'2020-01-01','active','full_time') RETURNING id`,
+    [co.B, `HOST-${suffix}`]);
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const endpoint = '/api/intercompany-employment-handoffs';
+    const created = await as('hr').post(endpoint, { source_employee_id: emp.emp, receiving_company_id: co.B, mode: 'SECONDMENT',
+      effective_date: day, end_date: day, legal_employer_reference: 'SOURCE-REGISTRAR', evidence_reference: 'PRIVATE SOURCE AGREEMENT' });
+    expect(created.status).toBe(201);
+    const handoff = created.body.data ?? created.body;
+    const decision = (action: string) => ({ action, evidence_reference: `EVIDENCE-${action}` });
+    expect((await as('hr').post(`${endpoint}/${handoff.id}/decisions`, decision('APPROVE_SOURCE'))).status).toBe(403);
+    expect((await as('hr2').post(`${endpoint}/${handoff.id}/decisions`, decision('APPROVE_SOURCE'))).status).toBe(201);
+    const inbox = await as('hrB').get(endpoint);
+    expect(inbox.status).toBe(200);
+    expect(JSON.stringify(inbox.body)).not.toContain('PRIVATE SOURCE AGREEMENT');
+    expect((await as('hrB').post(`${endpoint}/${handoff.id}/decisions`, { ...decision('ACCEPT_RECEIVING'), receiving_employee_id: receivingEmployee, legal_employer_reference: 'HOST-REGISTRAR' })).status).toBe(201);
+    expect((await as('financeA').post(`${endpoint}/${handoff.id}/decisions`, decision('COMPLETE'))).status).toBe(409);
+    for (const who of ['financeA', 'financeB']) expect((await as(who).post(`${endpoint}/${handoff.id}/decisions`, decision('CONFIRM_FINANCE'))).status).toBe(201);
+    const completed = await as('financeA').post(`${endpoint}/${handoff.id}/decisions`, decision('COMPLETE'));
+    expect(completed.status).toBe(201);
+    expect(completed.body.data ?? completed.body).toMatchObject({ status: 'COMPLETED' });
+    const [events] = await ds.query(`SELECT COUNT(*)::int AS count FROM employee_employment_events WHERE source_entity_type = 'INTERCOMPANY_HANDOFF' AND source_entity_id = $1`, [handoff.id]);
+    expect(events.count).toBe(2);
+  });
+
+  it('requires independent legal review and schedules a linked return for a temporary demotion', async () => {
+    await person('legalA', 'A', ['employee_movements:legal-review', 'employee_movements:read', 'data_scope:company']);
+    await person('appealA', 'A', ['employee_movements:appeal-review', 'employee_movements:read', 'data_scope:company']);
+    await ds.query(`INSERT INTO employee_movement_policies(company_id,require_management_approval,allow_backdating,max_backdate_days)
+      VALUES($1,false,false,30)`, [co.A]);
+    const high = await id(`INSERT INTO employee_grades(company_id,code,name,level) VALUES($1,'G5','Grade five',5) RETURNING id`, [co.A]);
+    const low = await id(`INSERT INTO employee_grades(company_id,code,name,level) VALUES($1,'G4','Grade four',4) RETURNING id`, [co.A]);
+    await ds.query(`UPDATE employees SET grade_id = $1 WHERE id = $2`, [high, emp.peer]);
+    await ds.query(`INSERT INTO employee_grade_histories(company_id,employee_id,grade_id,effective_from,status) VALUES($1,$2,$3,'2020-01-01','ACTIVE')`, [co.A, emp.peer, high]);
+    const date = (offset: number) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(Date.now() + offset * 86_400_000));
+    const created = await as('hr').post('/api/employee-movements', { employee_id: emp.peer, movement_type: 'DEMOTION', title: 'Temporary grade change', reason: 'Approved test fixture', effective_date: date(0), new_grade_id: low,
+      case_terms: { demotion_category: 'GRADE', legal_basis: 'Authorized grade and duties review', consultation_reference: 'HR-CONSULT-001', temporary_end_date: date(2) } });
+    expect(created.status).toBe(201);
+    const movement = created.body.data ?? created.body;
+    const endpoint = `/api/employee-movements/${movement.id}`;
+    expect((await as('hr').post(`${endpoint}/submit`)).status).toBe(201);
+    const approved = await as('hr2').post(`${endpoint}/approve`);
+    expect(approved.status).toBe(201);
+    expect(approved.body.data ?? approved.body).toMatchObject({ status: 'SCHEDULED' });
+    expect((await as('hr').post(`${endpoint}/apply`)).status).toBe(409);
+    expect((await as('hr2').post(`${endpoint}/case-decisions`, { action: 'LEGAL_APPROVED', evidence_reference: 'LEGAL-001' })).status).toBe(403);
+    expect((await as('legalA').post(`${endpoint}/case-decisions`, { action: 'LEGAL_APPROVED', evidence_reference: 'LEGAL-001' })).status).toBe(201);
+    expect((await as('emp').post(`/api/me/movements/${movement.id}/appeals`, { reason: 'Not my movement' })).status).toBe(404);
+    expect((await as('peer').post(`/api/me/movements/${movement.id}/appeals`, { reason: 'Please review the grade evidence' })).status).toBe(201);
+    expect((await as('hr').post(`${endpoint}/apply`)).status).toBe(409);
+    expect((await as('appealA').post(`${endpoint}/case-decisions`, { action: 'APPEAL_DISMISSED', evidence_reference: 'APPEAL-DECISION-001' })).status).toBe(201);
+    const applied = await as('hr').post(`${endpoint}/apply`);
+    if (applied.status !== 201) throw new Error(`Movement apply returned ${applied.status}: ${JSON.stringify(applied.body)}`);
+    expect((await as('hr').post(`${endpoint}/apply`)).status).toBe(201);
+    const [employee] = await ds.query(`SELECT grade_id FROM employees WHERE id = $1`, [emp.peer]);
+    expect(employee.grade_id).toBe(low);
+    const returns = await ds.query(`SELECT status, effective_date::text FROM employee_movements WHERE reverses_movement_id = $1`, [movement.id]);
+    expect(returns).toEqual([{ status: 'SCHEDULED', effective_date: date(3) }]);
   });
 
   it('employee reads own request; a colleague is refused', async () => {

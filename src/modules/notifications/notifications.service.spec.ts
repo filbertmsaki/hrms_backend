@@ -29,8 +29,7 @@ describe('NotificationsService', () => {
       create: jest.fn(),
       findOneOrFail: jest.fn(),
       count: jest.fn().mockResolvedValue(0),
-      remove: jest.fn(),
-      delete: jest.fn(),
+      update: jest.fn(),
       createQueryBuilder: jest.fn(),
     };
 
@@ -123,7 +122,7 @@ describe('NotificationsService', () => {
     );
   });
 
-  it('permanently removes only a notification owned by the active tenant membership', async () => {
+  it('archives only a notification owned by the active tenant membership', async () => {
     const notification = {
       id: 42,
       company_id: 4,
@@ -148,26 +147,29 @@ describe('NotificationsService', () => {
         id: 42,
         company_id: 4,
         receiver_company_user_id: 8,
+        in_app_visible: true,
       },
     });
-    expect(notificationRepository.remove).toHaveBeenCalledWith(notification);
+    expect(notificationRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 42, archived_at: expect.any(Date) }),
+    );
     expect(gateway.emitNotificationUpdate).toHaveBeenCalledWith(8, {
       id: 42,
       deleted: true,
     });
   });
 
-  it('rejects permanent deletion outside the active tenant membership', async () => {
+  it('rejects archival outside the active tenant membership', async () => {
     notificationRepository.findOne!.mockResolvedValue(null);
 
     await expect(service.remove(4, 8, 99)).rejects.toBeInstanceOf(
       NotFoundException,
     );
-    expect(notificationRepository.remove).not.toHaveBeenCalled();
+    expect(notificationRepository.save).not.toHaveBeenCalled();
   });
 
   it('dismisses every notification owned by the active tenant membership', async () => {
-    notificationRepository.delete!.mockResolvedValue({
+    notificationRepository.update!.mockResolvedValue({
       affected: 3,
       raw: {},
     });
@@ -182,10 +184,11 @@ describe('NotificationsService', () => {
       deleted_count: 3,
     });
 
-    expect(notificationRepository.delete).toHaveBeenCalledWith({
+    expect(notificationRepository.update).toHaveBeenCalledWith(expect.objectContaining({
       company_id: 4,
       receiver_company_user_id: 8,
-    });
+      in_app_visible: true,
+    }), { archived_at: expect.any(Date) });
     expect(gateway.emitNotificationBulkUpdate).toHaveBeenCalledWith(8, {
       action: 'dismiss_all',
       deleted_count: 3,

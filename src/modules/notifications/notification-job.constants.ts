@@ -13,8 +13,8 @@ export type NotificationOutboxJobData = {
 };
 
 export type NotificationMailJobData = {
-  method: string;
-  args: unknown[];
+  method?: string;
+  args?: unknown[];
   mailLogId?: number;
 };
 

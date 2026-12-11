@@ -17,6 +17,7 @@ import { Employee } from '../../employees/entities/employee.entity';
 import { EmployeeMovementTypeEnum } from '../enums/employee-movement-type.enum';
 import { EmployeeMovementStatusEnum } from '../enums/employee-movement-status.enum';
 import { EmployeeMovementChange } from './employee-movement-change.entity';
+import type { MovementCaseTermsDto } from '../dtos/movement-case-terms.dto';
 
 @Entity('employee_movements')
 @Unique('UQ_employee_movement_company_no', ['companyId', 'movementNo'])
@@ -54,6 +55,23 @@ export class EmployeeMovement {
 
   @Column({ name: 'effective_date', type: 'date' })
   effectiveDate: string;
+
+  @Column({ name: 'temporary_end_date', type: 'date', nullable: true })
+  temporaryEndDate: string | null;
+
+  @Column({ name: 'reverses_movement_id', type: 'int', nullable: true })
+  reversesMovementId: number | null;
+
+  @Column({ name: 'case_terms', type: 'jsonb', nullable: true })
+  caseTerms: MovementCaseTermsDto | null;
+
+  @Column({ name: 'case_decisions', type: 'jsonb', nullable: true })
+  caseDecisions: Array<{
+    action: string;
+    recorded_at: string;
+    company_user_id: number;
+    evidence_reference: string;
+  }> | null;
 
   @Column({ name: 'requested_by_company_user_id', type: 'int', nullable: true })
   requestedByCompanyUserId: number | null;

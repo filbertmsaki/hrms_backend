@@ -26,6 +26,9 @@ export class NotificationTemplate {
   @Column({ name: 'template_code', type: 'varchar', length: 120 })
   templateCode: string;
 
+  @Column({ type: 'int', default: 1, insert: false, update: false })
+  version: number;
+
   @Column({ type: 'varchar', length: 180 })
   title: string;
 
