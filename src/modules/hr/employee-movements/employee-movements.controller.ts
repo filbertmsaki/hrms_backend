@@ -30,7 +30,10 @@ import {
 } from './employee-movement-permissions';
 import { CreateEmployeeMovementDto } from './dtos/create-employee-movement.dto';
 import { UpdateEmployeeMovementDto } from './dtos/update-employee-movement.dto';
-import { CreateMovementReturnDto, MovementCaseDecisionDto } from './dtos/movement-case-terms.dto';
+import {
+  CreateMovementReturnDto,
+  MovementCaseDecisionDto,
+} from './dtos/movement-case-terms.dto';
 import { MovementPolicyDto } from './dtos/movement-policy.dto';
 import { EmployeeMovementQueryDto } from './dtos/employee-movement-query.dto';
 import {
@@ -284,16 +287,33 @@ export class EmployeeMovementsController {
 
   @Post(':id/case-decisions')
   @UseGuards(PermissionsGuard)
-  @PermissionsAny('employee_movements:legal-review', 'employee_movements:appeal-review')
-  async recordCaseDecision(@Req() req: AuthedRequest, @Param('id', ParseIntPipe) id: number, @Body() dto: MovementCaseDecisionDto) {
-    return this.service.visibleMovement(req.user, await this.service.recordCaseDecision(req.user, id, dto));
+  @PermissionsAny(
+    'employee_movements:legal-review',
+    'employee_movements:appeal-review',
+  )
+  async recordCaseDecision(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: MovementCaseDecisionDto,
+  ) {
+    return this.service.visibleMovement(
+      req.user,
+      await this.service.recordCaseDecision(req.user, id, dto),
+    );
   }
 
   @Post(':id/restorations')
   @UseGuards(PermissionsGuard)
   @Permissions('employee_movements:create')
-  async createRestoration(@Req() req: AuthedRequest, @Param('id', ParseIntPipe) id: number, @Body() dto: CreateMovementReturnDto) {
-    return this.service.visibleMovement(req.user, await this.service.createRestoration(req.user, id, dto));
+  async createRestoration(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CreateMovementReturnDto,
+  ) {
+    return this.service.visibleMovement(
+      req.user,
+      await this.service.createRestoration(req.user, id, dto),
+    );
   }
 
   @Post(':id/apply')

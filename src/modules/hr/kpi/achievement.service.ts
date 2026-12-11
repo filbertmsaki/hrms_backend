@@ -240,11 +240,24 @@ export class AchievementService {
 
   async verifiedTraining(actor: AuthenticatedUser, id: number) {
     const assignment = await this.assignment(actor, id);
-    const generation = assignment.organizationSnapshot?.generation as { trainingProgramCode?: string } | undefined;
+    const generation = assignment.organizationSnapshot?.generation as
+      | { trainingProgramCode?: string }
+      | undefined;
     const programCode = generation?.trainingProgramCode;
-    if (assignment.status !== 'active' || assignment.subjectType !== 'employee' || !programCode) return null;
-    const period = await this.db.manager.findOneByOrFail(KpiPeriod, { companyId: assignment.companyId, id: assignment.periodId });
-    const rows = await this.db.query<Array<{ id: number; trainingDate: string }>>(`
+    if (
+      assignment.status !== 'active' ||
+      assignment.subjectType !== 'employee' ||
+      !programCode
+    )
+      return null;
+    const period = await this.db.manager.findOneByOrFail(KpiPeriod, {
+      companyId: assignment.companyId,
+      id: assignment.periodId,
+    });
+    const rows = await this.db.query<
+      Array<{ id: number; trainingDate: string }>
+    >(
+      `
       SELECT participant.id, (session.ends_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date::text AS "trainingDate"
       FROM training_participants participant
       JOIN training_sessions session ON session.company_id = participant.company_id AND session.id = participant.session_id
@@ -254,20 +267,52 @@ export class AchievementService {
         AND session.status = 'COMPLETED'
         AND (session.ends_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date BETWEEN $4::date AND $5::date
       ORDER BY session.ends_at, participant.id
-    `, [assignment.companyId, assignment.subjectId, programCode, period.startDate, period.endDate]);
-    return { programCode, value: rows.length ? rows.length : null, evidence: rows };
+    `,
+      [
+        assignment.companyId,
+        assignment.subjectId,
+        programCode,
+        period.startDate,
+        period.endDate,
+      ],
+    );
+    return {
+      programCode,
+      value: rows.length ? rows.length : null,
+      evidence: rows,
+    };
   }
 
   async verifiedOperational(actor: AuthenticatedUser, id: number) {
     const assignment = await this.assignment(actor, id);
-    const generation = assignment.organizationSnapshot?.generation as { operationalSource?: KpiOperationalSourceDto } | undefined;
+    const generation = assignment.organizationSnapshot?.generation as
+      | { operationalSource?: KpiOperationalSourceDto }
+      | undefined;
     const source = generation?.operationalSource;
-    if (assignment.status !== 'active' || assignment.subjectType !== 'employee' || !source) return null;
-    const period = await this.db.manager.findOneByOrFail(KpiPeriod, { companyId: assignment.companyId, id: assignment.periodId });
-    const base = [assignment.companyId, assignment.subjectId, period.startDate, period.endDate];
-    const days = (Date.parse(period.endDate) - Date.parse(period.startDate)) / 86_400_000 + 1;
+    if (
+      assignment.status !== 'active' ||
+      assignment.subjectType !== 'employee' ||
+      !source
+    )
+      return null;
+    const period = await this.db.manager.findOneByOrFail(KpiPeriod, {
+      companyId: assignment.companyId,
+      id: assignment.periodId,
+    });
+    const base = [
+      assignment.companyId,
+      assignment.subjectId,
+      period.startDate,
+      period.endDate,
+    ];
+    const days =
+      (Date.parse(period.endDate) - Date.parse(period.startDate)) / 86_400_000 +
+      1;
     if (source.type === 'ATTENDANCE_HOURS') {
-      const rows = await this.db.query<Array<{ id: string; trainingDate: string; minutes: number | null }>>(`
+      const rows = await this.db.query<
+        Array<{ id: string; trainingDate: string; minutes: number | null }>
+      >(
+        `
         SELECT DISTINCT ON (snapshot.attendance_date)
           CONCAT(period.id, ':', snapshot.version, ':', snapshot.attendance_date::text) AS id,
           snapshot.attendance_date::text AS "trainingDate",
@@ -277,25 +322,61 @@ export class AchievementService {
         WHERE period.company_id = $1 AND period.status = 'LOCKED' AND snapshot.employee_id = $2
           AND snapshot.attendance_date BETWEEN $3 AND $4
         ORDER BY snapshot.attendance_date, period.end_date - period.start_date, period.id DESC
-      `, base);
-      const complete = rows.length === days && rows.every((row) => row.minutes !== null) && period.endDate <= payrollBusinessDate();
-      return { programCode: 'Locked attendance hours', value: complete ?
-        Number((rows.reduce((sum, row) => sum + (row.minutes ?? 0), 0) / 60).toFixed(2)) : null,
-        evidence: rows.map(({ id, trainingDate }) => ({ id, trainingDate })) };
+      `,
+        base,
+      );
+      const complete =
+        rows.length === days &&
+        rows.every((row) => row.minutes !== null) &&
+        period.endDate <= payrollBusinessDate();
+      return {
+        programCode: 'Locked attendance hours',
+        value: complete
+          ? Number(
+              (
+                rows.reduce((sum, row) => sum + (row.minutes ?? 0), 0) / 60
+              ).toFixed(2),
+            )
+          : null,
+        evidence: rows.map(({ id, trainingDate }) => ({ id, trainingDate })),
+      };
     }
-    if (source.type !== 'EXTERNAL_DAILY_METRIC' || !source.providerCode || !source.metricCode) return null;
-    const rows = await this.db.query<Array<{ id: string; trainingDate: string; value: string; total: string; reference: string }>>(`
+    if (
+      source.type !== 'EXTERNAL_DAILY_METRIC' ||
+      !source.providerCode ||
+      !source.metricCode
+    )
+      return null;
+    const rows = await this.db.query<
+      Array<{
+        id: string;
+        trainingDate: string;
+        value: string;
+        total: string;
+        reference: string;
+      }>
+    >(
+      `
       SELECT observation.id, observed_on::text AS "trainingDate", value::text,
         (SUM(value) OVER ())::text AS total, reference
       FROM kpi_external_observations observation
       WHERE company_id = $1 AND employee_id = $2 AND observed_on BETWEEN $3 AND $4
         AND provider_code = $5 AND metric_code = $6 ORDER BY observed_on, id
-    `, [...base, source.providerCode, source.metricCode]);
+    `,
+      [...base, source.providerCode, source.metricCode],
+    );
     // A daily metric is complete only when the provider supplied a value for each day, including zero days.
     return {
       programCode: source.providerCode + ' / ' + source.metricCode,
-      value: rows.length === days && period.endDate <= payrollBusinessDate() ? Number(rows[0].total) : null,
-      evidence: rows.map(({ id, trainingDate, reference }) => ({ id, trainingDate, reference })),
+      value:
+        rows.length === days && period.endDate <= payrollBusinessDate()
+          ? Number(rows[0].total)
+          : null,
+      evidence: rows.map(({ id, trainingDate, reference }) => ({
+        id,
+        trainingDate,
+        reference,
+      })),
     };
   }
   private activityWriter(actor: AuthenticatedUser, assignment: KpiAssignment) {

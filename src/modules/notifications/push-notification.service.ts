@@ -261,7 +261,9 @@ export class PushNotificationService {
           relatedReceipts.every((receipt) =>
             ['DELIVERED', 'FAILED', 'EXPIRED'].includes(receipt.status),
           );
-        const successful = relatedReceipts.find((receipt) => receipt.status === 'DELIVERED');
+        const successful = relatedReceipts.find(
+          (receipt) => receipt.status === 'DELIVERED',
+        );
         if (successful) {
           delivery.status = NotificationDeliveryStatusEnum.DELIVERED;
           delivery.deliveredAt = successful.checkedAt ?? new Date();
@@ -275,10 +277,15 @@ export class PushNotificationService {
             'Expo could not deliver the push notification to any registered device.';
         }
         await this.deliveryRepository.save(delivery);
-        await this.deliveryRepository.manager.getRepository(AppNotification).update(
-          { id: delivery.notificationId, delivery_channel: NotificationChannelEnum.PUSH },
-          { delivery_status: delivery.status },
-        );
+        await this.deliveryRepository.manager
+          .getRepository(AppNotification)
+          .update(
+            {
+              id: delivery.notificationId,
+              delivery_channel: NotificationChannelEnum.PUSH,
+            },
+            { delivery_status: delivery.status },
+          );
       }
     } catch (error) {
       this.logger.warn(

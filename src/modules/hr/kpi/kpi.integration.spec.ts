@@ -321,11 +321,20 @@ const localOnly =
       });
       expect(employeeAssignment.currentTarget.revision).toBe(1);
       expect(employeeAssignment.status).toBe('pending_approval');
-      await expect(service.reviewEmployeeProposal(admin, employeeAssignment.id, true, 1))
-        .rejects.toBeInstanceOf(ForbiddenException);
+      await expect(
+        service.reviewEmployeeProposal(admin, employeeAssignment.id, true, 1),
+      ).rejects.toBeInstanceOf(ForbiddenException);
       const independentReviewer = { ...admin, id: 4 };
-      expect((await service.reviewEmployeeProposal(independentReviewer, employeeAssignment.id, true, 1)).status)
-        .toBe('active');
+      expect(
+        (
+          await service.reviewEmployeeProposal(
+            independentReviewer,
+            employeeAssignment.id,
+            true,
+            1,
+          )
+        ).status,
+      ).toBe('active');
       const customAssigner = {
         ...manager,
         roles: ['TEST'],

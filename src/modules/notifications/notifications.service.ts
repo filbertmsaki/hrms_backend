@@ -20,7 +20,10 @@ import { NotificationDelivery } from './entities/notification-delivery.entity';
 import { NotificationMailLog } from './entities/notification-mail-log.entity';
 import { NotificationStatusEnum } from './enums/notification-status.enum';
 import { NotificationsGateway } from './notifications.gateway';
-import { CreateNotificationInput, NotificationOrchestratorService } from './notification-orchestrator.service';
+import {
+  CreateNotificationInput,
+  NotificationOrchestratorService,
+} from './notification-orchestrator.service';
 import { NotificationQueueService } from './notification-queue.service';
 import { onboardingNotificationVisibilitySql } from '../hr/onboarding/utils/workflow-visibility';
 import { payrollContractNotificationVisibilitySql } from '../hr/payroll/services/payroll-contract-warning';
@@ -434,20 +437,28 @@ export class NotificationsService {
 
   async getDeliveryAttempts(companyId: number, deliveryId: number) {
     await this.getDeliveryLog(companyId, deliveryId);
-    const attempts: unknown = await this.deliveryRepository.query(`
+    const attempts: unknown = await this.deliveryRepository.query(
+      `
       SELECT a.attempt_number, a.started_at, a.finished_at, a.status, a.outcome
       FROM notification_delivery_attempts a
       JOIN notification_deliveries d ON d.id = a.delivery_id
       JOIN notifications n ON n.id = d.notification_id
       WHERE a.delivery_id = $1 AND n.company_id = $2
       ORDER BY a.attempt_number DESC LIMIT 100
-    `, [deliveryId, companyId]);
+    `,
+      [deliveryId, companyId],
+    );
     return attempts;
   }
 
-  async retryFailedDelivery(companyId: number, memberId: number, deliveryId: number) {
+  async retryFailedDelivery(
+    companyId: number,
+    memberId: number,
+    deliveryId: number,
+  ) {
     await this.getDeliveryLog(companyId, deliveryId);
-    const [change] = await this.deliveryRepository.query<{ id: number }[]>(`
+    const [change] = await this.deliveryRepository.query<{ id: number }[]>(
+      `
       WITH candidate AS (
         SELECT d.id, d.status FROM notification_deliveries d JOIN notifications n ON n.id = d.notification_id
         WHERE d.id = $1 AND n.company_id = $2 AND d.status = 'PERMANENT_FAILURE'
@@ -464,9 +475,13 @@ export class NotificationsService {
         ) SELECT id, $2, $3, 'RETRY', status FROM updated RETURNING delivery_id
       )
       SELECT delivery_id AS id FROM audited
-    `, [deliveryId, companyId, memberId]);
+    `,
+      [deliveryId, companyId, memberId],
+    );
     if (!change) {
-      throw new BadRequestException('Only active deliveries with a confirmed permanent failure can be retried');
+      throw new BadRequestException(
+        'Only active deliveries with a confirmed permanent failure can be retried',
+      );
     }
     return { scheduled: true };
   }

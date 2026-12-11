@@ -744,8 +744,14 @@ export class EmployeesController {
     @CurrentAuditContext() context: AuditRequestContext,
     @Body() changeEmployeeAssignmentDto: ChangeEmployeeAssignmentDto,
   ) {
-    if (!changeEmployeeAssignmentDto.reason?.trim() || changeEmployeeAssignmentDto.effective_date.slice(0, 10) > payrollBusinessDate()) {
-      throw new BadRequestException('Provide an auditable correction reason. Use Employee Movements for a future assignment change.');
+    if (
+      !changeEmployeeAssignmentDto.reason?.trim() ||
+      changeEmployeeAssignmentDto.effective_date.slice(0, 10) >
+        payrollBusinessDate()
+    ) {
+      throw new BadRequestException(
+        'Provide an auditable correction reason. Use Employee Movements for a future assignment change.',
+      );
     }
     return this.employeeAssignmentService.changeAssignment(
       req.user.companyId!,

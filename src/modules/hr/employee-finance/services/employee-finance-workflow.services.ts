@@ -131,7 +131,14 @@ export class EmployeeFinanceEscalationService {
     for (const application of applications) {
       const stage = stageForStatus(application.status);
       if (!stage) continue;
-      if (await this.notifier.usesCentralReminders?.(application, 'hr.task.overdue', now)) continue;
+      if (
+        await this.notifier.usesCentralReminders?.(
+          application,
+          'hr.task.overdue',
+          now,
+        )
+      )
+        continue;
       const policy = approvalTimingPolicy(
         recordValue(application.productSnapshot),
         this.configService,

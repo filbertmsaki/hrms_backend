@@ -65,7 +65,8 @@ export class TrainingProgram {
   @Column({ name: 'pass_mark', type: 'int', nullable: true }) passMark:
     | number
     | null;
-  @Column({ name: 'requires_completion_approval', default: false }) requiresCompletionApproval: boolean;
+  @Column({ name: 'requires_completion_approval', default: false })
+  requiresCompletionApproval: boolean;
   @Column({ name: 'certificate_months', type: 'int', nullable: true })
   certificateMonths: number | null;
   @Column({
@@ -79,7 +80,11 @@ export class TrainingProgram {
   targetPositionId: number | null;
   @Column({ default: false }) mandatory: boolean;
   @Column({ name: 'gap_rules', type: 'jsonb', default: () => "'[]'::jsonb" })
-  gapRules: Array<{ type: 'KPI' | 'COMPETENCY'; code: string; minimumPercent: number }>;
+  gapRules: Array<{
+    type: 'KPI' | 'COMPETENCY';
+    code: string;
+    minimumPercent: number;
+  }>;
   @Column({ name: 'created_by' }) createdBy: number;
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
@@ -187,9 +192,21 @@ export class TrainingParticipant {
   managerFeedback: string | null;
   @Column({ name: 'learner_satisfaction', type: 'smallint', nullable: true })
   learnerSatisfaction: number | null;
-  @Column({ name: 'baseline_score', type: 'numeric', precision: 5, scale: 2, nullable: true })
+  @Column({
+    name: 'baseline_score',
+    type: 'numeric',
+    precision: 5,
+    scale: 2,
+    nullable: true,
+  })
   baselineScore: string | null;
-  @Column({ name: 'followup_score', type: 'numeric', precision: 5, scale: 2, nullable: true })
+  @Column({
+    name: 'followup_score',
+    type: 'numeric',
+    precision: 5,
+    scale: 2,
+    nullable: true,
+  })
   followupScore: string | null;
   @VersionColumn() version: number;
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })

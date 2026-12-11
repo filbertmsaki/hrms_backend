@@ -56,7 +56,8 @@ export class NotificationDeliveryDispatcherService {
     private readonly eligibility: NotificationEligibilityService,
     private readonly evidence: NotificationDeliveryEvidenceService,
     private readonly companySmtp: ReportSmtpService,
-    @Optional() private readonly employeeAttachments?: NotificationEmployeeAttachmentsService,
+    @Optional()
+    private readonly employeeAttachments?: NotificationEmployeeAttachmentsService,
   ) {}
 
   @Interval(10000)
@@ -325,14 +326,22 @@ export class NotificationDeliveryDispatcherService {
 
     try {
       if (delivery.channel === NotificationChannelEnum.EMAIL) {
-        const requiresAttachment = delivery.notification.metadata?.employee_attachment_id !== undefined;
-        const secured = requiresAttachment ? await this.employeeAttachments?.prepare(delivery.notification) : null;
+        const requiresAttachment =
+          delivery.notification.metadata?.employee_attachment_id !== undefined;
+        const secured = requiresAttachment
+          ? await this.employeeAttachments?.prepare(delivery.notification)
+          : null;
         if (requiresAttachment && !secured) {
-          await this.finishDelivery(delivery, NotificationDeliveryStatusEnum.CANCELLED, 'The employee attachment or its authorization is no longer available');
+          await this.finishDelivery(
+            delivery,
+            NotificationDeliveryStatusEnum.CANCELLED,
+            'The employee attachment or its authorization is no longer available',
+          );
           return;
         }
         const recipientEmail =
-          secured?.email ?? delivery.notification?.receiver_company_user?.user?.email;
+          secured?.email ??
+          delivery.notification?.receiver_company_user?.user?.email;
 
         if (!recipientEmail) {
           delivery.status = NotificationDeliveryStatusEnum.PERMANENT_FAILURE;
@@ -412,8 +421,10 @@ export class NotificationDeliveryDispatcherService {
             ...(delivery.metadata ?? {}),
             provider_code: smsResult.providerCode,
             sms_segments: smsResult.segmentCount,
-            ...(smsResult.estimatedCost && { sms_estimated_cost: smsResult.estimatedCost.amount,
-              sms_cost_currency: smsResult.estimatedCost.currency }),
+            ...(smsResult.estimatedCost && {
+              sms_estimated_cost: smsResult.estimatedCost.amount,
+              sms_cost_currency: smsResult.estimatedCost.currency,
+            }),
           };
           delivery.lastError = null;
         }

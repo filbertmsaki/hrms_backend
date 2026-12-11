@@ -300,9 +300,21 @@ export function validateEnv(env: Env) {
   );
   const SMS_GATEWAY_CHANNEL = optionalString(env, 'SMS_GATEWAY_CHANNEL', '');
   const SMS_TEST_TO = optionalString(env, 'SMS_TEST_TO', '');
-  const SMS_ALLOW_INTERNATIONAL = optionalBool(env, 'SMS_ALLOW_INTERNATIONAL', false);
-  const NOTIFICATION_EMAIL_RECEIPT_SECRET = optionalString(env, 'NOTIFICATION_EMAIL_RECEIPT_SECRET', '');
-  const NOTIFICATION_SMS_RECEIPT_SECRET = optionalString(env, 'NOTIFICATION_SMS_RECEIPT_SECRET', '');
+  const SMS_ALLOW_INTERNATIONAL = optionalBool(
+    env,
+    'SMS_ALLOW_INTERNATIONAL',
+    false,
+  );
+  const NOTIFICATION_EMAIL_RECEIPT_SECRET = optionalString(
+    env,
+    'NOTIFICATION_EMAIL_RECEIPT_SECRET',
+    '',
+  );
+  const NOTIFICATION_SMS_RECEIPT_SECRET = optionalString(
+    env,
+    'NOTIFICATION_SMS_RECEIPT_SECRET',
+    '',
+  );
   const SMS_GATEWAY_TIMEOUT_MS = optionalInt(
     env,
     'SMS_GATEWAY_TIMEOUT_MS',

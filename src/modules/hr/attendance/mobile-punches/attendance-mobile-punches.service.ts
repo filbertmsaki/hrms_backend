@@ -1003,13 +1003,25 @@ export class AttendanceMobilePunchesService {
     const identifier = this.normalizeOptionalString(params.deviceIdentifier);
     if (!identifier)
       throw new BadRequestException('Device identifier is required.');
-    const primary = await this.requireDeviceRegistrationRepository().findOne({
-      where: {
-        companyId: params.companyId,
-        employeeId: params.employeeId,
-        status: 'ACTIVE',
-      },
-    });
+    const registrations = this.requireDeviceRegistrationRepository();
+    const [primary, currentDevice] = await Promise.all([
+      registrations.findOne({
+        where: {
+          companyId: params.companyId,
+          employeeId: params.employeeId,
+          status: 'ACTIVE',
+        },
+      }),
+      registrations.findOne({
+        where: { companyId: params.companyId, deviceIdentifier: identifier },
+      }),
+    ]);
+    const deviceUnavailableReason =
+      currentDevice?.employeeId &&
+      currentDevice.employeeId !== params.employeeId &&
+      (currentDevice.status === 'ACTIVE' || currentDevice.status === 'PENDING')
+        ? 'ASSIGNED_TO_OTHER_EMPLOYEE'
+        : null;
     return {
       status: !primary
         ? 'NONE'
@@ -1017,6 +1029,8 @@ export class AttendanceMobilePunchesService {
           ? 'CURRENT_PRIMARY'
           : 'OTHER_PRIMARY',
       can_check_in: primary?.deviceIdentifier === identifier,
+      can_enroll: !primary && !deviceUnavailableReason,
+      device_unavailable_reason: deviceUnavailableReason,
       primary_device: primary ? this.mapDeviceRegistration(primary) : null,
     };
   }

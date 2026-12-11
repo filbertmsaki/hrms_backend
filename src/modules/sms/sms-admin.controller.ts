@@ -88,15 +88,27 @@ export class SmsAdminController {
     @CurrentAuditContext() context: AuditRequestContext,
     @Body() dto: UpdateSmsGatewayDto,
   ) {
-    return this.settings.updateGateway(dto, req.user, context, req.user.companyId!);
+    return this.settings.updateGateway(
+      dto,
+      req.user,
+      context,
+      req.user.companyId!,
+    );
   }
 
   @Post('gateway/inherit')
   @UseGuards(TenantGuard, PermissionsGuard)
   @RequireCompanyWidePermissions()
   @Permissions('sms:settings-update')
-  inheritGateway(@Req() req: ExpressRequest & { user: AuthenticatedUser }, @CurrentAuditContext() context: AuditRequestContext) {
-    return this.settings.usePlatformGateway(req.user.companyId!, req.user, context);
+  inheritGateway(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @CurrentAuditContext() context: AuditRequestContext,
+  ) {
+    return this.settings.usePlatformGateway(
+      req.user.companyId!,
+      req.user,
+      context,
+    );
   }
 
   @Get('registry/:code')

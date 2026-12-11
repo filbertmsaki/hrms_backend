@@ -29,12 +29,26 @@ const shortCode = /^[A-Z][A-Z0-9_]{1,59}$/;
 const currency = /^[A-Z]{3}$/;
 
 export class EngagementRegisterDto {
-  @IsOptional() @IsIn(['register','trend','department']) report?: 'register' | 'trend' | 'department';
+  @IsOptional() @IsIn(['register', 'trend', 'department']) report?:
+    | 'register'
+    | 'trend'
+    | 'department';
   @IsOptional() @IsIn(engagementKinds) kind?: EngagementKind;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(10000) page?: number;
   @IsOptional() @IsDateString({ strict: true }) from?: string;
   @IsOptional() @IsDateString({ strict: true }) to?: string;
-  @IsOptional() @IsIn(['DRAFT', 'SUBMITTED', 'REVIEWED', 'APPROVED', 'PUBLISHED', 'REJECTED', 'SCHEDULED', 'DELIVERED', 'CANCELLED'])
+  @IsOptional()
+  @IsIn([
+    'DRAFT',
+    'SUBMITTED',
+    'REVIEWED',
+    'APPROVED',
+    'PUBLISHED',
+    'REJECTED',
+    'SCHEDULED',
+    'DELIVERED',
+    'CANCELLED',
+  ])
   status?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) employeeId?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) departmentId?: number;
@@ -155,12 +169,15 @@ export class RewardRecoveryDto {
   @IsInt() @Min(1) recipient_id: number;
   @IsInt() @Min(1) deduction_id: number;
   @IsString() @Matches(/\S/) @MaxLength(1200) reason: string;
-  @IsString() @Matches(/\S/) @MaxLength(300) calculation_error_reference: string;
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(300)
+  calculation_error_reference: string;
 }
 
 export class RewardPaymentExceptionDto {
   @IsInt() @Min(1) recipient_id: number;
-  @IsIn(['OPEN','RESOLVE']) action: 'OPEN' | 'RESOLVE';
+  @IsIn(['OPEN', 'RESOLVE']) action: 'OPEN' | 'RESOLVE';
   @IsString() @Matches(/\S/) @MaxLength(300) evidence_reference: string;
   @IsString() @Matches(/\S/) @MaxLength(1000) reason: string;
 }

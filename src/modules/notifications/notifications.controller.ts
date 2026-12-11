@@ -314,35 +314,66 @@ export class NotificationsController {
   @Get('templates/:id/versions')
   @UseGuards(TenantGuard, PermissionsGuard)
   @Permissions('notifications:settings-read')
-  templateVersions(@Req() req: ExpressRequest & { user: AuthenticatedUser }, @Param('id', ParseIntPipe) id: number) {
-    const { companyId } = this.notificationsService.assertCompanyActor(req.user);
-    return this.notificationConfigurationService.templateVersions(companyId, id);
+  templateVersions(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    const { companyId } = this.notificationsService.assertCompanyActor(
+      req.user,
+    );
+    return this.notificationConfigurationService.templateVersions(
+      companyId,
+      id,
+    );
   }
 
   @Get('templates/:id/preview')
   @UseGuards(TenantGuard, PermissionsGuard)
   @Permissions('notifications:settings-read')
-  templatePreview(@Req() req: ExpressRequest & { user: AuthenticatedUser }, @Param('id', ParseIntPipe) id: number) {
-    const { companyId } = this.notificationsService.assertCompanyActor(req.user);
+  templatePreview(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    const { companyId } = this.notificationsService.assertCompanyActor(
+      req.user,
+    );
     return this.notificationConfigurationService.previewTemplate(companyId, id);
   }
 
   @Post('templates/:id/duplicate')
   @UseGuards(TenantGuard, PermissionsGuard)
   @Permissions('notifications:settings-update')
-  duplicateTemplate(@Req() req: ExpressRequest & { user: AuthenticatedUser },
-    @Param('id', ParseIntPipe) id: number, @Body('template_code') code: string) {
-    const { companyId } = this.notificationsService.assertCompanyActor(req.user);
-    return this.notificationConfigurationService.duplicateTemplate(companyId, id, code);
+  duplicateTemplate(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Body('template_code') code: string,
+  ) {
+    const { companyId } = this.notificationsService.assertCompanyActor(
+      req.user,
+    );
+    return this.notificationConfigurationService.duplicateTemplate(
+      companyId,
+      id,
+      code,
+    );
   }
 
   @Post('templates/:id/versions/:version/restore')
   @UseGuards(TenantGuard, PermissionsGuard)
   @Permissions('notifications:settings-update')
-  restoreTemplate(@Req() req: ExpressRequest & { user: AuthenticatedUser },
-    @Param('id', ParseIntPipe) id: number, @Param('version', ParseIntPipe) version: number) {
-    const { companyId } = this.notificationsService.assertCompanyActor(req.user);
-    return this.notificationConfigurationService.restoreTemplate(companyId, id, version);
+  restoreTemplate(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Param('version', ParseIntPipe) version: number,
+  ) {
+    const { companyId } = this.notificationsService.assertCompanyActor(
+      req.user,
+    );
+    return this.notificationConfigurationService.restoreTemplate(
+      companyId,
+      id,
+      version,
+    );
   }
 
   @Patch('templates/:id')
@@ -432,18 +463,33 @@ export class NotificationsController {
   @Get('deliveries/:id/attempts')
   @UseGuards(TenantGuard, PermissionsGuard)
   @Permissions('notifications:delivery-logs-read')
-  getDeliveryAttempts(@Req() req: ExpressRequest & { user: AuthenticatedUser },
-    @Param('id', ParseIntPipe) id: number) {
-    const { companyId } = this.notificationsService.assertCompanyActor(req.user);
+  getDeliveryAttempts(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    const { companyId } = this.notificationsService.assertCompanyActor(
+      req.user,
+    );
     return this.notificationsService.getDeliveryAttempts(companyId, id);
   }
 
   @Post('deliveries/:id/retry')
   @UseGuards(TenantGuard, PermissionsGuard)
-  @Permissions('notifications:delivery-logs-read', 'notifications:settings-update')
-  retryDelivery(@Req() req: ExpressRequest & { user: AuthenticatedUser }, @Param('id', ParseIntPipe) id: number) {
-    const { companyId, companyMembershipId } = this.notificationsService.assertCompanyActor(req.user);
-    return this.notificationsService.retryFailedDelivery(companyId, companyMembershipId, id);
+  @Permissions(
+    'notifications:delivery-logs-read',
+    'notifications:settings-update',
+  )
+  retryDelivery(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    const { companyId, companyMembershipId } =
+      this.notificationsService.assertCompanyActor(req.user);
+    return this.notificationsService.retryFailedDelivery(
+      companyId,
+      companyMembershipId,
+      id,
+    );
   }
 
   @Get('mail-routing')

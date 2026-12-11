@@ -49,20 +49,44 @@ import {
   EvaluationTemplateVersion,
   PerformanceEvaluation,
 } from './evaluation.entities';
-import { activeRoleAssignmentSql, narrowActorToPermissions } from '../../../common/utils/access-grants.util';
+import {
+  activeRoleAssignmentSql,
+  narrowActorToPermissions,
+} from '../../../common/utils/access-grants.util';
 import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
 import { hasAnyPermission } from '../../../common/utils/permission.util';
 import { calculateEvaluationResult } from './evaluation-scoring';
 import { TrainingProgram } from '../training/training.entity';
-import { DEFAULT_SCORING_CONFIG, validateScoringConfig, validateWeights } from './scorecard-scoring';
+import {
+  DEFAULT_SCORING_CONFIG,
+  validateScoringConfig,
+  validateWeights,
+} from './scorecard-scoring';
 
 const admins = [P.administer];
 const hrReviewers = [P.evaluationHrReview];
 const managers = [P.evaluationManagerReview, ...admins];
-const developmentEvents = ['REVIEW_MEETING', 'CALIBRATION', 'OPEN_APPEAL', 'RESOLVE_APPEAL', 'PROPOSE_PLAN', 'APPROVE_PLAN', 'PLAN_UPDATE', 'CLOSE_PLAN'];
+const developmentEvents = [
+  'REVIEW_MEETING',
+  'CALIBRATION',
+  'OPEN_APPEAL',
+  'RESOLVE_APPEAL',
+  'PROPOSE_PLAN',
+  'APPROVE_PLAN',
+  'PLAN_UPDATE',
+  'CLOSE_PLAN',
+];
 function currentCalibration(events: EvaluationEvent[]) {
-  const managerSubmission = events.reduce((latest, event) => event.action === 'manager_submitted' ? Math.max(latest, event.id) : latest, 0);
-  return events.find((event) => event.id > managerSubmission && event.action === 'CALIBRATION');
+  const managerSubmission = events.reduce(
+    (latest, event) =>
+      event.action === 'manager_submitted'
+        ? Math.max(latest, event.id)
+        : latest,
+    0,
+  );
+  return events.find(
+    (event) => event.id > managerSubmission && event.action === 'CALIBRATION',
+  );
 }
 type TemplateInput = TemplateRevisionDto | EvaluationTemplateDto;
 
@@ -535,10 +559,22 @@ export class EvaluationService {
       codes.add(item.code);
     }
     if (competencies.some(({ weight }) => weight !== undefined)) {
-      if (competencies.some(({ weight }) => typeof weight !== 'number' || !Number.isFinite(weight) || weight <= 0)) {
-        throw new BadRequestException('Give each weighted competency a positive percentage.');
+      if (
+        competencies.some(
+          ({ weight }) =>
+            typeof weight !== 'number' ||
+            !Number.isFinite(weight) ||
+            weight <= 0,
+        )
+      ) {
+        throw new BadRequestException(
+          'Give each weighted competency a positive percentage.',
+        );
       }
-      validateWeights(competencies.map(({ weight }) => weight!), 'weighted');
+      validateWeights(
+        competencies.map(({ weight }) => weight!),
+        'weighted',
+      );
     }
     for (const item of scale) {
       if (
@@ -569,16 +605,37 @@ export class EvaluationService {
         );
     }
     if (compositeRatingBands) {
-      if (!sectionWeights || (sectionWeights.competency > 0 && !competencies.length)) {
-        throw new BadRequestException('Composite scoring needs section weights and rated competencies for a weighted competency section.');
+      if (
+        !sectionWeights ||
+        (sectionWeights.competency > 0 && !competencies.length)
+      ) {
+        throw new BadRequestException(
+          'Composite scoring needs section weights and rated competencies for a weighted competency section.',
+        );
       }
-      validateWeights([sectionWeights.kpi, sectionWeights.competency], 'weighted');
-      if (compositeRatingBands.length > 20 || compositeRatingBands.some((band) =>
-        !band || typeof band.label !== 'string' || band.label.length > 100)) {
-        throw new BadRequestException('Provide at most 20 named composite rating bands.');
+      validateWeights(
+        [sectionWeights.kpi, sectionWeights.competency],
+        'weighted',
+      );
+      if (
+        compositeRatingBands.length > 20 ||
+        compositeRatingBands.some(
+          (band) =>
+            !band || typeof band.label !== 'string' || band.label.length > 100,
+        )
+      ) {
+        throw new BadRequestException(
+          'Provide at most 20 named composite rating bands.',
+        );
       }
-      if (new Set(compositeRatingBands.map(({ label }) => label.trim().toLowerCase())).size !== compositeRatingBands.length) {
-        throw new BadRequestException('Composite rating band names must be unique.');
+      if (
+        new Set(
+          compositeRatingBands.map(({ label }) => label.trim().toLowerCase()),
+        ).size !== compositeRatingBands.length
+      ) {
+        throw new BadRequestException(
+          'Composite rating band names must be unique.',
+        );
       }
       validateScoringConfig(DEFAULT_SCORING_CONFIG, compositeRatingBands);
     }
@@ -588,7 +645,9 @@ export class EvaluationService {
       requireHrReview: input.requireHrReview,
       sectionWeights: sectionWeights ?? null,
       compositeRatingBands: compositeRatingBands
-        ? compositeRatingBands.map(({ from, to, label }) => ({ from, to, label: label.trim() })).sort((left, right) => left.from - right.from)
+        ? compositeRatingBands
+            .map(({ from, to, label }) => ({ from, to, label: label.trim() }))
+            .sort((left, right) => left.from - right.from)
         : null,
     };
   }
@@ -1053,108 +1112,321 @@ export class EvaluationService {
   async developmentHistory(actor: AuthenticatedUser, id: number) {
     const { row, role } = await this.row(actor, id);
     const confidential = await this.mayReadHrNotes(actor, row);
-    const events = await this.db.getRepository(EvaluationEvent).findBy({ companyId: row.companyId, evaluationId: id });
-    const releasedPlans = new Set(events.filter(({ action }) => action === 'APPROVE_PLAN').map(({ details }) => details.relatedId));
+    const events = await this.db
+      .getRepository(EvaluationEvent)
+      .findBy({ companyId: row.companyId, evaluationId: id });
+    const releasedPlans = new Set(
+      events
+        .filter(({ action }) => action === 'APPROVE_PLAN')
+        .map(({ details }) => details.relatedId),
+    );
     const canSee = ({ action, id: eventId }: EvaluationEvent) => {
-      if (!developmentEvents.includes(action) && action !== 'ADDITIONAL_EVALUATOR') return false;
-      if (action === 'CALIBRATION' || action === 'ADDITIONAL_EVALUATOR') return confidential;
-      if (action === 'OPEN_APPEAL' || action === 'RESOLVE_APPEAL') return role === 'employee' || confidential;
-      if (action === 'PROPOSE_PLAN' && role === 'employee') return releasedPlans.has(eventId);
+      if (
+        !developmentEvents.includes(action) &&
+        action !== 'ADDITIONAL_EVALUATOR'
+      )
+        return false;
+      if (action === 'CALIBRATION' || action === 'ADDITIONAL_EVALUATOR')
+        return confidential;
+      if (action === 'OPEN_APPEAL' || action === 'RESOLVE_APPEAL')
+        return role === 'employee' || confidential;
+      if (action === 'PROPOSE_PLAN' && role === 'employee')
+        return releasedPlans.has(eventId);
       return true;
     };
-    return { role, canCalibrate: confidential, currentCalibrationId: confidential ? currentCalibration(events)?.id ?? null : null, rows: events.filter(canSee).sort((left, right) => left.id - right.id)
-      .map(({ id, action, details, createdAt }) => ({ id, action, details, createdAt })) };
+    return {
+      role,
+      canCalibrate: confidential,
+      currentCalibrationId: confidential
+        ? (currentCalibration(events)?.id ?? null)
+        : null,
+      rows: events
+        .filter(canSee)
+        .sort((left, right) => left.id - right.id)
+        .map(({ id, action, details, createdAt }) => ({
+          id,
+          action,
+          details,
+          createdAt,
+        })),
+    };
   }
 
-  async recordDevelopment(actor: AuthenticatedUser, id: number, dto: EvaluationDevelopmentDto) {
+  async recordDevelopment(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: EvaluationDevelopmentDto,
+  ) {
     const { row, role } = await this.row(actor, id);
     const confidential = await this.mayReadHrNotes(actor, row);
     const notes = dto.notes.trim();
     const dueOn = dto.dueOn ? normalizeDateInput(dto.dueOn, 'dueOn') : null;
     await this.db.transaction(async (manager) => {
-      const current = await manager.findOne(PerformanceEvaluation, { where: { id, companyId: row.companyId }, lock: { mode: 'pessimistic_write' } });
+      const current = await manager.findOne(PerformanceEvaluation, {
+        where: { id, companyId: row.companyId },
+        lock: { mode: 'pessimistic_write' },
+      });
       if (!current) throw new NotFoundException('Evaluation not found.');
-      const history = await manager.findBy(EvaluationEvent, { companyId: row.companyId, evaluationId: id });
+      const history = await manager.findBy(EvaluationEvent, {
+        companyId: row.companyId,
+        evaluationId: id,
+      });
       const reference = history.find((event) => event.id === dto.relatedId);
-      const hasRelated = (action: string) => history.some((event) => event.action === action && event.details.relatedId === dto.relatedId);
-      if (dto.adjustedRatings && (dto.action !== 'CALIBRATION' || !Object.keys(dto.adjustedRatings).length)) {
-        throw new BadRequestException('Only calibration can propose rating adjustments.');
+      const hasRelated = (action: string) =>
+        history.some(
+          (event) =>
+            event.action === action &&
+            event.details.relatedId === dto.relatedId,
+        );
+      if (
+        dto.adjustedRatings &&
+        (dto.action !== 'CALIBRATION' ||
+          !Object.keys(dto.adjustedRatings).length)
+      ) {
+        throw new BadRequestException(
+          'Only calibration can propose rating adjustments.',
+        );
       }
       switch (dto.action) {
         case 'REVIEW_MEETING':
-          if (role === 'employee' || !['manager_submitted','hr_reviewed','approved','finalized'].includes(current.status)) throw new ForbiddenException('Only the reviewer can record a meeting after manager assessment.');
+          if (
+            role === 'employee' ||
+            ![
+              'manager_submitted',
+              'hr_reviewed',
+              'approved',
+              'finalized',
+            ].includes(current.status)
+          )
+            throw new ForbiddenException(
+              'Only the reviewer can record a meeting after manager assessment.',
+            );
           if (!dueOn) throw new BadRequestException('Record the meeting date.');
           break;
         case 'CALIBRATION':
-          if (!confidential || role !== 'hr' || actor.companyMembershipId === current.hrReviewerCompanyUserId) throw new ForbiddenException('An independent confidential HR reviewer must calibrate this evaluation.');
-          if (!['manager_submitted','hr_reviewed','approved'].includes(current.status) ||
-              currentCalibration(history)) throw new ConflictException('Calibration requires an open, uncalibrated assessment.');
+          if (
+            !confidential ||
+            role !== 'hr' ||
+            actor.companyMembershipId === current.hrReviewerCompanyUserId
+          )
+            throw new ForbiddenException(
+              'An independent confidential HR reviewer must calibrate this evaluation.',
+            );
+          if (
+            !['manager_submitted', 'hr_reviewed', 'approved'].includes(
+              current.status,
+            ) ||
+            currentCalibration(history)
+          )
+            throw new ConflictException(
+              'Calibration requires an open, uncalibrated assessment.',
+            );
           if (dto.adjustedRatings) {
-            const template = await manager.findOneByOrFail(EvaluationTemplateVersion, { companyId: row.companyId, id: row.templateVersionId });
-            if (current.status === 'approved' || !template.config.requireHrReview || !template.config.compositeRatingBands?.length) {
-              throw new ConflictException('Adjust ratings before independent approval on a template that requires HR review.');
+            const template = await manager.findOneByOrFail(
+              EvaluationTemplateVersion,
+              { companyId: row.companyId, id: row.templateVersionId },
+            );
+            if (
+              current.status === 'approved' ||
+              !template.config.requireHrReview ||
+              !template.config.compositeRatingBands?.length
+            ) {
+              throw new ConflictException(
+                'Adjust ratings before independent approval on a template that requires HR review.',
+              );
             }
-            const exempted = (current.managerData?.competencyExemptions as Record<string,string> | undefined) ?? {};
-            if (Object.keys(dto.adjustedRatings).some((code) => exempted[code] !== undefined)) throw new BadRequestException('A calibration cannot rate an exempt competency.');
+            const exempted =
+              (current.managerData?.competencyExemptions as
+                | Record<string, string>
+                | undefined) ?? {};
+            if (
+              Object.keys(dto.adjustedRatings).some(
+                (code) => exempted[code] !== undefined,
+              )
+            )
+              throw new BadRequestException(
+                'A calibration cannot rate an exempt competency.',
+              );
             this.validateRatings(dto.adjustedRatings, template, false);
           }
           break;
         case 'OPEN_APPEAL':
-          if (role !== 'employee' || current.status !== 'finalized' || current.ackStatus !== 'disputed') throw new ForbiddenException('Record a dispute on your finalized evaluation before opening an appeal.');
-          if (history.some(({ action }) => action === 'OPEN_APPEAL')) throw new ConflictException('An appeal was already filed.');
+          if (
+            role !== 'employee' ||
+            current.status !== 'finalized' ||
+            current.ackStatus !== 'disputed'
+          )
+            throw new ForbiddenException(
+              'Record a dispute on your finalized evaluation before opening an appeal.',
+            );
+          if (history.some(({ action }) => action === 'OPEN_APPEAL'))
+            throw new ConflictException('An appeal was already filed.');
           break;
         case 'RESOLVE_APPEAL':
-          if (!confidential || role !== 'hr' || actor.companyMembershipId === current.hrReviewerCompanyUserId ||
-              current.finalSnapshot?.finalizedBy === actor.id) throw new ForbiddenException('Only an independent HR reviewer can decide this appeal.');
-          if (reference?.action !== 'OPEN_APPEAL' || hasRelated('RESOLVE_APPEAL') || !['UPHELD','REVIEW_REQUIRED'].includes(dto.outcome ?? '')) {
-            throw new ConflictException('An unresolved appeal and valid decision are required.');
+          if (
+            !confidential ||
+            role !== 'hr' ||
+            actor.companyMembershipId === current.hrReviewerCompanyUserId ||
+            current.finalSnapshot?.finalizedBy === actor.id
+          )
+            throw new ForbiddenException(
+              'Only an independent HR reviewer can decide this appeal.',
+            );
+          if (
+            reference?.action !== 'OPEN_APPEAL' ||
+            hasRelated('RESOLVE_APPEAL') ||
+            !['UPHELD', 'REVIEW_REQUIRED'].includes(dto.outcome ?? '')
+          ) {
+            throw new ConflictException(
+              'An unresolved appeal and valid decision are required.',
+            );
           }
           break;
         case 'PROPOSE_PLAN':
-          if (role === 'employee' || current.status !== 'finalized') throw new ForbiddenException('A reviewer can propose a development plan after finalization.');
-          if (!dueOn) throw new BadRequestException('Set a review date and include measurable actions in the plan.');
-          if (dto.trainingProgramId && !await manager.existsBy(TrainingProgram, { companyId: row.companyId, id: dto.trainingProgramId })) throw new NotFoundException('Training program not found.');
+          if (role === 'employee' || current.status !== 'finalized')
+            throw new ForbiddenException(
+              'A reviewer can propose a development plan after finalization.',
+            );
+          if (!dueOn)
+            throw new BadRequestException(
+              'Set a review date and include measurable actions in the plan.',
+            );
+          if (
+            dto.trainingProgramId &&
+            !(await manager.existsBy(TrainingProgram, {
+              companyId: row.companyId,
+              id: dto.trainingProgramId,
+            }))
+          )
+            throw new NotFoundException('Training program not found.');
           break;
         case 'APPROVE_PLAN':
-          if (role !== 'hr' || !confidential || reference?.actorId === actor.id) throw new ForbiddenException('A different HR reviewer must approve the plan.');
-          if (reference?.action !== 'PROPOSE_PLAN' || hasRelated('APPROVE_PLAN')) throw new ConflictException('An unapproved development plan is required.');
+          if (role !== 'hr' || !confidential || reference?.actorId === actor.id)
+            throw new ForbiddenException(
+              'A different HR reviewer must approve the plan.',
+            );
+          if (
+            reference?.action !== 'PROPOSE_PLAN' ||
+            hasRelated('APPROVE_PLAN')
+          )
+            throw new ConflictException(
+              'An unapproved development plan is required.',
+            );
           break;
         case 'PLAN_UPDATE':
         case 'CLOSE_PLAN':
-          if (reference?.action !== 'PROPOSE_PLAN' || !hasRelated('APPROVE_PLAN') || hasRelated('CLOSE_PLAN')) throw new ConflictException('An active development plan is required.');
-          if (dto.action === 'CLOSE_PLAN' && (role !== 'hr' || !confidential || !['MET','PARTIALLY_MET','NOT_MET'].includes(dto.outcome ?? ''))) {
-            throw new ForbiddenException('Only HR may close a plan with a documented outcome.');
+          if (
+            reference?.action !== 'PROPOSE_PLAN' ||
+            !hasRelated('APPROVE_PLAN') ||
+            hasRelated('CLOSE_PLAN')
+          )
+            throw new ConflictException(
+              'An active development plan is required.',
+            );
+          if (
+            dto.action === 'CLOSE_PLAN' &&
+            (role !== 'hr' ||
+              !confidential ||
+              !['MET', 'PARTIALLY_MET', 'NOT_MET'].includes(dto.outcome ?? ''))
+          ) {
+            throw new ForbiddenException(
+              'Only HR may close a plan with a documented outcome.',
+            );
           }
           break;
       }
-      await this.event(manager, actor, row, dto.action, { notes, dueOn, relatedId: dto.relatedId, outcome: dto.outcome,
-        trainingProgramId: dto.trainingProgramId, adjustedRatings: dto.adjustedRatings });
+      await this.event(manager, actor, row, dto.action, {
+        notes,
+        dueOn,
+        relatedId: dto.relatedId,
+        outcome: dto.outcome,
+        trainingProgramId: dto.trainingProgramId,
+        adjustedRatings: dto.adjustedRatings,
+      });
     });
-    if (['APPROVE_PLAN','RESOLVE_APPEAL','CLOSE_PLAN'].includes(dto.action)) {
-      await this.notifyEmployee(row, `development-${dto.action.toLowerCase()}-${dto.relatedId}`, 'Performance development record updated');
+    if (['APPROVE_PLAN', 'RESOLVE_APPEAL', 'CLOSE_PLAN'].includes(dto.action)) {
+      await this.notifyEmployee(
+        row,
+        `development-${dto.action.toLowerCase()}-${dto.relatedId}`,
+        'Performance development record updated',
+      );
     }
     return this.developmentHistory(actor, id);
   }
 
-  async assignAdditionalEvaluator(actor: AuthenticatedUser, id: number, dto: AssignAdditionalEvaluatorDto) {
+  async assignAdditionalEvaluator(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: AssignAdditionalEvaluatorDto,
+  ) {
     const { row, role } = await this.row(actor, id);
-    if (role !== 'hr' || !await this.mayReadHrNotes(actor, row)) throw new ForbiddenException('Confidential HR evaluation permissions are required.');
-    if ([row.employeeId, row.managerEmployeeId, actor.employeeId].includes(dto.employeeId) || dto.weight >= 100) {
-      throw new BadRequestException('Choose an independent evaluator and leave a positive weight for the manager.');
+    if (role !== 'hr' || !(await this.mayReadHrNotes(actor, row)))
+      throw new ForbiddenException(
+        'Confidential HR evaluation permissions are required.',
+      );
+    if (
+      [row.employeeId, row.managerEmployeeId, actor.employeeId].includes(
+        dto.employeeId,
+      ) ||
+      dto.weight >= 100
+    ) {
+      throw new BadRequestException(
+        'Choose an independent evaluator and leave a positive weight for the manager.',
+      );
     }
     await this.db.transaction(async (manager) => {
-      const current = await manager.findOne(PerformanceEvaluation, { where: { id, companyId: row.companyId }, lock: { mode: 'pessimistic_write' } });
-      if (!current || !['self_draft','self_submitted','manager_draft'].includes(current.status)) throw new ConflictException('Appoint additional evaluators before manager submission.');
-      const template = await manager.findOneByOrFail(EvaluationTemplateVersion, { companyId: row.companyId, id: row.templateVersionId });
-      if (!template.config.compositeRatingBands?.length || !template.config.sectionWeights?.competency) throw new ConflictException('Additional evaluators require a weighted competency section.');
+      const current = await manager.findOne(PerformanceEvaluation, {
+        where: { id, companyId: row.companyId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (
+        !current ||
+        !['self_draft', 'self_submitted', 'manager_draft'].includes(
+          current.status,
+        )
+      )
+        throw new ConflictException(
+          'Appoint additional evaluators before manager submission.',
+        );
+      const template = await manager.findOneByOrFail(
+        EvaluationTemplateVersion,
+        { companyId: row.companyId, id: row.templateVersionId },
+      );
+      if (
+        !template.config.compositeRatingBands?.length ||
+        !template.config.sectionWeights?.competency
+      )
+        throw new ConflictException(
+          'Additional evaluators require a weighted competency section.',
+        );
       const evaluator = await this.employee(actor, dto.employeeId);
-      if (evaluator.employment_status !== 'active' || !evaluator.company_user_id) throw new BadRequestException('The additional evaluator must have an active employee account.');
-      const events = await manager.findBy(EvaluationEvent, { companyId: row.companyId, evaluationId: id, action: 'ADDITIONAL_EVALUATOR' });
-      if (events.some(({ details }) => details.employeeId === dto.employeeId) ||
-          events.reduce((sum, { details }) => sum + Math.round(Number(details.weight) * 100), Math.round(dto.weight * 100)) >= 10000) {
-        throw new ConflictException('Each reviewer can be assigned once, and the manager must retain a positive weight.');
+      if (
+        evaluator.employment_status !== 'active' ||
+        !evaluator.company_user_id
+      )
+        throw new BadRequestException(
+          'The additional evaluator must have an active employee account.',
+        );
+      const events = await manager.findBy(EvaluationEvent, {
+        companyId: row.companyId,
+        evaluationId: id,
+        action: 'ADDITIONAL_EVALUATOR',
+      });
+      if (
+        events.some(({ details }) => details.employeeId === dto.employeeId) ||
+        events.reduce(
+          (sum, { details }) => sum + Math.round(Number(details.weight) * 100),
+          Math.round(dto.weight * 100),
+        ) >= 10000
+      ) {
+        throw new ConflictException(
+          'Each reviewer can be assigned once, and the manager must retain a positive weight.',
+        );
       }
-      await this.event(manager, actor, row, 'ADDITIONAL_EVALUATOR', { employeeId: dto.employeeId, weight: dto.weight });
+      await this.event(manager, actor, row, 'ADDITIONAL_EVALUATOR', {
+        employeeId: dto.employeeId,
+        weight: dto.weight,
+      });
     });
     return this.developmentHistory(actor, id);
   }
@@ -1162,54 +1434,150 @@ export class EvaluationService {
   async additionalAssessmentTasks(actor: AuthenticatedUser) {
     const companyId = this.company(actor);
     if (!actor.employeeId) return [];
-    const events = await this.db.getRepository(EvaluationEvent).createQueryBuilder('event')
-      .where("event.companyId = :companyId AND event.action = 'ADDITIONAL_EVALUATOR' AND event.details->>'employeeId' = :employeeId",
-        { companyId, employeeId: String(actor.employeeId) }).take(100).getMany();
-    return Promise.all(events.map(async (event) => {
-      const evaluation = await this.db.getRepository(PerformanceEvaluation).findOneByOrFail({ companyId, id: event.evaluationId });
-      const employee = await this.db.getRepository(Employee).findOneByOrFail({ company_id: companyId, id: evaluation.employeeId });
-      const template = await this.db.getRepository(EvaluationTemplateVersion).findOneByOrFail({ companyId, id: evaluation.templateVersionId });
-      const submitted = await this.db.getRepository(EvaluationEvent).existsBy({ companyId, evaluationId: evaluation.id, actorId: actor.id, action: 'ADDITIONAL_ASSESSMENT' });
-      return { evaluationId: evaluation.id, employeeName: `${employee.first_name} ${employee.last_name}`, submitted,
-        closed: evaluation.status === 'finalized', competencies: template.config.competencies, scale: template.config.scale };
-    }));
+    const events = await this.db
+      .getRepository(EvaluationEvent)
+      .createQueryBuilder('event')
+      .where(
+        "event.companyId = :companyId AND event.action = 'ADDITIONAL_EVALUATOR' AND event.details->>'employeeId' = :employeeId",
+        { companyId, employeeId: String(actor.employeeId) },
+      )
+      .take(100)
+      .getMany();
+    return Promise.all(
+      events.map(async (event) => {
+        const evaluation = await this.db
+          .getRepository(PerformanceEvaluation)
+          .findOneByOrFail({ companyId, id: event.evaluationId });
+        const employee = await this.db
+          .getRepository(Employee)
+          .findOneByOrFail({
+            company_id: companyId,
+            id: evaluation.employeeId,
+          });
+        const template = await this.db
+          .getRepository(EvaluationTemplateVersion)
+          .findOneByOrFail({ companyId, id: evaluation.templateVersionId });
+        const submitted = await this.db
+          .getRepository(EvaluationEvent)
+          .existsBy({
+            companyId,
+            evaluationId: evaluation.id,
+            actorId: actor.id,
+            action: 'ADDITIONAL_ASSESSMENT',
+          });
+        return {
+          evaluationId: evaluation.id,
+          employeeName: `${employee.first_name} ${employee.last_name}`,
+          submitted,
+          closed: evaluation.status === 'finalized',
+          competencies: template.config.competencies,
+          scale: template.config.scale,
+        };
+      }),
+    );
   }
 
-  async submitAdditionalAssessment(actor: AuthenticatedUser, id: number, dto: AdditionalAssessmentDto) {
+  async submitAdditionalAssessment(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: AdditionalAssessmentDto,
+  ) {
     const companyId = this.company(actor);
-    if (!actor.employeeId) throw new ForbiddenException('An employee profile is required.');
+    if (!actor.employeeId)
+      throw new ForbiddenException('An employee profile is required.');
     return this.db.transaction(async (manager) => {
-      const evaluation = await manager.findOne(PerformanceEvaluation, { where: { companyId, id }, lock: { mode: 'pessimistic_write' } });
-      if (!evaluation) throw new NotFoundException('Evaluation task not found.');
-      const appointments = await manager.findBy(EvaluationEvent, { companyId, evaluationId: id, action: 'ADDITIONAL_EVALUATOR' });
-      if (!appointments.some(({ details }) => details.employeeId === actor.employeeId)) throw new NotFoundException('Evaluation task not found.');
-      if (evaluation.status === 'finalized' || await manager.existsBy(EvaluationEvent, { companyId, evaluationId: id, actorId: actor.id, action: 'ADDITIONAL_ASSESSMENT' })) {
+      const evaluation = await manager.findOne(PerformanceEvaluation, {
+        where: { companyId, id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!evaluation)
+        throw new NotFoundException('Evaluation task not found.');
+      const appointments = await manager.findBy(EvaluationEvent, {
+        companyId,
+        evaluationId: id,
+        action: 'ADDITIONAL_EVALUATOR',
+      });
+      if (
+        !appointments.some(
+          ({ details }) => details.employeeId === actor.employeeId,
+        )
+      )
+        throw new NotFoundException('Evaluation task not found.');
+      if (
+        evaluation.status === 'finalized' ||
+        (await manager.existsBy(EvaluationEvent, {
+          companyId,
+          evaluationId: id,
+          actorId: actor.id,
+          action: 'ADDITIONAL_ASSESSMENT',
+        }))
+      ) {
         throw new ConflictException('This assessment is closed.');
       }
-      const template = await manager.findOneByOrFail(EvaluationTemplateVersion, { companyId, id: evaluation.templateVersionId });
+      const template = await manager.findOneByOrFail(
+        EvaluationTemplateVersion,
+        { companyId, id: evaluation.templateVersionId },
+      );
       const codes = template.config.competencies.map(({ code }) => code);
-      if (Object.keys(dto.ratings).length !== codes.length || codes.some((code) => !template.config.scale.some(({ value }) => value === dto.ratings[code]))) {
-        throw new BadRequestException('Rate every published competency using the configured scale.');
+      if (
+        Object.keys(dto.ratings).length !== codes.length ||
+        codes.some(
+          (code) =>
+            !template.config.scale.some(
+              ({ value }) => value === dto.ratings[code],
+            ),
+        )
+      ) {
+        throw new BadRequestException(
+          'Rate every published competency using the configured scale.',
+        );
       }
-      await this.event(manager, actor, evaluation, 'ADDITIONAL_ASSESSMENT', { employeeId: actor.employeeId, ratings: dto.ratings });
+      await this.event(manager, actor, evaluation, 'ADDITIONAL_ASSESSMENT', {
+        employeeId: actor.employeeId,
+        ratings: dto.ratings,
+      });
       return { submitted: true };
     });
   }
 
-  private async mayReadHrNotes(actor: AuthenticatedUser, row: PerformanceEvaluation) {
-    if (actor.employeeId === row.employeeId || !kpiCan(actor, P.evaluationReadConfidential)) return false;
-    const noteReader = narrowActorToPermissions(actor, [P.evaluationReadConfidential]);
-    return this.access.hasCompanyScope(noteReader) ||
-      (await this.access.getAccessibleEmployeeIds(noteReader))?.includes(row.employeeId) === true;
+  private async mayReadHrNotes(
+    actor: AuthenticatedUser,
+    row: PerformanceEvaluation,
+  ) {
+    if (
+      actor.employeeId === row.employeeId ||
+      !kpiCan(actor, P.evaluationReadConfidential)
+    )
+      return false;
+    const noteReader = narrowActorToPermissions(actor, [
+      P.evaluationReadConfidential,
+    ]);
+    return (
+      this.access.hasCompanyScope(noteReader) ||
+      (await this.access.getAccessibleEmployeeIds(noteReader))?.includes(
+        row.employeeId,
+      ) === true
+    );
   }
 
-  private projectEvaluation(row: PerformanceEvaluation, personal: boolean, hrNotes: boolean) {
-    const releaseManager = !personal || ['manager_submitted', 'hr_reviewed', 'approved', 'finalized'].includes(row.status);
+  private projectEvaluation(
+    row: PerformanceEvaluation,
+    personal: boolean,
+    hrNotes: boolean,
+  ) {
+    const releaseManager =
+      !personal ||
+      ['manager_submitted', 'hr_reviewed', 'approved', 'finalized'].includes(
+        row.status,
+      );
     return {
       ...row,
       hrComment: hrNotes ? row.hrComment : null,
       managerData: releaseManager ? row.managerData : null,
-      finalSnapshot: row.finalSnapshot && !hrNotes ? { ...row.finalSnapshot, hrComment: null } : row.finalSnapshot,
+      finalSnapshot:
+        row.finalSnapshot && !hrNotes
+          ? { ...row.finalSnapshot, hrComment: null }
+          : row.finalSnapshot,
     };
   }
   async list(actor: AuthenticatedUser) {
@@ -1249,9 +1617,15 @@ export class EvaluationService {
           throw error;
       }
     }
-    return Promise.all(visible.map(async (row) => this.projectEvaluation(
-      row, actor.employeeId === row.employeeId, await this.mayReadHrNotes(actor, row),
-    )));
+    return Promise.all(
+      visible.map(async (row) =>
+        this.projectEvaluation(
+          row,
+          actor.employeeId === row.employeeId,
+          await this.mayReadHrNotes(actor, row),
+        ),
+      ),
+    );
   }
   async mine(actor: AuthenticatedUser) {
     if (!actor.employeeId)
@@ -1284,8 +1658,12 @@ export class EvaluationService {
         ? Promise.resolve(null)
         : this.scorecards.get(actor, row.scorecardId),
     ]);
-    const history = events.filter(({ action }) => !developmentEvents.includes(action) &&
-      action !== 'ADDITIONAL_ASSESSMENT' && action !== 'ADDITIONAL_EVALUATOR');
+    const history = events.filter(
+      ({ action }) =>
+        !developmentEvents.includes(action) &&
+        action !== 'ADDITIONAL_ASSESSMENT' &&
+        action !== 'ADDITIONAL_EVALUATOR',
+    );
     const activeStage = ['self_draft', 'self_returned'].includes(row.status)
       ? 'self'
       : ['self_submitted', 'manager_draft'].includes(row.status)
@@ -1337,15 +1715,21 @@ export class EvaluationService {
         mode: cycle?.deadlinePolicy?.mode ?? 'soft',
       },
       templateVersion: template,
-      revisions: revisions.filter((revision) => revision.section === 'hr'
-        ? hrNotes
-        : role !== 'employee' || revision.section === 'self'),
-      history: hrNotes ? history : history.map((event) => ({
-        ...event,
-        details: event.action === 'self_returned' ||
-          (role === 'manager' && event.action === 'hr_return')
-          ? { comment: event.details.comment ?? null } : {},
-      })),
+      revisions: revisions.filter((revision) =>
+        revision.section === 'hr'
+          ? hrNotes
+          : role !== 'employee' || revision.section === 'self',
+      ),
+      history: hrNotes
+        ? history
+        : history.map((event) => ({
+            ...event,
+            details:
+              event.action === 'self_returned' ||
+              (role === 'manager' && event.action === 'hr_return')
+                ? { comment: event.details.comment ?? null }
+                : {},
+          })),
       scorecard: row.finalSnapshot ? row.finalSnapshot.scorecard : scorecard,
     };
   }
@@ -1433,12 +1817,26 @@ export class EvaluationService {
       if (!competencies.some((c) => c.code === code) || !allowed.has(value))
         throw new BadRequestException('Invalid competency rating');
     for (const [code, explanation] of Object.entries(exemptions)) {
-      if (!template.config.requireHrReview || !competencies.some((item) => item.code === code) ||
-          typeof explanation !== 'string' || !explanation.trim() || explanation.length > 1000 || ratings[code] !== undefined) {
-        throw new BadRequestException('Competency exemptions require HR review, a reason, and no rating for the exempt criterion.');
+      if (
+        !template.config.requireHrReview ||
+        !competencies.some((item) => item.code === code) ||
+        typeof explanation !== 'string' ||
+        !explanation.trim() ||
+        explanation.length > 1000 ||
+        ratings[code] !== undefined
+      ) {
+        throw new BadRequestException(
+          'Competency exemptions require HR review, a reason, and no rating for the exempt criterion.',
+        );
       }
     }
-    if (required && competencies.some((c) => ratings[c.code] === undefined && exemptions[c.code] === undefined))
+    if (
+      required &&
+      competencies.some(
+        (c) =>
+          ratings[c.code] === undefined && exemptions[c.code] === undefined,
+      )
+    )
       throw new BadRequestException(
         'Every configured competency requires a rating',
       );
@@ -1454,7 +1852,12 @@ export class EvaluationService {
     const template = await this.db
       .getRepository(EvaluationTemplateVersion)
       .findOneByOrFail({ id: row.templateVersionId });
-    this.validateRatings(dto.competencyRatings, template, true, dto.competencyExemptions ?? {});
+    this.validateRatings(
+      dto.competencyRatings,
+      template,
+      true,
+      dto.competencyExemptions ?? {},
+    );
     return this.locked(actor, id, dto.rowVersion, async (m, current) => {
       if (!['self_submitted', 'manager_draft'].includes(current.status))
         throw new ConflictException('Manager assessment is read-only');
@@ -1588,9 +1991,19 @@ export class EvaluationService {
             throw new ConflictException(
               'Required HR review or manager submission missing',
             );
-          const calibration = currentCalibration(await m.findBy(EvaluationEvent, { companyId: row.companyId, evaluationId: row.id }));
-          if (calibration?.details.adjustedRatings && calibration.actorId === actor.id) {
-            throw new ForbiddenException('A separate HR reviewer must approve calibrated ratings.');
+          const calibration = currentCalibration(
+            await m.findBy(EvaluationEvent, {
+              companyId: row.companyId,
+              evaluationId: row.id,
+            }),
+          );
+          if (
+            calibration?.details.adjustedRatings &&
+            calibration.actorId === actor.id
+          ) {
+            throw new ForbiddenException(
+              'A separate HR reviewer must approve calibrated ratings.',
+            );
           }
           const timing = await this.deadlineState(row, 'hr');
           await this.event(m, actor, row, 'hr_deadline_recorded', {
@@ -1672,24 +2085,69 @@ export class EvaluationService {
         )
           throw new ConflictException('KPI scorecard became incomplete');
         const template = await m.findOneByOrFail(EvaluationTemplateVersion, {
-          id: current.templateVersionId, companyId: current.companyId,
+          id: current.templateVersionId,
+          companyId: current.companyId,
         });
-        const events = await m.findBy(EvaluationEvent, { companyId: current.companyId, evaluationId: current.id });
-        const reviewers = events.filter(({ action }) => action === 'ADDITIONAL_EVALUATOR').map(({ details }) => {
-          const assessment = events.find((event) => event.action === 'ADDITIONAL_ASSESSMENT' && event.details.employeeId === details.employeeId);
-          if (!assessment) throw new ConflictException('All additional evaluators must submit an assessment before finalization.');
-          return { weight: Number(details.weight), ratings: assessment.details.ratings };
+        const events = await m.findBy(EvaluationEvent, {
+          companyId: current.companyId,
+          evaluationId: current.id,
         });
+        const reviewers = events
+          .filter(({ action }) => action === 'ADDITIONAL_EVALUATOR')
+          .map(({ details }) => {
+            const assessment = events.find(
+              (event) =>
+                event.action === 'ADDITIONAL_ASSESSMENT' &&
+                event.details.employeeId === details.employeeId,
+            );
+            if (!assessment)
+              throw new ConflictException(
+                'All additional evaluators must submit an assessment before finalization.',
+              );
+            return {
+              weight: Number(details.weight),
+              ratings: assessment.details.ratings,
+            };
+          });
         const reviewedCalibration = currentCalibration(events);
-        const calibration = reviewedCalibration?.details.adjustedRatings ? reviewedCalibration : null;
-        const approval = events.filter(({ action }) => action === 'hr_approve').sort((left, right) => right.id - left.id)[0];
-        if (calibration && (!approval || approval.id <= calibration.id || approval.actorId === calibration.actorId)) {
-          throw new ConflictException('An independent reviewer must approve calibrated ratings before finalization.');
+        const calibration = reviewedCalibration?.details.adjustedRatings
+          ? reviewedCalibration
+          : null;
+        const approval = events
+          .filter(({ action }) => action === 'hr_approve')
+          .sort((left, right) => right.id - left.id)[0];
+        if (
+          calibration &&
+          (!approval ||
+            approval.id <= calibration.id ||
+            approval.actorId === calibration.actorId)
+        ) {
+          throw new ConflictException(
+            'An independent reviewer must approve calibrated ratings before finalization.',
+          );
         }
-        const managerRatings = current.managerData?.competencyRatings as Record<string, number> | undefined;
-        const ratings = calibration ? { ...managerRatings, ...calibration.details.adjustedRatings as Record<string, number> } : managerRatings;
-        const composite = calculateEvaluationResult(template.config, fresh.overallScore, ratings, reviewers,
-          (current.managerData?.competencyExemptions as Record<string, string> | null | undefined) ?? {});
+        const managerRatings = current.managerData?.competencyRatings as
+          | Record<string, number>
+          | undefined;
+        const ratings = calibration
+          ? {
+              ...managerRatings,
+              ...(calibration.details.adjustedRatings as Record<
+                string,
+                number
+              >),
+            }
+          : managerRatings;
+        const composite = calculateEvaluationResult(
+          template.config,
+          fresh.overallScore,
+          ratings,
+          reviewers,
+          (current.managerData?.competencyExemptions as
+            | Record<string, string>
+            | null
+            | undefined) ?? {},
+        );
         current.finalSnapshot = {
           scorecard: fresh,
           scorecardVersionId: fresh.currentVersion.id,

@@ -21,6 +21,7 @@ import type {
   KpiDirection,
   KpiFrequency,
   KpiMeasurement,
+  KpiActivityAggregation,
   KpiSubject,
 } from '../kpi.entities';
 
@@ -52,6 +53,9 @@ export class DefinitionDto {
   @IsOptional() @IsString() @MaxLength(60) measurementUnit?: string;
   @IsIn(directions) direction: KpiDirection;
   @IsIn(frequencies) frequency: KpiFrequency;
+  @IsOptional()
+  @IsIn(['manual', 'sum', 'ratio'])
+  activityAggregation?: KpiActivityAggregation;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) preferredPeriodId?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) ownerEmployeeId?: number;
 }
@@ -80,7 +84,15 @@ export class PeriodTimezoneDto {
 export class AssignmentDto {
   @Type(() => Number) @IsInt() @Min(1) definitionId: number;
   @Type(() => Number) @IsInt() @Min(1) periodId: number;
-  @IsIn(['employee', 'department', 'branch', 'manager_group', 'company', 'project', 'objective'])
+  @IsIn([
+    'employee',
+    'department',
+    'branch',
+    'manager_group',
+    'company',
+    'project',
+    'objective',
+  ])
   subjectType: KpiSubject;
   @Type(() => Number) @IsInt() @Min(1) subjectId: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) managerEmployeeId?: number;
@@ -119,7 +131,9 @@ export class AssignmentUpdateDto {
 }
 
 export class KpiOperationalSourceDto {
-  @IsIn(['ATTENDANCE_HOURS', 'EXTERNAL_DAILY_METRIC']) type: 'ATTENDANCE_HOURS' | 'EXTERNAL_DAILY_METRIC';
+  @IsIn(['ATTENDANCE_HOURS', 'EXTERNAL_DAILY_METRIC']) type:
+    | 'ATTENDANCE_HOURS'
+    | 'EXTERNAL_DAILY_METRIC';
   @IsOptional() @Matches(evidenceCode) providerCode?: string;
   @IsOptional() @Matches(evidenceCode) metricCode?: string;
 }
@@ -129,8 +143,13 @@ class PositionKpiResponsibilityDto {
   @IsString() @Matches(/\S/) @MaxLength(500) responsibility: string;
   @IsString() @Matches(/\S/) @MaxLength(500) deliverable: string;
   @IsObject() target: Record<string, unknown>;
-  @IsOptional() @Matches(/^[A-Z][A-Z0-9_-]{1,59}$/) trainingProgramCode?: string;
-  @IsOptional() @ValidateNested() @Type(() => KpiOperationalSourceDto) operationalSource?: KpiOperationalSourceDto;
+  @IsOptional()
+  @Matches(/^[A-Z][A-Z0-9_-]{1,59}$/)
+  trainingProgramCode?: string;
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => KpiOperationalSourceDto)
+  operationalSource?: KpiOperationalSourceDto;
 }
 
 export class PositionKpiMappingDto {
@@ -138,19 +157,32 @@ export class PositionKpiMappingDto {
   @IsInt() @Min(1) templateId: number;
   @IsDateString({ strict: true }) effectiveFrom: string;
   @IsString() @Matches(/\S/) @MaxLength(2000) jobPurpose: string;
-  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(30) @ValidateNested({ each: true }) @Type(() => PositionKpiResponsibilityDto)
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => PositionKpiResponsibilityDto)
   responsibilities: PositionKpiResponsibilityDto[];
 }
 
 export class GeneratePositionKpisDto {
   @IsInt() @Min(1) periodId: number;
-  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(30) @ArrayUnique() @IsInt({ each: true }) @Min(1, { each: true })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(30)
+  @ArrayUnique()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
   employeeIds: number[];
-  @IsOptional() @IsString() @Matches(/\S/) @MaxLength(2000) replacementReason?: string;
+  @IsOptional()
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(2000)
+  replacementReason?: string;
 }
 
 export class KpiInitiativeDto {
-  @IsIn(['project','objective']) type: 'project' | 'objective';
+  @IsIn(['project', 'objective']) type: 'project' | 'objective';
   @Matches(/^[A-Z][A-Z0-9_-]{1,49}$/) code: string;
   @IsString() @Matches(/\S/) @MaxLength(160) name: string;
   @IsString() @Matches(/\S/) @MaxLength(2500) description: string;

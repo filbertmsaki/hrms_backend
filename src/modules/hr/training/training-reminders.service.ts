@@ -106,14 +106,21 @@ export class TrainingRemindersService {
             title:
               row.event === 'SESSION'
                 ? 'Training session tomorrow'
-                : row.event === 'CREDENTIAL' ? 'Professional credential renewal' : 'Training certificate renewal',
+                : row.event === 'CREDENTIAL'
+                  ? 'Professional credential renewal'
+                  : 'Training certificate renewal',
             message: 'Open My Training to review dates and required actions.',
-            action_url: row.event === 'CREDENTIAL' ? '/dashboard/me/profile' : '/dashboard/me/training',
+            action_url:
+              row.event === 'CREDENTIAL'
+                ? '/dashboard/me/profile'
+                : '/dashboard/me/training',
             related_module: 'training',
             entity_type:
               row.event === 'SESSION'
                 ? 'training_participant'
-                : row.event === 'CREDENTIAL' ? 'training_credential_review' : 'training_certificate',
+                : row.event === 'CREDENTIAL'
+                  ? 'training_credential_review'
+                  : 'training_certificate',
             entity_id: row.id,
             dedupe_key: `training:${row.event}:${row.id}:${row.due}:${date}`,
           });

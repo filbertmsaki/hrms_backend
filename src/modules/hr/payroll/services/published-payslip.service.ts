@@ -202,7 +202,10 @@ export class PublishedPayslipService {
           AND inputs #>> '{decision,prior_payroll,reference}' = $3 AND status IN ('APPROVED','IN_PAYMENT','PAID') LIMIT 1`,
         [companyId, row.employeeId, row.reference],
       );
-      if (correction) throw new ConflictException('Use the approved final settlement to reconcile the original payroll balance.');
+      if (correction)
+        throw new ConflictException(
+          'Use the approved final settlement to reconcile the original payroll balance.',
+        );
       if (
         row.paymentStatus === dto.payment_status &&
         row.paymentDate === date &&

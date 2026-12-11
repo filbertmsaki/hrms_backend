@@ -154,7 +154,9 @@ export class AttendanceBusinessTripsService {
 
   private assertManagedHere(activity: OfficialDutyAssignment) {
     if (activity.metadata?.training_participant_id) {
-      throw new ConflictException('Correct verified training attendance from Training and Development.');
+      throw new ConflictException(
+        'Correct verified training attendance from Training and Development.',
+      );
     }
     if (activity.fieldManaged) {
       throw new ConflictException(
@@ -163,9 +165,16 @@ export class AttendanceBusinessTripsService {
     }
   }
 
-  private assertUnmanagedMetadata(metadata: Record<string, unknown> | null | undefined) {
-    if (metadata && ('training_participant_id' in metadata || 'training_partial' in metadata)) {
-      throw new BadRequestException('Training attendance metadata is maintained by Training and Development.');
+  private assertUnmanagedMetadata(
+    metadata: Record<string, unknown> | null | undefined,
+  ) {
+    if (
+      metadata &&
+      ('training_participant_id' in metadata || 'training_partial' in metadata)
+    ) {
+      throw new BadRequestException(
+        'Training attendance metadata is maintained by Training and Development.',
+      );
     }
   }
 

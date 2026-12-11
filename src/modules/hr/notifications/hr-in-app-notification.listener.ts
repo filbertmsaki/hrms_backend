@@ -2152,7 +2152,12 @@ export class HrInAppNotificationListener {
 
       const actionModule = 'self_service:' + event.requestKind;
       if (event.fromStatus !== event.toStatus) {
-        await this.closeActionItems(event.companyId, actionModule, entityType, event.requestId);
+        await this.closeActionItems(
+          event.companyId,
+          actionModule,
+          entityType,
+          event.requestId,
+        );
       }
       for (const receiverCompanyUserId of [...new Set(reviewerIds)]) {
         if (receiverCompanyUserId === event.actorCompanyUserId) continue;
@@ -2169,7 +2174,9 @@ export class HrInAppNotificationListener {
         await this.sendOne({
           ...base,
           receiver_company_user_id: receiverCompanyUserId,
-          event_key: isAttendance ? 'hr.attendance.correction_pending' : 'hr.self_service.approval_pending',
+          event_key: isAttendance
+            ? 'hr.attendance.correction_pending'
+            : 'hr.self_service.approval_pending',
           recipient_type: 'APPROVER',
           priority: NotificationPriorityEnum.HIGH,
           title,

@@ -1069,7 +1069,10 @@ export class EmployeeDeductionsService {
     for (const item of pay.lockedApplications ?? []) {
       const amount = Money.toCents(item.amount);
       total += amount;
-      perCategory.set(item.categoryCode, (perCategory.get(item.categoryCode) ?? 0n) + amount);
+      perCategory.set(
+        item.categoryCode,
+        (perCategory.get(item.categoryCode) ?? 0n) + amount,
+      );
     }
     for (const row of rows) {
       if (aggregate <= total) break;

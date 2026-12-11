@@ -851,12 +851,18 @@ export class MailService {
     actionUrl?: string | null,
     actionLabel = 'View details',
   ): Promise<MailSendResult> {
-    const mail = this.renderGenericNotificationEmail(message, actionUrl, actionLabel);
+    const mail = this.renderGenericNotificationEmail(
+      message,
+      actionUrl,
+      actionLabel,
+    );
     const safeOptions: SafeSendMailOptions = {
       to,
       subject,
       ...mail,
-      mailSafetyContext: { sourceModule: 'Notifications.sendGenericNotificationEmail' },
+      mailSafetyContext: {
+        sourceModule: 'Notifications.sendGenericNotificationEmail',
+      },
     };
     const result = (await this.mailerService.sendMail(safeOptions)) as
       | { messageId?: string; response?: string }

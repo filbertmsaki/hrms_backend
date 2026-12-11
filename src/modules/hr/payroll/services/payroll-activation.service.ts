@@ -19,7 +19,10 @@ import {
   Not,
 } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
-import { ActionItemsService, UpsertActionItemInput } from '../../action-inbox/action-items.service';
+import {
+  ActionItemsService,
+  UpsertActionItemInput,
+} from '../../action-inbox/action-items.service';
 import { ActionItemTypeEnum } from '../../action-inbox/enums/action-item-type.enum';
 import { NotificationOrchestratorService } from '../../../notifications/notification-orchestrator.service';
 import { NotificationChannelEnum } from '../../../notifications/enums/notification-channel.enum';
@@ -499,10 +502,22 @@ export class PayrollActivationService {
     });
   }
 
-  async hold(actor: AuthenticatedUser, id: number, reason: string, reviewOn?: string, releaseOn?: string) {
+  async hold(
+    actor: AuthenticatedUser,
+    id: number,
+    reason: string,
+    reviewOn?: string,
+    releaseOn?: string,
+  ) {
     const today = payrollBusinessDate();
-    if ((reviewOn && reviewOn < today) || (releaseOn && releaseOn < today) || (reviewOn && releaseOn && releaseOn < reviewOn))
-      throw new BadRequestException('Review and expected release dates must be current and in chronological order.');
+    if (
+      (reviewOn && reviewOn < today) ||
+      (releaseOn && releaseOn < today) ||
+      (reviewOn && releaseOn && releaseOn < reviewOn)
+    )
+      throw new BadRequestException(
+        'Review and expected release dates must be current and in chronological order.',
+      );
     return this.setHold(actor, id, cleanText(reason), reviewOn, releaseOn);
   }
 
@@ -772,29 +787,66 @@ export class PayrollActivationService {
       profile.payrollHoldReason = reason;
       profile.updatedByCompanyUserId = actor.companyMembershipId ?? null;
       const savedProfile = await repository.save(profile);
-      const source = { companyId, sourceModule: 'payroll', sourceEntityType: 'PAYROLL_HOLD_REVIEW', sourceEntityId: profile.id };
+      const source = {
+        companyId,
+        sourceModule: 'payroll',
+        sourceEntityType: 'PAYROLL_HOLD_REVIEW',
+        sourceEntityId: profile.id,
+      };
       const actions: UpsertActionItemInput[] = [];
       if (holding && actor.companyMembershipId) {
-        const forReview = { ...source, assigneeCompanyUserId: actor.companyMembershipId,
-          assigneeEmployeeId: actor.employeeId, actionType: ActionItemTypeEnum.TASK,
+        const forReview = {
+          ...source,
+          assigneeCompanyUserId: actor.companyMembershipId,
+          assigneeEmployeeId: actor.employeeId,
+          actionType: ActionItemTypeEnum.TASK,
           metadata: { workflow_permission: 'payroll:activate' },
-          actionUrl: `/dashboard/payroll/activation?tab=employees&enrollment=${enrollment.id}` };
-        actions.push({ ...forReview, sourceKey: `payroll:hold:${profile.id}:review`, title: 'Review payroll hold',
-          dueAt: reviewOn ? new Date(`${reviewOn}T09:00:00+03:00`) : null });
-        if (releaseOn) actions.push({ ...forReview, sourceKey: `payroll:hold:${profile.id}:release`,
-          title: 'Review expected payroll release', dueAt: new Date(`${releaseOn}T09:00:00+03:00`) });
+          actionUrl: `/dashboard/payroll/activation?tab=employees&enrollment=${enrollment.id}`,
+        };
+        actions.push({
+          ...forReview,
+          sourceKey: `payroll:hold:${profile.id}:review`,
+          title: 'Review payroll hold',
+          dueAt: reviewOn ? new Date(`${reviewOn}T09:00:00+03:00`) : null,
+        });
+        if (releaseOn)
+          actions.push({
+            ...forReview,
+            sourceKey: `payroll:hold:${profile.id}:release`,
+            title: 'Review expected payroll release',
+            dueAt: new Date(`${releaseOn}T09:00:00+03:00`),
+          });
       }
       await this.actions.syncWorkflowActions(manager, source, actions);
       if (before.payrollHold !== holding) {
-        const employee = await manager.findOneBy(Employee, { company_id: companyId, id: enrollment.employeeId });
-        if (employee?.company_user_id && employee.employment_status === EmploymentStatusEnum.ACTIVE) {
-          await this.notifications.create({ company_id: companyId, receiver_company_user_id: employee.company_user_id,
-            sender_company_user_id: actor.companyMembershipId, event_key: holding ? 'hr.payroll.hold_applied' : 'hr.payroll.hold_released',
-            related_module: 'payroll', entity_type: ENROLLMENT, entity_id: enrollment.id,
-            title: holding ? 'Payroll hold applied' : 'Payroll hold released',
-            message: 'Contact Payroll through HRMS if you have questions about this change.',
-            action_url: '/dashboard/me/finance', channels: [NotificationChannelEnum.IN_APP],
-            dedupe_key: `payroll-hold-state:${profile.id}:${savedProfile.version}`, }, manager);
+        const employee = await manager.findOneBy(Employee, {
+          company_id: companyId,
+          id: enrollment.employeeId,
+        });
+        if (
+          employee?.company_user_id &&
+          employee.employment_status === EmploymentStatusEnum.ACTIVE
+        ) {
+          await this.notifications.create(
+            {
+              company_id: companyId,
+              receiver_company_user_id: employee.company_user_id,
+              sender_company_user_id: actor.companyMembershipId,
+              event_key: holding
+                ? 'hr.payroll.hold_applied'
+                : 'hr.payroll.hold_released',
+              related_module: 'payroll',
+              entity_type: ENROLLMENT,
+              entity_id: enrollment.id,
+              title: holding ? 'Payroll hold applied' : 'Payroll hold released',
+              message:
+                'Contact Payroll through HRMS if you have questions about this change.',
+              action_url: '/dashboard/me/finance',
+              channels: [NotificationChannelEnum.IN_APP],
+              dedupe_key: `payroll-hold-state:${profile.id}:${savedProfile.version}`,
+            },
+            manager,
+          );
         }
       }
       await this.auditService.log(
@@ -1119,7 +1171,11 @@ export class PayrollActivationService {
     const results: Validated[] = [];
     const setupCache: SetupReadinessCache = new Map();
     const scheduledExits = period
-      ? await loadPayrollExitDates(manager, period.companyId, rows.map((row) => row.employeeId))
+      ? await loadPayrollExitDates(
+          manager,
+          period.companyId,
+          rows.map((row) => row.employeeId),
+        )
       : new Map<number, string>();
     for (const row of rows) {
       const window = period
@@ -1128,7 +1184,9 @@ export class PayrollActivationService {
             row.employee.hire_date,
             row.effectiveFrom,
             row.effectiveTo,
-            row.employee.exit_date ?? scheduledExits.get(row.employeeId) ?? null,
+            row.employee.exit_date ??
+              scheduledExits.get(row.employeeId) ??
+              null,
           )
         : null;
       if (window && window.from > window.to) continue;

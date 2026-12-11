@@ -23,7 +23,15 @@ export type KpiDirection =
   | 'range'
   | 'not_applicable';
 export type KpiFrequency = 'monthly' | 'quarterly' | 'semiannual' | 'annual';
-export type KpiSubject = 'employee' | 'department' | 'branch' | 'manager_group' | 'company' | 'project' | 'objective';
+export type KpiActivityAggregation = 'manual' | 'sum' | 'ratio';
+export type KpiSubject =
+  | 'employee'
+  | 'department'
+  | 'branch'
+  | 'manager_group'
+  | 'company'
+  | 'project'
+  | 'objective';
 
 @Entity('phase1a_kpi_definitions')
 @Unique('UQ_phase1a_kpi_definition_code', ['companyId', 'code'])
@@ -66,6 +74,13 @@ export class KpiDefinitionVersion {
   measurementUnit: string | null;
   @Column({ type: 'varchar', length: 30 }) direction: KpiDirection;
   @Column({ type: 'varchar', length: 20 }) frequency: KpiFrequency;
+  @Column({
+    name: 'activity_aggregation',
+    type: 'varchar',
+    length: 12,
+    default: 'manual',
+  })
+  activityAggregation: KpiActivityAggregation;
   @Column({ name: 'preferred_period_id', type: 'int', nullable: true })
   preferredPeriodId: number | null;
   @Column({ name: 'owner_employee_id', type: 'int', nullable: true })
@@ -106,6 +121,13 @@ export class KpiTemplate {
   measurementUnit: string | null;
   @Column({ type: 'varchar', length: 30 }) direction: KpiDirection;
   @Column({ type: 'varchar', length: 20 }) frequency: KpiFrequency;
+  @Column({
+    name: 'activity_aggregation',
+    type: 'varchar',
+    length: 12,
+    default: 'manual',
+  })
+  activityAggregation: KpiActivityAggregation;
   @Column({ type: 'varchar', length: 20, default: 'draft' }) status:
     | 'draft'
     | 'published';
@@ -183,7 +205,8 @@ export class KpiAssignment {
     reason?: string;
     definitionVersionId: number;
   }[];
-  @Column({ name: 'acknowledged_at', type: 'timestamptz', nullable: true }) acknowledgedAt: Date | null;
+  @Column({ name: 'acknowledged_at', type: 'timestamptz', nullable: true })
+  acknowledgedAt: Date | null;
   @Column({ name: 'created_by', type: 'int' }) createdBy: number;
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

@@ -184,11 +184,14 @@ describe('NotificationsService', () => {
       deleted_count: 3,
     });
 
-    expect(notificationRepository.update).toHaveBeenCalledWith(expect.objectContaining({
-      company_id: 4,
-      receiver_company_user_id: 8,
-      in_app_visible: true,
-    }), { archived_at: expect.any(Date) });
+    expect(notificationRepository.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        company_id: 4,
+        receiver_company_user_id: 8,
+        in_app_visible: true,
+      }),
+      { archived_at: expect.any(Date) },
+    );
     expect(gateway.emitNotificationBulkUpdate).toHaveBeenCalledWith(8, {
       action: 'dismiss_all',
       deleted_count: 3,

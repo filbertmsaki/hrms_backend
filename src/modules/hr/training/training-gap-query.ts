@@ -1,10 +1,29 @@
 import type { EntityManager } from 'typeorm';
-import { DEFAULT_SCORING_CONFIG, scoreMetric, type PreviewInput, type ScoringConfig } from '../kpi/scorecard-scoring';
+import {
+  DEFAULT_SCORING_CONFIG,
+  scoreMetric,
+  type PreviewInput,
+  type ScoringConfig,
+} from '../kpi/scorecard-scoring';
 
-export async function trainingKpiResults(manager: EntityManager, companyId: number, employees: number[] | null, date: string) {
-  const rows = await manager.query<Array<Pick<PreviewInput, 'type' | 'direction' | 'target' | 'actual'> & {
-    employee_id: number; code: string; revision_id: number; observed_at: string; policy: ScoringConfig | null;
-  }>>(`SELECT DISTINCT ON (assignment.subject_id, definition.code)
+export async function trainingKpiResults(
+  manager: EntityManager,
+  companyId: number,
+  employees: number[] | null,
+  date: string,
+) {
+  const rows = await manager.query<
+    Array<
+      Pick<PreviewInput, 'type' | 'direction' | 'target' | 'actual'> & {
+        employee_id: number;
+        code: string;
+        revision_id: number;
+        observed_at: string;
+        policy: ScoringConfig | null;
+      }
+    >
+  >(
+    `SELECT DISTINCT ON (assignment.subject_id, definition.code)
       assignment.subject_id AS employee_id, definition.code, revision.id AS revision_id,
       COALESCE(revision.reviewed_at, revision.updated_at)::text AS observed_at,
       version.measurement_type AS type, version.direction, target.target, revision.actual, configured.config AS policy
@@ -27,11 +46,20 @@ export async function trainingKpiResults(manager: EntityManager, companyId: numb
       AND EXISTS (SELECT 1 FROM training_program_versions program, LATERAL jsonb_array_elements(program.gap_rules) rule
         WHERE program.company_id = $1 AND program.effective_from <= $3::date AND rule->>'type' = 'KPI' AND rule->>'code' = definition.code)
     ORDER BY assignment.subject_id, definition.code, COALESCE(revision.reviewed_at, revision.updated_at) DESC, revision.id DESC`,
-  [companyId, employees, date]);
-  return rows.map(({ employee_id, code, revision_id, observed_at, policy, ...metric }) => ({
-    employee_id, code, revision_id, observed_at,
-    score: scoreMetric({ ...metric, entryId: revision_id, weight: '100', required: true }, policy ?? DEFAULT_SCORING_CONFIG).scoredAchievement,
-  }));
+    [companyId, employees, date],
+  );
+  return rows.map(
+    ({ employee_id, code, revision_id, observed_at, policy, ...metric }) => ({
+      employee_id,
+      code,
+      revision_id,
+      observed_at,
+      score: scoreMetric(
+        { ...metric, entryId: revision_id, weight: '100', required: true },
+        policy ?? DEFAULT_SCORING_CONFIG,
+      ).scoredAchievement,
+    }),
+  );
 }
 
 export const trainingGapQuery = `

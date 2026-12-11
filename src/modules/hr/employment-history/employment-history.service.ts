@@ -93,13 +93,28 @@ export class EmploymentHistoryService {
     return this.withActorNames(companyId, events);
   }
 
-  async assignmentsAt(actor: AuthenticatedUser, employeeId: number, asOf: string) {
+  async assignmentsAt(
+    actor: AuthenticatedUser,
+    employeeId: number,
+    asOf: string,
+  ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const effectiveDate = normalizeDateInput(asOf, 'as_of');
-    const employee = await this.employeeRepository.findOneBy({ id: employeeId, company_id: companyId });
+    const employee = await this.employeeRepository.findOneBy({
+      id: employeeId,
+      company_id: companyId,
+    });
     if (!employee) throw new NotFoundException('Employee not found');
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-    const rows = await this.eventRepository.manager.query<Array<{ kind: string; assignment_id: number; from_date: string; to_date: string | null }>>(`
+    const rows = await this.eventRepository.manager.query<
+      Array<{
+        kind: string;
+        assignment_id: number;
+        from_date: string;
+        to_date: string | null;
+      }>
+    >(
+      `
       SELECT kind, assignment_id, start_date::text AS from_date, end_date::text AS to_date FROM (
         SELECT 'branch' AS kind, branch_id AS assignment_id, effective_from AS start_date, effective_to AS end_date
         FROM employee_branch_assignments WHERE company_id = $1 AND employee_id = $2 AND status <> 'CANCELLED'
@@ -114,7 +129,9 @@ export class EmploymentHistoryService {
         UNION ALL SELECT 'reporting_manager', manager_employee_id, effective_from, effective_to
         FROM employee_reporting_lines WHERE company_id = $1 AND employee_id = $2 AND status <> 'CANCELLED'
       ) history WHERE start_date <= $3::date AND COALESCE(end_date, 'infinity'::date) >= $3::date
-      ORDER BY kind, start_date DESC, assignment_id`, [companyId, employeeId, effectiveDate]);
+      ORDER BY kind, start_date DESC, assignment_id`,
+      [companyId, employeeId, effectiveDate],
+    );
     return { employee_id: employeeId, as_of: effectiveDate, assignments: rows };
   }
 

@@ -254,8 +254,9 @@ export class OffboardingService {
     private readonly contractExitService?: ContractExitService,
     @Optional()
     private readonly leaveStatutoryService?: LeaveStatutoryService,
-    private readonly leaveEncashmentCalculator: LeaveEncashmentCalculatorService =
-      new LeaveEncashmentCalculatorService(dataSource),
+    private readonly leaveEncashmentCalculator: LeaveEncashmentCalculatorService = new LeaveEncashmentCalculatorService(
+      dataSource,
+    ),
   ) {}
 
   async prepareLeaveSettlement(
@@ -279,9 +280,16 @@ export class OffboardingService {
         continue;
       }
       const sourceReference = `leave-balance:${balance.id}`;
-      if (await settlementRepository.findOne({ where: {
-        company_id: request.company_id, offboarding_request_id: request.id, source_reference: sourceReference,
-      } })) continue;
+      if (
+        await settlementRepository.findOne({
+          where: {
+            company_id: request.company_id,
+            offboarding_request_id: request.id,
+            source_reference: sourceReference,
+          },
+        })
+      )
+        continue;
 
       const assignment = await this.leaveBalanceService.resolvePolicyAssignment(
         request.company_id,
@@ -300,13 +308,18 @@ export class OffboardingService {
       }
       const accrual = this.leaveBalanceService.effectiveAccrual(assignment);
       const cycle = this.leaveBalanceService.cycleForDate(
-        accrual, request.last_working_date, employee,
+        accrual,
+        request.last_working_date,
+        employee,
       );
       // Carried balances are already reflected in the exit cycle. Reviewing a
       // prior-cycle claim requires its own evidence and settlement line.
       if (cycle.label !== balance.fiscal_year) continue;
       const asOfExit = this.leaveBalanceService.exitBalance(
-        balance, accrual, employee, request.last_working_date,
+        balance,
+        accrual,
+        employee,
+        request.last_working_date,
       );
       const available = asOfExit.settlement;
       if (available <= 0) continue;
@@ -354,22 +367,25 @@ export class OffboardingService {
         assignment.policyType.maximum_encashment_days == null
           ? available
           : Number(assignment.policyType.maximum_encashment_days);
-      const encashmentDays = statutoryPayout ? available : Math.max(
-        0,
-        Math.min(available - minimumRetained, maximumDays),
-      );
+      const encashmentDays = statutoryPayout
+        ? available
+        : Math.max(0, Math.min(available - minimumRetained, maximumDays));
       if (encashmentDays <= 0) continue;
 
-      const valuation = await this.leaveEncashmentCalculator.calculate({
-        companyId: request.company_id,
-        employeeId: request.employee_id,
-        policyType: {
-          encashment_rate_divisor: String(divisor),
-          encashment_salary_basis: assignment.policyType.encashment_salary_basis,
+      const valuation = await this.leaveEncashmentCalculator.calculate(
+        {
+          companyId: request.company_id,
+          employeeId: request.employee_id,
+          policyType: {
+            encashment_rate_divisor: String(divisor),
+            encashment_salary_basis:
+              assignment.policyType.encashment_salary_basis,
+          },
+          days: encashmentDays,
+          asOf: request.last_working_date,
         },
-        days: encashmentDays,
-        asOf: request.last_working_date,
-      }, manager);
+        manager,
+      );
 
       await settlementRepository.save(
         settlementRepository.create({
@@ -639,20 +655,25 @@ export class OffboardingService {
         );
       }
 
-      const [financialGate] = await manager.query<{
-        required: boolean;
-        paid: boolean;
-      }[]>(
+      const [financialGate] = await manager.query<
+        {
+          required: boolean;
+          paid: boolean;
+        }[]
+      >(
         `SELECT EXISTS (
             SELECT 1 FROM payroll_exit_settlement_policies p
              WHERE p.company_id = $1 AND p.approved_at IS NOT NULL
                AND p.effective_from <= $3 AND (p.effective_to IS NULL OR p.effective_to >= $3)
           ) AS required, EXISTS (
             SELECT 1 FROM payroll_exit_settlements s WHERE s.company_id = $1 AND s.case_id = $2 AND s.status = 'PAID'
-          ) AS paid`, [companyId, current.id, current.last_working_date],
+          ) AS paid`,
+        [companyId, current.id, current.last_working_date],
       );
       if (financialGate?.required && !financialGate.paid) {
-        throw new ConflictException('Complete payment reconciliation for the approved final settlement before closing the case.');
+        throw new ConflictException(
+          'Complete payment reconciliation for the approved final settlement before closing the case.',
+        );
       }
 
       const employee = await employeeRepository
@@ -980,11 +1001,15 @@ export class OffboardingService {
     return actor.permissions.includes(permission);
   }
 
-  private async canReadSettlements(actor: AuthenticatedUser, employeeId: number) {
+  private async canReadSettlements(
+    actor: AuthenticatedUser,
+    employeeId: number,
+  ) {
     const permission = 'offboarding_settlements:read';
     if (!this.hasPermission(actor, permission)) return false;
     const scopedReader = narrowActorToPermissions(actor, [permission]);
-    const ids = await this.hrAccessService.getAccessibleEmployeeIds(scopedReader);
+    const ids =
+      await this.hrAccessService.getAccessibleEmployeeIds(scopedReader);
     return ids === null || ids.includes(employeeId);
   }
 
@@ -2421,8 +2446,8 @@ export class OffboardingService {
         ) ?? [],
       settlement_items: canReadSettlements
         ? (entity.settlement_items?.map((settlementItem) =>
-          this.mapSettlementItem(settlementItem),
-        ) ?? [])
+            this.mapSettlementItem(settlementItem),
+          ) ?? [])
         : [],
       approvals:
         entity.approvals?.map((approval) => this.mapApproval(approval)) ?? [],
@@ -3608,10 +3633,21 @@ export class OffboardingService {
         where: { id: offboardingRequestId, company_id: companyId },
         lock: { mode: 'pessimistic_write' },
       });
-      if (![OffboardingRequestStatusEnum.DRAFT, OffboardingRequestStatusEnum.REJECTED].includes(current.status)) {
-        throw new ConflictException('The offboarding request changed. Refresh it before editing.');
+      if (
+        ![
+          OffboardingRequestStatusEnum.DRAFT,
+          OffboardingRequestStatusEnum.REJECTED,
+        ].includes(current.status)
+      ) {
+        throw new ConflictException(
+          'The offboarding request changed. Refresh it before editing.',
+        );
       }
-      await this.assertNoApprovedFinalSettlement(manager, companyId, current.id);
+      await this.assertNoApprovedFinalSettlement(
+        manager,
+        companyId,
+        current.id,
+      );
 
       await this.validateReferenceIds(
         companyId,
@@ -3755,7 +3791,11 @@ export class OffboardingService {
         lock: { mode: 'pessimistic_write' },
       });
 
-      await this.assertNoApprovedFinalSettlement(manager, companyId, offboardingRequestId);
+      await this.assertNoApprovedFinalSettlement(
+        manager,
+        companyId,
+        offboardingRequestId,
+      );
 
       await this.offboardingWorkflowService.closeAllPendingApprovals(
         current.id,
@@ -5098,16 +5138,22 @@ export class OffboardingService {
     companyId: number,
     requestId: number,
   ) {
-    const request = await manager.getRepository(OffboardingRequest).findOneOrFail({
-      where: { company_id: companyId, id: requestId },
-      lock: { mode: 'pessimistic_write' },
-    });
-    if ([
-      OffboardingRequestStatusEnum.COMPLETED,
-      OffboardingRequestStatusEnum.CANCELLED,
-      OffboardingRequestStatusEnum.REJECTED,
-    ].includes(request.status)) {
-      throw new ConflictException('Financial items on a closed offboarding case cannot be changed.');
+    const request = await manager
+      .getRepository(OffboardingRequest)
+      .findOneOrFail({
+        where: { company_id: companyId, id: requestId },
+        lock: { mode: 'pessimistic_write' },
+      });
+    if (
+      [
+        OffboardingRequestStatusEnum.COMPLETED,
+        OffboardingRequestStatusEnum.CANCELLED,
+        OffboardingRequestStatusEnum.REJECTED,
+      ].includes(request.status)
+    ) {
+      throw new ConflictException(
+        'Financial items on a closed offboarding case cannot be changed.',
+      );
     }
     await this.assertNoApprovedFinalSettlement(manager, companyId, requestId);
     return request;
@@ -5123,7 +5169,10 @@ export class OffboardingService {
         WHERE company_id = $1 AND case_id = $2 AND status IN ('APPROVED', 'IN_PAYMENT', 'PAID')`,
       [companyId, caseId],
     );
-    if (active) throw new ConflictException('Resolve the approved final settlement before making this case change.');
+    if (active)
+      throw new ConflictException(
+        'Resolve the approved final settlement before making this case change.',
+      );
   }
 
   async createSettlementItem(
@@ -5139,7 +5188,9 @@ export class OffboardingService {
     );
     await this.assertSettlementAccess(actor, request.employee, 'prepare');
     if (dto.status && this.isSettlementResolved({ status: dto.status })) {
-      throw new BadRequestException('Create the item before verifying or waiving it.');
+      throw new BadRequestException(
+        'Create the item before verifying or waiving it.',
+      );
     }
 
     await this.validateReferenceIds(companyId, {
@@ -5147,7 +5198,11 @@ export class OffboardingService {
     });
 
     const created = await this.dataSource.transaction(async (manager) => {
-      const currentRequest = await this.lockOpenSettlementCase(manager, companyId, offboardingRequestId);
+      const currentRequest = await this.lockOpenSettlementCase(
+        manager,
+        companyId,
+        offboardingRequestId,
+      );
       const settlementItemRepository =
         this.getOffboardingSettlementItemRepository(manager);
       const status = dto.status ?? OffboardingSettlementStatusEnum.PENDING;
@@ -5275,23 +5330,26 @@ export class OffboardingService {
       );
 
       await this.updateRequestProgress(currentRequest, manager);
-      await this.offboardingAuditService.log({
-        action: OffboardingAuditActionEnum.UPDATED,
-        offboarding_request_id: offboardingRequestId,
-        actor,
-        description: 'Offboarding settlement item created',
-        metadata: {
-          settlement_item_id: settlementItem.id,
-          item_type: settlementItem.item_type,
+      await this.offboardingAuditService.log(
+        {
+          action: OffboardingAuditActionEnum.UPDATED,
+          offboarding_request_id: offboardingRequestId,
+          actor,
+          description: 'Offboarding settlement item created',
+          metadata: {
+            settlement_item_id: settlementItem.id,
+            item_type: settlementItem.item_type,
+          },
+          new_values: {
+            status: settlementItem.status,
+            amount: settlementItem.amount,
+            currency: settlementItem.currency,
+          },
+          ip_address: context?.ip_address ?? null,
+          user_agent: context?.user_agent ?? null,
         },
-        new_values: {
-          status: settlementItem.status,
-          amount: settlementItem.amount,
-          currency: settlementItem.currency,
-        },
-        ip_address: context?.ip_address ?? null,
-        user_agent: context?.user_agent ?? null,
-      }, manager);
+        manager,
+      );
       return settlementItem;
     });
 
@@ -5319,11 +5377,14 @@ export class OffboardingService {
     await this.assertSettlementAccess(actor, request.employee, action);
     if (
       action !== 'prepare' &&
-      Object.entries(dto).some(([field, value]) =>
-        value !== undefined && field !== 'status' && field !== 'remarks',
+      Object.entries(dto).some(
+        ([field, value]) =>
+          value !== undefined && field !== 'status' && field !== 'remarks',
       )
     ) {
-      throw new BadRequestException('Verify or waive the item in a separate action.');
+      throw new BadRequestException(
+        'Verify or waive the item in a separate action.',
+      );
     }
     if (action === 'waive' && !dto.remarks?.trim()) {
       throw new BadRequestException('A waiver reason is required.');
@@ -5334,15 +5395,25 @@ export class OffboardingService {
     });
 
     const saved = await this.dataSource.transaction(async (manager) => {
-      const currentRequest = await this.lockOpenSettlementCase(manager, companyId, offboardingRequestId);
+      const currentRequest = await this.lockOpenSettlementCase(
+        manager,
+        companyId,
+        offboardingRequestId,
+      );
       const settlementItemRepository =
         this.getOffboardingSettlementItemRepository(manager);
       const settlementItem = await settlementItemRepository.findOneOrFail({
-        where: { id: itemId, offboarding_request_id: offboardingRequestId, company_id: companyId },
+        where: {
+          id: itemId,
+          offboarding_request_id: offboardingRequestId,
+          company_id: companyId,
+        },
         lock: { mode: 'pessimistic_write' },
       });
       if (this.isSettlementResolved(settlementItem) || settlementItem.paid_at) {
-        throw new ConflictException('A resolved settlement item cannot be edited.');
+        throw new ConflictException(
+          'A resolved settlement item cannot be edited.',
+        );
       }
       const previous = {
         status: settlementItem.status,
@@ -5352,9 +5423,12 @@ export class OffboardingService {
       if (
         action !== 'prepare' &&
         (!actor.companyMembershipId ||
-          actor.companyMembershipId === settlementItem.prepared_by_company_user_id)
+          actor.companyMembershipId ===
+            settlementItem.prepared_by_company_user_id)
       ) {
-        throw new ForbiddenException('An independent company member must review this item.');
+        throw new ForbiddenException(
+          'An independent company member must review this item.',
+        );
       }
 
       if (
@@ -5402,7 +5476,8 @@ export class OffboardingService {
       if (dto.metadata !== undefined)
         settlementItem.metadata = dto.metadata ?? null;
       if (action === 'prepare') {
-        settlementItem.prepared_by_company_user_id = actor.companyMembershipId ?? null;
+        settlementItem.prepared_by_company_user_id =
+          actor.companyMembershipId ?? null;
       }
 
       settlementItem.completed_at = this.isSettlementResolved(settlementItem)
@@ -5410,26 +5485,30 @@ export class OffboardingService {
         : null;
       if (action === 'verify') {
         settlementItem.verified_at = new Date();
-        settlementItem.verified_by_company_user_id = actor.companyMembershipId ?? null;
+        settlementItem.verified_by_company_user_id =
+          actor.companyMembershipId ?? null;
       }
 
       const persisted = await settlementItemRepository.save(settlementItem);
       await this.updateRequestProgress(currentRequest, manager);
-      await this.offboardingAuditService.log({
-        action: OffboardingAuditActionEnum.UPDATED,
-        offboarding_request_id: offboardingRequestId,
-        actor,
-        description: 'Offboarding settlement item updated',
-        metadata: { settlement_item_id: persisted.id, decision: action },
-        old_values: previous,
-        new_values: {
-          status: persisted.status,
-          amount: persisted.amount,
-          currency: persisted.currency,
+      await this.offboardingAuditService.log(
+        {
+          action: OffboardingAuditActionEnum.UPDATED,
+          offboarding_request_id: offboardingRequestId,
+          actor,
+          description: 'Offboarding settlement item updated',
+          metadata: { settlement_item_id: persisted.id, decision: action },
+          old_values: previous,
+          new_values: {
+            status: persisted.status,
+            amount: persisted.amount,
+            currency: persisted.currency,
+          },
+          ip_address: context?.ip_address ?? null,
+          user_agent: context?.user_agent ?? null,
         },
-        ip_address: context?.ip_address ?? null,
-        user_agent: context?.user_agent ?? null,
-      }, manager);
+        manager,
+      );
       return persisted;
     });
 
@@ -6744,7 +6823,10 @@ export class OffboardingService {
       order: { id: 'DESC' },
     });
 
-    const financialAccess = await this.canReadSettlements(actor, request.employee_id);
+    const financialAccess = await this.canReadSettlements(
+      actor,
+      request.employee_id,
+    );
     const visible = financialAccess
       ? logs
       : logs.filter((entry) => !entry.metadata?.settlement_item_id);

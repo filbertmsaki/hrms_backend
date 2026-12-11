@@ -1,4 +1,11 @@
-import { IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsIn,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
 
 export const evidenceCode = /^[A-Z0-9][A-Z0-9_.-]{1,59}$/;
 

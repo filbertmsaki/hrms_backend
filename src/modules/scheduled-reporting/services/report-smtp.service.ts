@@ -143,8 +143,13 @@ export class ReportSmtpService {
         'No active, tested default SMTP configuration is available. Configure and test one on the SMTP page first.',
       );
     }
-    if (input.requireTls && configuration.securityType === ReportSmtpSecurityTypeEnum.NONE) {
-      throw new BadRequestException('Notification SMTP requires SSL/TLS or STARTTLS.');
+    if (
+      input.requireTls &&
+      configuration.securityType === ReportSmtpSecurityTypeEnum.NONE
+    ) {
+      throw new BadRequestException(
+        'Notification SMTP requires SSL/TLS or STARTTLS.',
+      );
     }
 
     const password = decryptReportSmtpSecret(configuration.encryptedPassword);
@@ -178,9 +183,16 @@ export class ReportSmtpService {
       replyTo: configuration.replyToEmail ?? undefined,
       mailSafetyContext: { sourceModule: input.sourceModule },
     };
-    const routing = resolveMailRecipientSafetyConfigFromConfigService(this.configService);
-    if (input.attachments?.length && (routing.environment !== 'production' || routing.overrideEnabled)) {
-      throw new BadRequestException('Employee attachments require production delivery to the original recipient.');
+    const routing = resolveMailRecipientSafetyConfigFromConfigService(
+      this.configService,
+    );
+    if (
+      input.attachments?.length &&
+      (routing.environment !== 'production' || routing.overrideEnabled)
+    ) {
+      throw new BadRequestException(
+        'Employee attachments require production delivery to the original recipient.',
+      );
     }
     applyMailRecipientSafety(mailOptions, routing, this.logger);
 

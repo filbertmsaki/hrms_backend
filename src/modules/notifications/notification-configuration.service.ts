@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, IsNull, Repository } from 'typeorm';
 import { NotificationRuleQueryDto } from './dto/notification-rule-query.dto';
@@ -142,7 +146,9 @@ export class NotificationConfigurationService {
 
   async templateVersions(companyId: number, id: number) {
     const template = await this.getTemplate(companyId, id);
-    return this.templateRepository.query<{ version: number; created_at: Date }[]>(
+    return this.templateRepository.query<
+      { version: number; created_at: Date }[]
+    >(
       `SELECT version, created_at FROM notification_template_versions
        WHERE template_id = $1 ORDER BY version DESC LIMIT 100`,
       [template.id],
@@ -152,7 +158,10 @@ export class NotificationConfigurationService {
   async previewTemplate(companyId: number, id: number) {
     const template = await this.getTemplate(companyId, id);
     const samples = Object.fromEntries(
-      (template.availableVariables ?? []).map((variable) => [variable, '[' + variable + ']']),
+      (template.availableVariables ?? []).map((variable) => [
+        variable,
+        '[' + variable + ']',
+      ]),
     );
     return this.renderTemplateContent(template, samples);
   }
@@ -176,9 +185,11 @@ export class NotificationConfigurationService {
 
   async restoreTemplate(companyId: number, id: number, version: number) {
     const template = await this.getTemplate(companyId, id);
-    const [copy] = await this.templateRepository.query<{
-      snapshot: UpdateNotificationTemplateDto;
-    }[]>(
+    const [copy] = await this.templateRepository.query<
+      {
+        snapshot: UpdateNotificationTemplateDto;
+      }[]
+    >(
       'SELECT snapshot FROM notification_template_versions WHERE template_id = $1 AND version = $2',
       [template.id, version],
     );
@@ -225,7 +236,10 @@ export class NotificationConfigurationService {
     return this.renderTemplateContent(template, variables);
   }
 
-  private renderTemplateContent(template: NotificationTemplate, variables: TemplateVariables) {
+  private renderTemplateContent(
+    template: NotificationTemplate,
+    variables: TemplateVariables,
+  ) {
     return {
       template,
       title: this.renderText(template.title, variables),
@@ -247,13 +261,20 @@ export class NotificationConfigurationService {
       throw new BadRequestException('A title and in-app message are required');
     }
     const allowed = new Set(template.availableVariables ?? []);
-    const content = [template.title, template.systemMessage, template.emailSubject, template.emailBody,
-      template.mobileMessage].filter((value): value is string => !!value);
+    const content = [
+      template.title,
+      template.systemMessage,
+      template.emailSubject,
+      template.emailBody,
+      template.mobileMessage,
+    ].filter((value): value is string => !!value);
     for (const text of content) {
       for (const match of text.matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)) {
         const key = match[1].trim();
         if (!/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(key) || !allowed.has(key)) {
-          throw new BadRequestException('Template contains an undeclared or invalid placeholder');
+          throw new BadRequestException(
+            'Template contains an undeclared or invalid placeholder',
+          );
         }
       }
     }
@@ -347,11 +368,13 @@ export class NotificationConfigurationService {
         const candidates = rules.filter(
           (rule) => rule.companyId === scope && rule.notificationType === type,
         );
-        const match = candidates.find(
-          (rule) => rule.recipientType.trim().toUpperCase() === recipient,
-        ) ?? candidates.find(
-          (rule) => rule.recipientType.trim().toUpperCase() === 'ANY',
-        );
+        const match =
+          candidates.find(
+            (rule) => rule.recipientType.trim().toUpperCase() === recipient,
+          ) ??
+          candidates.find(
+            (rule) => rule.recipientType.trim().toUpperCase() === 'ANY',
+          );
         if (match) return match;
         if (!recipient && candidates.length === 1) return candidates[0];
       }

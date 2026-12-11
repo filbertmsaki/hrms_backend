@@ -33,9 +33,7 @@ import { LeaveExitSettlement } from '../entities/leave-exit-settlement.entity';
 import { LeaveRequest } from '../entities/leave-request.entity';
 import { LeaveStatusEnum } from '../enums/leave-status.enum';
 import { LeaveService } from '../leave.service';
-import {
-  roundLeaveDays,
-} from '../utils/leave-accrual.util';
+import { roundLeaveDays } from '../utils/leave-accrual.util';
 import { LeaveAuditService } from './leave-audit.service';
 import { LeaveBalanceService } from './leave-balance.service';
 
@@ -408,9 +406,19 @@ export class LeaveExitSettlementService {
       const accruing = this.leaveBalanceService.isAccruingPolicy(accrual);
       if (!accruing && !assignment?.policyType?.encashment_enabled) continue;
 
-      const { entitlement, earned, carried, adjusted, used, deducted, settlement } =
-        this.leaveBalanceService.exitBalance(
-          balance, accrual, employee, exitDate,
+      const {
+        entitlement,
+        earned,
+        carried,
+        adjusted,
+        used,
+        deducted,
+        settlement,
+      } = this.leaveBalanceService.exitBalance(
+        balance,
+        accrual,
+        employee,
+        exitDate,
       );
 
       const existing = await repository.findOne({

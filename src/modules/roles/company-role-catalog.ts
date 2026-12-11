@@ -1635,9 +1635,27 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
 ];
 
 const leaveGovernanceGrants: Record<string, string[]> = {
-  COMPANY_ADMIN: ['leave_requests:read-draft', 'leave_requests:record-return', 'leave_requests:reassign', 'leave_reports:export', 'employee_assignments:correct-record'],
-  HR_MANAGER: ['leave_requests:read-draft', 'leave_requests:read-clinical', 'leave_requests:record-return', 'leave_requests:reassign', 'leave_reports:export', 'employee_assignments:correct-record'],
-  LEAVE_ADMIN: ['leave_requests:read-draft', 'leave_requests:record-return', 'leave_requests:reassign', 'leave_reports:export'],
+  COMPANY_ADMIN: [
+    'leave_requests:read-draft',
+    'leave_requests:record-return',
+    'leave_requests:reassign',
+    'leave_reports:export',
+    'employee_assignments:correct-record',
+  ],
+  HR_MANAGER: [
+    'leave_requests:read-draft',
+    'leave_requests:read-clinical',
+    'leave_requests:record-return',
+    'leave_requests:reassign',
+    'leave_reports:export',
+    'employee_assignments:correct-record',
+  ],
+  LEAVE_ADMIN: [
+    'leave_requests:read-draft',
+    'leave_requests:record-return',
+    'leave_requests:reassign',
+    'leave_reports:export',
+  ],
   EMPLOYEE: ['employee_movements:appeal-own'],
 };
 const performanceRecordGrants: Record<string, string[]> = {
@@ -1645,7 +1663,16 @@ const performanceRecordGrants: Record<string, string[]> = {
   HR_MANAGER: ['kpi_evaluations:read-confidential', 'kpi_reports:export'],
   EMPLOYEE: ['kpi_reports:export-own'],
 };
-const engagementManagement = ['engagement:configure', 'engagement:read', 'engagement:nominate', 'engagement:review', 'engagement:approve', 'engagement:publish', 'engagement:export', 'engagement:own'];
+const engagementManagement = [
+  'engagement:configure',
+  'engagement:read',
+  'engagement:nominate',
+  'engagement:review',
+  'engagement:approve',
+  'engagement:publish',
+  'engagement:export',
+  'engagement:own',
+];
 const engagementRoleGrants: Record<string, string[]> = {
   COMPANY_ADMIN: engagementManagement,
   HR_MANAGER: engagementManagement,
@@ -1654,7 +1681,16 @@ const engagementRoleGrants: Record<string, string[]> = {
   PAYROLL_APPROVER: ['engagement:finance', 'engagement:reward-export'],
   PAYROLL_OFFICER: ['engagement:schedule'],
 };
-const trainingManagement = ['training:configure', 'training:manage', 'training:approve', 'training:verify', 'training:read-feedback', 'training:certify', 'training:export', 'training:own'];
+const trainingManagement = [
+  'training:configure',
+  'training:manage',
+  'training:approve',
+  'training:verify',
+  'training:read-feedback',
+  'training:certify',
+  'training:export',
+  'training:own',
+];
 const trainingRoleGrants: Record<string, string[]> = {
   COMPANY_ADMIN: trainingManagement,
   HR_MANAGER: trainingManagement,

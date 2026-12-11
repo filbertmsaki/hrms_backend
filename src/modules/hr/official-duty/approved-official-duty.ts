@@ -21,7 +21,9 @@ export function findApprovedFullDayDuty(
     .andWhere('duty.activity_type != :fieldVisit', {
       fieldVisit: OfficialDutyType.FIELD_VISIT,
     })
-    .andWhere("COALESCE(duty.metadata->>'training_partial', 'false') != 'true'");
+    .andWhere(
+      "COALESCE(duty.metadata->>'training_partial', 'false') != 'true'",
+    );
 
   if (activityType) {
     query.andWhere('duty.activity_type = :activityType', { activityType });

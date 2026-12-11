@@ -1,3 +1,4 @@
+import './setup-e2e';
 import { randomBytes, createHmac } from 'node:crypto';
 import { ConflictException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -47,6 +48,7 @@ import { TrainingActionQueueService } from '../src/modules/hr/training/training-
 import { TrainingService } from '../src/modules/hr/training/training.service';
 
 describe('Notification automation with PostgreSQL', () => {
+  let admin: DataSource;
   let db: DataSource;
   let settings: NotificationAutomationSettingsService;
   let birthdays: NotificationBirthdaysService;
@@ -60,8 +62,9 @@ describe('Notification automation with PostgreSQL', () => {
   let colleague: CompanyUser;
   let outsider: CompanyUser;
   let historicalIds: number[];
-  const userIds: number[] = [];
   const key = randomBytes(5).toString('hex');
+  const fixtureDatabase = `notification_automation_${key}_test_db`;
+  let fixtureDatabaseCreated = false;
   const clock = new Date('2028-02-29T05:30:00Z');
 
   async function membership(tenant: Company, index: number) {
@@ -77,7 +80,6 @@ describe('Notification automation with PostgreSQL', () => {
       email: `fixture-${key}-${index}@example.test`,
       password: 'unused-test-fixture',
     });
-    userIds.push(user.id);
     const member = await db
       .getRepository(CompanyUser)
       .save({ company_id: tenant.id, user_id: user.id });
@@ -95,9 +97,14 @@ describe('Notification automation with PostgreSQL', () => {
   }
 
   beforeAll(async () => {
-    if (!process.env.DB_NAME?.endsWith('_test_db'))
-      throw new Error('Dedicated notifications test database required');
-    db = new DataSource(createAppDataSourceOptions(process.env));
+    const options = createAppDataSourceOptions(process.env);
+    admin = new DataSource({ ...options, entities: [], migrations: [] });
+    await admin.initialize();
+    // This suite verifies an upgrade from historical rows to the deduplicated schema.
+    // CI and the other E2E suites use the already migrated database.
+    await admin.query(`CREATE DATABASE "${fixtureDatabase}"`);
+    fixtureDatabaseCreated = true;
+    db = new DataSource({ ...options, database: fixtureDatabase });
     await db.initialize();
     const allMigrations = [...db.migrations];
     const baseline = allMigrations.filter(
@@ -190,33 +197,14 @@ describe('Notification automation with PostgreSQL', () => {
   }, 240_000);
 
   afterAll(async () => {
-    if (!db?.isInitialized) return;
-    if (company) {
-      await db.query('DELETE FROM training_sessions WHERE company_id = $1', [
-        company.id,
-      ]);
-      await db.query(
-        'DELETE FROM sms_notification_logs WHERE company_id = $1',
-        [company.id],
-      );
-      await db.query(
-        'DELETE FROM payroll_settlement_entries WHERE company_id = $1',
-        [company.id],
-      );
-      await db.query('DELETE FROM payroll_runs WHERE company_id = $1', [
-        company.id,
-      ]);
-      await db.query('DELETE FROM payroll_periods WHERE company_id = $1', [
-        company.id,
-      ]);
-      await db.query('DELETE FROM payroll_calendars WHERE company_id = $1', [
-        company.id,
-      ]);
-      await db.getRepository(Company).delete(company.id);
+    try {
+      if (db?.isInitialized) await db.destroy();
+      if (fixtureDatabaseCreated) {
+        await admin.query(`DROP DATABASE "${fixtureDatabase}"`);
+      }
+    } finally {
+      if (admin?.isInitialized) await admin.destroy();
     }
-    if (unrelated) await db.getRepository(Company).delete(unrelated.id);
-    if (userIds.length) await db.getRepository(User).delete(userIds);
-    await db.destroy();
   });
 
   it('validates every source query against the migrated schema', async () => {

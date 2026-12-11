@@ -1,4 +1,8 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { createHash } from 'crypto';
 import {
   EntityManager,
@@ -181,7 +185,11 @@ export class EnrollmentReadinessService {
       earnedPayrollWindow?: boolean;
       periodSalary?: EmployeeCompensationVersion[];
       settlementInputs?: { componentCode: string; amount: string }[];
-      lockedFinanceDeductions?: { code: string; label: string; amount: string }[];
+      lockedFinanceDeductions?: {
+        code: string;
+        label: string;
+        amount: string;
+      }[];
     },
   ) {
     const { companyId, employeeId } = row;
@@ -355,10 +363,16 @@ export class EnrollmentReadinessService {
           order: { id: 'ASC' },
         })
       : [];
-    const ordinaryCodes = new Set(approvedPeriodInputs.map((item) => item.componentCode));
+    const ordinaryCodes = new Set(
+      approvedPeriodInputs.map((item) => item.componentCode),
+    );
     const settlementInputs = options?.settlementInputs ?? [];
-    if (settlementInputs.some((item) => ordinaryCodes.has(item.componentCode))) {
-      throw new ConflictException('A final settlement component is already present in ordinary payroll inputs.');
+    if (
+      settlementInputs.some((item) => ordinaryCodes.has(item.componentCode))
+    ) {
+      throw new ConflictException(
+        'A final settlement component is already present in ordinary payroll inputs.',
+      );
     }
     const periodInputs = [...approvedPeriodInputs, ...settlementInputs];
     const inputComponents = periodInputs.length
@@ -1267,11 +1281,19 @@ export class EnrollmentReadinessService {
     if (lockedFinanceDeductions) {
       for (const item of lockedFinanceDeductions) {
         if (!components.some(({ code }) => code === item.code)) {
-          problems.push(`The locked payroll deduction component ${item.code} is unavailable.`);
+          problems.push(
+            `The locked payroll deduction component ${item.code} is unavailable.`,
+          );
           continue;
         }
-        lines.push({ code: item.code, name: item.label, amount: item.amount, outstandingBalance: null,
-          source: 'EMPLOYEE_FINANCE', category: 'DEDUCTION' });
+        lines.push({
+          code: item.code,
+          name: item.label,
+          amount: item.amount,
+          outstandingBalance: null,
+          source: 'EMPLOYEE_FINANCE',
+          category: 'DEDUCTION',
+        });
       }
       return { lines, problems };
     }

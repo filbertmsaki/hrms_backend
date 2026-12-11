@@ -14,7 +14,10 @@ import { EmploymentStatusEnum } from '../../employees/enums/employment-status.en
 import { AttendanceDailySummary } from '../../attendance/processing/entities/attendance-daily-summary.entity';
 import { AttendanceDailyStatusEnum } from '../../attendance/processing/enums/attendance-daily-status.enum';
 import { LeaveAccrualMethodEnum } from '../enums/leave-accrual-method.enum';
-import { dailyProRataAccrual, roundLeaveDays } from '../utils/leave-accrual.util';
+import {
+  dailyProRataAccrual,
+  roundLeaveDays,
+} from '../utils/leave-accrual.util';
 import { openingOrCarriedDays } from '../utils/leave-balance-rules.util';
 import { LeaveBalanceAdjustmentModeEnum } from '../enums/leave-balance-adjustment-mode.enum';
 import { LeaveBalanceAdjustmentSourceEnum } from '../enums/leave-balance-adjustment-source.enum';
@@ -780,7 +783,13 @@ export class LeaveBalanceService {
     const entitlement = this.toNumber(balance.entitlement_days);
     const cycle = this.cycleForLabel(accrual, balance.fiscal_year, employee);
     const earned = this.isAccruingPolicy(accrual)
-      ? this.accruedDaysAsOf(entitlement, accrual, balance.fiscal_year, employee, exitDate)
+      ? this.accruedDaysAsOf(
+          entitlement,
+          accrual,
+          balance.fiscal_year,
+          employee,
+          exitDate,
+        )
       : dailyProRataAccrual({
           entitlementDays: entitlement,
           year: balance.fiscal_year,
@@ -789,12 +798,22 @@ export class LeaveBalanceService {
           periodStart: balance.leave_year_start_date ?? cycle.startDate,
           periodEnd: balance.leave_year_end_date ?? cycle.endDate,
         });
-    const carried = openingOrCarriedDays(balance) + this.toNumber(balance.retained_days);
+    const carried =
+      openingOrCarriedDays(balance) + this.toNumber(balance.retained_days);
     const adjusted = this.toNumber(balance.adjusted_days);
-    const used = this.toNumber(balance.used_days) + this.toNumber(balance.approved_future_days);
-    const deducted = this.toNumber(balance.expired_days) + this.toNumber(balance.attendance_deduction_days);
+    const used =
+      this.toNumber(balance.used_days) +
+      this.toNumber(balance.approved_future_days);
+    const deducted =
+      this.toNumber(balance.expired_days) +
+      this.toNumber(balance.attendance_deduction_days);
     return {
-      entitlement, earned, carried, adjusted, used, deducted,
+      entitlement,
+      earned,
+      carried,
+      adjusted,
+      used,
+      deducted,
       settlement: roundLeaveDays(carried + earned + adjusted - used - deducted),
     };
   }

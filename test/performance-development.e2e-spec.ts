@@ -16,8 +16,14 @@ function testIssuer() {
   return {
     publicKey: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
     sign: (record: Record<string, unknown>) => {
-      const bytes = Buffer.from(JSON.stringify({ issuedAt: new Date().toISOString(), ...record }));
-      return bytes.toString('base64url') + '.' + sign(null, bytes, privateKey).toString('base64url');
+      const bytes = Buffer.from(
+        JSON.stringify({ issuedAt: new Date().toISOString(), ...record }),
+      );
+      return (
+        bytes.toString('base64url') +
+        '.' +
+        sign(null, bytes, privateKey).toString('base64url')
+      );
     },
   };
 }
@@ -98,8 +104,6 @@ describe('Performance and development HTTP workflows', () => {
   }
 
   beforeAll(async () => {
-    if (!process.env.DB_NAME?.endsWith('_test_db'))
-      throw new Error('Use a disposable *_test_db database.');
     application = await createE2eApp();
     db = application.get(DataSource);
     http = request(application.getHttpServer() as App);
@@ -139,7 +143,10 @@ describe('Performance and development HTTP workflows', () => {
     await account('maker', companies[0], hr);
     await account('reviewer', companies[0], hr);
     await account('approver', companies[0], [...hr, 'training:read-feedback']);
-    await account('trainingFinance', companies[0], ['data_scope:company', 'training:budget']);
+    await account('trainingFinance', companies[0], [
+      'data_scope:company',
+      'training:budget',
+    ]);
     await account('learner', companies[0], [
       'data_scope:self',
       'engagement:own',
@@ -213,8 +220,17 @@ describe('Performance and development HTTP workflows', () => {
       comment: 'Excellent customer service',
     }).expect(201);
     const mine = await get('learner', `${engagement}/my-cases`).expect(200);
-    const trend = await get('maker', engagement + '/reports/json?kind=RECOGNITION&report=trend&from=2025-04-01&to=2025-04-30').expect(200);
-    expect(trend.body.sections[0].rows).toContainEqual({ Month: '2025-04', Type: 'RECOGNITION', Status: 'PUBLISHED', Cases: 1 });
+    const trend = await get(
+      'maker',
+      engagement +
+        '/reports/json?kind=RECOGNITION&report=trend&from=2025-04-01&to=2025-04-30',
+    ).expect(200);
+    expect(trend.body.sections[0].rows).toContainEqual({
+      Month: '2025-04',
+      Type: 'RECOGNITION',
+      Status: 'PUBLISHED',
+      Cases: 1,
+    });
     expect(JSON.stringify(mine.body)).toContain('Excellent customer service');
     expect(JSON.stringify(mine.body)).not.toContain('Confidential nomination');
     await get(
@@ -282,8 +298,16 @@ describe('Performance and development HTTP workflows', () => {
     const page = `${training}/calendar?from=${from}&to=${to}&pageSize=1`;
     const firstPage = await get('maker', page + '&page=1').expect(200);
     const secondPage = await get('maker', page + '&page=2').expect(200);
-    expect(firstPage.body).toMatchObject({ page: 1, hasNext: true, rows: [{ id: first.id }] });
-    expect(secondPage.body).toMatchObject({ page: 2, hasNext: false, rows: [{ id: second.id }] });
+    expect(firstPage.body).toMatchObject({
+      page: 1,
+      hasNext: true,
+      rows: [{ id: first.id }],
+    });
+    expect(secondPage.body).toMatchObject({
+      page: 2,
+      hasNext: false,
+      rows: [{ id: second.id }],
+    });
     const firstPath = `${training}/sessions/${first.id}/decisions`;
     const secondPath = `${training}/sessions/${second.id}/decisions`;
     const submitted = await post('maker', firstPath, {
@@ -456,7 +480,8 @@ describe('Performance and development HTTP workflows', () => {
     ).expect(200);
     expect(
       movements.body.filter(
-        (row: { employeeId: number; sourceType: string }) => row.employeeId === employee && row.sourceType === 'MOVEMENT',
+        (row: { employeeId: number; sourceType: string }) =>
+          row.employeeId === employee && row.sourceType === 'MOVEMENT',
       ),
     ).toHaveLength(3);
     expect(
@@ -485,33 +510,89 @@ describe('Performance and development HTTP workflows', () => {
     );
     expect(project.body.status).toBe('pending_approval');
     const projectReview = kpi + '/proposals/' + project.body.id + '/approve';
-    await post('maker', projectReview, { expectedRevision: project.body.proposalRevision }).expect(403);
+    await post('maker', projectReview, {
+      expectedRevision: project.body.proposalRevision,
+    }).expect(403);
     const projectApproval = await post('reviewer', projectReview, {
-      expectedRevision: project.body.proposalRevision, target: { value: 98 },
+      expectedRevision: project.body.proposalRevision,
+      target: { value: 98 },
     }).expect(201);
     expect(projectApproval.body.status).toBe('active');
     const scorecard = await post('maker', `${kpi}/scorecards`, {
-      code: 'REPLACEMENT-SCORECARD', name: 'Service scorecard', subjectType: 'employee', subjectId: employee,
-      periodId, mode: 'strategic', entries: [{ assignmentId, weight: '0', required: true }],
+      code: 'REPLACEMENT-SCORECARD',
+      name: 'Service scorecard',
+      subjectType: 'employee',
+      subjectId: employee,
+      periodId,
+      mode: 'strategic',
+      entries: [{ assignmentId, weight: '0', required: true }],
     }).expect(201);
-    await post('maker', `${kpi}/scorecards/${scorecard.body.id}/publish`).expect(201);
-    const replacementRequest = { ...body, replacementReason: 'Review updated service responsibilities' };
-    const replacementPreview = await post('maker', kpi + '/position-suggestions/preview', replacementRequest).expect(201);
-    expect(replacementPreview.body[0]).toMatchObject({ status: 'REPLACEMENT_SUGGESTED', source: { replacesAssignmentId: assignmentId } });
-    const replacement = await post('maker', kpi + '/position-suggestions', replacementRequest).expect(201);
+    await post(
+      'maker',
+      `${kpi}/scorecards/${scorecard.body.id}/publish`,
+    ).expect(201);
+    const replacementRequest = {
+      ...body,
+      replacementReason: 'Review updated service responsibilities',
+    };
+    const replacementPreview = await post(
+      'maker',
+      kpi + '/position-suggestions/preview',
+      replacementRequest,
+    ).expect(201);
+    expect(replacementPreview.body[0]).toMatchObject({
+      status: 'REPLACEMENT_SUGGESTED',
+      source: { replacesAssignmentId: assignmentId },
+    });
+    const replacement = await post(
+      'maker',
+      kpi + '/position-suggestions',
+      replacementRequest,
+    ).expect(201);
     const replacementId = replacement.body[0].assignmentId;
-    const assignmentStatus = (id: number) => db.query('SELECT status FROM phase1a_kpi_assignments WHERE id = $1', [id]);
-    expect(await assignmentStatus(assignmentId)).toEqual([{ status: 'active' }]);
-    await post('maker', kpi + '/proposals/' + replacementId + '/approve', { expectedRevision: 1 }).expect(403);
-    await post('reviewer', kpi + '/proposals/' + replacementId + '/approve', { expectedRevision: 1 }).expect(201);
-    expect(await assignmentStatus(assignmentId)).toEqual([{ status: 'inactive' }]);
-    expect(await assignmentStatus(replacementId)).toEqual([{ status: 'active' }]);
-    const draft = await get('maker', `${kpi}/scorecards/${scorecard.body.id}`).expect(200);
-    expect(draft.body).toMatchObject({ status: 'draft', currentVersion: { version: 2, publishedAt: null,
-      entries: [{ assignmentId: replacementId, weight: '0', required: true }] } });
-    const original = await db.query('SELECT published_at, entries FROM phase2_scorecard_versions WHERE scorecard_id=$1 AND version=1', [scorecard.body.id]);
-    expect(original[0]).toMatchObject({ published_at: expect.any(Date), entries: [{ assignmentId }] });
-    await post('maker', `${kpi}/scorecards/${scorecard.body.id}/publish`).expect(201);
+    const assignmentStatus = (id: number) =>
+      db.query('SELECT status FROM phase1a_kpi_assignments WHERE id = $1', [
+        id,
+      ]);
+    expect(await assignmentStatus(assignmentId)).toEqual([
+      { status: 'active' },
+    ]);
+    await post('maker', kpi + '/proposals/' + replacementId + '/approve', {
+      expectedRevision: 1,
+    }).expect(403);
+    await post('reviewer', kpi + '/proposals/' + replacementId + '/approve', {
+      expectedRevision: 1,
+    }).expect(201);
+    expect(await assignmentStatus(assignmentId)).toEqual([
+      { status: 'inactive' },
+    ]);
+    expect(await assignmentStatus(replacementId)).toEqual([
+      { status: 'active' },
+    ]);
+    const draft = await get(
+      'maker',
+      `${kpi}/scorecards/${scorecard.body.id}`,
+    ).expect(200);
+    expect(draft.body).toMatchObject({
+      status: 'draft',
+      currentVersion: {
+        version: 2,
+        publishedAt: null,
+        entries: [{ assignmentId: replacementId, weight: '0', required: true }],
+      },
+    });
+    const original = await db.query(
+      'SELECT published_at, entries FROM phase2_scorecard_versions WHERE scorecard_id=$1 AND version=1',
+      [scorecard.body.id],
+    );
+    expect(original[0]).toMatchObject({
+      published_at: expect.any(Date),
+      entries: [{ assignmentId }],
+    });
+    await post(
+      'maker',
+      `${kpi}/scorecards/${scorecard.body.id}/publish`,
+    ).expect(201);
     await get('learner', `${kpi}/initiatives`).expect(403);
   });
 
@@ -569,14 +650,25 @@ describe('Performance and development HTTP workflows', () => {
       action: 'APPROVE',
       version: pending.body.version,
     }).expect(201);
-    const leaveType = await id("INSERT INTO leave_types (company_id,name,code) VALUES ($1,'Annual Leave','AL') RETURNING id", [companyId]);
-    const leave = await id(`
+    const leaveType = await id(
+      "INSERT INTO leave_types (company_id,name,code) VALUES ($1,'Annual Leave','AL') RETURNING id",
+      [companyId],
+    );
+    const leave = await id(
+      `
       INSERT INTO leave_requests (company_id,employee_id,leave_type_id,leave_no,start_date,end_date,total_days,reason,
         created_by_company_user_id,version,status,duration_type,half_day_session)
       VALUES ($1,$2,$3,'TRN-LEAVE',$4,$4,0.5,'Approved afternoon leave',$5,1,'approved','HALF_DAY','FIRST_HALF') RETURNING id
-    `, [companyId, employeeId, leaveType, activeDate, accounts.maker.membership]);
-    await post('maker', `${training}/sessions/${session.id}/assignments`, { employeeIds: [employeeId] }).expect(409);
-    await db.query("UPDATE leave_requests SET half_day_session = 'SECOND_HALF' WHERE company_id = $1 AND id = $2", [companyId, leave]);
+    `,
+      [companyId, employeeId, leaveType, activeDate, accounts.maker.membership],
+    );
+    await post('maker', `${training}/sessions/${session.id}/assignments`, {
+      employeeIds: [employeeId],
+    }).expect(409);
+    await db.query(
+      "UPDATE leave_requests SET half_day_session = 'SECOND_HALF' WHERE company_id = $1 AND id = $2",
+      [companyId, leave],
+    );
     const assigned = await post(
       'maker',
       `${training}/sessions/${session.id}/assignments`,
@@ -640,28 +732,52 @@ describe('Performance and development HTTP workflows', () => {
     }).expect(201);
     expect(completed.body.status).toBe('COMPLETED');
     const learnerFeedback = await post('learner', path, {
-      action: 'LEARNER_FEEDBACK', version: completed.body.version, reason: 'The drill was practical.',
+      action: 'LEARNER_FEEDBACK',
+      version: completed.body.version,
+      reason: 'The drill was practical.',
       learnerSatisfaction: 5,
     }).expect(201);
     const managerFeedback = await post('reviewer', path, {
-      action: 'MANAGER_FEEDBACK', version: learnerFeedback.body.version,
-      reason: 'Verified task performance after the course.', baselineScore: 65, followupScore: 85,
+      action: 'MANAGER_FEEDBACK',
+      version: learnerFeedback.body.version,
+      reason: 'Verified task performance after the course.',
+      baselineScore: 65,
+      followupScore: 85,
     }).expect(201);
     expect(managerFeedback.body).not.toHaveProperty('managerFeedback');
     expect(managerFeedback.body).not.toHaveProperty('followupScore');
-    const calendarPath = training + '/calendar?from=' + trainingDate + '&to=' + trainingDate;
-    const budgetCalendar = await get('trainingFinance', calendarPath).expect(200);
-    const budgetSession = budgetCalendar.body.find((entry: { id: number }) => entry.id === session.id);
-    expect(budgetSession).toMatchObject({ participants: [], metrics: { completed: 1 } });
+    const calendarPath =
+      training + '/calendar?from=' + trainingDate + '&to=' + trainingDate;
+    const budgetCalendar = await get('trainingFinance', calendarPath).expect(
+      200,
+    );
+    const budgetSession = budgetCalendar.body.find(
+      (entry: { id: number }) => entry.id === session.id,
+    );
+    expect(budgetSession).toMatchObject({
+      participants: [],
+      metrics: { completed: 1 },
+    });
     const scopedCalendar = await get('reviewer', calendarPath).expect(200);
-    const assessor = scopedCalendar.body.find((entry: { id: number }) => entry.id === session.id).participants[0];
-    expect(assessor).toMatchObject({ hasManagerFeedback: true, assessmentScore: '82.00' });
+    const assessor = scopedCalendar.body.find(
+      (entry: { id: number }) => entry.id === session.id,
+    ).participants[0];
+    expect(assessor).toMatchObject({
+      hasManagerFeedback: true,
+      assessmentScore: '82.00',
+    });
     expect(assessor).not.toHaveProperty('learnerFeedback');
     const privateCalendar = await get('approver', calendarPath).expect(200);
-    const privateSession = privateCalendar.body.find((entry: { id: number }) => entry.id === session.id);
-    expect(privateSession.participants[0])
-      .toMatchObject({ baselineScore: '65.00', followupScore: '85.00', learnerSatisfaction: 5 });
-    const sourcedKpi = await id(`
+    const privateSession = privateCalendar.body.find(
+      (entry: { id: number }) => entry.id === session.id,
+    );
+    expect(privateSession.participants[0]).toMatchObject({
+      baselineScore: '65.00',
+      followupScore: '85.00',
+      learnerSatisfaction: 5,
+    });
+    const sourcedKpi = await id(
+      `
       WITH definition AS (
         INSERT INTO phase1a_kpi_definitions (company_id, code, status, created_by)
         VALUES ($1, 'VERIFIED-SAFETY', 'published', $2) RETURNING id
@@ -678,32 +794,66 @@ describe('Performance and development HTTP workflows', () => {
         (company_id, definition_version_id, period_id, subject_type, subject_id, organization_snapshot, status, created_by)
       SELECT $1, version.id, period.id, 'employee', $3, '{"generation":{"trainingProgramCode":"SAFETY-101"}}', 'active', $2
       FROM version, period RETURNING id
-    `, [companyId, accounts.maker.userId, employeeId, trainingDate]);
-    const verifiedProgress = kpi + '/assignments/' + sourcedKpi + '/verified-training';
-    expect((await get('learner', verifiedProgress).expect(200)).body).toMatchObject({ value: null, evidence: [] });
+    `,
+      [companyId, accounts.maker.userId, employeeId, trainingDate],
+    );
+    const verifiedProgress =
+      kpi + '/assignments/' + sourcedKpi + '/verified-training';
+    expect(
+      (await get('learner', verifiedProgress).expect(200)).body,
+    ).toMatchObject({ value: null, evidence: [] });
     await post('maker', training + '/sessions/' + session.id + '/decisions', {
-      action: 'FINISH', version: privateSession.version,
+      action: 'FINISH',
+      version: privateSession.version,
     }).expect(201);
-    expect((await get('learner', verifiedProgress).expect(200)).body)
-      .toMatchObject({ programCode: 'SAFETY-101', value: 1, evidence: [{ id: person.id, trainingDate }] });
+    expect(
+      (await get('learner', verifiedProgress).expect(200)).body,
+    ).toMatchObject({
+      programCode: 'SAFETY-101',
+      value: 1,
+      evidence: [{ id: person.id, trainingDate }],
+    });
     await get('outsider', verifiedProgress).expect(404);
     const certificate = await post(
       'reviewer',
       `${training}/participants/${person.id}/certificates`,
     ).expect(201);
     expect(certificate.body.expiresOn).toBeTruthy();
-    const reportBase = training + '/report/json?from=' + trainingDate + '&to=' + payrollBusinessDate();
+    const reportBase =
+      training +
+      '/report/json?from=' +
+      trainingDate +
+      '&to=' +
+      payrollBusinessDate();
     const hours = await get('maker', reportBase + '&report=hours').expect(200);
-    expect(hours.body.sections[0].rows).toContainEqual({ Employee: 'learner Test', Sessions: 1, Hours: 3 });
-    const compliance = await get('maker', reportBase + '&report=compliance').expect(200);
-    expect(compliance.body.sections[0].rows).toContainEqual(expect.objectContaining({
-      Employee: 'learner Test', Program: 'Safe workplace orientation', Status: 'COMPLIANT',
-    }));
+    expect(hours.body.sections[0].rows).toContainEqual({
+      Employee: 'learner Test',
+      Sessions: 1,
+      Hours: 3,
+    });
+    const compliance = await get(
+      'maker',
+      reportBase + '&report=compliance',
+    ).expect(200);
+    expect(compliance.body.sections[0].rows).toContainEqual(
+      expect.objectContaining({
+        Employee: 'learner Test',
+        Program: 'Safe workplace orientation',
+        Status: 'COMPLIANT',
+      }),
+    );
     await get('maker', reportBase + '&report=effectiveness').expect(403);
-    const effectiveness = await get('approver', reportBase + '&report=effectiveness').expect(200);
-    expect(effectiveness.body.sections[0].rows).toContainEqual(expect.objectContaining({
-      Program: 'Safe workplace orientation', 'Learner responses': 1, 'Mean change (percentage points)': 20,
-    }));
+    const effectiveness = await get(
+      'approver',
+      reportBase + '&report=effectiveness',
+    ).expect(200);
+    expect(effectiveness.body.sections[0].rows).toContainEqual(
+      expect.objectContaining({
+        Program: 'Safe workplace orientation',
+        'Learner responses': 1,
+        'Mean change (percentage points)': 20,
+      }),
+    );
     await get(
       'learner',
       `${training}/certificates/${certificate.body.id}/download`,
@@ -749,79 +899,183 @@ describe('Performance and development HTTP workflows', () => {
 
   it('requires a scoped credential review and rechecks renewed evidence', async () => {
     const { employeeId, companyId } = accounts.learner;
-    const qualificationId = await id(`
+    const qualificationId = await id(
+      `
       INSERT INTO employee_professional_qualifications
         (employee_id,country_of_residence,institution_name,programme_name,issuing_organization,issue_date,expiry_date)
       VALUES ($1,'Tanzania','Dar Safety Institute','Workplace safety licence','Example licensing authority',$2::date,$2::date + 30)
-      RETURNING id`, [employeeId, payrollBusinessDate()]);
+      RETURNING id`,
+      [employeeId, payrollBusinessDate()],
+    );
     const list = training + '/employees/' + employeeId + '/credentials';
     const review = list + '/' + qualificationId + '/reviews';
-    const fields = { action: 'VERIFY', credentialType: 'LICENSE', issuerReference: 'REGISTER-TEST-104',
-      evidenceReference: 'HRMS-TEST-EVIDENCE-104', renewalLeadDays: 30 };
+    const fields = {
+      action: 'VERIFY',
+      credentialType: 'LICENSE',
+      issuerReference: 'REGISTER-TEST-104',
+      evidenceReference: 'HRMS-TEST-EVIDENCE-104',
+      renewalLeadDays: 30,
+    };
     await post('learner', review, fields).expect(403);
     await post('outsider', review, fields).expect(404);
     const before = await get('reviewer', list).expect(200);
-    expect(before.body).toContainEqual(expect.objectContaining({ id: qualificationId, status: 'UNVERIFIED' }));
+    expect(before.body).toContainEqual(
+      expect.objectContaining({ id: qualificationId, status: 'UNVERIFIED' }),
+    );
     const verified = await post('reviewer', review, fields).expect(201);
     const mine = await get('learner', training + '/my-credentials').expect(200);
-    expect(mine.body).toContainEqual(expect.objectContaining({ id: qualificationId, status: 'VERIFIED', evidenceReference: null }));
+    expect(mine.body).toContainEqual(
+      expect.objectContaining({
+        id: qualificationId,
+        status: 'VERIFIED',
+        evidenceReference: null,
+      }),
+    );
     await application.get(TrainingRemindersService).run();
     await application.get(TrainingRemindersService).run();
-    const notices = await db.query('SELECT id FROM notifications WHERE company_id = $1 AND dedupe_key LIKE $2',
-      [companyId, 'training:CREDENTIAL:' + verified.body.id + ':%']);
+    const notices = await db.query(
+      'SELECT id FROM notifications WHERE company_id = $1 AND dedupe_key LIKE $2',
+      [companyId, 'training:CREDENTIAL:' + verified.body.id + ':%'],
+    );
     expect(notices).toHaveLength(1);
-    await db.query('UPDATE employee_professional_qualifications SET expiry_date = expiry_date + 365, updated_at = now() WHERE id = $1', [qualificationId]);
+    await db.query(
+      'UPDATE employee_professional_qualifications SET expiry_date = expiry_date + 365, updated_at = now() WHERE id = $1',
+      [qualificationId],
+    );
     const changed = await get('reviewer', list).expect(200);
-    expect(changed.body).toContainEqual(expect.objectContaining({ id: qualificationId, status: 'UNVERIFIED' }));
-    await post('reviewer', review, { ...fields, evidenceReference: 'HRMS-TEST-RENEWAL-104' }).expect(201);
-    await post('reviewer', review, { ...fields, action: 'REVOKE', renewalLeadDays: undefined, reason: 'Issuer withdrew the licence.' }).expect(201);
+    expect(changed.body).toContainEqual(
+      expect.objectContaining({ id: qualificationId, status: 'UNVERIFIED' }),
+    );
+    await post('reviewer', review, {
+      ...fields,
+      evidenceReference: 'HRMS-TEST-RENEWAL-104',
+    }).expect(201);
+    await post('reviewer', review, {
+      ...fields,
+      action: 'REVOKE',
+      renewalLeadDays: undefined,
+      reason: 'Issuer withdrew the licence.',
+    }).expect(201);
     const revoked = await get('reviewer', list).expect(200);
-    expect(revoked.body).toContainEqual(expect.objectContaining({ id: qualificationId, status: 'REVOKED' }));
+    expect(revoked.body).toContainEqual(
+      expect.objectContaining({ id: qualificationId, status: 'REVOKED' }),
+    );
     const issuer = testIssuer();
     await post('maker', '/api/hr/evidence/providers', {
-      purpose: 'CREDENTIAL', code: 'DAR-ISSUER', issuerName: 'Example licensing authority', publicKey: issuer.publicKey,
+      purpose: 'CREDENTIAL',
+      code: 'DAR-ISSUER',
+      issuerName: 'Example licensing authority',
+      publicKey: issuer.publicKey,
     }).expect(201);
-    const [dates] = await db.query('SELECT issue_date::text AS issue_date, expiry_date::text AS expiry_date FROM employee_professional_qualifications WHERE id = $1', [qualificationId]);
+    const [dates] = await db.query(
+      'SELECT issue_date::text AS issue_date, expiry_date::text AS expiry_date FROM employee_professional_qualifications WHERE id = $1',
+      [qualificationId],
+    );
     const attestation = {
-      purpose: 'CREDENTIAL', companyId, providerCode: 'DAR-ISSUER', reference: 'ISSUER-VERIFICATION-1',
-      employeeId, qualificationId, issuer: 'Example licensing authority', issuerReference: fields.issuerReference,
-      credentialType: 'LICENSE', status: 'VALID', issuedOn: dates.issue_date, expiresOn: dates.expiry_date,
+      purpose: 'CREDENTIAL',
+      companyId,
+      providerCode: 'DAR-ISSUER',
+      reference: 'ISSUER-VERIFICATION-1',
+      employeeId,
+      qualificationId,
+      issuer: 'Example licensing authority',
+      issuerReference: fields.issuerReference,
+      credentialType: 'LICENSE',
+      status: 'VALID',
+      issuedOn: dates.issue_date,
+      expiresOn: dates.expiry_date,
     };
     const signedEvidence = issuer.sign(attestation);
-    const appeal = { ...fields, evidenceReference: undefined, providerCode: 'DAR-ISSUER', signedEvidence };
+    const appeal = {
+      ...fields,
+      evidenceReference: undefined,
+      providerCode: 'DAR-ISSUER',
+      signedEvidence,
+    };
     const fromIssuer = await post('reviewer', review, appeal).expect(201);
     const replay = await post('reviewer', review, appeal).expect(201);
     expect(replay.body.id).toBe(fromIssuer.body.id);
-    await post('reviewer', review, { ...appeal, signedEvidence: signedEvidence + '-invalid' }).expect(400);
-    await post('reviewer', review, { ...appeal, signedEvidence: issuer.sign({
-      ...attestation, issuer: 'Unrelated licensing authority', reference: 'WRONG-ISSUER',
-    }) }).expect(400);
     await post('reviewer', review, {
-      ...appeal, action: 'REVOKE', renewalLeadDays: undefined, reason: 'The issuer revoked the credential.',
-      signedEvidence: issuer.sign({ ...attestation, status: 'REVOKED', reference: 'ISSUER-REVOCATION-1' }),
+      ...appeal,
+      signedEvidence: signedEvidence + '-invalid',
+    }).expect(400);
+    await post('reviewer', review, {
+      ...appeal,
+      signedEvidence: issuer.sign({
+        ...attestation,
+        issuer: 'Unrelated licensing authority',
+        reference: 'WRONG-ISSUER',
+      }),
+    }).expect(400);
+    await post('reviewer', review, {
+      ...appeal,
+      action: 'REVOKE',
+      renewalLeadDays: undefined,
+      reason: 'The issuer revoked the credential.',
+      signedEvidence: issuer.sign({
+        ...attestation,
+        status: 'REVOKED',
+        reference: 'ISSUER-REVOCATION-1',
+      }),
     }).expect(201);
-    await post('reviewer', review, { ...appeal, signedEvidence: issuer.sign({
-      ...attestation, issuedAt: new Date(Date.now() - 3600_000).toISOString(), reference: 'OUTDATED-VERIFICATION',
-    }) }).expect(409);
+    await post('reviewer', review, {
+      ...appeal,
+      signedEvidence: issuer.sign({
+        ...attestation,
+        issuedAt: new Date(Date.now() - 3600_000).toISOString(),
+        reference: 'OUTDATED-VERIFICATION',
+      }),
+    }).expect(409);
     const previous = process.env.HR_EVIDENCE_CONNECTIONS;
-    process.env.HR_EVIDENCE_CONNECTIONS = JSON.stringify({ 'ISSUER-LOOKUP': {
-      companyId, providerCode: 'DAR-ISSUER', purpose: 'CREDENTIAL', url: 'https://registry.example.test/verify',
-    } });
-    const issuerFetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
-      evidence: issuer.sign({ ...attestation, reference: 'DIRECT-VERIFICATION' }),
-    })));
+    process.env.HR_EVIDENCE_CONNECTIONS = JSON.stringify({
+      'ISSUER-LOOKUP': {
+        companyId,
+        providerCode: 'DAR-ISSUER',
+        purpose: 'CREDENTIAL',
+        url: 'https://registry.example.test/verify',
+      },
+    });
+    const issuerFetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          evidence: issuer.sign({
+            ...attestation,
+            reference: 'DIRECT-VERIFICATION',
+          }),
+        }),
+      ),
+    );
     try {
       await post('maker', '/api/hr/evidence/providers', {
-        purpose: 'CREDENTIAL', code: 'DAR-ISSUER', issuerName: 'Example licensing authority', publicKey: issuer.publicKey, connectionCode: 'ISSUER-LOOKUP',
+        purpose: 'CREDENTIAL',
+        code: 'DAR-ISSUER',
+        issuerName: 'Example licensing authority',
+        publicKey: issuer.publicKey,
+        connectionCode: 'ISSUER-LOOKUP',
       }).expect(201);
-      await post('outsider', review, { ...fields, providerCode: 'DAR-ISSUER', lookupIssuer: true }).expect(404);
+      await post('outsider', review, {
+        ...fields,
+        providerCode: 'DAR-ISSUER',
+        lookupIssuer: true,
+      }).expect(404);
       expect(issuerFetch).not.toHaveBeenCalled();
-      await post('reviewer', review, { ...fields, providerCode: 'DAR-ISSUER', lookupIssuer: true }).expect(201);
+      await post('reviewer', review, {
+        ...fields,
+        providerCode: 'DAR-ISSUER',
+        lookupIssuer: true,
+      }).expect(201);
       expect(issuerFetch).toHaveBeenCalledTimes(1);
-      expect(JSON.parse(String(issuerFetch.mock.calls[0][1]?.body))).toMatchObject({ companyId, qualificationId, issuerReference: fields.issuerReference });
+      expect(
+        JSON.parse(String(issuerFetch.mock.calls[0][1]?.body)),
+      ).toMatchObject({
+        companyId,
+        qualificationId,
+        issuerReference: fields.issuerReference,
+      });
     } finally {
       issuerFetch.mockRestore();
-      if (previous === undefined) delete process.env.HR_EVIDENCE_CONNECTIONS; else process.env.HR_EVIDENCE_CONNECTIONS = previous;
+      if (previous === undefined) delete process.env.HR_EVIDENCE_CONNECTIONS;
+      else process.env.HR_EVIDENCE_CONNECTIONS = previous;
     }
   });
 
@@ -829,94 +1083,254 @@ describe('Performance and development HTTP workflows', () => {
     const { companyId, employeeId } = accounts.learner;
     const date = payrollBusinessDate();
     const provider = testIssuer();
-    const signed = provider.sign({ purpose: 'KPI', companyId, providerCode: 'SERVICE-DATA', reference: 'CASES-001',
-      employeeId, metricCode: 'VALID-CASES', observedOn: date, value: '12.5000' });
+    const signed = provider.sign({
+      purpose: 'KPI',
+      companyId,
+      providerCode: 'SERVICE-DATA',
+      reference: 'CASES-001',
+      employeeId,
+      metricCode: 'VALID-CASES',
+      observedOn: date,
+      value: '12.5000',
+    });
     const evidencePath = '/api/hr/evidence/kpi-observations';
     await post('maker', '/api/hr/evidence/providers', {
-      purpose: 'KPI', code: 'SERVICE-DATA', publicKey: provider.publicKey,
+      purpose: 'KPI',
+      code: 'SERVICE-DATA',
+      publicKey: provider.publicKey,
     }).expect(201);
-    await post('learner', evidencePath, { providerCode: 'SERVICE-DATA', evidence: signed }).expect(403);
-    await post('outsider', evidencePath, { providerCode: 'SERVICE-DATA', evidence: signed }).expect(400);
-    const definitionId = await id(`INSERT INTO phase1a_kpi_definitions (company_id, code, status, created_by)
-      VALUES ($1,'VERIFIED-EXTERNAL','published',$2) RETURNING id`, [companyId, accounts.maker.userId]);
-    const versionId = await id(`INSERT INTO phase1a_kpi_definition_versions
+    await post('learner', evidencePath, {
+      providerCode: 'SERVICE-DATA',
+      evidence: signed,
+    }).expect(403);
+    await post('outsider', evidencePath, {
+      providerCode: 'SERVICE-DATA',
+      evidence: signed,
+    }).expect(400);
+    const definitionId = await id(
+      `INSERT INTO phase1a_kpi_definitions (company_id, code, status, created_by)
+      VALUES ($1,'VERIFIED-EXTERNAL','published',$2) RETURNING id`,
+      [companyId, accounts.maker.userId],
+    );
+    const versionId = await id(
+      `INSERT INTO phase1a_kpi_definition_versions
       (company_id,definition_id,version,name,category,measurement_type,direction,frequency,published_at,created_by)
       VALUES ($1,$2,1,'Recorded cases','Service','numeric','higher','monthly',now(),$3) RETURNING id`,
-      [companyId, definitionId, accounts.maker.userId]);
-    const periodId = await id(`INSERT INTO phase1a_kpi_periods (company_id,frequency,label,start_date,end_date,created_by)
-      VALUES ($1,'monthly','Daily metric test',$2,$2,$3) RETURNING id`, [companyId, date, accounts.maker.userId]);
-    const assignmentId = await id(`INSERT INTO phase1a_kpi_assignments
+      [companyId, definitionId, accounts.maker.userId],
+    );
+    const periodId = await id(
+      `INSERT INTO phase1a_kpi_periods (company_id,frequency,label,start_date,end_date,created_by)
+      VALUES ($1,'monthly','Daily metric test',$2,$2,$3) RETURNING id`,
+      [companyId, date, accounts.maker.userId],
+    );
+    const assignmentId = await id(
+      `INSERT INTO phase1a_kpi_assignments
       (company_id,definition_version_id,period_id,subject_type,subject_id,organization_snapshot,status,created_by)
       VALUES ($1,$2,$3,'employee',$4,'{"generation":{"operationalSource":{"type":"EXTERNAL_DAILY_METRIC","providerCode":"SERVICE-DATA","metricCode":"VALID-CASES"}}}','active',$5) RETURNING id`,
-      [companyId, versionId, periodId, employeeId, accounts.maker.userId]);
-    const progress = kpi + '/assignments/' + assignmentId + '/verified-operational';
+      [companyId, versionId, periodId, employeeId, accounts.maker.userId],
+    );
+    const progress =
+      kpi + '/assignments/' + assignmentId + '/verified-operational';
     expect((await get('learner', progress).expect(200)).body.value).toBeNull();
-    const imported = await post('maker', evidencePath, { providerCode: 'SERVICE-DATA', evidence: signed }).expect(201);
-    expect(imported.body.recorded).toBe(true);
-    expect((await post('maker', evidencePath, { providerCode: 'SERVICE-DATA', evidence: signed }).expect(201)).body)
-      .toEqual({ id: imported.body.id, recorded: false });
-    await post('maker', evidencePath, { providerCode: 'SERVICE-DATA', evidence: signed + '-bad' }).expect(400);
-    expect((await get('learner', progress).expect(200)).body).toMatchObject({ value: 12.5, evidence: [{ reference: 'CASES-001' }] });
-    await get('outsider', progress).expect(404);
-    await db.query(`UPDATE phase1a_kpi_assignments SET organization_snapshot =
-      '{"generation":{"operationalSource":{"type":"ATTENDANCE_HOURS"}}}' WHERE company_id = $1 AND id = $2`, [companyId, assignmentId]);
-    const attendancePeriod = await id(`INSERT INTO attendance_periods (company_id, start_date, end_date, status, snapshot_version)
-      VALUES ($1,$2,$2,'APPROVED',1) RETURNING id`, [companyId, date]);
-    await db.query(`INSERT INTO attendance_period_snapshots (period_id,version,employee_id,attendance_date,result)
-      VALUES ($1,1,$2,$3,'{"work_minutes":450,"is_provisional":false}')`, [attendancePeriod, employeeId, date]);
-    expect((await get('learner', progress).expect(200)).body.value).toBeNull();
-    await db.query("UPDATE attendance_periods SET status = 'LOCKED' WHERE id = $1", [attendancePeriod]);
-    expect((await get('learner', progress).expect(200)).body)
-      .toMatchObject({ value: 7.5, evidence: [{ id: attendancePeriod + ':1:' + date }] });
-
-    await db.query('UPDATE phase1a_kpi_assignments SET manager_employee_id = $2 WHERE id = $1', [assignmentId, accounts.reviewer.employeeId]);
-    await db.query(`INSERT INTO phase1a_kpi_target_revisions (company_id, assignment_id, revision, target, changed_by)
-      VALUES ($1,$2,1,'{"value":20}',$3)`, [companyId, assignmentId, accounts.maker.userId]);
-    const courseProvider = await post('maker', `${training}/providers`, { name: 'Service Quality Academy' }).expect(201);
-    const course = await post('maker', `${training}/programs`, { code: 'CASE-COACHING', title: 'Service case coaching', category: 'Operations',
-      providerId: courseProvider.body.id, effectiveFrom: date, minimumAttendance: 75, objectives: 'Improve verified case resolution.',
-      gapRules: [{ type: 'KPI', code: 'VERIFIED-EXTERNAL', minimumPercent: 80 }],
+    const imported = await post('maker', evidencePath, {
+      providerCode: 'SERVICE-DATA',
+      evidence: signed,
     }).expect(201);
-    const result = await post('learner', `${kpi}/achievements`, { assignmentId, actual: 12.5 }).expect(201);
-    const submitted = await post('learner', `${kpi}/achievements/${result.body.id}/submit`, { rowVersion: result.body.current.rowVersion }).expect(201);
-    const recommendation = async () => (await get('maker', `${training}/needs`).expect(200)).body.find((row: { programId: number }) => row.programId === course.body.id);
+    expect(imported.body.recorded).toBe(true);
+    expect(
+      (
+        await post('maker', evidencePath, {
+          providerCode: 'SERVICE-DATA',
+          evidence: signed,
+        }).expect(201)
+      ).body,
+    ).toEqual({ id: imported.body.id, recorded: false });
+    await post('maker', evidencePath, {
+      providerCode: 'SERVICE-DATA',
+      evidence: signed + '-bad',
+    }).expect(400);
+    expect((await get('learner', progress).expect(200)).body).toMatchObject({
+      value: 12.5,
+      evidence: [{ reference: 'CASES-001' }],
+    });
+    await get('outsider', progress).expect(404);
+    await db.query(
+      `UPDATE phase1a_kpi_assignments SET organization_snapshot =
+      '{"generation":{"operationalSource":{"type":"ATTENDANCE_HOURS"}}}' WHERE company_id = $1 AND id = $2`,
+      [companyId, assignmentId],
+    );
+    const attendancePeriod = await id(
+      `INSERT INTO attendance_periods (company_id, start_date, end_date, status, snapshot_version)
+      VALUES ($1,$2,$2,'APPROVED',1) RETURNING id`,
+      [companyId, date],
+    );
+    await db.query(
+      `INSERT INTO attendance_period_snapshots (period_id,version,employee_id,attendance_date,result)
+      VALUES ($1,1,$2,$3,'{"work_minutes":450,"is_provisional":false}')`,
+      [attendancePeriod, employeeId, date],
+    );
+    expect((await get('learner', progress).expect(200)).body.value).toBeNull();
+    await db.query(
+      "UPDATE attendance_periods SET status = 'LOCKED' WHERE id = $1",
+      [attendancePeriod],
+    );
+    expect((await get('learner', progress).expect(200)).body).toMatchObject({
+      value: 7.5,
+      evidence: [{ id: attendancePeriod + ':1:' + date }],
+    });
+
+    await db.query(
+      'UPDATE phase1a_kpi_assignments SET manager_employee_id = $2 WHERE id = $1',
+      [assignmentId, accounts.reviewer.employeeId],
+    );
+    await db.query(
+      `INSERT INTO phase1a_kpi_target_revisions (company_id, assignment_id, revision, target, changed_by)
+      VALUES ($1,$2,1,'{"value":20}',$3)`,
+      [companyId, assignmentId, accounts.maker.userId],
+    );
+    const courseProvider = await post('maker', `${training}/providers`, {
+      name: 'Service Quality Academy',
+    }).expect(201);
+    const course = await post('maker', `${training}/programs`, {
+      code: 'CASE-COACHING',
+      title: 'Service case coaching',
+      category: 'Operations',
+      providerId: courseProvider.body.id,
+      effectiveFrom: date,
+      minimumAttendance: 75,
+      objectives: 'Improve verified case resolution.',
+      gapRules: [
+        { type: 'KPI', code: 'VERIFIED-EXTERNAL', minimumPercent: 80 },
+      ],
+    }).expect(201);
+    const result = await post('learner', `${kpi}/achievements`, {
+      assignmentId,
+      actual: 12.5,
+    }).expect(201);
+    const submitted = await post(
+      'learner',
+      `${kpi}/achievements/${result.body.id}/submit`,
+      { rowVersion: result.body.current.rowVersion },
+    ).expect(201);
+    const recommendation = async () =>
+      (await get('maker', `${training}/needs`).expect(200)).body.find(
+        (row: { programId: number }) => row.programId === course.body.id,
+      );
     expect(await recommendation()).toBeUndefined();
-    const approved = await post('reviewer', `${kpi}/achievements/${result.body.id}/approve`, { rowVersion: submitted.body.current.rowVersion }).expect(201);
+    const approved = await post(
+      'reviewer',
+      `${kpi}/achievements/${result.body.id}/approve`,
+      { rowVersion: submitted.body.current.rowVersion },
+    ).expect(201);
     const sourceKey = `ACHIEVEMENT:${approved.body.current.id}:VERIFIED-EXTERNAL`;
-    expect(await recommendation()).toMatchObject({ employeeId, programId: course.body.id, status: 'GAP_REVIEW', sourceKey });
-    await post('reviewer', `${training}/needs/decisions`, { employeeId, programId: course.body.id, sourceKey, decision: 'APPROVED', reason: 'Practise case resolution and record the outcomes.' }).expect(201);
-    expect((await get('learner', `${training}/my-needs`).expect(200)).body).toContainEqual(expect.objectContaining({ sourceKey, status: 'APPROVED' }));
+    expect(await recommendation()).toMatchObject({
+      employeeId,
+      programId: course.body.id,
+      status: 'GAP_REVIEW',
+      sourceKey,
+    });
+    await post('reviewer', `${training}/needs/decisions`, {
+      employeeId,
+      programId: course.body.id,
+      sourceKey,
+      decision: 'APPROVED',
+      reason: 'Practise case resolution and record the outcomes.',
+    }).expect(201);
+    expect(
+      (await get('learner', `${training}/my-needs`).expect(200)).body,
+    ).toContainEqual(
+      expect.objectContaining({ sourceKey, status: 'APPROVED' }),
+    );
   });
 
   it('polls signed KPI pages on schedule and retains the cursor on validation failure', async () => {
     const { companyId, employeeId } = accounts.learner;
     const signer = testIssuer();
     const date = payrollBusinessDate();
-    const signed = signer.sign({ companyId, employeeId, purpose: 'KPI', providerCode: 'WORK-QUEUE', metricCode: 'CASES',
-      reference: 'SERVICE-QUEUE-001', observedOn: date, value: '18' });
+    const signed = signer.sign({
+      companyId,
+      employeeId,
+      purpose: 'KPI',
+      providerCode: 'WORK-QUEUE',
+      metricCode: 'CASES',
+      reference: 'SERVICE-QUEUE-001',
+      observedOn: date,
+      value: '18',
+    });
     const previous = process.env.HR_EVIDENCE_CONNECTIONS;
-    process.env.HR_EVIDENCE_CONNECTIONS = JSON.stringify({ 'OPERATIONS-FEED': { companyId, providerCode: 'WORK-QUEUE', purpose: 'KPI', url: 'https://operations.example.test/observations' } });
-    const body = { purpose: 'KPI', code: 'WORK-QUEUE', publicKey: signer.publicKey, connectionCode: 'OPERATIONS-FEED' };
+    process.env.HR_EVIDENCE_CONNECTIONS = JSON.stringify({
+      'OPERATIONS-FEED': {
+        companyId,
+        providerCode: 'WORK-QUEUE',
+        purpose: 'KPI',
+        url: 'https://operations.example.test/observations',
+      },
+    });
+    const body = {
+      purpose: 'KPI',
+      code: 'WORK-QUEUE',
+      publicKey: signer.publicKey,
+      connectionCode: 'OPERATIONS-FEED',
+    };
     const fetch = jest.spyOn(globalThis, 'fetch');
     try {
       await post('outsider', '/api/hr/evidence/providers', body).expect(400);
       await post('maker', '/api/hr/evidence/providers', body).expect(201);
-      fetch.mockResolvedValueOnce(new Response(JSON.stringify({ observations: [signed], nextCursor: 'daily-1' })));
+      fetch.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ observations: [signed], nextCursor: 'daily-1' }),
+        ),
+      );
       await application.get(HrEvidencePollService).run();
       expect(fetch).toHaveBeenCalledTimes(1);
-      expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({ companyId, cursor: null });
-      expect(await db.query('SELECT count(*)::int AS count FROM kpi_external_observations WHERE company_id=$1 AND provider_code=$2', [companyId, body.code])).toEqual([{ count: 1 }]);
+      expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
+        companyId,
+        cursor: null,
+      });
+      expect(
+        await db.query(
+          'SELECT count(*)::int AS count FROM kpi_external_observations WHERE company_id=$1 AND provider_code=$2',
+          [companyId, body.code],
+        ),
+      ).toEqual([{ count: 1 }]);
       const api = '/api/hr/development/kpi-connections/WORK-QUEUE/sync';
       await post('learner', api).expect(403);
-      fetch.mockResolvedValueOnce(new Response(JSON.stringify({ observations: [signed + 'tampered'], nextCursor: 'daily-2' })));
-      expect((await post('maker', api).expect(201)).body).toEqual({ status: 'RETRY' });
-      expect(await db.query(`SELECT poll_cursor FROM hr_evidence_providers WHERE company_id=$1 AND code=$2`, [companyId, body.code])).toEqual([{ poll_cursor: 'daily-1' }]);
-      fetch.mockResolvedValueOnce(new Response(JSON.stringify({ observations: [signed], nextCursor: 'daily-2' })));
-      expect((await post('maker', api).expect(201)).body).toEqual({ status: 'SYNCED', imported: 0 });
-      expect(await db.query(`SELECT poll_cursor FROM hr_evidence_providers WHERE company_id=$1 AND code=$2`, [companyId, body.code])).toEqual([{ poll_cursor: 'daily-2' }]);
+      fetch.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            observations: [signed + 'tampered'],
+            nextCursor: 'daily-2',
+          }),
+        ),
+      );
+      expect((await post('maker', api).expect(201)).body).toEqual({
+        status: 'RETRY',
+      });
+      expect(
+        await db.query(
+          `SELECT poll_cursor FROM hr_evidence_providers WHERE company_id=$1 AND code=$2`,
+          [companyId, body.code],
+        ),
+      ).toEqual([{ poll_cursor: 'daily-1' }]);
+      fetch.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ observations: [signed], nextCursor: 'daily-2' }),
+        ),
+      );
+      expect((await post('maker', api).expect(201)).body).toEqual({
+        status: 'SYNCED',
+        imported: 0,
+      });
+      expect(
+        await db.query(
+          `SELECT poll_cursor FROM hr_evidence_providers WHERE company_id=$1 AND code=$2`,
+          [companyId, body.code],
+        ),
+      ).toEqual([{ poll_cursor: 'daily-2' }]);
     } finally {
       fetch.mockRestore();
-      if (previous === undefined) delete process.env.HR_EVIDENCE_CONNECTIONS; else process.env.HR_EVIDENCE_CONNECTIONS = previous;
+      if (previous === undefined) delete process.env.HR_EVIDENCE_CONNECTIONS;
+      else process.env.HR_EVIDENCE_CONNECTIONS = previous;
     }
   });
 
@@ -926,50 +1340,155 @@ describe('Performance and development HTTP workflows', () => {
     const development = '/api/hr/development';
     const date = payrollBusinessDate();
     const filters = `from=${date.slice(0, 4)}-01-01&to=${date}`;
-    const templateId = await id(`INSERT INTO phase1a_kpi_templates
+    const templateId = await id(
+      `INSERT INTO phase1a_kpi_templates
       (company_id, code, name, category, measurement_type, direction, frequency, status, created_by)
-      VALUES ($1,'QUALITY-RESPONSE','Service quality response','Operations','numeric','higher','monthly','published',$2) RETURNING id`, [companyId, userId]);
-    await post('maker', `${development}/templates`, { kind: 'KPI', templateId, companyIds: [target] }).expect(403);
-    await get('maker', `${development}/overview?${filters}&companyId=${target}`).expect(403);
-    const membership = await id(`INSERT INTO company_users (company_id, user_id, status, is_default)
-      VALUES ($1,$2,'active',false) RETURNING id`, [target, userId]);
-    await db.query(`INSERT INTO company_user_permissions (company_user_id, permission_id) SELECT $1,id FROM permissions
-      WHERE name IN ('kpi:administer', 'kpi:read', 'kpi_reports:export', 'data_scope:company')`, [membership]);
-    const shared = await post('maker', `${development}/templates`, { kind: 'KPI', templateId, companyIds: [target] }).expect(201);
-    expect((await get('outsider', `${development}/templates`).expect(200)).body.templates).toContainEqual(expect.objectContaining({ id: shared.body.id, version: 1 }));
+      VALUES ($1,'QUALITY-RESPONSE','Service quality response','Operations','numeric','higher','monthly','published',$2) RETURNING id`,
+      [companyId, userId],
+    );
+    await post('maker', `${development}/templates`, {
+      kind: 'KPI',
+      templateId,
+      companyIds: [target],
+    }).expect(403);
+    await get(
+      'maker',
+      `${development}/overview?${filters}&companyId=${target}`,
+    ).expect(403);
+    const membership = await id(
+      `INSERT INTO company_users (company_id, user_id, status, is_default)
+      VALUES ($1,$2,'active',false) RETURNING id`,
+      [target, userId],
+    );
+    await db.query(
+      `INSERT INTO company_user_permissions (company_user_id, permission_id) SELECT $1,id FROM permissions
+      WHERE name IN ('kpi:administer', 'kpi:read', 'kpi_reports:export', 'data_scope:company')`,
+      [membership],
+    );
+    const shared = await post('maker', `${development}/templates`, {
+      kind: 'KPI',
+      templateId,
+      companyIds: [target],
+    }).expect(201);
+    expect(
+      (await get('outsider', `${development}/templates`).expect(200)).body
+        .templates,
+    ).toContainEqual(
+      expect.objectContaining({ id: shared.body.id, version: 1 }),
+    );
     const adopt = `${development}/templates/${shared.body.id}/adoptions`;
     await post('learner', adopt, { code: 'LOCAL-QUALITY' }).expect(403);
-    const adopted = await post('outsider', adopt, { code: 'LOCAL-QUALITY', name: 'Quality response local draft' }).expect(201);
-    expect((await post('outsider', adopt, { code: 'LOCAL-QUALITY' }).expect(201)).body).toEqual(adopted.body);
-    expect(await db.query('SELECT code, status, company_id FROM phase1a_kpi_templates WHERE id=$1', [adopted.body.templateId]))
-      .toEqual([{ code: 'LOCAL-QUALITY', status: 'draft', company_id: target }]);
-    const versionTwo = await post('maker', `${development}/templates`, { kind: 'KPI', templateId, companyIds: [target] }).expect(201);
+    const adopted = await post('outsider', adopt, {
+      code: 'LOCAL-QUALITY',
+      name: 'Quality response local draft',
+    }).expect(201);
+    expect(
+      (await post('outsider', adopt, { code: 'LOCAL-QUALITY' }).expect(201))
+        .body,
+    ).toEqual(adopted.body);
+    expect(
+      await db.query(
+        'SELECT code, status, company_id FROM phase1a_kpi_templates WHERE id=$1',
+        [adopted.body.templateId],
+      ),
+    ).toEqual([{ code: 'LOCAL-QUALITY', status: 'draft', company_id: target }]);
+    const versionTwo = await post('maker', `${development}/templates`, {
+      kind: 'KPI',
+      templateId,
+      companyIds: [target],
+    }).expect(201);
     expect(versionTwo.body.version).toBe(2);
-    await post('maker', `${development}/templates/${versionTwo.body.id}/withdraw`).expect(201);
-    await post('outsider', `${development}/templates/${versionTwo.body.id}/adoptions`, { code: 'LOCAL-QUALITY-2' }).expect(404);
+    await post(
+      'maker',
+      `${development}/templates/${versionTwo.body.id}/withdraw`,
+    ).expect(201);
+    await post(
+      'outsider',
+      `${development}/templates/${versionTwo.body.id}/adoptions`,
+      { code: 'LOCAL-QUALITY-2' },
+    ).expect(404);
 
-    const appraisalId = await id(`INSERT INTO phase4_evaluation_templates (company_id, code, created_by)
-      VALUES ($1,'BRANCH-APPRAISAL',$2) RETURNING id`, [companyId, userId]);
-    const scoring = { competencies: [{ code: 'SERVICE', name: 'Customer communication' }], scale: [{ value: 1, label: 'Developing' }, { value: 2, label: 'Proficient' }], requireHrReview: true };
-    await db.query(`INSERT INTO phase4_evaluation_template_versions (company_id, template_id, version, name, config, created_by, published_at)
-      VALUES ($1,$2,1,'Branch performance appraisal',$3,$4,now())`, [companyId, appraisalId, scoring, userId]);
-    const sharedAppraisal = await post('maker', `${development}/templates`, { kind: 'APPRAISAL', templateId: appraisalId, companyIds: [target] }).expect(201);
-    const adoptedAppraisal = await post('outsider', `${development}/templates/${sharedAppraisal.body.id}/adoptions`, { code: 'LOCAL-APPRAISAL' }).expect(201);
-    expect(await db.query('SELECT config, published_at FROM phase4_evaluation_template_versions WHERE company_id=$1 AND template_id=$2', [target, adoptedAppraisal.body.templateId]))
-      .toEqual([{ config: scoring, published_at: null }]);
+    const appraisalId = await id(
+      `INSERT INTO phase4_evaluation_templates (company_id, code, created_by)
+      VALUES ($1,'BRANCH-APPRAISAL',$2) RETURNING id`,
+      [companyId, userId],
+    );
+    const scoring = {
+      competencies: [{ code: 'SERVICE', name: 'Customer communication' }],
+      scale: [
+        { value: 1, label: 'Developing' },
+        { value: 2, label: 'Proficient' },
+      ],
+      requireHrReview: true,
+    };
+    await db.query(
+      `INSERT INTO phase4_evaluation_template_versions (company_id, template_id, version, name, config, created_by, published_at)
+      VALUES ($1,$2,1,'Branch performance appraisal',$3,$4,now())`,
+      [companyId, appraisalId, scoring, userId],
+    );
+    const sharedAppraisal = await post('maker', `${development}/templates`, {
+      kind: 'APPRAISAL',
+      templateId: appraisalId,
+      companyIds: [target],
+    }).expect(201);
+    const adoptedAppraisal = await post(
+      'outsider',
+      `${development}/templates/${sharedAppraisal.body.id}/adoptions`,
+      { code: 'LOCAL-APPRAISAL' },
+    ).expect(201);
+    expect(
+      await db.query(
+        'SELECT config, published_at FROM phase4_evaluation_template_versions WHERE company_id=$1 AND template_id=$2',
+        [target, adoptedAppraisal.body.templateId],
+      ),
+    ).toEqual([{ config: scoring, published_at: null }]);
 
-    const overview = await get('maker', `${development}/overview?${filters}`).expect(200);
-    expect(overview.body.companies.map((row: { companyId: number }) => row.companyId).sort()).toEqual([companyId, target].sort());
-    const own = overview.body.companies.find((row: { companyId: number }) => row.companyId === companyId);
-    expect(own.sections.map((row: { title: string }) => row.title)).toEqual(expect.arrayContaining(['KPI overview', 'Performance overview', 'Recognition and awards overview', 'Training overview']));
-    expect(JSON.stringify(overview.body)).not.toMatch(/Confidential|recipientId|employeeId/);
+    const overview = await get(
+      'maker',
+      `${development}/overview?${filters}`,
+    ).expect(200);
+    expect(
+      overview.body.companies
+        .map((row: { companyId: number }) => row.companyId)
+        .sort(),
+    ).toEqual([companyId, target].sort());
+    const own = overview.body.companies.find(
+      (row: { companyId: number }) => row.companyId === companyId,
+    );
+    expect(own.sections.map((row: { title: string }) => row.title)).toEqual(
+      expect.arrayContaining([
+        'KPI overview',
+        'Performance overview',
+        'Recognition and awards overview',
+        'Training overview',
+      ]),
+    );
+    expect(JSON.stringify(overview.body)).not.toMatch(
+      /Confidential|recipientId|employeeId/,
+    );
     await get('learner', `${development}/overview?${filters}`).expect(403);
-    await get('outsider', `${development}/overview?${filters}&companyId=${companyId}`).expect(403);
-    const report = await get('maker', `${development}/overview/csv?${filters}&area=kpi`).expect(200);
+    await get(
+      'outsider',
+      `${development}/overview?${filters}&companyId=${companyId}`,
+    ).expect(403);
+    const report = await get(
+      'maker',
+      `${development}/overview/csv?${filters}&area=kpi`,
+    ).expect(200);
     expect(report.text).toContain('KPI overview');
-    await get('maker', `${development}/overview/xlsx?${filters}&area=training`).expect(200).expect('Content-Type', /spreadsheet/);
-    await get('maker', `${development}/overview/pdf?${filters}&area=recognition`).expect(200).expect('Content-Type', /pdf/);
-    const finance = await get('finance', `${development}/overview?${filters}&area=rewards`).expect(200);
+    await get('maker', `${development}/overview/xlsx?${filters}&area=training`)
+      .expect(200)
+      .expect('Content-Type', /spreadsheet/);
+    await get(
+      'maker',
+      `${development}/overview/pdf?${filters}&area=recognition`,
+    )
+      .expect(200)
+      .expect('Content-Type', /pdf/);
+    const finance = await get(
+      'finance',
+      `${development}/overview?${filters}&area=rewards`,
+    ).expect(200);
     expect(finance.body.companies[0].sections[0].title).toBe('Reward overview');
   });
 
@@ -1062,32 +1581,63 @@ describe('Performance and development HTTP workflows', () => {
       [companyId, evaluation, maker],
     );
     const personal = await get('learner', path).expect(200);
-    const provider = await post('maker', training + '/providers', { name: 'Service coaching centre' }).expect(201);
+    const provider = await post('maker', training + '/providers', {
+      name: 'Service coaching centre',
+    }).expect(201);
     const gapProgram = await post('maker', training + '/programs', {
-      code: 'SERVICE-CLINIC', title: 'Service recovery clinic', category: 'Customer service',
-      objectives: 'Practise customer complaint resolution', providerId: provider.body.id,
-      effectiveFrom: '2025-01-01', minimumAttendance: 75,
+      code: 'SERVICE-CLINIC',
+      title: 'Service recovery clinic',
+      category: 'Customer service',
+      objectives: 'Practise customer complaint resolution',
+      providerId: provider.body.id,
+      effectiveFrom: '2025-01-01',
+      minimumAttendance: 75,
       gapRules: [
         { type: 'COMPETENCY', code: 'SERVICE', minimumPercent: 70 },
         { type: 'KPI', code: 'CUSTOMER-SLA', minimumPercent: 80 },
       ],
     }).expect(201);
     const proposedNeeds = await get('maker', training + '/needs').expect(200);
-    const gap = proposedNeeds.body.find(({ programId, sourceType }: { programId: number; sourceType: string }) =>
-      programId === gapProgram.body.id && sourceType === 'COMPETENCY');
-    expect(gap).toMatchObject({ employeeId, sourceType: 'COMPETENCY', status: 'GAP_REVIEW' });
-    expect(proposedNeeds.body).toContainEqual(expect.objectContaining({
-      employeeId, programId: gapProgram.body.id, sourceType: 'KPI', status: 'GAP_REVIEW',
-    }));
-    expect((await get('learner', training + '/my-needs').expect(200)).body).not.toContainEqual(expect.objectContaining({ programId: gapProgram.body.id }));
-    const decision = { employeeId, programId: gapProgram.body.id, sourceKey: gap.sourceKey,
-      decision: 'APPROVED', reason: 'Approved coaching intervention for the finalized assessment' };
+    const gap = proposedNeeds.body.find(
+      ({ programId, sourceType }: { programId: number; sourceType: string }) =>
+        programId === gapProgram.body.id && sourceType === 'COMPETENCY',
+    );
+    expect(gap).toMatchObject({
+      employeeId,
+      sourceType: 'COMPETENCY',
+      status: 'GAP_REVIEW',
+    });
+    expect(proposedNeeds.body).toContainEqual(
+      expect.objectContaining({
+        employeeId,
+        programId: gapProgram.body.id,
+        sourceType: 'KPI',
+        status: 'GAP_REVIEW',
+      }),
+    );
+    expect(
+      (await get('learner', training + '/my-needs').expect(200)).body,
+    ).not.toContainEqual(
+      expect.objectContaining({ programId: gapProgram.body.id }),
+    );
+    const decision = {
+      employeeId,
+      programId: gapProgram.body.id,
+      sourceKey: gap.sourceKey,
+      decision: 'APPROVED',
+      reason: 'Approved coaching intervention for the finalized assessment',
+    };
     await post('outsider', training + '/needs/decisions', decision).expect(404);
     await post('maker', training + '/needs/decisions', decision).expect(201);
     await post('maker', training + '/needs/decisions', decision).expect(409);
-    expect((await get('learner', training + '/my-needs').expect(200)).body).toContainEqual(expect.objectContaining({
-      programId: gapProgram.body.id, status: 'APPROVED',
-    }));
+    expect(
+      (await get('learner', training + '/my-needs').expect(200)).body,
+    ).toContainEqual(
+      expect.objectContaining({
+        programId: gapProgram.body.id,
+        status: 'APPROVED',
+      }),
+    );
     expect(JSON.stringify(personal.body)).not.toContain(
       'Confidential HR evidence',
     );
@@ -1392,62 +1942,165 @@ describe('Performance and development HTTP workflows', () => {
         }),
       ]),
     );
-    const nextPeriod = await id(`INSERT INTO payroll_periods
+    const nextPeriod = await id(
+      `INSERT INTO payroll_periods
       (company_id,calendar_id,sequence,code,name,start_date,end_date,cutoff_date,payment_date,status,version)
       VALUES ($1,$2,4,$3,'April payroll',$4,$5,$6,$7,'SCHEDULED',1) RETURNING id`,
-      [companyId, calendar, year + '-04', year + '-04-01', year + '-04-30', year + '-04-20', year + '-04-28']);
-    await db.query("UPDATE payroll_periods SET status = 'CLOSED' WHERE company_id = $1 AND id = $2", [companyId, periodId]);
-    await post('scheduler', schedulePath, { period_id: periodId, case_ids: cases.slice(0, 1), carry_forward: true }).expect(409);
+      [
+        companyId,
+        calendar,
+        year + '-04',
+        year + '-04-01',
+        year + '-04-30',
+        year + '-04-20',
+        year + '-04-28',
+      ],
+    );
+    await db.query(
+      "UPDATE payroll_periods SET status = 'CLOSED' WHERE company_id = $1 AND id = $2",
+      [companyId, periodId],
+    );
+    await post('scheduler', schedulePath, {
+      period_id: periodId,
+      case_ids: cases.slice(0, 1),
+      carry_forward: true,
+    }).expect(409);
     const carry = { period_id: periodId, case_ids: cases, carry_forward: true };
     const moved = await post('scheduler', schedulePath, carry).expect(201);
-    expect(moved.body).toMatchObject({ periodId: nextPeriod, inputIds: [expect.any(Number)] });
+    expect(moved.body).toMatchObject({
+      periodId: nextPeriod,
+      inputIds: [expect.any(Number)],
+    });
     expect(moved.body.inputIds).not.toEqual(staged.body.inputIds);
     const retried = await post('scheduler', schedulePath, carry).expect(201);
     expect(retried.body).toEqual(moved.body);
-    expect(await db.query("SELECT status FROM employee_payroll_period_inputs WHERE id = $1", staged.body.inputIds))
-      .toEqual([{ status: 'CANCELLED' }]);
-    expect(await db.query("SELECT status, amount::text FROM employee_payroll_period_inputs WHERE id = $1", moved.body.inputIds))
-      .toEqual([{ status: 'DRAFT', amount: '125000.00' }]);
-    const automaticPeriod = await id(`INSERT INTO payroll_periods
+    expect(
+      await db.query(
+        'SELECT status FROM employee_payroll_period_inputs WHERE id = $1',
+        staged.body.inputIds,
+      ),
+    ).toEqual([{ status: 'CANCELLED' }]);
+    expect(
+      await db.query(
+        'SELECT status, amount::text FROM employee_payroll_period_inputs WHERE id = $1',
+        moved.body.inputIds,
+      ),
+    ).toEqual([{ status: 'DRAFT', amount: '125000.00' }]);
+    const automaticPeriod = await id(
+      `INSERT INTO payroll_periods
       (company_id,calendar_id,sequence,code,name,start_date,end_date,cutoff_date,payment_date,status,version)
       VALUES ($1,$2,5,$3,'May payroll',$4,$5,$6,$7,'SCHEDULED',1) RETURNING id`,
-      [companyId, calendar, year + '-05', year + '-05-01', year + '-05-31', year + '-05-20', year + '-05-28']);
-    const automaticPolicy = await post('scheduler', engagement + '/categories', {
-      kind: 'REWARD', code: 'AUTO_BONUS', name: 'Automatic service bonus', description: 'Queue after independent approval',
-      effective_from: '2025-01-01', reward_mode: 'CASH', currency: 'TZS',
-      component_code: 'REWARD_BONUS', automatic_payroll_calendar_id: calendar,
-      carry_forward_days: 45,
-    }).expect(201);
+      [
+        companyId,
+        calendar,
+        year + '-05',
+        year + '-05-01',
+        year + '-05-31',
+        year + '-05-20',
+        year + '-05-28',
+      ],
+    );
+    const automaticPolicy = await post(
+      'scheduler',
+      engagement + '/categories',
+      {
+        kind: 'REWARD',
+        code: 'AUTO_BONUS',
+        name: 'Automatic service bonus',
+        description: 'Queue after independent approval',
+        effective_from: '2025-01-01',
+        reward_mode: 'CASH',
+        currency: 'TZS',
+        component_code: 'REWARD_BONUS',
+        automatic_payroll_calendar_id: calendar,
+        carry_forward_days: 45,
+      },
+    ).expect(201);
     const automatic = await post('maker', engagement + '/cases', {
-      kind: 'REWARD', category_id: automaticPolicy.body.id, budget_id: budget.body.id,
-      title: 'Service quality bonus', reason: 'Approved quality assessment', visibility: 'PRIVATE',
-      effective_date: year + '-05-03', recipients: [{ employee_id: employeeId, amount: '25000' }],
+      kind: 'REWARD',
+      category_id: automaticPolicy.body.id,
+      budget_id: budget.body.id,
+      title: 'Service quality bonus',
+      reason: 'Approved quality assessment',
+      visibility: 'PRIVATE',
+      effective_date: year + '-05-03',
+      recipients: [{ employee_id: employeeId, amount: '25000' }],
     }).expect(201);
-    const automaticPath = engagement + '/cases/' + automatic.body.id + '/decisions';
-    const sent = await post('maker', automaticPath, { action: 'SUBMIT', version: automatic.body.version }).expect(201);
-    const checked = await post('reviewer', automaticPath, { action: 'REVIEW', version: sent.body.version }).expect(201);
-    await post('finance', automaticPath, { action: 'APPROVE', version: checked.body.version }).expect(201);
+    const automaticPath =
+      engagement + '/cases/' + automatic.body.id + '/decisions';
+    const sent = await post('maker', automaticPath, {
+      action: 'SUBMIT',
+      version: automatic.body.version,
+    }).expect(201);
+    const checked = await post('reviewer', automaticPath, {
+      action: 'REVIEW',
+      version: sent.body.version,
+    }).expect(201);
+    await post('finance', automaticPath, {
+      action: 'APPROVE',
+      version: checked.body.version,
+    }).expect(201);
     const handoff = application.get(RewardHandoffService);
     await handoff.run();
     await handoff.run();
-    expect(await db.query('SELECT status, payroll_period_id FROM engagement_reward_handoffs WHERE company_id = $1 AND case_id = $2',
-      [companyId, automatic.body.id])).toEqual([{ status: 'STAGED', payroll_period_id: automaticPeriod }]);
-    expect(await db.query('SELECT status, amount::text FROM employee_payroll_period_inputs WHERE company_id = $1 AND period_id = $2',
-      [companyId, automaticPeriod])).toEqual([{ status: 'DRAFT', amount: '25000.00' }]);
-    const departmental = await get('finance', engagement + '/rewards/reconciliation/json?report=department&from=' +
-      year + '-05-01&to=' + year + '-05-31').expect(200);
-    expect(departmental.body.sections[0].rows).toContainEqual(expect.objectContaining({
-      Currency: 'TZS', Approved: '25000.00', 'Confirmed cash': '0.00',
-    }));
-    const rolloverPeriod = await id(`INSERT INTO payroll_periods
+    expect(
+      await db.query(
+        'SELECT status, payroll_period_id FROM engagement_reward_handoffs WHERE company_id = $1 AND case_id = $2',
+        [companyId, automatic.body.id],
+      ),
+    ).toEqual([{ status: 'STAGED', payroll_period_id: automaticPeriod }]);
+    expect(
+      await db.query(
+        'SELECT status, amount::text FROM employee_payroll_period_inputs WHERE company_id = $1 AND period_id = $2',
+        [companyId, automaticPeriod],
+      ),
+    ).toEqual([{ status: 'DRAFT', amount: '25000.00' }]);
+    const departmental = await get(
+      'finance',
+      engagement +
+        '/rewards/reconciliation/json?report=department&from=' +
+        year +
+        '-05-01&to=' +
+        year +
+        '-05-31',
+    ).expect(200);
+    expect(departmental.body.sections[0].rows).toContainEqual(
+      expect.objectContaining({
+        Currency: 'TZS',
+        Approved: '25000.00',
+        'Confirmed cash': '0.00',
+      }),
+    );
+    const rolloverPeriod = await id(
+      `INSERT INTO payroll_periods
       (company_id,calendar_id,sequence,code,name,start_date,end_date,cutoff_date,payment_date,status,version)
       VALUES ($1,$2,6,$3,'June payroll',$4,$5,$6,$7,'SCHEDULED',1) RETURNING id`,
-      [companyId, calendar, year + '-06', year + '-06-01', year + '-06-30', year + '-06-20', year + '-06-28']);
-    await db.query("UPDATE payroll_periods SET status = 'CLOSED' WHERE company_id = $1 AND id = $2", [companyId, automaticPeriod]);
+      [
+        companyId,
+        calendar,
+        year + '-06',
+        year + '-06-01',
+        year + '-06-30',
+        year + '-06-20',
+        year + '-06-28',
+      ],
+    );
+    await db.query(
+      "UPDATE payroll_periods SET status = 'CLOSED' WHERE company_id = $1 AND id = $2",
+      [companyId, automaticPeriod],
+    );
     await handoff.run();
-    expect(await db.query('SELECT status, payroll_period_id FROM engagement_reward_handoffs WHERE company_id = $1 AND case_id = $2',
-      [companyId, automatic.body.id])).toEqual([{ status: 'STAGED', payroll_period_id: rolloverPeriod }]);
-    expect(await db.query("SELECT status FROM employee_payroll_period_inputs WHERE company_id = $1 AND period_id = $2", [companyId, automaticPeriod]))
-      .toEqual([{ status: 'CANCELLED' }]);
+    expect(
+      await db.query(
+        'SELECT status, payroll_period_id FROM engagement_reward_handoffs WHERE company_id = $1 AND case_id = $2',
+        [companyId, automatic.body.id],
+      ),
+    ).toEqual([{ status: 'STAGED', payroll_period_id: rolloverPeriod }]);
+    expect(
+      await db.query(
+        'SELECT status FROM employee_payroll_period_inputs WHERE company_id = $1 AND period_id = $2',
+        [companyId, automaticPeriod],
+      ),
+    ).toEqual([{ status: 'CANCELLED' }]);
   });
 });

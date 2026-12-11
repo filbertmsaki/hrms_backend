@@ -1490,20 +1490,25 @@ export class KpiAnalyticsService {
        GROUP BY 1, 2 ORDER BY 1, 2`,
       params,
     );
-    const combined: Array<{ templateVersionId: number; rating: string; count: number }> =
-      await this.evaluationRows.query(
-        `SELECT e.template_version_id AS "templateVersionId", e.final_snapshot->>'compositeRating' AS rating, COUNT(*)::int AS count
+    const combined: Array<{
+      templateVersionId: number;
+      rating: string;
+      count: number;
+    }> = await this.evaluationRows.query(
+      `SELECT e.template_version_id AS "templateVersionId", e.final_snapshot->>'compositeRating' AS rating, COUNT(*)::int AS count
          FROM phase4_evaluations e
          JOIN phase4_evaluation_cycles cycle ON cycle.id = e.cycle_id AND cycle.company_id = e.company_id
          WHERE ${where} AND e.final_snapshot->>'compositeRating' IS NOT NULL
          GROUP BY 1, 2 ORDER BY 1, 2`,
-        params,
-      );
+      params,
+    );
     return {
       kpi,
       competency,
       combined,
-      combinedStatus: combined.length ? 'Finalized composite ratings' : 'No finalized composite ratings',
+      combinedStatus: combined.length
+        ? 'Finalized composite ratings'
+        : 'No finalized composite ratings',
       note: 'Competency counts are responses, not employees. KPI ratings are grouped by scoring-policy version.',
       refreshedAt: new Date().toISOString(),
     };

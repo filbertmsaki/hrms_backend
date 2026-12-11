@@ -110,9 +110,19 @@ export class EmployeeSelfServiceController {
   @Post('movements/:id/appeals')
   @UseGuards(PermissionsGuard)
   @Permissions('employee_movements:appeal-own')
-  @ApiOperation({ summary: 'Appeal an eligible movement on my employee record' })
-  appealMyMovement(@Req() req: ExpressRequest & { user: AuthenticatedUser }, @Param('id', ParseIntPipe) id: number, @Body() dto: SubmitMovementAppealDto) {
-    return this.employeeMovementsService.appealMyMovement(req.user, id, dto.reason);
+  @ApiOperation({
+    summary: 'Appeal an eligible movement on my employee record',
+  })
+  appealMyMovement(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SubmitMovementAppealDto,
+  ) {
+    return this.employeeMovementsService.appealMyMovement(
+      req.user,
+      id,
+      dto.reason,
+    );
   }
 
   @Get('probation')

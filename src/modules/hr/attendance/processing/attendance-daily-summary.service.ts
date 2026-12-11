@@ -573,7 +573,13 @@ export class AttendanceDailySummaryService {
       const net =
         schedule.expectedWorkMinutes ??
         Math.max(0, (end - start) / 60_000 - scheduledBreakMinutes);
-      const [from, to] = attendanceLeaveInterval(partial, start, end, normalizedAttendanceDate, schedule.timezone);
+      const [from, to] = attendanceLeaveInterval(
+        partial,
+        start,
+        end,
+        normalizedAttendanceDate,
+        schedule.timezone,
+      );
       if (to > from) {
         leaveInterval = [from, to];
         authorizedMinutes = Math.min(
@@ -632,41 +638,77 @@ export class AttendanceDailySummaryService {
       };
     }
     let trainingMinutes = 0;
-    if (!approvedDuty && !leaveStatus && !schedule.isHoliday && !schedule.isOffDay &&
-        schedule.scheduleStartAt && schedule.scheduleEndAt) {
-      const approvedTraining = await this.officialDutyRepository.createQueryBuilder('duty')
-        .where('duty.companyId = :companyId AND duty.employeeId = :employeeId', { companyId, employeeId })
-        .andWhere("LOWER(duty.status) = 'approved' AND duty.startDate = :date", { date: normalizedAttendanceDate })
-        .andWhere("duty.metadata->>'training_partial' = 'true'").getMany();
+    if (
+      !approvedDuty &&
+      !leaveStatus &&
+      !schedule.isHoliday &&
+      !schedule.isOffDay &&
+      schedule.scheduleStartAt &&
+      schedule.scheduleEndAt
+    ) {
+      const approvedTraining = await this.officialDutyRepository
+        .createQueryBuilder('duty')
+        .where(
+          'duty.companyId = :companyId AND duty.employeeId = :employeeId',
+          { companyId, employeeId },
+        )
+        .andWhere(
+          "LOWER(duty.status) = 'approved' AND duty.startDate = :date",
+          { date: normalizedAttendanceDate },
+        )
+        .andWhere("duty.metadata->>'training_partial' = 'true'")
+        .getMany();
       const start = schedule.scheduleStartAt.getTime();
       const end = schedule.scheduleEndAt.getTime();
       const intervals = approvedTraining
         .filter(({ fieldStartAt, fieldEndAt }) => fieldStartAt && fieldEndAt)
-        .map(({ fieldStartAt, fieldEndAt }) => [Math.max(start, fieldStartAt!.getTime()), Math.min(end, fieldEndAt!.getTime())])
-        .flatMap(([from, to]) => leaveInterval
-          ? [[from, Math.min(to, leaveInterval[0])], [Math.max(from, leaveInterval[1]), to]]
-          : [[from, to]])
+        .map(({ fieldStartAt, fieldEndAt }) => [
+          Math.max(start, fieldStartAt!.getTime()),
+          Math.min(end, fieldEndAt!.getTime()),
+        ])
+        .flatMap(([from, to]) =>
+          leaveInterval
+            ? [
+                [from, Math.min(to, leaveInterval[0])],
+                [Math.max(from, leaveInterval[1]), to],
+              ]
+            : [[from, to]],
+        )
         .filter(([from, to]) => from < to)
         .sort(([left], [right]) => left - right);
       const merged: number[][] = [];
       for (const interval of intervals) {
         const previous = merged.at(-1);
-        if (previous && interval[0] <= previous[1]) previous[1] = Math.max(previous[1], interval[1]);
+        if (previous && interval[0] <= previous[1])
+          previous[1] = Math.max(previous[1], interval[1]);
         else merged.push(interval);
       }
       if (merged.length) {
-        const net = schedule.expectedWorkMinutes ?? Math.max(0, (end - start) / 60_000 - expectedBreakMinutes);
-        const elapsedTraining = merged.reduce((sum, [from, to]) => sum + (to - from) / 60_000, 0);
+        const net =
+          schedule.expectedWorkMinutes ??
+          Math.max(0, (end - start) / 60_000 - expectedBreakMinutes);
+        const elapsedTraining = merged.reduce(
+          (sum, [from, to]) => sum + (to - from) / 60_000,
+          0,
+        );
         trainingMinutes = Math.min(net, Math.floor(elapsedTraining));
         const first = merged[0];
         const last = merged.at(-1)!;
         schedule = {
           ...schedule,
-          scheduleStartAt: first[0] === start ? new Date(first[1]) : schedule.scheduleStartAt,
-          scheduleEndAt: last[1] === end ? new Date(last[0]) : schedule.scheduleEndAt,
+          scheduleStartAt:
+            first[0] === start ? new Date(first[1]) : schedule.scheduleStartAt,
+          scheduleEndAt:
+            last[1] === end ? new Date(last[0]) : schedule.scheduleEndAt,
           expectedWorkMinutes: Math.max(0, net - trainingMinutes),
-          fullDayWorkMinutes: Math.max(0, (schedule.fullDayWorkMinutes ?? net) - trainingMinutes),
-          halfDayWorkMinutes: Math.max(0, (schedule.halfDayWorkMinutes ?? 0) - trainingMinutes),
+          fullDayWorkMinutes: Math.max(
+            0,
+            (schedule.fullDayWorkMinutes ?? net) - trainingMinutes,
+          ),
+          halfDayWorkMinutes: Math.max(
+            0,
+            (schedule.halfDayWorkMinutes ?? 0) - trainingMinutes,
+          ),
         };
       }
     }

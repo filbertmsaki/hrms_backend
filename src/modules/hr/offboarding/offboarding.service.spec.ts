@@ -543,9 +543,7 @@ describe('OffboardingService', () => {
       employee: { id: 501, company_id: 10, company_user: { id: 11 } },
     });
 
-    await expect(
-      service.finalizeOffboarding(10, 88, actor),
-    ).rejects.toThrow(
+    await expect(service.finalizeOffboarding(10, 88, actor)).rejects.toThrow(
       'All settlement items must be resolved before finalization',
     );
 

@@ -152,22 +152,37 @@ export class EvaluationController {
   }
   @Post(':id/additional-assessments')
   @KpiPermissions(...readers)
-  submitAdditionalAssessment(@Req() req: SessionRequest, @Param('id', ParseIntPipe) id: number, @Body() dto: AdditionalAssessmentDto) {
+  submitAdditionalAssessment(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: AdditionalAssessmentDto,
+  ) {
     return this.service.submitAdditionalAssessment(req.user, id, dto);
   }
   @Post(':id/additional-evaluators')
   @KpiPermissions(...hrReviewers, ...administrators)
-  assignAdditionalEvaluator(@Req() req: SessionRequest, @Param('id', ParseIntPipe) id: number, @Body() dto: AssignAdditionalEvaluatorDto) {
+  assignAdditionalEvaluator(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: AssignAdditionalEvaluatorDto,
+  ) {
     return this.service.assignAdditionalEvaluator(req.user, id, dto);
   }
   @Get(':id/development')
   @KpiPermissions(...readers)
-  developmentHistory(@Req() req: SessionRequest, @Param('id', ParseIntPipe) id: number) {
+  developmentHistory(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
     return this.service.developmentHistory(req.user, id);
   }
   @Post(':id/development')
   @KpiPermissions(...readers)
-  recordDevelopment(@Req() req: SessionRequest, @Param('id', ParseIntPipe) id: number, @Body() dto: EvaluationDevelopmentDto) {
+  recordDevelopment(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: EvaluationDevelopmentDto,
+  ) {
     return this.service.recordDevelopment(req.user, id, dto);
   }
   @Get() @KpiPermissions(...readers) list(@Req() req: SessionRequest) {

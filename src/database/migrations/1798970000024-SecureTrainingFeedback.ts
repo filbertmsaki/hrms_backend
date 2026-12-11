@@ -16,11 +16,14 @@ export class SecureTrainingFeedback1798970000024 implements MigrationInterface {
       ADD COLUMN baseline_score numeric(5,2) CHECK (baseline_score BETWEEN 0 AND 100),
       ADD COLUMN followup_score numeric(5,2) CHECK (followup_score BETWEEN 0 AND 100),
       ADD CONSTRAINT training_effectiveness_pair CHECK ((baseline_score IS NULL) = (followup_score IS NULL))`);
-    await ensurePermissions(db, [{
-      name: permission,
-      displayName: 'Read confidential training feedback',
-      description: 'View training feedback for employees within the role’s authorized scope.',
-    }]);
+    await ensurePermissions(db, [
+      {
+        name: permission,
+        displayName: 'Read confidential training feedback',
+        description:
+          'View training feedback for employees within the role’s authorized scope.',
+      },
+    ]);
     await grantPermissionsToSystemRoles(db, grants);
   }
 

@@ -40,22 +40,41 @@ export class SmsService {
     smsMessage: string,
     companyId: number | null,
   ): Promise<SmsSendResult> {
-    const { url, password, username, shortcode, channel, timeoutMs, testRecipient, allowInternational, tariff } =
-      await this.settings.deliveryGateway(companyId);
+    const {
+      url,
+      password,
+      username,
+      shortcode,
+      channel,
+      timeoutMs,
+      testRecipient,
+      allowInternational,
+      tariff,
+    } = await this.settings.deliveryGateway(companyId);
     const reference = String(Date.now());
     const international = phone.trim().replace(/[\s()-]/g, '');
-    const normalizedPhone = normalizeTanzaniaPhone(phone) ??
-      (allowInternational && /^\+[1-9]\d{6,14}$/.test(international) && !international.startsWith('+255')
-        ? international : null);
+    const normalizedPhone =
+      normalizeTanzaniaPhone(phone) ??
+      (allowInternational &&
+      /^\+[1-9]\d{6,14}$/.test(international) &&
+      !international.startsWith('+255')
+        ? international
+        : null);
     if (!normalizedPhone) {
-      throw Object.assign(new Error('Phone number must be valid and permitted by the SMS gateway policy'),
-        { code: 'INVALID_RECIPIENT' });
+      throw Object.assign(
+        new Error(
+          'Phone number must be valid and permitted by the SMS gateway policy',
+        ),
+        { code: 'INVALID_RECIPIENT' },
+      );
     }
     const gatewayMsisdn = (testRecipient ?? normalizedPhone).slice(1);
     const content = testRecipient ? '[TEST] HRMS SMS routing test' : smsMessage;
     const segmentCount = smsSegmentCount(content);
     if (segmentCount > 6) {
-      throw Object.assign(new Error('SMS exceeds six message segments'), { code: 'PROVIDER_REJECTED' });
+      throw Object.assign(new Error('SMS exceeds six message segments'), {
+        code: 'PROVIDER_REJECTED',
+      });
     }
 
     const response = await axios.get<string>(url, {
@@ -102,11 +121,14 @@ export class SmsService {
     const safeResponse = redact(rawResponse);
 
     if (providerCode !== '200') {
-      throw Object.assign(new Error(
-        providerMessage
-          ? `SMS gateway rejected the request (${providerCode ?? 'unknown'}): ${providerMessage}`
-          : `SMS gateway rejected the request (${providerCode ?? 'unknown'})`,
-      ), { code: providerCode ? 'PROVIDER_REJECTED' : 'SUBMISSION_UNKNOWN' });
+      throw Object.assign(
+        new Error(
+          providerMessage
+            ? `SMS gateway rejected the request (${providerCode ?? 'unknown'}): ${providerMessage}`
+            : `SMS gateway rejected the request (${providerCode ?? 'unknown'})`,
+        ),
+        { code: providerCode ? 'PROVIDER_REJECTED' : 'SUBMISSION_UNKNOWN' },
+      );
     }
 
     this.logger.log(
@@ -119,7 +141,12 @@ export class SmsService {
       providerMessage,
       rawResponse: safeResponse,
       segmentCount,
-      ...(tariff && { estimatedCost: { amount: new Decimal(tariff.per_segment).mul(segmentCount).toFixed(6), currency: tariff.currency } }),
+      ...(tariff && {
+        estimatedCost: {
+          amount: new Decimal(tariff.per_segment).mul(segmentCount).toFixed(6),
+          currency: tariff.currency,
+        },
+      }),
     };
   }
 
@@ -180,7 +207,7 @@ export class SmsService {
 export function smsSegmentCount(message: string): number {
   const basic = new Set(
     '@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?¡' +
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà',
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà',
   );
   const extended = new Set('\f^{}\\[~]|€');
   let septets = 0;

@@ -7,7 +7,14 @@ import {
   Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { DataSource, EntityManager, In, IsNull, LessThanOrEqual, MoreThanOrEqual } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  In,
+  IsNull,
+  LessThanOrEqual,
+  MoreThanOrEqual,
+} from 'typeorm';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { narrowActorToPermissions } from '../../../common/utils/access-grants.util';
 import { hasPermission } from '../../../common/utils/permission.util';
@@ -152,13 +159,11 @@ export class TrainingService {
   async configuration(actor: AuthenticatedUser) {
     const companyId = this.access.ensureActorCompanyId(actor);
     const [programs, providers, budgets] = await Promise.all([
-      this.db
-        .getRepository(TrainingProgram)
-        .find({
-          where: { companyId },
-          order: { code: 'ASC', revision: 'DESC' },
-          take: 1000,
-        }),
+      this.db.getRepository(TrainingProgram).find({
+        where: { companyId },
+        order: { code: 'ASC', revision: 'DESC' },
+        take: 1000,
+      }),
       this.db
         .getRepository(TrainingProvider)
         .find({ where: { companyId }, order: { name: 'ASC' }, take: 1000 }),
@@ -229,8 +234,13 @@ export class TrainingService {
     return this.db.transaction(async (manager) => {
       await this.lock(manager, companyId);
       const gapRules = dto.gapRules ?? [];
-      if (new Set(gapRules.map(({ type, code }) => type + ':' + code)).size !== gapRules.length)
-        throw new BadRequestException('Each performance gap can appear once per program.');
+      if (
+        new Set(gapRules.map(({ type, code }) => type + ':' + code)).size !==
+        gapRules.length
+      )
+        throw new BadRequestException(
+          'Each performance gap can appear once per program.',
+        );
       for (const rule of gapRules) {
         const [known] = await manager.query(
           rule.type === 'KPI'
@@ -238,7 +248,10 @@ export class TrainingService {
             : "SELECT 1 FROM phase4_evaluation_template_versions template, LATERAL jsonb_array_elements(template.config->'competencies') criterion WHERE template.company_id = $1 AND template.published_at IS NOT NULL AND criterion->>'code' = $2 LIMIT 1",
           [companyId, rule.code],
         );
-        if (!known) throw new BadRequestException('Choose a published KPI or competency code in this company.');
+        if (!known)
+          throw new BadRequestException(
+            'Choose a published KPI or competency code in this company.',
+          );
       }
       if (
         !(await manager.existsBy(TrainingProvider, {
@@ -321,28 +334,56 @@ export class TrainingService {
     });
     const title = trainingNotices[action];
     if (title && participantId) {
-      await this.notifyParticipants(manager, session.companyId, [participantId], action, title, event.id);
+      await this.notifyParticipants(
+        manager,
+        session.companyId,
+        [participantId],
+        action,
+        title,
+        event.id,
+      );
     }
     return event;
   }
 
-  private async notifyParticipants(manager: EntityManager, companyId: number, participantIds: number[],
-    action: string, title: string, eventId: number) {
+  private async notifyParticipants(
+    manager: EntityManager,
+    companyId: number,
+    participantIds: number[],
+    action: string,
+    title: string,
+    eventId: number,
+  ) {
     if (!participantIds.length) return;
-    const recipients = await manager.query<Array<{ member_id: number; participant_id: number }>>(`
+    const recipients = await manager.query<
+      Array<{ member_id: number; participant_id: number }>
+    >(
+      `
       SELECT member.id AS member_id, participant.id AS participant_id FROM training_participants participant
       JOIN employees employee ON employee.company_id = participant.company_id AND employee.id = participant.employee_id
       JOIN company_users member ON member.company_id = employee.company_id AND member.id = employee.company_user_id
       WHERE participant.company_id = $1 AND participant.id = ANY($2::int[]) AND member.status = 'active'
-    `, [companyId, participantIds]);
+    `,
+      [companyId, participantIds],
+    );
     for (const row of recipients) {
-      await this.notifications.createAndPush({
-        company_id: companyId, receiver_company_user_id: row.member_id, category: NotificationCategoryEnum.HR,
-        event_key: 'hr.training.' + action.toLowerCase(), recipient_type: 'EMPLOYEE',
-        title, message: 'Open My Training to view the update.', action_url: '/dashboard/me/training',
-        entity_type: 'training_participant', entity_id: row.participant_id, related_module: 'training',
-        dedupe_key: 'training:decision:' + eventId + ':' + row.participant_id,
-      }, manager);
+      await this.notifications.createAndPush(
+        {
+          company_id: companyId,
+          receiver_company_user_id: row.member_id,
+          category: NotificationCategoryEnum.HR,
+          event_key: 'hr.training.' + action.toLowerCase(),
+          recipient_type: 'EMPLOYEE',
+          title,
+          message: 'Open My Training to view the update.',
+          action_url: '/dashboard/me/training',
+          entity_type: 'training_participant',
+          entity_id: row.participant_id,
+          related_module: 'training',
+          dedupe_key: 'training:decision:' + eventId + ':' + row.participant_id,
+        },
+        manager,
+      );
     }
   }
 
@@ -522,7 +563,10 @@ export class TrainingService {
         reason: dto.reason?.trim(),
       };
       const affected = ['CANCEL', 'RESCHEDULE'].includes(dto.action)
-        ? await manager.find(TrainingParticipant, { where: { companyId, sessionId: id, status: In(awaitingAttendance) }, select: { id: true } })
+        ? await manager.find(TrainingParticipant, {
+            where: { companyId, sessionId: id, status: In(awaitingAttendance) },
+            select: { id: true },
+          })
         : [];
       if (approval && row.requestedBy === scoped.companyMembershipId)
         throw new ForbiddenException(
@@ -658,18 +702,49 @@ export class TrainingService {
         }
       }
       await manager.save(row);
-      const event = await this.event(manager, scoped, row, dto.action, null, details);
-      if (affected.length) await this.notifyParticipants(manager, companyId, affected.map((person) => person.id),
-        dto.action, trainingNotices[dto.action], event.id);
+      const event = await this.event(
+        manager,
+        scoped,
+        row,
+        dto.action,
+        null,
+        details,
+      );
+      if (affected.length)
+        await this.notifyParticipants(
+          manager,
+          companyId,
+          affected.map((person) => person.id),
+          dto.action,
+          trainingNotices[dto.action],
+          event.id,
+        );
       return row;
     });
   }
 
-  async calendarPage(actor: AuthenticatedUser, management: boolean, filters: TrainingCalendarDto) {
+  async calendarPage(
+    actor: AuthenticatedUser,
+    management: boolean,
+    filters: TrainingCalendarDto,
+  ) {
     const page = filters.page ?? 1;
     const pageSize = filters.pageSize ?? 40;
-    const rows = await this.calendar(actor, management, filters.from, filters.to, filters, false, { page, pageSize });
-    return { rows: rows.slice(0, pageSize), page, pageSize, hasNext: rows.length > pageSize };
+    const rows = await this.calendar(
+      actor,
+      management,
+      filters.from,
+      filters.to,
+      filters,
+      false,
+      { page, pageSize },
+    );
+    return {
+      rows: rows.slice(0, pageSize),
+      page,
+      pageSize,
+      hasNext: rows.length > pageSize,
+    };
   }
 
   async calendar(
@@ -681,49 +756,127 @@ export class TrainingService {
     exportOnly = false,
     pagination?: { page: number; pageSize: number },
   ) {
-    const rosterPermissions = ['training:manage', 'training:approve', 'training:verify', 'training:certify', 'training:read-feedback', 'training:export'];
+    const rosterPermissions = [
+      'training:manage',
+      'training:approve',
+      'training:verify',
+      'training:certify',
+      'training:read-feedback',
+      'training:export',
+    ];
     const feedbackExport = exportOnly && filters.report === 'effectiveness';
-    if (feedbackExport && !hasPermission(actor.permissions, 'training:read-feedback'))
-      throw new ForbiddenException('Training feedback access is required for the effectiveness report.');
-    const exportActor = feedbackExport ? narrowActorToPermissions(actor, ['training:export', 'training:read-feedback'], true) : actor;
-    const possible = !management ? ['training:own'] : exportOnly ? ['training:export'] :
-      [...rosterPermissions, 'training:budget'].filter((permission) => hasPermission(actor.permissions, permission));
-    if (!possible.length) throw new ForbiddenException('Training permission is required.');
+    if (
+      feedbackExport &&
+      !hasPermission(actor.permissions, 'training:read-feedback')
+    )
+      throw new ForbiddenException(
+        'Training feedback access is required for the effectiveness report.',
+      );
+    const exportActor = feedbackExport
+      ? narrowActorToPermissions(
+          actor,
+          ['training:export', 'training:read-feedback'],
+          true,
+        )
+      : actor;
+    const possible = !management
+      ? ['training:own']
+      : exportOnly
+        ? ['training:export']
+        : [...rosterPermissions, 'training:budget'].filter((permission) =>
+            hasPermission(actor.permissions, permission),
+          );
+    if (!possible.length)
+      throw new ForbiddenException('Training permission is required.');
     const scoped = this.authorize(actor, possible[0]);
     const companyId = scoped.companyId!;
     const start = normalizeDateInput(from, 'from');
     const end = normalizeDateInput(to, 'to');
-    if (end < start || Date.parse(end) - Date.parse(start) > 370 * dayMilliseconds)
+    if (
+      end < start ||
+      Date.parse(end) - Date.parse(start) > 370 * dayMilliseconds
+    )
       throw new BadRequestException('Choose a range of up to one year.');
 
-    const scopes = new Map(await Promise.all(possible.map(async (permission) => [
-      permission, await this.access.getAccessibleEmployeeIds(feedbackExport ? exportActor : this.authorize(actor, permission)),
-    ] as const)));
-    const roster = possible.filter(permission => permission !== 'training:budget');
-    const union = (permissions: string[]) => permissions.some(permission => scopes.get(permission) === null)
-      ? null : [...new Set(permissions.flatMap(permission => scopes.get(permission) ?? []))];
+    const scopes = new Map(
+      await Promise.all(
+        possible.map(
+          async (permission) =>
+            [
+              permission,
+              await this.access.getAccessibleEmployeeIds(
+                feedbackExport
+                  ? exportActor
+                  : this.authorize(actor, permission),
+              ),
+            ] as const,
+        ),
+      ),
+    );
+    const roster = possible.filter(
+      (permission) => permission !== 'training:budget',
+    );
+    const union = (permissions: string[]) =>
+      permissions.some((permission) => scopes.get(permission) === null)
+        ? null
+        : [
+            ...new Set(
+              permissions.flatMap((permission) => scopes.get(permission) ?? []),
+            ),
+          ];
     const allowed = management ? union(roster) : [scoped.employeeId ?? 0];
     const metricScope = management ? union(possible) : allowed;
-    const inScope = (ids: number[] | null | undefined, employeeId: number) => ids === null || Boolean(ids?.includes(employeeId));
-    const filterByParticipant = Boolean(filters.employeeId || filters.branchId || filters.departmentId || filters.assigned || filters.participantId);
-    if (filterByParticipant && !roster.length) throw new ForbiddenException('Training roster access is required to filter by participant.');
-    if (filters.employeeId && !inScope(allowed, filters.employeeId)) throw new NotFoundException('Training participant not found.');
+    const inScope = (ids: number[] | null | undefined, employeeId: number) =>
+      ids === null || Boolean(ids?.includes(employeeId));
+    const filterByParticipant = Boolean(
+      filters.employeeId ||
+      filters.branchId ||
+      filters.departmentId ||
+      filters.assigned ||
+      filters.participantId,
+    );
+    if (filterByParticipant && !roster.length)
+      throw new ForbiddenException(
+        'Training roster access is required to filter by participant.',
+      );
+    if (filters.employeeId && !inScope(allowed, filters.employeeId))
+      throw new NotFoundException('Training participant not found.');
 
-    const sessionsQuery = this.db.getRepository(TrainingSession).createQueryBuilder('session')
-      .innerJoin(TrainingProgram, 'program', 'program.companyId = session.companyId AND program.id = session.programId')
+    const sessionsQuery = this.db
+      .getRepository(TrainingSession)
+      .createQueryBuilder('session')
+      .innerJoin(
+        TrainingProgram,
+        'program',
+        'program.companyId = session.companyId AND program.id = session.programId',
+      )
       .where('session.companyId = :companyId', { companyId })
-      .andWhere("session.startsAt < (:end::date + 1)::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam' AND session.endsAt > :start::date::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam'", { start, end });
-    if (!management) sessionsQuery.andWhere('session.status IN (:...statuses)', { statuses: liveSessions });
+      .andWhere(
+        "session.startsAt < (:end::date + 1)::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam' AND session.endsAt > :start::date::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam'",
+        { start, end },
+      );
+    if (!management)
+      sessionsQuery.andWhere('session.status IN (:...statuses)', {
+        statuses: liveSessions,
+      });
     const columns = {
-      'program.providerId': filters.providerId, 'program.category': filters.category,
-      'program.mandatory': filters.mandatory === undefined ? undefined : filters.mandatory === 'true',
-      'session.trainer': filters.trainer, 'session.venue': filters.venue, 'session.delivery': filters.delivery,
+      'program.providerId': filters.providerId,
+      'program.category': filters.category,
+      'program.mandatory':
+        filters.mandatory === undefined
+          ? undefined
+          : filters.mandatory === 'true',
+      'session.trainer': filters.trainer,
+      'session.venue': filters.venue,
+      'session.delivery': filters.delivery,
       'session.status': filters.status,
     };
     for (const [column, value] of Object.entries(columns)) {
       if (value !== undefined && value !== '') {
         const parameter = column.replace('.', '_');
-        sessionsQuery.andWhere(`${column} = :${parameter}`, { [parameter]: value });
+        sessionsQuery.andWhere(`${column} = :${parameter}`, {
+          [parameter]: value,
+        });
       }
     }
     const participantFilters = [
@@ -732,92 +885,214 @@ export class TrainingService {
       ['participant.department_id', 'departmentId', filters.departmentId],
       ['participant.id', 'participantId', filters.participantId],
     ] as const;
-    const conditions = participantFilters.flatMap(([column, param, value]) => value ? [`AND ${column} = :${param}`] : []).join(' ');
-    const parameters = Object.fromEntries(participantFilters.flatMap(([, param, value]) => value ? [[param, value]] : []));
+    const conditions = participantFilters
+      .flatMap(([column, param, value]) =>
+        value ? [`AND ${column} = :${param}`] : [],
+      )
+      .join(' ');
+    const parameters = Object.fromEntries(
+      participantFilters.flatMap(([, param, value]) =>
+        value ? [[param, value]] : [],
+      ),
+    );
     if (filterByParticipant) {
-      sessionsQuery.andWhere(`${filters.assigned === 'false' ? 'NOT ' : ''}EXISTS (
+      sessionsQuery.andWhere(
+        `${filters.assigned === 'false' ? 'NOT ' : ''}EXISTS (
         SELECT 1 FROM training_participants participant
         JOIN employees employee ON employee.company_id = participant.company_id AND employee.id = participant.employee_id
         WHERE participant.company_id = session.company_id AND participant.session_id = session.id
         AND (:allParticipants OR employee.id IN (:...allowedIds)) ${conditions}
-      )`, { ...parameters, allParticipants: allowed === null, allowedIds: allowed?.length ? allowed : [0] });
+      )`,
+        {
+          ...parameters,
+          allParticipants: allowed === null,
+          allowedIds: allowed?.length ? allowed : [0],
+        },
+      );
     }
-    sessionsQuery.orderBy('session.startsAt', 'ASC').addOrderBy('session.id', 'ASC');
-    if (pagination) sessionsQuery.offset((pagination.page - 1) * pagination.pageSize).limit(pagination.pageSize + 1);
+    sessionsQuery
+      .orderBy('session.startsAt', 'ASC')
+      .addOrderBy('session.id', 'ASC');
+    if (pagination)
+      sessionsQuery
+        .offset((pagination.page - 1) * pagination.pageSize)
+        .limit(pagination.pageSize + 1);
     const [sessions, programs] = await Promise.all([
       sessionsQuery.getMany(),
       this.db.getRepository(TrainingProgram).findBy({ companyId }),
     ]);
-    const programById = new Map(programs.map(program => [program.id, program]));
-    const participants = sessions.length && (metricScope === null || metricScope.length)
-      ? await this.db.getRepository(TrainingParticipant).createQueryBuilder('participant')
-        .innerJoin(Employee, 'employee', 'employee.company_id = participant.company_id AND employee.id = participant.employee_id')
-        .where('participant.company_id = :companyId AND participant.session_id = ANY(:sessionIds::int[])', { companyId, sessionIds: sessions.map(({ id }) => id) })
-        .andWhere(`(:allMetricParticipants OR employee.id IN (:...metricIds)) ${conditions}`,
-          { ...parameters, allMetricParticipants: metricScope === null, metricIds: metricScope?.length ? metricScope : [0] })
-        .getMany() : [];
+    const programById = new Map(
+      programs.map((program) => [program.id, program]),
+    );
+    const participants =
+      sessions.length && (metricScope === null || metricScope.length)
+        ? await this.db
+            .getRepository(TrainingParticipant)
+            .createQueryBuilder('participant')
+            .innerJoin(
+              Employee,
+              'employee',
+              'employee.company_id = participant.company_id AND employee.id = participant.employee_id',
+            )
+            .where(
+              'participant.company_id = :companyId AND participant.session_id = ANY(:sessionIds::int[])',
+              { companyId, sessionIds: sessions.map(({ id }) => id) },
+            )
+            .andWhere(
+              `(:allMetricParticipants OR employee.id IN (:...metricIds)) ${conditions}`,
+              {
+                ...parameters,
+                allMetricParticipants: metricScope === null,
+                metricIds: metricScope?.length ? metricScope : [0],
+              },
+            )
+            .getMany()
+        : [];
     const participantsBySession = new Map<number, TrainingParticipant[]>();
     for (const participant of participants) {
       const group = participantsBySession.get(participant.sessionId) ?? [];
       group.push(participant);
       participantsBySession.set(participant.sessionId, group);
     }
-    const visibleIds = participants.filter(({ employeeId }) => inScope(allowed, employeeId)).map(({ id }) => id);
+    const visibleIds = participants
+      .filter(({ employeeId }) => inScope(allowed, employeeId))
+      .map(({ id }) => id);
     const certificates = visibleIds.length
-      ? await this.db.getRepository(TrainingCertificate).createQueryBuilder('certificate')
-        .where('certificate.companyId = :companyId AND certificate.participantId = ANY(:visibleIds::int[])', { companyId, visibleIds }).getMany() : [];
+      ? await this.db
+          .getRepository(TrainingCertificate)
+          .createQueryBuilder('certificate')
+          .where(
+            'certificate.companyId = :companyId AND certificate.participantId = ANY(:visibleIds::int[])',
+            { companyId, visibleIds },
+          )
+          .getMany()
+      : [];
     const certificatesByParticipant = new Map<number, TrainingCertificate[]>();
     for (const certificate of certificates) {
-      const group = certificatesByParticipant.get(certificate.participantId) ?? [];
+      const group =
+        certificatesByParticipant.get(certificate.participantId) ?? [];
       group.push(certificate);
       certificatesByParticipant.set(certificate.participantId, group);
     }
 
-    return sessions.map(row => {
+    return sessions.map((row) => {
       const records = participantsBySession.get(row.id) ?? [];
-      const visible = records.filter(({ employeeId }) => inScope(allowed, employeeId));
-      const { meetingUrl, estimatedCost, actualCost, materialReference, ...shared } = row;
-      const attends = visible.some(({ status }) => reservedSeats.some(value => value === status));
+      const visible = records.filter(({ employeeId }) =>
+        inScope(allowed, employeeId),
+      );
+      const {
+        meetingUrl,
+        estimatedCost,
+        actualCost,
+        materialReference,
+        ...shared
+      } = row;
+      const attends = visible.some(({ status }) =>
+        reservedSeats.some((value) => value === status),
+      );
       return {
         ...shared,
         program: programById.get(row.programId),
         metrics: {
           participants: records.length,
-          completed: records.filter(person => person.status === 'COMPLETED').length,
+          completed: records.filter((person) => person.status === 'COMPLETED')
+            .length,
         },
-        participants: visible.map(person => {
-          const feedback = feedbackExport || (management && !exportOnly && inScope(scopes.get('training:read-feedback'), person.employeeId));
-          const assessor = management && !exportOnly && inScope(scopes.get('training:verify'), person.employeeId);
+        participants: visible.map((person) => {
+          const feedback =
+            feedbackExport ||
+            (management &&
+              !exportOnly &&
+              inScope(scopes.get('training:read-feedback'), person.employeeId));
+          const assessor =
+            management &&
+            !exportOnly &&
+            inScope(scopes.get('training:verify'), person.employeeId);
           return {
-            id: person.id, employeeId: person.employeeId, employeeName: person.employeeName, status: person.status,
-            mandatory: person.mandatory, version: person.version,
-            ...(!management || assessor ? { assessmentScore: person.assessmentScore, verifiedFrom: person.verifiedFrom, verifiedTo: person.verifiedTo } : {}),
-            ...(exportOnly && filters.report === 'hours' ? {
-              verifiedMinutes: person.verifiedFrom && person.verifiedTo
-                ? Math.max(0, (person.verifiedTo.getTime() - person.verifiedFrom.getTime()) / 60_000) : 0,
-            } : {}),
-            ...(!management || feedback ? {
-              learnerFeedback: person.learnerFeedback, learnerSatisfaction: person.learnerSatisfaction,
-            } : {}),
-            ...(feedback ? {
-              managerFeedback: person.managerFeedback, baselineScore: person.baselineScore, followupScore: person.followupScore,
-            } : {}),
-            ...(management && (assessor || feedback) ? { hasManagerFeedback: Boolean(person.managerFeedback), hasLearnerFeedback: Boolean(person.learnerFeedback) } : {}),
-            certificates: (certificatesByParticipant.get(person.id) ?? []).map(({ id, issuedOn, expiresOn, revokedAt }) => ({ id, issuedOn, expiresOn, revokedAt })),
+            id: person.id,
+            employeeId: person.employeeId,
+            employeeName: person.employeeName,
+            status: person.status,
+            mandatory: person.mandatory,
+            version: person.version,
+            ...(!management || assessor
+              ? {
+                  assessmentScore: person.assessmentScore,
+                  verifiedFrom: person.verifiedFrom,
+                  verifiedTo: person.verifiedTo,
+                }
+              : {}),
+            ...(exportOnly && filters.report === 'hours'
+              ? {
+                  verifiedMinutes:
+                    person.verifiedFrom && person.verifiedTo
+                      ? Math.max(
+                          0,
+                          (person.verifiedTo.getTime() -
+                            person.verifiedFrom.getTime()) /
+                            60_000,
+                        )
+                      : 0,
+                }
+              : {}),
+            ...(!management || feedback
+              ? {
+                  learnerFeedback: person.learnerFeedback,
+                  learnerSatisfaction: person.learnerSatisfaction,
+                }
+              : {}),
+            ...(feedback
+              ? {
+                  managerFeedback: person.managerFeedback,
+                  baselineScore: person.baselineScore,
+                  followupScore: person.followupScore,
+                }
+              : {}),
+            ...(management && (assessor || feedback)
+              ? {
+                  hasManagerFeedback: Boolean(person.managerFeedback),
+                  hasLearnerFeedback: Boolean(person.learnerFeedback),
+                }
+              : {}),
+            certificates: (certificatesByParticipant.get(person.id) ?? []).map(
+              ({ id, issuedOn, expiresOn, revokedAt }) => ({
+                id,
+                issuedOn,
+                expiresOn,
+                revokedAt,
+              }),
+            ),
           };
         }),
-        ...(!exportOnly && (scopes.get('training:manage') === null || (!management && attends)) ? { meetingUrl, materialReference } : {}),
-        ...(!exportOnly && scopes.get('training:budget') === null ? { estimatedCost, actualCost } : {}),
+        ...(!exportOnly &&
+        (scopes.get('training:manage') === null || (!management && attends))
+          ? { meetingUrl, materialReference }
+          : {}),
+        ...(!exportOnly && scopes.get('training:budget') === null
+          ? { estimatedCost, actualCost }
+          : {}),
       };
     });
   }
 
-  async mandatoryCompliance(actor: AuthenticatedUser, filters: TrainingCalendarDto, permission: 'training:export' | 'training:manage' = 'training:export') {
+  async mandatoryCompliance(
+    actor: AuthenticatedUser,
+    filters: TrainingCalendarDto,
+    permission: 'training:export' | 'training:manage' = 'training:export',
+  ) {
     const scoped = this.authorize(actor, permission);
     const companyId = this.access.ensureActorCompanyId(scoped);
     const allowed = await this.access.getAccessibleEmployeeIds(scoped);
     const date = normalizeDateInput(filters.to, 'to');
-    return this.db.query<Array<{ employee: string; department: string | null; program: string; status: string }>>(`
+    return this.db.query<
+      Array<{
+        employee: string;
+        department: string | null;
+        program: string;
+        status: string;
+      }>
+    >(
+      `
       WITH program_versions AS (
         SELECT DISTINCT ON (code) code, title, mandatory, target_position_id, category, provider_id
         FROM training_program_versions WHERE company_id = $1 AND effective_from <= $3::date
@@ -858,11 +1133,28 @@ export class TrainingService {
         AND ($6::int IS NULL OR employee.primary_department_id = $6)
         AND ($7::text IS NULL OR program.category = $7) AND ($8::int IS NULL OR program.provider_id = $8)
       ORDER BY employee.first_name, employee.last_name, employee.id, program.code
-    `, [companyId, allowed, date, filters.employeeId ?? null, filters.branchId ?? null,
-      filters.departmentId ?? null, filters.category || null, filters.providerId ?? null]);
+    `,
+      [
+        companyId,
+        allowed,
+        date,
+        filters.employeeId ?? null,
+        filters.branchId ?? null,
+        filters.departmentId ?? null,
+        filters.category || null,
+        filters.providerId ?? null,
+      ],
+    );
   }
 
-  async needs(actor: AuthenticatedUser, personal: boolean, filters?: Pick<TrainingCalendarDto, 'employeeId' | 'branchId' | 'departmentId'>) {
+  async needs(
+    actor: AuthenticatedUser,
+    personal: boolean,
+    filters?: Pick<
+      TrainingCalendarDto,
+      'employeeId' | 'branchId' | 'departmentId'
+    >,
+  ) {
     const scoped = this.authorize(
       actor,
       personal ? 'training:own' : 'training:manage',
@@ -874,10 +1166,20 @@ export class TrainingService {
         : []
       : await this.access.getAccessibleEmployeeIds(scoped);
     if (filters?.employeeId || filters?.branchId || filters?.departmentId) {
-      employeeIds = (await this.db.query<Array<{ id: number }>>(`SELECT id FROM employees WHERE company_id = $1
+      employeeIds = (
+        await this.db.query<Array<{ id: number }>>(
+          `SELECT id FROM employees WHERE company_id = $1
         AND ($2::int[] IS NULL OR id = ANY($2)) AND ($3::int IS NULL OR id = $3)
         AND ($4::int IS NULL OR primary_branch_id = $4) AND ($5::int IS NULL OR primary_department_id = $5)`,
-      [companyId, employeeIds, filters.employeeId ?? null, filters.branchId ?? null, filters.departmentId ?? null])).map(row => row.id);
+          [
+            companyId,
+            employeeIds,
+            filters.employeeId ?? null,
+            filters.branchId ?? null,
+            filters.departmentId ?? null,
+          ],
+        )
+      ).map((row) => row.id);
     }
     const date = payrollBusinessDate();
     const standard = await this.db.query<
@@ -943,8 +1245,21 @@ export class TrainingService {
     `,
       [companyId, employeeIds, date],
     );
-    const results = await trainingKpiResults(this.db.manager, companyId, employeeIds, date);
-    const gaps = await this.db.query(trainingGapQuery, [companyId, employeeIds, date, personal, null, null, JSON.stringify(results)]);
+    const results = await trainingKpiResults(
+      this.db.manager,
+      companyId,
+      employeeIds,
+      date,
+    );
+    const gaps = await this.db.query(trainingGapQuery, [
+      companyId,
+      employeeIds,
+      date,
+      personal,
+      null,
+      null,
+      JSON.stringify(results),
+    ]);
     return [...standard, ...gaps];
   }
 
@@ -952,24 +1267,52 @@ export class TrainingService {
     const scoped = this.authorize(actor, 'training:manage');
     const companyId = this.access.ensureActorCompanyId(scoped);
     if (scoped.employeeId === dto.employeeId)
-      throw new ForbiddenException('A separate reviewer must decide this recommendation.');
+      throw new ForbiddenException(
+        'A separate reviewer must decide this recommendation.',
+      );
     return this.db.transaction(async (manager) => {
       await this.lock(manager, companyId);
-      const employee = await manager.findOneBy(Employee, { company_id: companyId, id: dto.employeeId });
+      const employee = await manager.findOneBy(Employee, {
+        company_id: companyId,
+        id: dto.employeeId,
+      });
       if (!employee) throw new NotFoundException('Employee not found.');
       await this.access.assertCanAccessEmployee(scoped, employee);
       const date = payrollBusinessDate();
-      const results = await trainingKpiResults(manager, companyId, [dto.employeeId], date);
+      const results = await trainingKpiResults(
+        manager,
+        companyId,
+        [dto.employeeId],
+        date,
+      );
       const [gap] = await manager.query(trainingGapQuery, [
-        companyId, [dto.employeeId], date, false, dto.programId, dto.sourceKey, JSON.stringify(results),
+        companyId,
+        [dto.employeeId],
+        date,
+        false,
+        dto.programId,
+        dto.sourceKey,
+        JSON.stringify(results),
       ]);
       if (!gap || gap.status !== 'GAP_REVIEW')
-        throw new ConflictException('This recommendation has changed or already been reviewed.');
-      await manager.query(`
+        throw new ConflictException(
+          'This recommendation has changed or already been reviewed.',
+        );
+      await manager.query(
+        `
         INSERT INTO training_gap_reviews (company_id, employee_id, program_id, source_key, decision, reason, reviewer_id)
         VALUES ($1,$2,$3,$4,$5,$6,$7)
-      `, [companyId, dto.employeeId, dto.programId, dto.sourceKey, dto.decision,
-        this.required(dto.reason, 'Review reason'), this.access.ensureActorMembershipId(scoped)]);
+      `,
+        [
+          companyId,
+          dto.employeeId,
+          dto.programId,
+          dto.sourceKey,
+          dto.decision,
+          this.required(dto.reason, 'Review reason'),
+          this.access.ensureActorMembershipId(scoped),
+        ],
+      );
       return { ...gap, status: dto.decision };
     });
   }
@@ -1099,12 +1442,30 @@ export class TrainingService {
         'The training falls outside the published working shift or on a holiday.',
       );
     }
-    const approvedLeaves = await manager.findBy(LeaveRequest, { company_id: row.companyId, employee_id: person.id, status: LeaveStatusEnum.APPROVED,
-      start_date: LessThanOrEqual(date), end_date: MoreThanOrEqual(date) });
-    if (approvedLeaves.some((leave) => {
-      const [from, to] = attendanceLeaveInterval(leave, schedule.scheduleStartAt!.getTime(), schedule.scheduleEndAt!.getTime(), date, schedule.timezone);
-      return from < to && from < row.endsAt.getTime() && to > row.startsAt.getTime();
-    })) throw new ConflictException('The session overlaps approved leave.');
+    const approvedLeaves = await manager.findBy(LeaveRequest, {
+      company_id: row.companyId,
+      employee_id: person.id,
+      status: LeaveStatusEnum.APPROVED,
+      start_date: LessThanOrEqual(date),
+      end_date: MoreThanOrEqual(date),
+    });
+    if (
+      approvedLeaves.some((leave) => {
+        const [from, to] = attendanceLeaveInterval(
+          leave,
+          schedule.scheduleStartAt!.getTime(),
+          schedule.scheduleEndAt!.getTime(),
+          date,
+          schedule.timezone,
+        );
+        return (
+          from < to &&
+          from < row.endsAt.getTime() &&
+          to > row.startsAt.getTime()
+        );
+      })
+    )
+      throw new ConflictException('The session overlaps approved leave.');
     return schedule;
   }
 
@@ -1406,7 +1767,9 @@ export class TrainingService {
             attendance < program.minimumAttendance
               ? 'PARTIAL'
               : program.passMark === null
-                ? (program.requiresCompletionApproval ? 'PENDING_COMPLETION' : 'COMPLETED')
+                ? program.requiresCompletionApproval
+                  ? 'PENDING_COMPLETION'
+                  : 'COMPLETED'
                 : 'ATTENDED';
           if (person.status === 'COMPLETED') person.completionAt = new Date();
           details.attendancePercent = attendance;
@@ -1424,18 +1787,36 @@ export class TrainingService {
             );
           person.assessmentScore = dto.score.toFixed(2);
           person.status =
-            dto.score >= program.passMark ? (program.requiresCompletionApproval ? 'PENDING_COMPLETION' : 'COMPLETED') : 'FAILED';
+            dto.score >= program.passMark
+              ? program.requiresCompletionApproval
+                ? 'PENDING_COMPLETION'
+                : 'COMPLETED'
+              : 'FAILED';
           person.completionAt =
             person.status === 'COMPLETED' ? new Date() : null;
           details.score = dto.score;
           break;
         case 'APPROVE_COMPLETION': {
-          if (row.status !== 'SCHEDULED' || person.status !== 'PENDING_COMPLETION')
-            throw new ConflictException('The participant is not awaiting completion approval.');
-          const outcome = await manager.findOne(TrainingEvent, { where: { companyId, sessionId: row.id,
-            participantId: id, action: In(['ATTENDANCE', 'ASSESS']) }, order: { id: 'DESC' } });
+          if (
+            row.status !== 'SCHEDULED' ||
+            person.status !== 'PENDING_COMPLETION'
+          )
+            throw new ConflictException(
+              'The participant is not awaiting completion approval.',
+            );
+          const outcome = await manager.findOne(TrainingEvent, {
+            where: {
+              companyId,
+              sessionId: row.id,
+              participantId: id,
+              action: In(['ATTENDANCE', 'ASSESS']),
+            },
+            order: { id: 'DESC' },
+          });
           if (!outcome || outcome.actorId === scoped.companyMembershipId)
-            throw new ForbiddenException('A different authorized approver must confirm the training outcome.');
+            throw new ForbiddenException(
+              'A different authorized approver must confirm the training outcome.',
+            );
           person.status = 'COMPLETED';
           person.completionAt = new Date();
           break;
@@ -1455,7 +1836,9 @@ export class TrainingService {
           person[feedback] = this.required(dto.reason, 'Feedback');
           if (dto.action === 'MANAGER_FEEDBACK') {
             if ((dto.baselineScore == null) !== (dto.followupScore == null))
-              throw new BadRequestException('Enter both effectiveness scores together.');
+              throw new BadRequestException(
+                'Enter both effectiveness scores together.',
+              );
             person.baselineScore = dto.baselineScore?.toFixed(2) ?? null;
             person.followupScore = dto.followupScore?.toFixed(2) ?? null;
           } else {
@@ -1465,37 +1848,86 @@ export class TrainingService {
         }
       }
       await manager.save(person);
-      const notificationAction = dto.action === 'CONFIRM' ? person.status
-        : ['ATTENDANCE', 'ASSESS', 'APPROVE_COMPLETION'].includes(dto.action) && person.status === 'COMPLETED' ? 'COMPLETED' : dto.action;
-      const event = await this.event(manager, scoped, row, dto.action, id, details);
+      const notificationAction =
+        dto.action === 'CONFIRM'
+          ? person.status
+          : ['ATTENDANCE', 'ASSESS', 'APPROVE_COMPLETION'].includes(
+                dto.action,
+              ) && person.status === 'COMPLETED'
+            ? 'COMPLETED'
+            : dto.action;
+      const event = await this.event(
+        manager,
+        scoped,
+        row,
+        dto.action,
+        id,
+        details,
+      );
       await this.actionQueue?.sync(manager, companyId, person.id);
-      if (notificationAction !== dto.action && trainingNotices[notificationAction]) {
-        await this.notifyParticipants(manager, companyId, [person.id], notificationAction, trainingNotices[notificationAction], event.id);
+      if (
+        notificationAction !== dto.action &&
+        trainingNotices[notificationAction]
+      ) {
+        await this.notifyParticipants(
+          manager,
+          companyId,
+          [person.id],
+          notificationAction,
+          trainingNotices[notificationAction],
+          event.id,
+        );
       }
-      const { managerFeedback, learnerFeedback, assessmentScore, verifiedFrom, verifiedTo,
-        baselineScore, followupScore, learnerSatisfaction, ...participant } = person;
-      const privateScope = !canSelfServe && hasPermission(actor.permissions, 'training:read-feedback')
-        ? await this.access.getAccessibleEmployeeIds(this.authorize(actor, 'training:read-feedback')) : [];
-      const privateAccess = privateScope === null || privateScope.includes(person.employeeId);
+      const {
+        managerFeedback,
+        learnerFeedback,
+        assessmentScore,
+        verifiedFrom,
+        verifiedTo,
+        baselineScore,
+        followupScore,
+        learnerSatisfaction,
+        ...participant
+      } = person;
+      const privateScope =
+        !canSelfServe &&
+        hasPermission(actor.permissions, 'training:read-feedback')
+          ? await this.access.getAccessibleEmployeeIds(
+              this.authorize(actor, 'training:read-feedback'),
+            )
+          : [];
+      const privateAccess =
+        privateScope === null || privateScope.includes(person.employeeId);
       return {
         ...participant,
-        ...(canSelfServe || privateAccess ? { learnerFeedback, learnerSatisfaction } : {}),
-        ...(privateAccess ? { managerFeedback, baselineScore, followupScore } : {}),
-        ...(canSelfServe || permission === 'training:verify' ? { assessmentScore, verifiedFrom, verifiedTo } : {}),
+        ...(canSelfServe || privateAccess
+          ? { learnerFeedback, learnerSatisfaction }
+          : {}),
+        ...(privateAccess
+          ? { managerFeedback, baselineScore, followupScore }
+          : {}),
+        ...(canSelfServe || permission === 'training:verify'
+          ? { assessmentScore, verifiedFrom, verifiedTo }
+          : {}),
       };
     });
   }
 
   async credentials(actor: AuthenticatedUser, employeeId?: number) {
     const personal = employeeId === undefined;
-    const scoped = this.authorize(actor, personal ? 'training:own' : 'training:certify');
+    const scoped = this.authorize(
+      actor,
+      personal ? 'training:own' : 'training:certify',
+    );
     const companyId = this.access.ensureActorCompanyId(scoped);
     const employee = await this.db.manager.findOneBy(Employee, {
-      company_id: companyId, id: employeeId ?? scoped.employeeId ?? 0,
+      company_id: companyId,
+      id: employeeId ?? scoped.employeeId ?? 0,
     });
     if (!employee) throw new NotFoundException('Employee not found.');
     if (!personal) await this.access.assertCanAccessEmployee(scoped, employee);
-    return this.db.query(`
+    return this.db.query(
+      `
       SELECT qualification.id, qualification.programme_name AS title, qualification.issuing_organization AS issuer,
         qualification.issue_date::text AS "issuedOn", qualification.expiry_date::text AS "expiresOn",
         CASE WHEN review.qualification_revision IS DISTINCT FROM qualification.updated_at
@@ -1524,76 +1956,160 @@ export class TrainingService {
       ) history ON true
       WHERE qualification.employee_id = $2
       ORDER BY qualification.issue_date DESC, qualification.id DESC
-    `, [companyId, employee.id, payrollBusinessDate(), !personal]);
+    `,
+      [companyId, employee.id, payrollBusinessDate(), !personal],
+    );
   }
 
-  async reviewCredential(actor: AuthenticatedUser, employeeId: number, id: number, dto: TrainingCredentialReviewDto) {
+  async reviewCredential(
+    actor: AuthenticatedUser,
+    employeeId: number,
+    id: number,
+    dto: TrainingCredentialReviewDto,
+  ) {
     const scoped = this.authorize(actor, 'training:certify');
     const companyId = this.access.ensureActorCompanyId(scoped);
     const memberId = this.access.ensureActorMembershipId(scoped);
     if (scoped.employeeId === employeeId)
-      throw new ForbiddenException('An independent reviewer must verify this credential.');
+      throw new ForbiddenException(
+        'An independent reviewer must verify this credential.',
+      );
     let signedEvidence = dto.signedEvidence;
     if (dto.lookupIssuer) {
       if (!dto.providerCode || signedEvidence || dto.action === 'REJECT')
-        throw new BadRequestException('Select an issuer connection for verification or revocation.');
-      const employee = await this.db.manager.findOneBy(Employee, { id: employeeId, company_id: companyId });
+        throw new BadRequestException(
+          'Select an issuer connection for verification or revocation.',
+        );
+      const employee = await this.db.manager.findOneBy(Employee, {
+        id: employeeId,
+        company_id: companyId,
+      });
       if (!employee) throw new NotFoundException('Employee not found.');
       await this.access.assertCanAccessEmployee(scoped, employee);
-      const [qualification] = await this.db.query<Array<{ issuer: string }>>(`SELECT issuing_organization AS issuer
-        FROM employee_professional_qualifications WHERE employee_id = $1 AND id = $2`, [employeeId, id]);
-      if (!qualification) throw new NotFoundException('Professional credential not found.');
-      signedEvidence = await this.evidence.issuerEvidence(companyId, dto.providerCode, qualification.issuer, {
-        employeeId, qualificationId: id, issuerReference: dto.issuerReference.trim(), credentialType: dto.credentialType,
-      });
+      const [qualification] = await this.db.query<Array<{ issuer: string }>>(
+        `SELECT issuing_organization AS issuer
+        FROM employee_professional_qualifications WHERE employee_id = $1 AND id = $2`,
+        [employeeId, id],
+      );
+      if (!qualification)
+        throw new NotFoundException('Professional credential not found.');
+      signedEvidence = await this.evidence.issuerEvidence(
+        companyId,
+        dto.providerCode,
+        qualification.issuer,
+        {
+          employeeId,
+          qualificationId: id,
+          issuerReference: dto.issuerReference.trim(),
+          credentialType: dto.credentialType,
+        },
+      );
     }
     return this.db.transaction(async (manager) => {
-      const employee = await manager.findOneBy(Employee, { id: employeeId, company_id: companyId });
+      const employee = await manager.findOneBy(Employee, {
+        id: employeeId,
+        company_id: companyId,
+      });
       if (!employee) throw new NotFoundException('Employee not found.');
       await this.access.assertCanAccessEmployee(scoped, employee);
-      const [credential] = await manager.query<Array<{ expires_on: string | null; revision: string;
-        issued_on: string; issuer: string }>>(
+      const [credential] = await manager.query<
+        Array<{
+          expires_on: string | null;
+          revision: string;
+          issued_on: string;
+          issuer: string;
+        }>
+      >(
         `SELECT expiry_date::text AS expires_on, updated_at::text AS revision,
             issue_date::text AS issued_on, issuing_organization AS issuer
-          FROM employee_professional_qualifications WHERE employee_id = $1 AND id = $2 FOR UPDATE`, [employeeId, id],
+          FROM employee_professional_qualifications WHERE employee_id = $1 AND id = $2 FOR UPDATE`,
+        [employeeId, id],
       );
-      if (!credential) throw new NotFoundException('Professional credential not found.');
-      if (Boolean(dto.providerCode) !== Boolean(signedEvidence) || (signedEvidence && dto.action === 'REJECT'))
-        throw new BadRequestException('Provide an issuer and signed evidence for verification or revocation.');
-      const issuer = dto.providerCode && signedEvidence ? await this.evidence.verify(manager, companyId, 'CREDENTIAL', {
-        providerCode: dto.providerCode, evidence: signedEvidence,
-      }) : null;
-      if (issuer && (issuer.employeeId !== employeeId || issuer.qualificationId !== id ||
-        issuer.issuer !== credential.issuer || issuer.issuedOn !== credential.issued_on ||
-        issuer.expiresOn !== credential.expires_on || issuer.credentialType !== dto.credentialType ||
-        issuer.issuerReference !== dto.issuerReference.trim() || issuer.status !== (dto.action === 'VERIFY' ? 'VALID' : 'REVOKED'))) {
-        throw new BadRequestException('The signed issuer evidence does not match this employee, credential, or decision.');
+      if (!credential)
+        throw new NotFoundException('Professional credential not found.');
+      if (
+        Boolean(dto.providerCode) !== Boolean(signedEvidence) ||
+        (signedEvidence && dto.action === 'REJECT')
+      )
+        throw new BadRequestException(
+          'Provide an issuer and signed evidence for verification or revocation.',
+        );
+      const issuer =
+        dto.providerCode && signedEvidence
+          ? await this.evidence.verify(manager, companyId, 'CREDENTIAL', {
+              providerCode: dto.providerCode,
+              evidence: signedEvidence,
+            })
+          : null;
+      if (
+        issuer &&
+        (issuer.employeeId !== employeeId ||
+          issuer.qualificationId !== id ||
+          issuer.issuer !== credential.issuer ||
+          issuer.issuedOn !== credential.issued_on ||
+          issuer.expiresOn !== credential.expires_on ||
+          issuer.credentialType !== dto.credentialType ||
+          issuer.issuerReference !== dto.issuerReference.trim() ||
+          issuer.status !== (dto.action === 'VERIFY' ? 'VALID' : 'REVOKED'))
+      ) {
+        throw new BadRequestException(
+          'The signed issuer evidence does not match this employee, credential, or decision.',
+        );
       }
       if (issuer) {
-        const [replay] = await manager.query<Array<{ id: number; matches: boolean }>>(
+        const [replay] = await manager.query<
+          Array<{ id: number; matches: boolean }>
+        >(
           `SELECT id, employee_id = $4 AND qualification_id = $5 AND qualification_revision = $6::timestamptz AND action = $7 AS matches
             FROM training_credential_reviews WHERE company_id = $1 AND provider_code = $2 AND provider_reference = $3`,
-          [companyId, dto.providerCode, issuer.reference, employeeId, id, credential.revision, dto.action],
+          [
+            companyId,
+            dto.providerCode,
+            issuer.reference,
+            employeeId,
+            id,
+            credential.revision,
+            dto.action,
+          ],
         );
         if (replay?.matches) return { id: replay.id };
-        if (replay) throw new ConflictException('This issuer reference already applies to a different credential review.');
+        if (replay)
+          throw new ConflictException(
+            'This issuer reference already applies to a different credential review.',
+          );
         const [outdated] = await manager.query(
           `SELECT 1 FROM training_credential_reviews
             WHERE company_id = $1 AND employee_id = $2 AND qualification_id = $3
               AND provider_code = $4 AND provider_issued_at >= $5::timestamptz LIMIT 1`,
           [companyId, employeeId, id, dto.providerCode, issuer.issuedAt],
         );
-        if (outdated) throw new ConflictException('A more recent issuer decision is already recorded.');
+        if (outdated)
+          throw new ConflictException(
+            'A more recent issuer decision is already recorded.',
+          );
       }
-      const [previous] = await manager.query<Array<{ action: string; current: boolean }>>(
+      const [previous] = await manager.query<
+        Array<{ action: string; current: boolean }>
+      >(
         `SELECT action, qualification_revision = $4::timestamptz AS current
           FROM training_credential_reviews WHERE company_id = $1 AND employee_id = $2 AND qualification_id = $3
-          ORDER BY id DESC LIMIT 1`, [companyId, employeeId, id, credential.revision],
+          ORDER BY id DESC LIMIT 1`,
+        [companyId, employeeId, id, credential.revision],
       );
-      if (dto.action === 'REVOKE' && !(previous?.action === 'VERIFY' && previous.current))
-        throw new ConflictException('Choose a currently verified credential to revoke.');
-      if (dto.renewalLeadDays && (!credential.expires_on || dto.action !== 'VERIFY'))
-        throw new BadRequestException('Renewal reminders require a verified credential with an expiry date.');
+      if (
+        dto.action === 'REVOKE' &&
+        !(previous?.action === 'VERIFY' && previous.current)
+      )
+        throw new ConflictException(
+          'Choose a currently verified credential to revoke.',
+        );
+      if (
+        dto.renewalLeadDays &&
+        (!credential.expires_on || dto.action !== 'VERIFY')
+      )
+        throw new BadRequestException(
+          'Renewal reminders require a verified credential with an expiry date.',
+        );
       const [review] = await manager.query<Array<{ id: number }>>(
         `INSERT INTO training_credential_reviews
           (company_id, employee_id, qualification_id, qualification_revision, qualification_snapshot, action, credential_type,
@@ -1603,12 +2119,29 @@ export class TrainingService {
           FROM employee_professional_qualifications WHERE employee_id = $2 AND id = $3
           ON CONFLICT DO NOTHING
           RETURNING id`,
-        [companyId, employeeId, id, dto.action, dto.credentialType,
-          this.required(dto.issuerReference, 'Issuer reference'), issuer?.reference ?? this.required(dto.evidenceReference, 'Evidence reference'),
-          dto.action === 'VERIFY' ? dto.reason?.trim() : this.required(dto.reason, 'Reason'),
-          dto.renewalLeadDays ?? null, memberId, issuer ? dto.providerCode : null, issuer?.reference ?? null, issuer?.issuedAt ?? null],
+        [
+          companyId,
+          employeeId,
+          id,
+          dto.action,
+          dto.credentialType,
+          this.required(dto.issuerReference, 'Issuer reference'),
+          issuer?.reference ??
+            this.required(dto.evidenceReference, 'Evidence reference'),
+          dto.action === 'VERIFY'
+            ? dto.reason?.trim()
+            : this.required(dto.reason, 'Reason'),
+          dto.renewalLeadDays ?? null,
+          memberId,
+          issuer ? dto.providerCode : null,
+          issuer?.reference ?? null,
+          issuer?.issuedAt ?? null,
+        ],
       );
-      if (!review) throw new ConflictException('The issuer reference has already been used.');
+      if (!review)
+        throw new ConflictException(
+          'The issuer reference has already been used.',
+        );
       return review;
     });
   }

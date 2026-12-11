@@ -315,14 +315,26 @@ export function validateEnrollment(
     (input.earnedPayrollWindow || Boolean(input.periodCalculation)) &&
     Boolean(
       input.employee.exitDate &&
-        date <= input.employee.exitDate &&
-        (!input.employee.hireDate || date >= input.employee.hireDate) &&
-        ['resigned', 'terminated', 'retired', 'deceased', 'exited', 'inactive'].includes(status),
+      date <= input.employee.exitDate &&
+      (!input.employee.hireDate || date >= input.employee.hireDate) &&
+      [
+        'resigned',
+        'terminated',
+        'retired',
+        'deceased',
+        'exited',
+        'inactive',
+      ].includes(status),
     );
   if (status === 'active') {
     add('EMPLOYEE_STATUS', 'ERROR', true, 'The employee is active.');
   } else if (earnedBeforeExit) {
-    add('EMPLOYEE_STATUS', 'ERROR', true, 'The employee has earned pay through the end of employment.');
+    add(
+      'EMPLOYEE_STATUS',
+      'ERROR',
+      true,
+      'The employee has earned pay through the end of employment.',
+    );
   } else if (WARNING_EMPLOYMENT_STATUSES.includes(status)) {
     add(
       'EMPLOYEE_STATUS',

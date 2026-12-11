@@ -198,15 +198,29 @@ describe('EmployeeMovementsService', () => {
     const validate = () => service['assertCaseTerms'](manager, movement);
     evaluations.findOne.mockResolvedValueOnce(null);
     await expect(validate()).rejects.toThrow('finalized for this employee');
-    expect(dataSource.manager.getRepository).toHaveBeenCalledWith(PerformanceEvaluation);
-    expect(evaluations.findOne).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 19, companyId: 10, employeeId: 2, status: 'finalized' },
-    }));
-    const evaluation = { id: 19, cycleId: 6, finalizedAt: new Date('2026-11-15T08:00:00Z'), ackStatus: 'acknowledged' };
-    evaluations.findOne.mockResolvedValueOnce({ ...evaluation, ackStatus: 'disputed' });
+    expect(dataSource.manager.getRepository).toHaveBeenCalledWith(
+      PerformanceEvaluation,
+    );
+    expect(evaluations.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 19, companyId: 10, employeeId: 2, status: 'finalized' },
+      }),
+    );
+    const evaluation = {
+      id: 19,
+      cycleId: 6,
+      finalizedAt: new Date('2026-11-15T08:00:00Z'),
+      ackStatus: 'acknowledged',
+    };
+    evaluations.findOne.mockResolvedValueOnce({
+      ...evaluation,
+      ackStatus: 'disputed',
+    });
     await expect(validate()).rejects.toThrow('any dispute must be resolved');
     evaluations.findOne.mockResolvedValue(evaluation);
-    evaluations.existsBy.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    evaluations.existsBy
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
     await expect(validate()).rejects.toThrow('current finalized evaluation');
     await expect(validate()).resolves.toBeUndefined();
   });

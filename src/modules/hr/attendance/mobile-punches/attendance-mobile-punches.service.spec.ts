@@ -520,6 +520,38 @@ describe('AttendanceMobilePunchesService', () => {
     expect(registrations.save).toHaveBeenCalledTimes(1);
   });
 
+  it('reports when the current phone is assigned to another employee without exposing that employee', async () => {
+    const findOne = jest
+      .fn()
+      .mockImplementation(
+        async ({ where }: { where: Record<string, unknown> }) =>
+          where.deviceIdentifier === 'android:shared'
+            ? {
+                companyId: 1,
+                employeeId: 77,
+                deviceIdentifier: 'android:shared',
+                status: 'ACTIVE',
+              }
+            : null,
+      );
+    (
+      service as unknown as { deviceRegistrationRepository: unknown }
+    ).deviceRegistrationRepository = { findOne };
+
+    await expect(
+      service.getMyPrimaryDevice({
+        companyId: 1,
+        employeeId: 39,
+        deviceIdentifier: 'android:shared',
+      }),
+    ).resolves.toMatchObject({
+      status: 'NONE',
+      can_check_in: false,
+      can_enroll: false,
+      device_unavailable_reason: 'ASSIGNED_TO_OTHER_EMPLOYEE',
+    });
+  });
+
   it('requires release of the old phone before approving a replacement', async () => {
     const pending = {
       id: 9,

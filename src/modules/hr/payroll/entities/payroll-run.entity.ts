@@ -97,7 +97,15 @@ export type PayrollRunResult = {
   }[];
   recoveries: { accountId: number; amount: string }[];
   employeeDeductions?: PayrollDeductionApplication[];
-  rewardAllocations?: Array<{ inputId: number; recipientId: number; caseId: number; employeeId: number; componentCode: string; amount: string; currency: string }>;
+  rewardAllocations?: Array<{
+    inputId: number;
+    recipientId: number;
+    caseId: number;
+    employeeId: number;
+    componentCode: string;
+    amount: string;
+    currency: string;
+  }>;
   finalSettlementId?: number;
   publishedPayslipId?: number;
   report?: {

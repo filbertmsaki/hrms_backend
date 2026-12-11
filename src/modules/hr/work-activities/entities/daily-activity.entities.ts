@@ -143,6 +143,9 @@ export class DailyActivityEntry {
   @Column({ name: 'kpi_assignment_id', type: 'int', nullable: true })
   kpiAssignmentId: number | null;
 
+  @Column({ name: 'kpi_measurement', type: 'jsonb', nullable: true })
+  kpiMeasurement: Record<string, number> | null;
+
   @Column({ name: 'activity_category_id', type: 'int' })
   activityCategoryId: number;
 

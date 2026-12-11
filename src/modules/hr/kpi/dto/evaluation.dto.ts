@@ -117,7 +117,16 @@ export class EvaluationAckDto {
   @IsIn(['acknowledged', 'disputed']) status: 'acknowledged' | 'disputed';
   @IsOptional() @IsString() @MaxLength(5000) comment?: string;
 }
-export const developmentActions = ['REVIEW_MEETING', 'CALIBRATION', 'OPEN_APPEAL', 'RESOLVE_APPEAL', 'PROPOSE_PLAN', 'APPROVE_PLAN', 'PLAN_UPDATE', 'CLOSE_PLAN'] as const;
+export const developmentActions = [
+  'REVIEW_MEETING',
+  'CALIBRATION',
+  'OPEN_APPEAL',
+  'RESOLVE_APPEAL',
+  'PROPOSE_PLAN',
+  'APPROVE_PLAN',
+  'PLAN_UPDATE',
+  'CLOSE_PLAN',
+] as const;
 
 export class EvaluationDevelopmentDto {
   @IsIn(developmentActions) action: (typeof developmentActions)[number];
@@ -125,7 +134,9 @@ export class EvaluationDevelopmentDto {
   @IsOptional() @IsDateString({ strict: true }) dueOn?: string;
   @IsOptional() @IsInt() @Min(1) relatedId?: number;
   @IsOptional() @IsInt() @Min(1) trainingProgramId?: number;
-  @IsOptional() @IsIn(['UPHELD','REVIEW_REQUIRED','MET','PARTIALLY_MET','NOT_MET']) outcome?: string;
+  @IsOptional()
+  @IsIn(['UPHELD', 'REVIEW_REQUIRED', 'MET', 'PARTIALLY_MET', 'NOT_MET'])
+  outcome?: string;
   @IsOptional() @IsObject() adjustedRatings?: Record<string, number>;
 }
 

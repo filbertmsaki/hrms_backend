@@ -49,11 +49,17 @@ export class KpiReportController {
     if (format && format !== 'json') {
       if (kpiCan(actor, P.exportReports)) {
         actor = narrowActorToPermissions(actor, [P.exportReports]);
-      } else if (kind === 'individual' && kpiCan(actor, P.exportOwnReports) && actor.employeeId &&
-        (!reportQuery.employeeId || reportQuery.employeeId === actor.employeeId)) {
+      } else if (
+        kind === 'individual' &&
+        kpiCan(actor, P.exportOwnReports) &&
+        actor.employeeId &&
+        (!reportQuery.employeeId || reportQuery.employeeId === actor.employeeId)
+      ) {
         reportQuery.employeeId = actor.employeeId;
       } else {
-        throw new ForbiddenException('Authorization to export this KPI report is required.');
+        throw new ForbiddenException(
+          'Authorization to export this KPI report is required.',
+        );
       }
     }
     const document = await this.reports.create(
@@ -62,13 +68,18 @@ export class KpiReportController {
       reportQuery,
     );
     if (!format || format === 'json') return response.json(document);
-    const bytes = format === 'csv' ? reportCsv(document)
-      : format === 'pdf' ? await reportPdf(document) : await reportXlsx(document);
+    const bytes =
+      format === 'csv'
+        ? reportCsv(document)
+        : format === 'pdf'
+          ? await reportPdf(document)
+          : await reportXlsx(document);
     response.setHeader(
       'Content-Type',
       format === 'pdf'
         ? 'application/pdf'
-        : format === 'csv' ? 'text/csv; charset=utf-8'
+        : format === 'csv'
+          ? 'text/csv; charset=utf-8'
           : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
     response.setHeader(

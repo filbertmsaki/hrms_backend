@@ -45,7 +45,11 @@ export class EmploymentHistoryController {
   @Get('employees/:employeeId/assignments')
   @UseGuards(PermissionsGuard)
   @Permissions('employees:read')
-  assignmentsAt(@Req() req: AuthedRequest, @Param('employeeId', ParseIntPipe) employeeId: number, @Query('as_of') asOf: string) {
+  assignmentsAt(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Query('as_of') asOf: string,
+  ) {
     return this.service.assignmentsAt(req.user, employeeId, asOf);
   }
 }

@@ -52,7 +52,8 @@ export class LeaveDurationCalculatorService {
     );
     const [schedule, blocked] = await Promise.all([
       this.scheduleResolver.resolveForDateRange(companyId, employeeId, dates),
-      manager.query<{ date: string }[]>(`
+      manager.query<{ date: string }[]>(
+        `
         SELECT day::date::text date FROM unnest($3::date[]) day
         WHERE EXISTS (
           SELECT 1 FROM leave_requests r WHERE r.company_id = $1 AND r.employee_id = $2
@@ -64,13 +65,21 @@ export class LeaveDurationCalculatorService {
             AND day BETWEEN duty.start_date AND duty.end_date AND duty.activity_type <> 'FIELD_VISIT'
             AND COALESCE(duty.metadata->>'training_partial', 'false') <> 'true'
         )
-      `, [companyId, employeeId, dates]),
+      `,
+        [companyId, employeeId, dates],
+      ),
     ]);
     const absent = new Set(blocked.map((row) => row.date));
-    return schedule.find((day) =>
-      !day.isOffDay && !day.isHoliday && day.scheduleStartAt && day.scheduleEndAt
-      && !absent.has(day.scheduleDate),
-    )?.scheduleDate ?? null;
+    return (
+      schedule.find(
+        (day) =>
+          !day.isOffDay &&
+          !day.isHoliday &&
+          day.scheduleStartAt &&
+          day.scheduleEndAt &&
+          !absent.has(day.scheduleDate),
+      )?.scheduleDate ?? null
+    );
   }
 
   private dateRange(startDate: string, endDate: string): string[] {

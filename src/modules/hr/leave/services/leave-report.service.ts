@@ -155,34 +155,59 @@ export class LeaveReportService {
   }
 
   private async returnMonitoring(
-    companyId: number, from: string, to: string, query: LeaveReportQuery, allowed: number[] | null,
+    companyId: number,
+    from: string,
+    to: string,
+    query: LeaveReportQuery,
+    allowed: number[] | null,
   ): Promise<ReportData> {
-    const builder = this.dataSource.getRepository(LeaveRequest).createQueryBuilder('r')
+    const builder = this.dataSource
+      .getRepository(LeaveRequest)
+      .createQueryBuilder('r')
       .innerJoin('r.employee', 'employee')
       .leftJoin('employee.primary_department', 'department')
       .select('r.leave_no', 'reference')
       .addSelect('employee.employee_no', 'employee_no')
-      .addSelect("concat_ws(' ', employee.first_name, employee.last_name)", 'employee')
+      .addSelect(
+        "concat_ws(' ', employee.first_name, employee.last_name)",
+        'employee',
+      )
       .addSelect('department.name', 'department')
       .addSelect('r.end_date::text', 'leave_end')
       .addSelect('r.expected_return_date::text', 'expected')
       .addSelect('r.actual_return_date::text', 'confirmed')
-      .addSelect(`(SELECT MIN(s.attendance_date)::text FROM attendance_daily_summaries s
+      .addSelect(
+        `(SELECT MIN(s.attendance_date)::text FROM attendance_daily_summaries s
         WHERE s.company_id = r.company_id AND s.employee_id = r.employee_id
           AND s.attendance_date > r.end_date AND s.attendance_date <= :today
           AND (s.check_in_at IS NOT NULL OR s.check_out_at IS NOT NULL
-            OR COALESCE(s.primary_status, s.attendance_status) IN ('PRESENT','HALF_DAY')))`, 'attendance_observed')
-      .addSelect(`r.expected_return_date < :today AND ${potentialMissedLeaveReturnSql}`, 'needs_review')
+            OR COALESCE(s.primary_status, s.attendance_status) IN ('PRESENT','HALF_DAY')))`,
+        'attendance_observed',
+      )
+      .addSelect(
+        `r.expected_return_date < :today AND ${potentialMissedLeaveReturnSql}`,
+        'needs_review',
+      )
       .where('r.company_id = :companyId', { companyId })
       .andWhere("r.status = 'approved' AND r.return_superseded_by_id IS NULL")
-      .andWhere('COALESCE(r.expected_return_date, r.end_date) BETWEEN :from AND :to', { from, to })
+      .andWhere(
+        'COALESCE(r.expected_return_date, r.end_date) BETWEEN :from AND :to',
+        { from, to },
+      )
       .setParameter('today', leaveBusinessDate())
       .orderBy('r.expected_return_date', 'ASC', 'NULLS LAST')
       .addOrderBy('r.id', 'ASC')
       .limit(MAX_ROWS);
-    if (query.leave_type_id) builder.andWhere('r.leave_type_id = :leaveType', { leaveType: query.leave_type_id });
-    const rows = await this.scope(builder, 'employee', query, allowed)
-      .getRawMany<Record<string, string | boolean | null>>();
+    if (query.leave_type_id)
+      builder.andWhere('r.leave_type_id = :leaveType', {
+        leaveType: query.leave_type_id,
+      });
+    const rows = await this.scope(
+      builder,
+      'employee',
+      query,
+      allowed,
+    ).getRawMany<Record<string, string | boolean | null>>();
     const today = leaveBusinessDate();
     return {
       title: 'Leave return monitoring',
@@ -193,17 +218,27 @@ export class LeaveReportService {
         { header: 'Department', key: 'department', width: 23 },
         { header: 'Leave end', key: 'leave_end', width: 14 },
         { header: 'Expected return', key: 'expected', width: 17 },
-        { header: 'Attendance observed', key: 'attendance_observed', width: 22 },
+        {
+          header: 'Attendance observed',
+          key: 'attendance_observed',
+          width: 22,
+        },
         { header: 'Confirmed return', key: 'confirmed', width: 20 },
         { header: 'Review status', key: 'review_status', width: 27 },
       ],
-      rows: rows.map(row => ({ ...row,
-        review_status: row.confirmed ? 'Confirmed'
-          : row.attendance_observed ? 'Attendance observed'
-          : row.needs_review ? 'Review needed'
-          : row.expected === today ? 'Expected today'
-          : typeof row.expected === 'string' && row.expected > today ? 'Expected'
-          : 'Unconfirmed',
+      rows: rows.map((row) => ({
+        ...row,
+        review_status: row.confirmed
+          ? 'Confirmed'
+          : row.attendance_observed
+            ? 'Attendance observed'
+            : row.needs_review
+              ? 'Review needed'
+              : row.expected === today
+                ? 'Expected today'
+                : typeof row.expected === 'string' && row.expected > today
+                  ? 'Expected'
+                  : 'Unconfirmed',
       })),
     };
   }

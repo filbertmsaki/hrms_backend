@@ -62,14 +62,12 @@ export async function capturePriorPayroll(
        WHERE a.company_id = $1 AND a.run_id = $2 AND d.employee_id = $3 ORDER BY a.deduction_id`,
       [run.companyId, run.id, prior.employeeId],
     ),
-    manager
-      .getRepository(EmployeeFinanceRepayment)
-      .findBy({
-        companyId: run.companyId,
-        paymentReference: In(
-          prior.recoveries.map((line) => `PAYROLL-${run.id}-${line.accountId}`),
-        ),
-      }),
+    manager.getRepository(EmployeeFinanceRepayment).findBy({
+      companyId: run.companyId,
+      paymentReference: In(
+        prior.recoveries.map((line) => `PAYROLL-${run.id}-${line.accountId}`),
+      ),
+    }),
   ]);
   const due = Money.toCents(prior.netSalary);
   // Older locked runs could be marked paid by the payslip payment route.

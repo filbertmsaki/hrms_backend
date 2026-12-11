@@ -107,12 +107,10 @@ describe('SmsService', () => {
 
   it('snapshots the configured tariff for an accepted SMS in its currency', async () => {
     const gateway = await settings.deliveryGateway(17);
-    jest
-      .spyOn(settings, 'deliveryGateway')
-      .mockResolvedValue({
-        ...gateway,
-        tariff: { currency: 'TZS', per_segment: '35.25' },
-      });
+    jest.spyOn(settings, 'deliveryGateway').mockResolvedValue({
+      ...gateway,
+      tariff: { currency: 'TZS', per_segment: '35.25' },
+    });
     mockedAxios.get.mockResolvedValue({
       data: '<response><error_code>200</error_code></response>',
     });

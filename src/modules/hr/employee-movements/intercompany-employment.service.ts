@@ -310,12 +310,10 @@ export class IntercompanyEmploymentService {
             'The receiving reviewer must act independently.',
           );
         }
-        const target = await manager
-          .getRepository(Employee)
-          .findOneBy({
-            id: dto.receiving_employee_id ?? 0,
-            company_id: company,
-          });
+        const target = await manager.getRepository(Employee).findOneBy({
+          id: dto.receiving_employee_id ?? 0,
+          company_id: company,
+        });
         const employer = dto.legal_employer_reference?.trim().toUpperCase();
         if (
           !target ||

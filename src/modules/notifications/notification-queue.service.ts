@@ -88,8 +88,13 @@ export class NotificationQueueService {
     try {
       await this.queue.add(name, data, options);
     } catch (error) {
-      if (name === NotificationJobName.PROCESS_OUTBOX_EVENT || name === NotificationJobName.SEND_MAIL_METHOD) {
-        this.logger.warn('Notification queue unavailable. PostgreSQL will process the outbox.');
+      if (
+        name === NotificationJobName.PROCESS_OUTBOX_EVENT ||
+        name === NotificationJobName.SEND_MAIL_METHOD
+      ) {
+        this.logger.warn(
+          'Notification queue unavailable. PostgreSQL will process the outbox.',
+        );
         return;
       }
       this.logger.warn(

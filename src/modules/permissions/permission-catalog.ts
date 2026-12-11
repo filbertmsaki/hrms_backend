@@ -210,8 +210,17 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     displayName: 'Read confidential appraisal notes',
     description: 'Read restricted HR notes within the assigned employee scope.',
   },
-  { name: 'kpi_reports:export', displayName: 'Export KPI reports', description: 'Export KPI and appraisal reports within the assigned employee scope.' },
-  { name: 'kpi_reports:export-own', displayName: 'Export own KPI reports', description: 'Export the employee’s own KPI report.' },
+  {
+    name: 'kpi_reports:export',
+    displayName: 'Export KPI reports',
+    description:
+      'Export KPI and appraisal reports within the assigned employee scope.',
+  },
+  {
+    name: 'kpi_reports:export-own',
+    displayName: 'Export own KPI reports',
+    description: 'Export the employee’s own KPI report.',
+  },
   ...[
     ['engagement:configure', 'Configure engagement policies'],
     ['engagement:read', 'Read scoped engagement cases'],
@@ -233,7 +242,11 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     ['training:export', 'Export scoped training and certification reports'],
     ['training:own', 'Use personal training and download own certificates'],
     ['training:budget', 'Manage training budget balances'],
-  ].map(([name, displayName]) => ({ name, displayName, description: `${displayName} in the active company.` })),
+  ].map(([name, displayName]) => ({
+    name,
+    displayName,
+    description: `${displayName} in the active company.`,
+  })),
   {
     name: 'forms_feedback:manage',
     displayName: 'Manage forms and feedback',
@@ -689,7 +702,12 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     description:
       'Allow changing employee branch, department, position, manager, grade and cost centre assignments',
   },
-  { name: 'employee_assignments:correct-record', displayName: 'Correct Employee Assignment Records', description: 'Correct current or historic assignment records with an auditable reason' },
+  {
+    name: 'employee_assignments:correct-record',
+    displayName: 'Correct Employee Assignment Records',
+    description:
+      'Correct current or historic assignment records with an auditable reason',
+  },
   {
     name: 'employee_import:download-template',
     displayName: 'Download employee import template',
@@ -917,10 +935,27 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     displayName: 'Create leave requests',
     description: 'Allow creating leave requests',
   },
-  { name: 'leave_requests:read-draft', displayName: 'View Employee Leave Drafts', description: 'Read drafts within the assigned scope' },
-  { name: 'leave_requests:read-clinical', displayName: 'View Clinical Leave Evidence', description: 'Read clinical details and certificates within the assigned scope' },
-  { name: 'leave_requests:record-return', displayName: 'Record Return from Leave', description: 'Record expected and actual return dates with evidence' },
-  { name: 'leave_requests:reassign', displayName: 'Reassign Leave Approvals', description: 'Reassign an active leave approval within the assigned scope' },
+  {
+    name: 'leave_requests:read-draft',
+    displayName: 'View Employee Leave Drafts',
+    description: 'Read drafts within the assigned scope',
+  },
+  {
+    name: 'leave_requests:read-clinical',
+    displayName: 'View Clinical Leave Evidence',
+    description:
+      'Read clinical details and certificates within the assigned scope',
+  },
+  {
+    name: 'leave_requests:record-return',
+    displayName: 'Record Return from Leave',
+    description: 'Record expected and actual return dates with evidence',
+  },
+  {
+    name: 'leave_requests:reassign',
+    displayName: 'Reassign Leave Approvals',
+    description: 'Reassign an active leave approval within the assigned scope',
+  },
   {
     name: 'leave_requests:update',
     displayName: 'Update leave requests',
@@ -2193,12 +2228,14 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
   {
     name: 'offboarding_retirement:policy',
     displayName: 'Manage retirement policy',
-    description: 'Prepare and independently approve company retirement policy versions',
+    description:
+      'Prepare and independently approve company retirement policy versions',
   },
   {
     name: 'offboarding_settlements:read',
     displayName: 'View offboarding financial items',
-    description: 'Read scoped employee offboarding settlement amounts and records',
+    description:
+      'Read scoped employee offboarding settlement amounts and records',
   },
   {
     name: 'offboarding_settlements:prepare',
@@ -2508,11 +2545,34 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     displayName: 'Approve employee movements',
     description: 'Allow approving, rejecting, or returning employee movements',
   },
-  { name: 'employee_movements:legal-review', displayName: 'Review Employment Change Basis', description: 'Independently validate employment change and compensation evidence' },
-  { name: 'employee_movements:appeal-review', displayName: 'Review Employment Change Appeals', description: 'Record and resolve confidential employment appeals' },
-  { name: 'employee_movements:appeal-own', displayName: 'Appeal Own Employment Movement', description: 'Submit an appeal on an eligible movement on your own record' },
-  { name: 'employee_movements:intercompany-review', displayName: 'Review Intercompany Transfers', description: 'Initiate and independently review company-to-company employment handoffs' },
-  { name: 'employee_movements:intercompany-finance', displayName: 'Reconcile Intercompany Transfers', description: 'Reconcile and confirm company-to-company payroll and liability evidence' },
+  {
+    name: 'employee_movements:legal-review',
+    displayName: 'Review Employment Change Basis',
+    description:
+      'Independently validate employment change and compensation evidence',
+  },
+  {
+    name: 'employee_movements:appeal-review',
+    displayName: 'Review Employment Change Appeals',
+    description: 'Record and resolve confidential employment appeals',
+  },
+  {
+    name: 'employee_movements:appeal-own',
+    displayName: 'Appeal Own Employment Movement',
+    description: 'Submit an appeal on an eligible movement on your own record',
+  },
+  {
+    name: 'employee_movements:intercompany-review',
+    displayName: 'Review Intercompany Transfers',
+    description:
+      'Initiate and independently review company-to-company employment handoffs',
+  },
+  {
+    name: 'employee_movements:intercompany-finance',
+    displayName: 'Reconcile Intercompany Transfers',
+    description:
+      'Reconcile and confirm company-to-company payroll and liability evidence',
+  },
   {
     name: 'employee_movements:salary-primary-override',
     displayName: 'Override primary salary adjustment approval',
@@ -2752,7 +2812,8 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
   {
     name: 'payroll:exit-settlement-read',
     displayName: 'Read final settlements',
-    description: 'View final settlement calculations, payment evidence and statements in the assigned employee scope',
+    description:
+      'View final settlement calculations, payment evidence and statements in the assigned employee scope',
   },
   {
     name: 'payroll:exit-settlement-prepare',
@@ -2762,17 +2823,20 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
   {
     name: 'payroll:exit-settlement-approve',
     displayName: 'Approve final settlements',
-    description: 'Approve, reject or release an unpaid final settlement for recalculation',
+    description:
+      'Approve, reject or release an unpaid final settlement for recalculation',
   },
   {
     name: 'payroll:exit-settlement-pay',
     displayName: 'Reconcile final settlement payments',
-    description: 'Record evidence, failures and reversals for approved final settlements',
+    description:
+      'Record evidence, failures and reversals for approved final settlements',
   },
   {
     name: 'payroll:exit-settlement-policy',
     displayName: 'Manage final settlement policies',
-    description: 'Prepare and independently approve effective-dated final settlement policy versions',
+    description:
+      'Prepare and independently approve effective-dated final settlement policy versions',
   },
   {
     name: 'payroll:deductions-read',
@@ -2782,17 +2846,20 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
   {
     name: 'payroll:deductions-prepare',
     displayName: 'Prepare employee deductions',
-    description: 'Prepare and submit scoped employee deduction cases and policy drafts',
+    description:
+      'Prepare and submit scoped employee deduction cases and policy drafts',
   },
   {
     name: 'payroll:deductions-approve',
     displayName: 'Approve employee deductions',
-    description: 'Independently approve or suspend scoped deduction cases and policy versions',
+    description:
+      'Independently approve or suspend scoped deduction cases and policy versions',
   },
   {
     name: 'payroll:deductions-adjust',
     displayName: 'Adjust employee deductions',
-    description: 'Authorize waivers of uncollected amounts without changing locked payroll',
+    description:
+      'Authorize waivers of uncollected amounts without changing locked payroll',
   },
   {
     name: 'payroll:inputs-read',
@@ -3088,7 +3155,11 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     displayName: 'View leave reports',
     description: 'Allow viewing leave balance, availed, and approval reports',
   },
-  { name: 'leave_reports:export', displayName: 'Export Leave Reports', description: 'Export scoped leave registers and reports' },
+  {
+    name: 'leave_reports:export',
+    displayName: 'Export Leave Reports',
+    description: 'Export scoped leave registers and reports',
+  },
   {
     name: 'field_reports:read',
     displayName: 'View field staff reports',

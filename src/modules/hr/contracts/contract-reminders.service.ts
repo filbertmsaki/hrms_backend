@@ -101,7 +101,13 @@ export class ContractRemindersService {
     const managed = new Map<number, boolean>();
     for (const contract of contracts) {
       if (!managed.has(contract.companyId)) {
-        managed.set(contract.companyId, await this.automation.isManaged(contract.companyId, 'hr.contract.expiring'));
+        managed.set(
+          contract.companyId,
+          await this.automation.isManaged(
+            contract.companyId,
+            'hr.contract.expiring',
+          ),
+        );
       }
       if (managed.get(contract.companyId)) continue;
       const window = expiryWindow(daysBetween(today, contract.endDate!));

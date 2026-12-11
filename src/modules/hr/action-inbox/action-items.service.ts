@@ -54,21 +54,50 @@ export class ActionItemsService {
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
-  async syncWorkflowActions(manager: EntityManager, source: Pick<UpsertActionItemInput, 'companyId' | 'sourceModule' | 'sourceEntityType' | 'sourceEntityId'>,
-    desired: UpsertActionItemInput[]) {
+  async syncWorkflowActions(
+    manager: EntityManager,
+    source: Pick<
+      UpsertActionItemInput,
+      'companyId' | 'sourceModule' | 'sourceEntityType' | 'sourceEntityId'
+    >,
+    desired: UpsertActionItemInput[],
+  ) {
     const repository = manager.getRepository(ActionItem);
-    const open = await repository.findBy({ ...source, sourceEntityId: String(source.sourceEntityId),
-      status: In([ActionItemStatusEnum.OPEN, ActionItemStatusEnum.IN_PROGRESS]) });
-    const identity = (row: { sourceKey: string; assigneeCompanyUserId: number }) => `${row.sourceKey}:${row.assigneeCompanyUserId}`;
-    const active = new Map(open.map(row => [identity(row), row]));
+    const open = await repository.findBy({
+      ...source,
+      sourceEntityId: String(source.sourceEntityId),
+      status: In([ActionItemStatusEnum.OPEN, ActionItemStatusEnum.IN_PROGRESS]),
+    });
+    const identity = (row: {
+      sourceKey: string;
+      assigneeCompanyUserId: number;
+    }) => `${row.sourceKey}:${row.assigneeCompanyUserId}`;
+    const active = new Map(open.map((row) => [identity(row), row]));
     const keep = new Set(desired.map(identity));
-    const stale = open.filter(row => !keep.has(identity(row))).map(row => row.id);
-    if (stale.length) await repository.update({ id: In(stale), status: In([ActionItemStatusEnum.OPEN, ActionItemStatusEnum.IN_PROGRESS]) },
-      { status: ActionItemStatusEnum.CANCELLED, completedAt: new Date() });
+    const stale = open
+      .filter((row) => !keep.has(identity(row)))
+      .map((row) => row.id);
+    if (stale.length)
+      await repository.update(
+        {
+          id: In(stale),
+          status: In([
+            ActionItemStatusEnum.OPEN,
+            ActionItemStatusEnum.IN_PROGRESS,
+          ]),
+        },
+        { status: ActionItemStatusEnum.CANCELLED, completedAt: new Date() },
+      );
     for (const assignment of desired) {
       const previous = active.get(identity(assignment));
-      if (previous && previous.dueAt?.getTime() === assignment.dueAt?.getTime() &&
-          Object.entries(assignment.metadata ?? {}).every(([key, value]) => previous.metadata?.[key] === value)) continue;
+      if (
+        previous &&
+        previous.dueAt?.getTime() === assignment.dueAt?.getTime() &&
+        Object.entries(assignment.metadata ?? {}).every(
+          ([key, value]) => previous.metadata?.[key] === value,
+        )
+      )
+        continue;
       await this.upsertOpen(assignment, { reopenCompleted: false }, manager);
     }
   }

@@ -220,13 +220,11 @@ export class FinalSettlementPostingService {
     if (paid) {
       const prior = settlement.inputs.decision.prior_payroll;
       if (prior && PayrollMoney.toCents(prior.transferred) > 0n) {
-        const run = await manager
-          .getRepository(PayrollRun)
-          .findOneBy({
-            companyId: settlement.company_id,
-            id: prior.run_id,
-            status: 'LOCKED',
-          });
+        const run = await manager.getRepository(PayrollRun).findOneBy({
+          companyId: settlement.company_id,
+          id: prior.run_id,
+          status: 'LOCKED',
+        });
         const result = run?.results.find(
           ({ employeeId }) => employeeId === settlement.employee_id,
         );

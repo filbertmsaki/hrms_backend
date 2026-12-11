@@ -11,6 +11,10 @@ import { RewardHandoffService } from './reward-handoff.service';
   imports: [HrSharedModule, PayrollModule, CompaniesModule],
   exports: [EngagementService],
   controllers: [EngagementController],
-  providers: [EngagementService, RewardHandoffService, PostgresAdvisoryLockService],
+  providers: [
+    EngagementService,
+    RewardHandoffService,
+    PostgresAdvisoryLockService,
+  ],
 })
 export class EngagementModule {}

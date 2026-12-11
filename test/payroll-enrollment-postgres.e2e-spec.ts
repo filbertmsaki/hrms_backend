@@ -11,7 +11,10 @@ import { CompanyUserRole } from '../src/modules/companies/entities/company-user-
 import { provisionPayroll } from '../src/modules/companies/templates/payroll';
 import { AttendanceDailySummary } from '../src/modules/hr/attendance/processing/entities/attendance-daily-summary.entity';
 import { AttendanceStatus } from '../src/modules/hr/attendance/processing/enums/attendance-status-dimensions.enum';
-import { addDaysToDateOnly, buildDateOnlyRange } from '../src/modules/hr/shared/hr.utils';
+import {
+  addDaysToDateOnly,
+  buildDateOnlyRange,
+} from '../src/modules/hr/shared/hr.utils';
 import {
   EmploymentContract,
   EmploymentContractStatus,
@@ -27,7 +30,10 @@ import {
   EmployeeFinanceInstallment,
   EmployeeFinanceRepayment,
 } from '../src/modules/hr/employee-finance/entities/employee-finance-account.entities';
-import { EmployeeFinanceLedgerService, EmployeeFinanceExitRecoveryService } from '../src/modules/hr/employee-finance/services/employee-finance-core.services';
+import {
+  EmployeeFinanceLedgerService,
+  EmployeeFinanceExitRecoveryService,
+} from '../src/modules/hr/employee-finance/services/employee-finance-core.services';
 import { OffboardingRequest } from '../src/modules/hr/offboarding/entities/offboarding-request.entity';
 import { OffboardingSettlementItem } from '../src/modules/hr/offboarding/entities/offboarding-settlement-item.entity';
 import { OffboardingTypeEnum } from '../src/modules/hr/offboarding/enums/offboarding-type.enum';
@@ -1034,23 +1040,66 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
 
     const inputs = `/api/payroll/runs/employees/${employeeId}/inputs`;
     const engagement = '/api/hr/engagement';
-    const rewardCategory = await call().post(`${engagement}/categories`).set('Authorization', maker.authorization)
-      .send({ kind: 'REWARD', code: 'PERFORMANCE_BONUS', name: 'Service performance bonus', description: 'Taxable fixture earning',
-        reward_mode: 'CASH', currency: 'TZS', component_code: 'BONUS', effective_from: start }).expect(201);
-    const rewardBudget = await call().post(`${engagement}/budgets`).set('Authorization', finance.authorization)
-      .send({ title: 'Customer service bonuses', starts_on: start, ends_on: end, currency: 'TZS', limit: '50000' }).expect(201);
-    const reward = await call().post(`${engagement}/cases`).set('Authorization', maker.authorization)
-      .send({ kind: 'REWARD', category_id: rewardCategory.body.id, budget_id: rewardBudget.body.id, title: 'Service bonus',
-        reason: 'Approved performance award', visibility: 'PRIVATE', effective_date: start, recipients: [{ employee_id: employeeId, amount: '10000.00' }] }).expect(201);
+    const rewardCategory = await call()
+      .post(`${engagement}/categories`)
+      .set('Authorization', maker.authorization)
+      .send({
+        kind: 'REWARD',
+        code: 'PERFORMANCE_BONUS',
+        name: 'Service performance bonus',
+        description: 'Taxable fixture earning',
+        reward_mode: 'CASH',
+        currency: 'TZS',
+        component_code: 'BONUS',
+        effective_from: start,
+      })
+      .expect(201);
+    const rewardBudget = await call()
+      .post(`${engagement}/budgets`)
+      .set('Authorization', finance.authorization)
+      .send({
+        title: 'Customer service bonuses',
+        starts_on: start,
+        ends_on: end,
+        currency: 'TZS',
+        limit: '50000',
+      })
+      .expect(201);
+    const reward = await call()
+      .post(`${engagement}/cases`)
+      .set('Authorization', maker.authorization)
+      .send({
+        kind: 'REWARD',
+        category_id: rewardCategory.body.id,
+        budget_id: rewardBudget.body.id,
+        title: 'Service bonus',
+        reason: 'Approved performance award',
+        visibility: 'PRIVATE',
+        effective_date: start,
+        recipients: [{ employee_id: employeeId, amount: '10000.00' }],
+      })
+      .expect(201);
     const rewardDecision = `${engagement}/cases/${reward.body.id}/decisions`;
-    const rewardSubmitted = await call().post(rewardDecision).set('Authorization', maker.authorization)
-      .send({ action: 'SUBMIT', version: reward.body.version }).expect(201);
-    const rewardReviewed = await call().post(rewardDecision).set('Authorization', hr.authorization)
-      .send({ action: 'REVIEW', version: rewardSubmitted.body.version }).expect(201);
-    await call().post(rewardDecision).set('Authorization', finance.authorization)
-      .send({ action: 'APPROVE', version: rewardReviewed.body.version }).expect(201);
-    const stagedReward = await call().post(`${engagement}/rewards/schedule`).set('Authorization', maker.authorization)
-      .send({ period_id: periods[0].id, case_ids: [reward.body.id] }).expect(201);
+    const rewardSubmitted = await call()
+      .post(rewardDecision)
+      .set('Authorization', maker.authorization)
+      .send({ action: 'SUBMIT', version: reward.body.version })
+      .expect(201);
+    const rewardReviewed = await call()
+      .post(rewardDecision)
+      .set('Authorization', hr.authorization)
+      .send({ action: 'REVIEW', version: rewardSubmitted.body.version })
+      .expect(201);
+    await call()
+      .post(rewardDecision)
+      .set('Authorization', finance.authorization)
+      .send({ action: 'APPROVE', version: rewardReviewed.body.version })
+      .expect(201);
+    const stagedReward = await call()
+      .post(`${engagement}/rewards/schedule`)
+      .set('Authorization', maker.authorization)
+      .send({ period_id: periods[0].id, case_ids: [reward.body.id] })
+      .expect(201);
     const bonusInputId = stagedReward.body.inputIds[0] as number;
     await call()
       .post(`${inputs}/${bonusInputId}/approve`)
@@ -1244,9 +1293,14 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     expect(calculated.body.results[0].lines).toContainEqual(
       expect.objectContaining({ code: 'BONUS', amount: '10000.00' }),
     );
-    expect(calculated.body.results[0].rewardAllocations).toEqual([expect.objectContaining({
-      caseId: reward.body.id, inputId: bonusInputId, amount: '10000.00', currency: 'TZS',
-    })]);
+    expect(calculated.body.results[0].rewardAllocations).toEqual([
+      expect.objectContaining({
+        caseId: reward.body.id,
+        inputId: bonusInputId,
+        amount: '10000.00',
+        currency: 'TZS',
+      }),
+    ]);
     expect(calculated.body.results[0].lines).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -1360,36 +1414,132 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         .findOneByOrFail({ id: newEnrollment.id }),
     ).toMatchObject({ effectiveFrom: hireDate, status: 'ACTIVE' });
     const oldLoan = await db.getRepository(EmployeeFinanceAccount).save({
-      companyId, employeeId: hire.id, applicationId: 2, productId: 1, accountNo: `JAN-${suffix}`,
-      productType: EmployeeFinanceProductTypeEnum.STAFF_LOAN, status: EmployeeFinanceAccountStatusEnum.ACTIVE,
-      principalAmount: '90000', totalPayable: '90000', outstandingPrincipal: '90000', outstandingTotal: '90000',
-      scheduledMonthlyInstallment: '30000', termMonths: 3, firstRepaymentDate: `${year}-01-25`, maturityDate: `${year}-03-25`,
-      productSnapshot: {}, agreementSnapshot: {},
+      companyId,
+      employeeId: hire.id,
+      applicationId: 2,
+      productId: 1,
+      accountNo: `JAN-${suffix}`,
+      productType: EmployeeFinanceProductTypeEnum.STAFF_LOAN,
+      status: EmployeeFinanceAccountStatusEnum.ACTIVE,
+      principalAmount: '90000',
+      totalPayable: '90000',
+      outstandingPrincipal: '90000',
+      outstandingTotal: '90000',
+      scheduledMonthlyInstallment: '30000',
+      termMonths: 3,
+      firstRepaymentDate: `${year}-01-25`,
+      maturityDate: `${year}-03-25`,
+      productSnapshot: {},
+      agreementSnapshot: {},
     });
-    await app.get(EmployeeFinanceLedgerService).post({ companyId, accountId: oldLoan.id,
-      entryType: EmployeeFinanceLedgerEntryTypeEnum.PRINCIPAL_DISBURSEMENT, direction: 'DEBIT', principalAmount: '90000.00',
-      effectiveDate: hireDate, sourceType: 'PAYROLL_FIXTURE', idempotencyKey: `opening:${oldLoan.id}` });
-    await db.getRepository(EmployeeFinanceInstallment).save([1, 2, 3].map((number) => ({ companyId, employeeId: hire.id,
-      accountId: oldLoan.id, installmentNumber: number, dueDate: `${year}-0${number}-25`, principalDue: '30000', totalDue: '30000' })));
-    const officeComponent = await componentRepository.save({ companyId, code: 'JAN_OFFICE', name: 'Approved office deduction',
-      category: SalaryComponentCategoryEnum.DEDUCTION, calculationMethod: SalaryComponentCalculationEnum.VARIABLE,
-      frequency: SalaryComponentFrequencyEnum.ONE_OFF, includeInGross: false, includeInPaye: false });
-    await mappings.save({ companyId, componentId: officeComponent.id, debitAccountId: template.debitAccountId, creditAccountId: template.creditAccountId });
-    const oldCategory = (await call().post('/api/payroll/deduction-categories').set('Authorization', maker.authorization).send({
-      code: 'JAN_OFFICE', name: 'Approved office expense', description: 'One approved payroll deduction', component_code: 'JAN_OFFICE',
-      authority_reference: 'Synthetic recovery order JAN-90', effective_from: start, calculation: 'FIXED', period_maximum: '15000.00',
-      aggregate_percent: '10.00', protected_net: '200000.00', priority: 1, requires_document: false, requires_consent: false, carry_forward: false,
-    }).expect(201)).body;
-    await call().post(`/api/payroll/deduction-categories/${oldCategory.id}/approve`).set('Authorization', finance.authorization)
-      .send({ expected_version: oldCategory.version, reason: 'Verified reference' }).expect(201);
-    const oldDeduction = (await call().post('/api/payroll/employee-deductions').set('Authorization', maker.authorization).send({
-      employee_id: hire.id, category_id: oldCategory.id, initial_period_id: periods[0].id, reference: 'JAN-90',
-      reason: 'Office expenditure supported by an order', currency: 'TZS', amount: '15000.00',
-    }).expect(201)).body;
-    const oldSubmitted = (await call().post(`/api/payroll/employee-deductions/${oldDeduction.id}/actions/submit`).set('Authorization', maker.authorization)
-      .send({ expected_version: oldDeduction.version, reason: 'Submit order for review' }).expect(201)).body;
-    await call().post(`/api/payroll/employee-deductions/${oldDeduction.id}/actions/approve`).set('Authorization', finance.authorization)
-      .send({ expected_version: oldSubmitted.version, reason: 'Approved January deduction' }).expect(201);
+    await app
+      .get(EmployeeFinanceLedgerService)
+      .post({
+        companyId,
+        accountId: oldLoan.id,
+        entryType: EmployeeFinanceLedgerEntryTypeEnum.PRINCIPAL_DISBURSEMENT,
+        direction: 'DEBIT',
+        principalAmount: '90000.00',
+        effectiveDate: hireDate,
+        sourceType: 'PAYROLL_FIXTURE',
+        idempotencyKey: `opening:${oldLoan.id}`,
+      });
+    await db
+      .getRepository(EmployeeFinanceInstallment)
+      .save(
+        [1, 2, 3].map((number) => ({
+          companyId,
+          employeeId: hire.id,
+          accountId: oldLoan.id,
+          installmentNumber: number,
+          dueDate: `${year}-0${number}-25`,
+          principalDue: '30000',
+          totalDue: '30000',
+        })),
+      );
+    const officeComponent = await componentRepository.save({
+      companyId,
+      code: 'JAN_OFFICE',
+      name: 'Approved office deduction',
+      category: SalaryComponentCategoryEnum.DEDUCTION,
+      calculationMethod: SalaryComponentCalculationEnum.VARIABLE,
+      frequency: SalaryComponentFrequencyEnum.ONE_OFF,
+      includeInGross: false,
+      includeInPaye: false,
+    });
+    await mappings.save({
+      companyId,
+      componentId: officeComponent.id,
+      debitAccountId: template.debitAccountId,
+      creditAccountId: template.creditAccountId,
+    });
+    const oldCategory = (
+      await call()
+        .post('/api/payroll/deduction-categories')
+        .set('Authorization', maker.authorization)
+        .send({
+          code: 'JAN_OFFICE',
+          name: 'Approved office expense',
+          description: 'One approved payroll deduction',
+          component_code: 'JAN_OFFICE',
+          authority_reference: 'Synthetic recovery order JAN-90',
+          effective_from: start,
+          calculation: 'FIXED',
+          period_maximum: '15000.00',
+          aggregate_percent: '10.00',
+          protected_net: '200000.00',
+          priority: 1,
+          requires_document: false,
+          requires_consent: false,
+          carry_forward: false,
+        })
+        .expect(201)
+    ).body;
+    await call()
+      .post(`/api/payroll/deduction-categories/${oldCategory.id}/approve`)
+      .set('Authorization', finance.authorization)
+      .send({
+        expected_version: oldCategory.version,
+        reason: 'Verified reference',
+      })
+      .expect(201);
+    const oldDeduction = (
+      await call()
+        .post('/api/payroll/employee-deductions')
+        .set('Authorization', maker.authorization)
+        .send({
+          employee_id: hire.id,
+          category_id: oldCategory.id,
+          initial_period_id: periods[0].id,
+          reference: 'JAN-90',
+          reason: 'Office expenditure supported by an order',
+          currency: 'TZS',
+          amount: '15000.00',
+        })
+        .expect(201)
+    ).body;
+    const oldSubmitted = (
+      await call()
+        .post(
+          `/api/payroll/employee-deductions/${oldDeduction.id}/actions/submit`,
+        )
+        .set('Authorization', maker.authorization)
+        .send({
+          expected_version: oldDeduction.version,
+          reason: 'Submit order for review',
+        })
+        .expect(201)
+    ).body;
+    await call()
+      .post(
+        `/api/payroll/employee-deductions/${oldDeduction.id}/actions/approve`,
+      )
+      .set('Authorization', finance.authorization)
+      .send({
+        expected_version: oldSubmitted.version,
+        reason: 'Approved January deduction',
+      })
+      .expect(201);
     const recalculateClock = jest
       .spyOn(payrollDates, 'payrollBusinessDate')
       .mockReturnValue(`${year}-01-31`);
@@ -1599,7 +1749,8 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     const salaryTarget = `salary:${employeeId}`;
     const originalHireTarget = `salary:${hire.id}`;
     const originalPartial = PayrollMoney.add(newResult.netSalary, '-50000.00');
-    const priorUnfunded = process.env.HRMS_VERIFY_UNPAID_PRIOR_RECOVERY === 'true';
+    const priorUnfunded =
+      process.env.HRMS_VERIFY_UNPAID_PRIOR_RECOVERY === 'true';
     const paymentDate = `${year}-01-25`;
     const status = (actor = finance) =>
       call()
@@ -1659,17 +1810,38 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         'SELECT id FROM engagement_recipients WHERE company_id = $1 AND case_id = $2 AND employee_id = $3',
         [companyId, reward.body.id, employeeId],
       );
-      const exceptionPath = engagement + '/rewards/' + reward.body.id + '/payment-exceptions';
-      const exception = (data: Record<string, unknown>, actor = finance) => call()
-        .post(exceptionPath).set('Authorization', actor.authorization)
-        .send({ recipient_id: rewardAllocation.id, ...data });
-      const failedReward = { action: 'OPEN', evidence_reference: 'Bank rejection A', reason: 'Bank rejected the salary transfer.' };
+      const exceptionPath =
+        engagement + '/rewards/' + reward.body.id + '/payment-exceptions';
+      const exception = (data: Record<string, unknown>, actor = finance) =>
+        call()
+          .post(exceptionPath)
+          .set('Authorization', actor.authorization)
+          .send({ recipient_id: rewardAllocation.id, ...data });
+      const failedReward = {
+        action: 'OPEN',
+        evidence_reference: 'Bank rejection A',
+        reason: 'Bank rejected the salary transfer.',
+      };
       await exception(failedReward, hr).expect(403);
       await exception(failedReward).expect(409);
-      await settle({ ...partial, kind: 'FAILED', amount: undefined, reference: 'Bank rejection A', evidence: 'Rejected bank transfer report A' }).expect(201);
-      expect((await exception(failedReward).expect(201)).body.status).toBe('OPEN');
-      expect((await exception(failedReward).expect(201)).body.status).toBe('OPEN');
-      const resolvedReward = { action: 'RESOLVE', evidence_reference: 'BANK-A', reason: 'Replacement transfer reconciled.' };
+      await settle({
+        ...partial,
+        kind: 'FAILED',
+        amount: undefined,
+        reference: 'Bank rejection A',
+        evidence: 'Rejected bank transfer report A',
+      }).expect(201);
+      expect((await exception(failedReward).expect(201)).body.status).toBe(
+        'OPEN',
+      );
+      expect((await exception(failedReward).expect(201)).body.status).toBe(
+        'OPEN',
+      );
+      const resolvedReward = {
+        action: 'RESOLVE',
+        evidence_reference: 'BANK-A',
+        reason: 'Replacement transfer reconciled.',
+      };
       await exception(resolvedReward).expect(409);
       const remittance = reconciliation.balances.find(
         (item: { target: string }) => item.target.startsWith('statutory:'),
@@ -1719,7 +1891,12 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       });
       await settle(bank(2, salaryTarget)).expect(201);
       if (priorUnfunded) {
-        await settle({ ...partial, target: originalHireTarget, amount: originalPartial, reference: `PARTIAL-HIRE-${suffix}` }).expect(201);
+        await settle({
+          ...partial,
+          target: originalHireTarget,
+          amount: originalPartial,
+          reference: `PARTIAL-HIRE-${suffix}`,
+        }).expect(201);
       } else {
         await settle(bank(3, originalHireTarget)).expect(201);
       }
@@ -1742,8 +1919,11 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         }),
       );
       await settle({ ...partial, reference: 'Replacement A' }).expect(201);
-      expect((await exception(resolvedReward).expect(201)).body.status).toBe('RESOLVED');
-      const [recoveryCategory] = await db.query<Array<{ id: number }>>(`
+      expect((await exception(resolvedReward).expect(201)).body.status).toBe(
+        'RESOLVED',
+      );
+      const [recoveryCategory] = await db.query<Array<{ id: number }>>(
+        `
         INSERT INTO payroll_deduction_categories
           (company_id, code, name, description, component_code, authority_reference, effective_from, effective_to, status,
            calculation, period_maximum, aggregate_percent, protected_net, priority,
@@ -1751,18 +1931,41 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         VALUES ($1, 'REWARD_CORRECTION', 'Reward calculation correction', 'Documented payroll overpayment',
           'AUTHORIZED_DUE', 'Approved written payroll authority', $2, $5, 'APPROVED',
           'FIXED', 10000, 15, 0, 1, false, false, false, $3, $4) RETURNING id
-      `, [companyId, periods[1].startDate, maker.companyUserId, finance.companyUserId, periods[1].endDate]);
-      const [deduction] = await db.query<Array<{ id: number }>>(`
+      `,
+        [
+          companyId,
+          periods[1].startDate,
+          maker.companyUserId,
+          finance.companyUserId,
+          periods[1].endDate,
+        ],
+      );
+      const [deduction] = await db.query<Array<{ id: number }>>(
+        `
         INSERT INTO payroll_employee_deductions
           (company_id, employee_id, category_id, initial_period_id, status, reference, reason, currency, amount, prepared_by, approved_by)
         VALUES ($1, $2, $3, $4, 'APPROVED', 'REWARD-CALC-001', 'Reconcile an error in the gross reward',
           'TZS', 1000, $5, $6) RETURNING id
-      `, [companyId, employeeId, recoveryCategory.id, periods[1].id, maker.companyUserId, finance.companyUserId]);
-      const recover = (reference: string) => call().post(engagement + '/rewards/' + reward.body.id + '/recoveries')
-        .set('Authorization', finance.authorization).send({
-          recipient_id: rewardAllocation.id, deduction_id: deduction.id,
-          reason: 'Approved correction for an overpaid bonus.', calculation_error_reference: reference,
-        });
+      `,
+        [
+          companyId,
+          employeeId,
+          recoveryCategory.id,
+          periods[1].id,
+          maker.companyUserId,
+          finance.companyUserId,
+        ],
+      );
+      const recover = (reference: string) =>
+        call()
+          .post(engagement + '/rewards/' + reward.body.id + '/recoveries')
+          .set('Authorization', finance.authorization)
+          .send({
+            recipient_id: rewardAllocation.id,
+            deduction_id: deduction.id,
+            reason: 'Approved correction for an overpaid bonus.',
+            calculation_error_reference: reference,
+          });
       await recover('UNRELATED-LOAN').expect(409);
       await recover('REWARD-CALC-001').expect(201);
       await recover('REWARD-CALC-001').expect(409);
@@ -1773,14 +1976,20 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
           outstanding: '0.00',
         }),
       );
-      const rewardReconciliation = await call().get(`${engagement}/rewards/reconciliation/csv`).set('Authorization', finance.authorization)
-        .expect(200).expect('Content-Type', /csv/);
+      const rewardReconciliation = await call()
+        .get(`${engagement}/rewards/reconciliation/csv`)
+        .set('Authorization', finance.authorization)
+        .expect(200)
+        .expect('Content-Type', /csv/);
       expect(rewardReconciliation.text).toContain(`ENG-${reward.body.id}`);
       expect(rewardReconciliation.text).toContain('"10000.00"');
       expect(rewardReconciliation.text).toContain('"PAID"');
       expect(rewardReconciliation.text).toContain('"RESOLVED"');
       expect(rewardReconciliation.text).toContain('"AUTHORIZED"');
-      await db.query("UPDATE payroll_employee_deductions SET status = 'CANCELLED' WHERE company_id = $1 AND id = $2", [companyId, deduction.id]);
+      await db.query(
+        "UPDATE payroll_employee_deductions SET status = 'CANCELLED' WHERE company_id = $1 AND id = $2",
+        [companyId, deduction.id],
+      );
     } finally {
       paymentClock.mockRestore();
     }
@@ -2256,66 +2465,134 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     const deductionPeriod = periods.at(-1)!;
     const categoryPath = '/api/payroll/deduction-categories';
     const casesPath = '/api/payroll/employee-deductions';
-    const policy = await call().post(categoryPath).set('Authorization', maker.authorization).send({
-      code: 'APPROVED_RECOVERY',
-      name: 'Approved recovery',
-      description: 'Independent calculation fixture',
-      component_code: 'AUTHORIZED_DUE',
-      authority_reference: 'Test-only written authority',
-      effective_from: deductionPeriod.startDate,
-      effective_to: deductionPeriod.endDate,
-      calculation: 'FIXED',
-      period_maximum: '150.00',
-      aggregate_percent: '10.00',
-      protected_net: '800.00',
-      priority: 1,
-      requires_document: false,
-      requires_consent: false,
-      requires_acknowledgment: true,
-      carry_forward: false,
-    }).expect(201);
+    const policy = await call()
+      .post(categoryPath)
+      .set('Authorization', maker.authorization)
+      .send({
+        code: 'APPROVED_RECOVERY',
+        name: 'Approved recovery',
+        description: 'Independent calculation fixture',
+        component_code: 'AUTHORIZED_DUE',
+        authority_reference: 'Test-only written authority',
+        effective_from: deductionPeriod.startDate,
+        effective_to: deductionPeriod.endDate,
+        calculation: 'FIXED',
+        period_maximum: '150.00',
+        aggregate_percent: '10.00',
+        protected_net: '800.00',
+        priority: 1,
+        requires_document: false,
+        requires_consent: false,
+        requires_acknowledgment: true,
+        carry_forward: false,
+      })
+      .expect(201);
     const approvePolicy = (authorization: string) =>
-      call().post(`${categoryPath}/${policy.body.id}/approve`).set('Authorization', authorization)
-        .send({ expected_version: policy.body.version, reason: 'Verified fixture authority' });
+      call()
+        .post(`${categoryPath}/${policy.body.id}/approve`)
+        .set('Authorization', authorization)
+        .send({
+          expected_version: policy.body.version,
+          reason: 'Verified fixture authority',
+        });
     await approvePolicy(maker.authorization).expect(403);
     await approvePolicy(finance.authorization).expect(201);
-    const participant = await member('ded-ess', ['payroll:payslips-self', 'data_scope:self'], encoded);
-    await db.getRepository(Employee).update(employees[2].id, { company_user_id: participant.companyUserId });
-    const caseResponse = await call().post(casesPath).set('Authorization', maker.authorization).send({
-      employee_id: employees[2].id,
-      category_id: policy.body.id,
-      initial_period_id: deductionPeriod.id,
-      reference: 'DEBT-FIXTURE-01',
-      reason: 'Verified fixture balance',
-      currency: 'TZS',
-      amount: '250.00',
-      installment_amount: '150.00',
-    }).expect(201);
+    const participant = await member(
+      'ded-ess',
+      ['payroll:payslips-self', 'data_scope:self'],
+      encoded,
+    );
+    await db
+      .getRepository(Employee)
+      .update(employees[2].id, { company_user_id: participant.companyUserId });
+    const caseResponse = await call()
+      .post(casesPath)
+      .set('Authorization', maker.authorization)
+      .send({
+        employee_id: employees[2].id,
+        category_id: policy.body.id,
+        initial_period_id: deductionPeriod.id,
+        reference: 'DEBT-FIXTURE-01',
+        reason: 'Verified fixture balance',
+        currency: 'TZS',
+        amount: '250.00',
+        installment_amount: '150.00',
+      })
+      .expect(201);
     const deduction = caseResponse.body;
     const decide = (authorization: string, action: string, version: number) =>
-      call().post(`${casesPath}/${deduction.id}/actions/${action}`).set('Authorization', authorization)
+      call()
+        .post(`${casesPath}/${deduction.id}/actions/${action}`)
+        .set('Authorization', authorization)
         .send({ expected_version: version, reason: 'Verified fixture case' });
-    const submittedDeduction = await decide(maker.authorization, 'submit', deduction.version).expect(201);
-    const pay = { currency: 'TZS', gross: '1000.00', net: '880.00', componentCodes: ['BASIC'], payableThrough: deductionPeriod.endDate };
+    const submittedDeduction = await decide(
+      maker.authorization,
+      'submit',
+      deduction.version,
+    ).expect(201);
+    const pay = {
+      currency: 'TZS',
+      gross: '1000.00',
+      net: '880.00',
+      componentCodes: ['BASIC'],
+      payableThrough: deductionPeriod.endDate,
+    };
     const deductions = app.get(EmployeeDeductionsService);
-    const preview = () => deductions.applications(db.manager, deductionPeriod, employees[2].id, pay);
+    const preview = () =>
+      deductions.applications(
+        db.manager,
+        deductionPeriod,
+        employees[2].id,
+        pay,
+      );
     expect(await preview()).toEqual([]);
-    await decide(finance.authorization, 'approve', submittedDeduction.body.version).expect(409);
-    const respond = (decision: string, expected_version: number, reason?: string) => call()
-      .post(`/api/payroll/my-deductions/${deduction.id}/response`).set('Authorization', participant.authorization)
-      .send({ decision, expected_version, reason });
+    await decide(
+      finance.authorization,
+      'approve',
+      submittedDeduction.body.version,
+    ).expect(409);
+    const respond = (
+      decision: string,
+      expected_version: number,
+      reason?: string,
+    ) =>
+      call()
+        .post(`/api/payroll/my-deductions/${deduction.id}/response`)
+        .set('Authorization', participant.authorization)
+        .send({ decision, expected_version, reason });
     await respond('ACKNOWLEDGE', submittedDeduction.body.version).expect(201);
-    const deductionNotices = await call().get('/api/payroll/my-deductions').set('Authorization', participant.authorization).expect(200);
-    expect(deductionNotices.body).toEqual([expect.objectContaining({ id: deduction.id, acknowledged_at: expect.any(String) })]);
-    await respond('DISPUTE', deductionNotices.body[0].version, 'The receipt applies to a different expense.').expect(201);
+    const deductionNotices = await call()
+      .get('/api/payroll/my-deductions')
+      .set('Authorization', participant.authorization)
+      .expect(200);
+    expect(deductionNotices.body).toEqual([
+      expect.objectContaining({
+        id: deduction.id,
+        acknowledged_at: expect.any(String),
+      }),
+    ]);
+    await respond(
+      'DISPUTE',
+      deductionNotices.body[0].version,
+      'The receipt applies to a different expense.',
+    ).expect(201);
     expect(await preview()).toEqual([]);
-    const resumed = await decide(finance.authorization, 'resume', deductionNotices.body[0].version + 1).expect(201);
+    const resumed = await decide(
+      finance.authorization,
+      'resume',
+      deductionNotices.body[0].version + 1,
+    ).expect(201);
     expect(resumed.body.status).toBe('SUBMITTED');
-    await decide(finance.authorization, 'approve', resumed.body.version).expect(201);
+    await decide(finance.authorization, 'approve', resumed.body.version).expect(
+      201,
+    );
     expect(await preview()).toEqual([
       expect.objectContaining({ deductionId: deduction.id, amount: '80.00' }),
     ]);
-    const crossTenant = await call().get(casesPath).set('Authorization', outsider.authorization).expect(200);
+    const crossTenant = await call()
+      .get(casesPath)
+      .set('Authorization', outsider.authorization)
+      .expect(200);
     expect(crossTenant.body).toEqual([]);
 
     const reportYear = Number(payrollBusinessDate().slice(0, 4));
@@ -2324,22 +2601,38 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       employment_status: EmploymentStatusEnum.ACTIVE,
     });
     const retirement = '/api/offboarding/retirement';
-    const retirementPolicy = await call().post(`${retirement}/policies`).set('Authorization', maker.authorization).send({
-      effective_from: `${reportYear}-01-01`,
-      effective_to: `${reportYear}-12-31`,
-      normal_age_years: 55,
-      notice_days: 365,
-      authority_reference: 'Test-only company retirement policy',
-    }).expect(201);
+    const retirementPolicy = await call()
+      .post(`${retirement}/policies`)
+      .set('Authorization', maker.authorization)
+      .send({
+        effective_from: `${reportYear}-01-01`,
+        effective_to: `${reportYear}-12-31`,
+        normal_age_years: 55,
+        notice_days: 365,
+        authority_reference: 'Test-only company retirement policy',
+      })
+      .expect(201);
     const approveRetirement = (authorization: string) =>
-      call().post(`${retirement}/policies/${retirementPolicy.body.id}/approve`).set('Authorization', authorization);
+      call()
+        .post(`${retirement}/policies/${retirementPolicy.body.id}/approve`)
+        .set('Authorization', authorization);
     await approveRetirement(maker.authorization).expect(403);
     await approveRetirement(finance.authorization).expect(201);
-    const upcoming = await call().get(`${retirement}/upcoming`).set('Authorization', maker.authorization).expect(200);
-    expect(upcoming.body).toEqual(expect.arrayContaining([
-      expect.objectContaining({ employee_id: employees[2].id, expected_date: `${reportYear}-07-01` }),
-    ]));
-    const planningDate = jest.spyOn(payrollDates, 'payrollBusinessDate').mockReturnValue(`${reportYear}-05-01`);
+    const upcoming = await call()
+      .get(`${retirement}/upcoming`)
+      .set('Authorization', maker.authorization)
+      .expect(200);
+    expect(upcoming.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          employee_id: employees[2].id,
+          expected_date: `${reportYear}-07-01`,
+        }),
+      ]),
+    );
+    const planningDate = jest
+      .spyOn(payrollDates, 'payrollBusinessDate')
+      .mockReturnValue(`${reportYear}-05-01`);
     try {
       const reminders = app.get(RetirementPlanningService);
       await reminders.sendRetirementReminders();
@@ -2354,160 +2647,459 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       planningDate.mockRestore();
     }
 
-    const treasury = await member('treasury', [
-      'payroll:exit-settlement-read', 'payroll:exit-settlement-pay', 'payroll:payments-confirm',
-    ], encoded);
-    await db.getRepository(Employee).update(employeeId, { hire_date: `${year - 5}-02-01` });
+    const treasury = await member(
+      'treasury',
+      [
+        'payroll:exit-settlement-read',
+        'payroll:exit-settlement-pay',
+        'payroll:payments-confirm',
+      ],
+      encoded,
+    );
+    await db
+      .getRepository(Employee)
+      .update(employeeId, { hire_date: `${year - 5}-02-01` });
     const exitDate = `${year}-02-15`;
     await db.getRepository(PayrollPeriod).update(periods[1].id, {
-      paymentDate: exitDate, cutoffDate: exitDate, status: PayrollPeriodStatusEnum.OPEN,
+      paymentDate: exitDate,
+      cutoffDate: exitDate,
+      status: PayrollPeriodStatusEnum.OPEN,
     });
     const exit = await db.getRepository(OffboardingRequest).save({
-      company_id: companyId, employee_id: employeeId, offboarding_code: `EXIT-${suffix}`.slice(0, 50),
-      offboarding_type: OffboardingTypeEnum.LAYOFF, title: 'Operational restructuring',
-      reason: 'The company consolidated two distribution teams after consultation.',
-      last_working_date: exitDate, notice_date: `${year}-01-15`, notice_period_days: 28,
-      notice_period_shortfall_days: 0, status: OffboardingRequestStatusEnum.READY_FOR_FINALIZATION,
+      company_id: companyId,
+      employee_id: employeeId,
+      offboarding_code: `EXIT-${suffix}`.slice(0, 50),
+      offboarding_type: OffboardingTypeEnum.LAYOFF,
+      title: 'Operational restructuring',
+      reason:
+        'The company consolidated two distribution teams after consultation.',
+      last_working_date: exitDate,
+      notice_date: `${year}-01-15`,
+      notice_period_days: 28,
+      notice_period_shortfall_days: 0,
+      status: OffboardingRequestStatusEnum.READY_FOR_FINALIZATION,
       access_terminated_at: new Date(`${exitDate}T16:00:00+03:00`),
     });
     await db.getRepository(EmployeeFinanceInstallment).save({
-      companyId, employeeId, accountId: account.id, installmentNumber: 2,
-      dueDate: `${year}-02-25`, principalDue: '1100000.00', totalDue: '1100000.00',
+      companyId,
+      employeeId,
+      accountId: account.id,
+      installmentNumber: 2,
+      dueDate: `${year}-02-25`,
+      principalDue: '1100000.00',
+      totalDue: '1100000.00',
     });
-    await app.get(EmployeeFinanceExitRecoveryService).createForOffboarding(companyId, exit.id);
-    const leaveType = await db.getRepository(LeaveType).save({ company_id: companyId, name: 'Annual leave', code: 'ANNUAL' });
+    await app
+      .get(EmployeeFinanceExitRecoveryService)
+      .createForOffboarding(companyId, exit.id);
+    const leaveType = await db
+      .getRepository(LeaveType)
+      .save({ company_id: companyId, name: 'Annual leave', code: 'ANNUAL' });
     const balance = await db.getRepository(LeaveBalance).save({
-      company_id: companyId, employee_id: employeeId, leave_type_id: leaveType.id,
-      fiscal_year: String(year), accrued_days: '12.00', allocated_days: '12.00', entitlement_days: '28.00', used_days: '3.00',
-      opening_balance_days: '6.00', adjusted_days: '-1.00', leave_year_start_date: start, leave_year_end_date: end,
+      company_id: companyId,
+      employee_id: employeeId,
+      leave_type_id: leaveType.id,
+      fiscal_year: String(year),
+      accrued_days: '12.00',
+      allocated_days: '12.00',
+      entitlement_days: '28.00',
+      used_days: '3.00',
+      opening_balance_days: '6.00',
+      adjusted_days: '-1.00',
+      leave_year_start_date: start,
+      leave_year_end_date: end,
     });
     const rosterDates = buildDateOnlyRange(start, exitDate);
-    const workingDates = rosterDates.filter((date) => ![0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay()));
-    await db.getRepository(AttendanceDailySummary).save(rosterDates.map((date) => {
-      const workday = workingDates.includes(date);
-      return { companyId, employeeId, attendanceDate: date, scheduleSource: 'PUBLISHED',
-        attendanceStatus: workday ? AttendanceStatus.PRESENT : AttendanceStatus.OFF_DAY,
-        primaryStatus: workday ? AttendanceStatus.PRESENT : AttendanceStatus.OFF_DAY, workMinutes: workday ? 480 : 0 };
-    }));
+    const workingDates = rosterDates.filter(
+      (date) => ![0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay()),
+    );
+    await db.getRepository(AttendanceDailySummary).save(
+      rosterDates.map((date) => {
+        const workday = workingDates.includes(date);
+        return {
+          companyId,
+          employeeId,
+          attendanceDate: date,
+          scheduleSource: 'PUBLISHED',
+          attendanceStatus: workday
+            ? AttendanceStatus.PRESENT
+            : AttendanceStatus.OFF_DAY,
+          primaryStatus: workday
+            ? AttendanceStatus.PRESENT
+            : AttendanceStatus.OFF_DAY,
+          workMinutes: workday ? 480 : 0,
+        };
+      }),
+    );
     const completedLeave = workingDates.slice(0, 3);
     const extendedLeave = [exitDate, addDaysToDateOnly(exitDate, 1)];
-    await db.getRepository(LeaveRequest).save([completedLeave, extendedLeave].map((included, index) => ({
-      company_id: companyId, employee_id: employeeId, leave_type_id: leaveType.id, leave_no: `HISTORY-${index}-${suffix}`,
-      created_by_company_user_id: maker.companyUserId,
-      status: LeaveStatusEnum.APPROVED, start_date: included[0], end_date: included.at(-1), total_days: String(included.length),
-      reason: 'Approved annual leave', calculation_snapshot: { included_dates: included, duration_type: 'FULL_DAY' },
-    })));
-    const historicalLedger = { company_id: companyId, employee_id: employeeId, leave_type_id: leaveType.id,
-      leave_balance_id: balance.id, leave_year: String(year) };
-    await db.getRepository(LeaveBalanceTransaction).save({ ...historicalLedger, effective_date: start,
-      transaction_type: LeaveBalanceTransactionTypeEnum.CARRY_FORWARD, amount_days: '6.00', idempotency_key: `${suffix}-carry` });
-    const priorEncashment = await db.getRepository(LeaveBalanceTransaction).save({ ...historicalLedger, effective_date: `${year}-02-16`,
-      transaction_type: LeaveBalanceTransactionTypeEnum.ENCASHMENT, amount_days: '-1.00', idempotency_key: `${suffix}-encash` });
-    await db.getRepository(LeaveEncashmentRequest).save({ ...historicalLedger, fiscal_year: String(year), requested_days: '1.00',
-      approved_days: '1.00', minimum_balance_after_encashment: '0.00', reason: 'Payroll encashment from the current cycle',
-      ledger_transaction_id: priorEncashment.id, status: 'approved', payment_status: 'PAID', paid_at: new Date(`${year}-02-18T11:00:00Z`),
-    });
-    await db.getRepository(OffboardingSettlementItem).save({
-      company_id: companyId, offboarding_request_id: exit.id, item_type: OffboardingSettlementItemTypeEnum.LEAVE_ENCASHMENT,
-      source_type: OffboardingSettlementSourceEnum.LEAVE, source_reference: `leave-balance:${balance.id}`,
-      title: 'Four eligible leave days', amount: '200000.00', currency: 'TZS',
-      calculation_snapshot: { leave_balance_id: balance.id, leave_type_id: leaveType.id, leave_cycle: String(year), encashment_days: 4 },
-    });
-    for (const [code, name] of [['EXIT_SEVERANCE','Severance'],['EXIT_LEAVE','Leave encashment'],['EXIT_BONUS','Earned incentive'],['EXIT_GRATUITY','Employer gratuity']]) {
-      const component = await componentRepository.save({
-        companyId, code, name, category: SalaryComponentCategoryEnum.EARNING,
-        calculationMethod: SalaryComponentCalculationEnum.VARIABLE, frequency: SalaryComponentFrequencyEnum.ONE_OFF,
-        includeInGross: true, includeInPaye: true,
+    await db.getRepository(LeaveRequest).save(
+      [completedLeave, extendedLeave].map((included, index) => ({
+        company_id: companyId,
+        employee_id: employeeId,
+        leave_type_id: leaveType.id,
+        leave_no: `HISTORY-${index}-${suffix}`,
+        created_by_company_user_id: maker.companyUserId,
+        status: LeaveStatusEnum.APPROVED,
+        start_date: included[0],
+        end_date: included.at(-1),
+        total_days: String(included.length),
+        reason: 'Approved annual leave',
+        calculation_snapshot: {
+          included_dates: included,
+          duration_type: 'FULL_DAY',
+        },
+      })),
+    );
+    const historicalLedger = {
+      company_id: companyId,
+      employee_id: employeeId,
+      leave_type_id: leaveType.id,
+      leave_balance_id: balance.id,
+      leave_year: String(year),
+    };
+    await db
+      .getRepository(LeaveBalanceTransaction)
+      .save({
+        ...historicalLedger,
+        effective_date: start,
+        transaction_type: LeaveBalanceTransactionTypeEnum.CARRY_FORWARD,
+        amount_days: '6.00',
+        idempotency_key: `${suffix}-carry`,
       });
-      await mappings.save({ companyId, componentId: component.id, debitAccountId: template.debitAccountId, creditAccountId: template.creditAccountId });
+    const priorEncashment = await db
+      .getRepository(LeaveBalanceTransaction)
+      .save({
+        ...historicalLedger,
+        effective_date: `${year}-02-16`,
+        transaction_type: LeaveBalanceTransactionTypeEnum.ENCASHMENT,
+        amount_days: '-1.00',
+        idempotency_key: `${suffix}-encash`,
+      });
+    await db
+      .getRepository(LeaveEncashmentRequest)
+      .save({
+        ...historicalLedger,
+        fiscal_year: String(year),
+        requested_days: '1.00',
+        approved_days: '1.00',
+        minimum_balance_after_encashment: '0.00',
+        reason: 'Payroll encashment from the current cycle',
+        ledger_transaction_id: priorEncashment.id,
+        status: 'approved',
+        payment_status: 'PAID',
+        paid_at: new Date(`${year}-02-18T11:00:00Z`),
+      });
+    await db.getRepository(OffboardingSettlementItem).save({
+      company_id: companyId,
+      offboarding_request_id: exit.id,
+      item_type: OffboardingSettlementItemTypeEnum.LEAVE_ENCASHMENT,
+      source_type: OffboardingSettlementSourceEnum.LEAVE,
+      source_reference: `leave-balance:${balance.id}`,
+      title: 'Four eligible leave days',
+      amount: '200000.00',
+      currency: 'TZS',
+      calculation_snapshot: {
+        leave_balance_id: balance.id,
+        leave_type_id: leaveType.id,
+        leave_cycle: String(year),
+        encashment_days: 4,
+      },
+    });
+    for (const [code, name] of [
+      ['EXIT_SEVERANCE', 'Severance'],
+      ['EXIT_LEAVE', 'Leave encashment'],
+      ['EXIT_BONUS', 'Earned incentive'],
+      ['EXIT_GRATUITY', 'Employer gratuity'],
+    ]) {
+      const component = await componentRepository.save({
+        companyId,
+        code,
+        name,
+        category: SalaryComponentCategoryEnum.EARNING,
+        calculationMethod: SalaryComponentCalculationEnum.VARIABLE,
+        frequency: SalaryComponentFrequencyEnum.ONE_OFF,
+        includeInGross: true,
+        includeInPaye: true,
+      });
+      await mappings.save({
+        companyId,
+        componentId: component.id,
+        debitAccountId: template.debitAccountId,
+        creditAccountId: template.creditAccountId,
+      });
     }
-    const collectedComponent = await componentRepository.save({ companyId, code: 'EXIT_OFFICE', name: 'Payroll debt collection',
-      category: SalaryComponentCategoryEnum.DEDUCTION, calculationMethod: SalaryComponentCalculationEnum.VARIABLE,
-      frequency: SalaryComponentFrequencyEnum.ONE_OFF, includeInGross: false, includeInPaye: false });
-    await mappings.save({ companyId, componentId: collectedComponent.id, debitAccountId: template.debitAccountId, creditAccountId: template.creditAccountId });
-    const collectionPolicy = (await call().post(categoryPath).set('Authorization', maker.authorization).send({
-      code: 'OFFICE_DEBT', name: 'Authorized office debt', description: 'Recovery backed by a written order',
-      component_code: 'EXIT_OFFICE', authority_reference: 'Synthetic written recovery order CL-102', effective_from: start,
-      calculation: 'FIXED', period_maximum: '25000.00', aggregate_percent: '10.0000', protected_net: '200000.00',
-      priority: 1, requires_document: false, requires_consent: false, carry_forward: false,
-    }).expect(201)).body;
-    await call().post(`${categoryPath}/${collectionPolicy.id}/approve`).set('Authorization', finance.authorization)
-      .send({ expected_version: collectionPolicy.version, reason: 'Verified source order' }).expect(201);
-    const collectedCase = (await call().post(casesPath).set('Authorization', maker.authorization).send({
-      employee_id: employeeId, category_id: collectionPolicy.id, initial_period_id: periods[1].id,
-      reference: 'CL-102', reason: 'Office expense paid on behalf of the employee', currency: 'TZS', amount: '25000.00',
-    }).expect(201)).body;
-    const submittedCollection = (await call().post(`${casesPath}/${collectedCase.id}/actions/submit`).set('Authorization', maker.authorization)
-      .send({ expected_version: collectedCase.version, reason: 'Attach recovery order' }).expect(201)).body;
-    await call().post(`${casesPath}/${collectedCase.id}/actions/approve`).set('Authorization', finance.authorization)
-      .send({ expected_version: submittedCollection.version, reason: 'Verify exposure and collection budget' }).expect(201);
+    const collectedComponent = await componentRepository.save({
+      companyId,
+      code: 'EXIT_OFFICE',
+      name: 'Payroll debt collection',
+      category: SalaryComponentCategoryEnum.DEDUCTION,
+      calculationMethod: SalaryComponentCalculationEnum.VARIABLE,
+      frequency: SalaryComponentFrequencyEnum.ONE_OFF,
+      includeInGross: false,
+      includeInPaye: false,
+    });
+    await mappings.save({
+      companyId,
+      componentId: collectedComponent.id,
+      debitAccountId: template.debitAccountId,
+      creditAccountId: template.creditAccountId,
+    });
+    const collectionPolicy = (
+      await call()
+        .post(categoryPath)
+        .set('Authorization', maker.authorization)
+        .send({
+          code: 'OFFICE_DEBT',
+          name: 'Authorized office debt',
+          description: 'Recovery backed by a written order',
+          component_code: 'EXIT_OFFICE',
+          authority_reference: 'Synthetic written recovery order CL-102',
+          effective_from: start,
+          calculation: 'FIXED',
+          period_maximum: '25000.00',
+          aggregate_percent: '10.0000',
+          protected_net: '200000.00',
+          priority: 1,
+          requires_document: false,
+          requires_consent: false,
+          carry_forward: false,
+        })
+        .expect(201)
+    ).body;
+    await call()
+      .post(`${categoryPath}/${collectionPolicy.id}/approve`)
+      .set('Authorization', finance.authorization)
+      .send({
+        expected_version: collectionPolicy.version,
+        reason: 'Verified source order',
+      })
+      .expect(201);
+    const collectedCase = (
+      await call()
+        .post(casesPath)
+        .set('Authorization', maker.authorization)
+        .send({
+          employee_id: employeeId,
+          category_id: collectionPolicy.id,
+          initial_period_id: periods[1].id,
+          reference: 'CL-102',
+          reason: 'Office expense paid on behalf of the employee',
+          currency: 'TZS',
+          amount: '25000.00',
+        })
+        .expect(201)
+    ).body;
+    const submittedCollection = (
+      await call()
+        .post(`${casesPath}/${collectedCase.id}/actions/submit`)
+        .set('Authorization', maker.authorization)
+        .send({
+          expected_version: collectedCase.version,
+          reason: 'Attach recovery order',
+        })
+        .expect(201)
+    ).body;
+    await call()
+      .post(`${casesPath}/${collectedCase.id}/actions/approve`)
+      .set('Authorization', finance.authorization)
+      .send({
+        expected_version: submittedCollection.version,
+        reason: 'Verify exposure and collection budget',
+      })
+      .expect(201);
     const exitPolicies = '/api/payroll/final-settlement-policies';
-    const policyResponse = await call().post(exitPolicies).set('Authorization', maker.authorization).send({
-      effective_from: start, effective_to: end,
-      authority_reference: 'Mainland ELRA sections 27, 29, 32, 42, 43 and 45; synthetic company review',
-      ordinary_days_per_week: 5, severance_days_per_year: 7, severance_max_years: 10,
-      protected_net: '300000.00', recovery_max_percent: '15.0000', allow_independent: true,
-      components: { SEVERANCE: 'EXIT_SEVERANCE', LEAVE: 'EXIT_LEAVE', BONUS: 'EXIT_BONUS', LOAN: 'AUTHORIZED_DUE', GRATUITY: 'EXIT_GRATUITY' },
-    }).expect(201);
+    const policyResponse = await call()
+      .post(exitPolicies)
+      .set('Authorization', maker.authorization)
+      .send({
+        effective_from: start,
+        effective_to: end,
+        authority_reference:
+          'Mainland ELRA sections 27, 29, 32, 42, 43 and 45; synthetic company review',
+        ordinary_days_per_week: 5,
+        severance_days_per_year: 7,
+        severance_max_years: 10,
+        protected_net: '300000.00',
+        recovery_max_percent: '15.0000',
+        allow_independent: true,
+        components: {
+          SEVERANCE: 'EXIT_SEVERANCE',
+          LEAVE: 'EXIT_LEAVE',
+          BONUS: 'EXIT_BONUS',
+          LOAN: 'AUTHORIZED_DUE',
+          GRATUITY: 'EXIT_GRATUITY',
+        },
+      })
+      .expect(201);
     const policyApproval = (authorization: string) =>
-      call().post(`${exitPolicies}/${policyResponse.body.id}/approve`).set('Authorization', authorization);
+      call()
+        .post(`${exitPolicies}/${policyResponse.body.id}/approve`)
+        .set('Authorization', authorization);
     await policyApproval(maker.authorization).expect(403);
     await policyApproval(finance.authorization).expect(201);
     const exitPath = `/api/offboarding/requests/${exit.id}/final-settlement`;
-    const prepareExit = (route: string) => call().post(exitPath).set('Authorization', maker.authorization).send({
-      period_id: periods[1].id, route, reason: 'REDUNDANCY', due_date: exitDate,
-      employment_evidence: 'Fixture consultation and written notice record', recovery_authority: 'Fixture signed loan recovery authority',
-      earnings: [{ kind: 'BONUS', title: 'Earned incentive', amount: '125000.00', reference: 'FIXTURE-BONUS-FEB' }],
-    });
-    const actionExit = (row: { id: number; version: number }, action: string, authorization: string) =>
-      call().post(`${exitPath}/${row.id}/actions/${action}`).set('Authorization', authorization)
-        .send({ expected_version: row.version, reason: 'Independent fixture verification' });
+    const prepareExit = (route: string) =>
+      call()
+        .post(exitPath)
+        .set('Authorization', maker.authorization)
+        .send({
+          period_id: periods[1].id,
+          route,
+          reason: 'REDUNDANCY',
+          due_date: exitDate,
+          employment_evidence: 'Fixture consultation and written notice record',
+          recovery_authority: 'Fixture signed loan recovery authority',
+          earnings: [
+            {
+              kind: 'BONUS',
+              title: 'Earned incentive',
+              amount: '125000.00',
+              reference: 'FIXTURE-BONUS-FEB',
+            },
+          ],
+        });
+    const actionExit = (
+      row: { id: number; version: number },
+      action: string,
+      authorization: string,
+    ) =>
+      call()
+        .post(`${exitPath}/${row.id}/actions/${action}`)
+        .set('Authorization', authorization)
+        .send({
+          expected_version: row.version,
+          reason: 'Independent fixture verification',
+        });
     const missingDate = workingDates[4];
     const attendanceRows = db.getRepository(AttendanceDailySummary);
-    const removed = await attendanceRows.findOneByOrFail({ companyId, employeeId, attendanceDate: missingDate });
+    const removed = await attendanceRows.findOneByOrFail({
+      companyId,
+      employeeId,
+      attendanceDate: missingDate,
+    });
     await attendanceRows.delete(removed.id);
     const shortHistory = await prepareExit('REGULAR').expect(409);
-    expect(shortHistory.body.message).toContain('dates lack attendance or schedule evidence');
+    expect(shortHistory.body.message).toContain(
+      'dates lack attendance or schedule evidence',
+    );
     await attendanceRows.save({ ...removed, id: undefined });
     const draftExit = (await prepareExit('REGULAR').expect(201)).body;
     expect(draftExit.calculation.proration.payableTo).toBe(exitDate);
-    expect(draftExit.inputs.decision.severance).toMatchObject({ eligibleYears: 5, days: 35 });
-    expect(draftExit.inputs.decision.historical_leave).toMatchObject({ method: 'RECONSTRUCTED', work_days: workingDates.length,
-      cycle_start: start, taken_days: 4, carry_days: 6, encashed_days: 1, missing_dates: [] });
-    expect(draftExit.inputs.lines).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: 'LEAVE', amount: '200000.00' }),
-      expect.objectContaining({ kind: 'LOAN' }),
-    ]));
-    const submittedExit = (await actionExit(draftExit, 'submit', maker.authorization).expect(201)).body;
-    const regularExit = (await actionExit(submittedExit, 'approve', finance.authorization).expect(201)).body;
-    expect(Number((await db.getRepository(LeaveBalance).findOneByOrFail({ id: balance.id })).adjusted_days)).toBe(-5);
+    expect(draftExit.inputs.decision.severance).toMatchObject({
+      eligibleYears: 5,
+      days: 35,
+    });
+    expect(draftExit.inputs.decision.historical_leave).toMatchObject({
+      method: 'RECONSTRUCTED',
+      work_days: workingDates.length,
+      cycle_start: start,
+      taken_days: 4,
+      carry_days: 6,
+      encashed_days: 1,
+      missing_dates: [],
+    });
+    expect(draftExit.inputs.lines).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'LEAVE', amount: '200000.00' }),
+        expect.objectContaining({ kind: 'LOAN' }),
+      ]),
+    );
+    const submittedExit = (
+      await actionExit(draftExit, 'submit', maker.authorization).expect(201)
+    ).body;
+    const regularExit = (
+      await actionExit(submittedExit, 'approve', finance.authorization).expect(
+        201,
+      )
+    ).body;
+    expect(
+      Number(
+        (
+          await db
+            .getRepository(LeaveBalance)
+            .findOneByOrFail({ id: balance.id })
+        ).adjusted_days,
+      ),
+    ).toBe(-5);
     if (!priorUnfunded) {
       const regularPath = `/api/payroll/runs/periods/${periods[1].id}`;
-      const regularPreview = await call().post(`${regularPath}/calculate`).set('Authorization', operator.authorization)
-        .send({ expected_version: 0 }).expect(({ status, body }) => {
-          expect({ status, detail: body.message }).toEqual({ status: 201, detail: undefined });
+      const regularPreview = await call()
+        .post(`${regularPath}/calculate`)
+        .set('Authorization', operator.authorization)
+        .send({ expected_version: 0 })
+        .expect(({ status, body }) => {
+          expect({ status, detail: body.message }).toEqual({
+            status: 201,
+            detail: undefined,
+          });
         });
-      expect(regularPreview.body.results).toEqual(expect.arrayContaining([
-        expect.objectContaining({ employeeId, finalSettlementId: regularExit.id, netSalary: regularExit.net_amount }),
-      ]));
+      expect(regularPreview.body.results).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            employeeId,
+            finalSettlementId: regularExit.id,
+            netSalary: regularExit.net_amount,
+          }),
+        ]),
+      );
       if (process.env.HRMS_VERIFY_REGULAR_EXIT === 'true') {
-        const regularClock = jest.spyOn(payrollDates, 'payrollBusinessDate').mockReturnValue(exitDate);
+        const regularClock = jest
+          .spyOn(payrollDates, 'payrollBusinessDate')
+          .mockReturnValue(exitDate);
         try {
-          const lockedExit = (await call().post(`${regularPath}/lock`).set('Authorization', operator.authorization)
-            .send({ expected_version: regularPreview.body.version }).expect(({ status, body }) => {
-              expect({ status, detail: body.message }).toEqual({ status: 201, detail: undefined });
-            })).body;
-          expect(lockedExit.results).toEqual(expect.arrayContaining([
-            expect.objectContaining({ employeeId, finalSettlementId: regularExit.id, publishedPayslipId: expect.any(Number) }),
-          ]));
-          const regularPayment = (authorization: string) => call().post(`${regularPath}/settlements`).set('Authorization', authorization)
-            .send({ target: `salary:${employeeId}`, currency: 'TZS', kind: 'SETTLEMENT', amount: regularExit.net_amount, date: exitDate,
-              reference: `REGULAR-EXIT-${suffix}`, evidence: 'Verified February bank statement' });
+          const lockedExit = (
+            await call()
+              .post(`${regularPath}/lock`)
+              .set('Authorization', operator.authorization)
+              .send({ expected_version: regularPreview.body.version })
+              .expect(({ status, body }) => {
+                expect({ status, detail: body.message }).toEqual({
+                  status: 201,
+                  detail: undefined,
+                });
+              })
+          ).body;
+          expect(lockedExit.results).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                employeeId,
+                finalSettlementId: regularExit.id,
+                publishedPayslipId: expect.any(Number),
+              }),
+            ]),
+          );
+          const regularPayment = (authorization: string) =>
+            call()
+              .post(`${regularPath}/settlements`)
+              .set('Authorization', authorization)
+              .send({
+                target: `salary:${employeeId}`,
+                currency: 'TZS',
+                kind: 'SETTLEMENT',
+                amount: regularExit.net_amount,
+                date: exitDate,
+                reference: `REGULAR-EXIT-${suffix}`,
+                evidence: 'Verified February bank statement',
+              });
           await regularPayment(finance.authorization).expect(403);
           await regularPayment(treasury.authorization).expect(201);
-          const paidRegular = (await call().get(exitPath).set('Authorization', maker.authorization).expect(200)).body;
-          expect(paidRegular.versions[0]).toMatchObject({ status: 'PAID', run_id: lockedExit.id });
-          expect(paidRegular.payments).toEqual([expect.objectContaining({ kind: 'PAYMENT', amount: regularExit.net_amount })]);
+          const paidRegular = (
+            await call()
+              .get(exitPath)
+              .set('Authorization', maker.authorization)
+              .expect(200)
+          ).body;
+          expect(paidRegular.versions[0]).toMatchObject({
+            status: 'PAID',
+            run_id: lockedExit.id,
+          });
+          expect(paidRegular.payments).toEqual([
+            expect.objectContaining({
+              kind: 'PAYMENT',
+              amount: regularExit.net_amount,
+            }),
+          ]);
         } finally {
           regularClock.mockRestore();
         }
@@ -2515,173 +3107,484 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       }
     }
     await actionExit(regularExit, 'void', finance.authorization).expect(201);
-    expect(Number((await db.getRepository(LeaveBalance).findOneByOrFail({ id: balance.id })).adjusted_days)).toBe(-1);
+    expect(
+      Number(
+        (
+          await db
+            .getRepository(LeaveBalance)
+            .findOneByOrFail({ id: balance.id })
+        ).adjusted_days,
+      ),
+    ).toBe(-1);
     const offCycle = (await prepareExit('OFF_CYCLE').expect(201)).body;
-    const submittedOffCycle = (await actionExit(offCycle, 'submit', maker.authorization).expect(201)).body;
-    await actionExit(submittedOffCycle, 'approve', maker.authorization).expect(403);
-    const approved = (await actionExit(submittedOffCycle, 'approve', finance.authorization).expect(201)).body;
-    const paidOn = jest.spyOn(payrollDates, 'payrollBusinessDate').mockReturnValue(`${year}-02-24`);
+    const submittedOffCycle = (
+      await actionExit(offCycle, 'submit', maker.authorization).expect(201)
+    ).body;
+    await actionExit(submittedOffCycle, 'approve', maker.authorization).expect(
+      403,
+    );
+    const approved = (
+      await actionExit(
+        submittedOffCycle,
+        'approve',
+        finance.authorization,
+      ).expect(201)
+    ).body;
+    const paidOn = jest
+      .spyOn(payrollDates, 'payrollBusinessDate')
+      .mockReturnValue(`${year}-02-24`);
     try {
-      const payment = (reference: string, amount: string, kind = 'PAYMENT', reversesId?: number) =>
-        call().post(`${exitPath}/${approved.id}/payments`).set('Authorization', treasury.authorization).send({
-          kind, amount, paid_on: `${year}-02-20`, reference, evidence: 'Synthetic bank statement line',
-          ...(reversesId ? { reverses_id: reversesId } : {}),
-        });
-      const partial = await payment(`SPLIT-A-${suffix}`, '100000.00').expect(201);
+      const payment = (
+        reference: string,
+        amount: string,
+        kind = 'PAYMENT',
+        reversesId?: number,
+      ) =>
+        call()
+          .post(`${exitPath}/${approved.id}/payments`)
+          .set('Authorization', treasury.authorization)
+          .send({
+            kind,
+            amount,
+            paid_on: `${year}-02-20`,
+            reference,
+            evidence: 'Synthetic bank statement line',
+            ...(reversesId ? { reverses_id: reversesId } : {}),
+          });
+      const partial = await payment(`SPLIT-A-${suffix}`, '100000.00').expect(
+        201,
+      );
       expect(partial.body.settlement.status).toBe('IN_PAYMENT');
       await payment(`SPLIT-A-${suffix}`, '100000.00').expect(201);
-      const rest = PayrollMoney.fromCents(PayrollMoney.toCents(approved.net_amount) - 10000000n);
+      const rest = PayrollMoney.fromCents(
+        PayrollMoney.toCents(approved.net_amount) - 10000000n,
+      );
       const paid = await payment(`SPLIT-B-${suffix}`, rest).expect(201);
       expect(paid.body.settlement.status).toBe('PAID');
-      const reversal = await payment(`REVERSAL-${suffix}`, rest, 'REVERSAL', paid.body.payments[1].id).expect(201);
+      const reversal = await payment(
+        `REVERSAL-${suffix}`,
+        rest,
+        'REVERSAL',
+        paid.body.payments[1].id,
+      ).expect(201);
       expect(reversal.body.settlement.status).toBe('IN_PAYMENT');
       const retry = await payment(`REISSUE-${suffix}`, rest).expect(201);
       expect(retry.body.settlement.status).toBe('PAID');
       const refundPath = `${casesPath}/${collectedCase.id}/refunds`;
-      const submitRefund = (amount: string) => call().post(refundPath).set('Authorization', maker.authorization).send({
-        settlement_id: approved.id, amount, reason: 'A provider credit note reduced the authorized office debt.',
-      });
+      const submitRefund = (amount: string) =>
+        call().post(refundPath).set('Authorization', maker.authorization).send({
+          settlement_id: approved.id,
+          amount,
+          reason: 'A provider credit note reduced the authorized office debt.',
+        });
       await submitRefund('25000.01').expect(409);
       const pendingRefund = (await submitRefund('10000.00').expect(201)).body;
-      const approveRefund = (authorization: string) => call().post(`${refundPath}/${pendingRefund.id}/approve`)
-        .set('Authorization', authorization).send({ expected_version: pendingRefund.version, reason: 'Verified credit note' });
+      const approveRefund = (authorization: string) =>
+        call()
+          .post(`${refundPath}/${pendingRefund.id}/approve`)
+          .set('Authorization', authorization)
+          .send({
+            expected_version: pendingRefund.version,
+            reason: 'Verified credit note',
+          });
       await approveRefund(maker.authorization).expect(403);
-      const approvedRefund = (await approveRefund(finance.authorization).expect(201)).body;
-      const confirmRefund = () => call().post(`${refundPath}/${pendingRefund.id}/payment`).set('Authorization', treasury.authorization)
-        .send({ expected_version: approvedRefund.version, paid_on: `${year}-02-23`, reference: `DED-REFUND-${suffix}`,
-          evidence: 'Verified employee refund on the company bank statement' });
+      const approvedRefund = (
+        await approveRefund(finance.authorization).expect(201)
+      ).body;
+      const confirmRefund = () =>
+        call()
+          .post(`${refundPath}/${pendingRefund.id}/payment`)
+          .set('Authorization', treasury.authorization)
+          .send({
+            expected_version: approvedRefund.version,
+            paid_on: `${year}-02-23`,
+            reference: `DED-REFUND-${suffix}`,
+            evidence: 'Verified employee refund on the company bank statement',
+          });
       expect((await confirmRefund().expect(201)).body.status).toBe('PAID');
       expect((await confirmRefund().expect(201)).body.status).toBe('PAID');
-      await payment(`POST-REFUND-RETURN-${suffix}`, rest, 'REVERSAL', retry.body.payments.at(-1).id).expect(409);
-      expect(await db.getRepository(LeaveBalanceTransaction).countBy({
-        company_id: companyId, employee_id: employeeId, leave_type_id: leaveType.id,
-      })).toBe(5);
+      await payment(
+        `POST-REFUND-RETURN-${suffix}`,
+        rest,
+        'REVERSAL',
+        retry.body.payments.at(-1).id,
+      ).expect(409);
+      expect(
+        await db.getRepository(LeaveBalanceTransaction).countBy({
+          company_id: companyId,
+          employee_id: employeeId,
+          leave_type_id: leaveType.id,
+        }),
+      ).toBe(5);
     } finally {
       paidOn.mockRestore();
     }
-    await call().get(exitPath).set('Authorization', outsider.authorization).expect(404);
-    const register = await call().get('/api/payroll/final-settlements?status=PAID&family=termination').set('Authorization', maker.authorization).expect(200);
-    expect(register.body).toEqual(expect.arrayContaining([expect.objectContaining({ case_id: exit.id, status: 'PAID' })]));
-    const options = await call().get('/api/payroll/final-settlements/filter-options').set('Authorization', maker.authorization).expect(200);
-    expect(options.body.periods).toEqual(expect.arrayContaining([expect.objectContaining({ id: periods[1].id })]));
-    const employeeViewer = await member('exit-ess', ['payroll:payslips-self', 'data_scope:self'], encoded);
-    await db.getRepository(Employee).update(employeeId, { company_user_id: employeeViewer.companyUserId });
+    await call()
+      .get(exitPath)
+      .set('Authorization', outsider.authorization)
+      .expect(404);
+    const register = await call()
+      .get('/api/payroll/final-settlements?status=PAID&family=termination')
+      .set('Authorization', maker.authorization)
+      .expect(200);
+    expect(register.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ case_id: exit.id, status: 'PAID' }),
+      ]),
+    );
+    const options = await call()
+      .get('/api/payroll/final-settlements/filter-options')
+      .set('Authorization', maker.authorization)
+      .expect(200);
+    expect(options.body.periods).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: periods[1].id })]),
+    );
+    const employeeViewer = await member(
+      'exit-ess',
+      ['payroll:payslips-self', 'data_scope:self'],
+      encoded,
+    );
+    await db
+      .getRepository(Employee)
+      .update(employeeId, { company_user_id: employeeViewer.companyUserId });
     const statementPath = `/api/payroll/my-final-settlements/${approved.id}/statement.pdf`;
-    await call().get(statementPath).set('Authorization', participant.authorization).expect(404);
-    await call().get(statementPath).set('Authorization', employeeViewer.authorization).expect(200).expect('Content-Type', /application\/pdf/);
-    await call().get(`${exitPath}/${approved.id}/statement.pdf`).set('Authorization', maker.authorization).expect(200).expect('Content-Type', /application\/pdf/);
+    await call()
+      .get(statementPath)
+      .set('Authorization', participant.authorization)
+      .expect(404);
+    await call()
+      .get(statementPath)
+      .set('Authorization', employeeViewer.authorization)
+      .expect(200)
+      .expect('Content-Type', /application\/pdf/);
+    await call()
+      .get(`${exitPath}/${approved.id}/statement.pdf`)
+      .set('Authorization', maker.authorization)
+      .expect(200)
+      .expect('Content-Type', /application\/pdf/);
     const downloadWorkbook = async (url: string) => {
-      const response = await call().get(url).set('Authorization', maker.authorization).buffer(true)
+      const response = await call()
+        .get(url)
+        .set('Authorization', maker.authorization)
+        .buffer(true)
         .parse((stream, done) => {
           const chunks: Buffer[] = [];
           stream.on('data', (chunk: Buffer) => chunks.push(chunk));
           stream.on('end', () => done(null, Buffer.concat(chunks)));
           stream.on('error', done);
-        }).expect(200);
+        })
+        .expect(200);
       const workbook = new ExcelJS.Workbook();
       await workbook.xlsx.load(response.body as ExcelJS.Buffer);
       return workbook;
     };
-    const exitWorkbook = await downloadWorkbook('/api/payroll/final-settlements.xlsx?status=PAID&family=termination');
-    expect(exitWorkbook.getWorksheet('Severance')?.getRow(2).values).toEqual(expect.arrayContaining([approved.reference, 'Severance pay']));
-    const deductionWorkbook = await downloadWorkbook('/api/payroll/employee-deductions.xlsx?status=APPROVED');
-    expect(deductionWorkbook.getWorksheet('Employee deductions')?.getRow(2).values).toEqual(expect.arrayContaining([deduction.reference, 'TZS']));
-    const retirementWorkbook = await downloadWorkbook(`${retirement}/upcoming.xlsx?search=${encodeURIComponent(employees[2].employee_no)}`);
-    expect(retirementWorkbook.getWorksheet('Upcoming retirement')?.getRow(2).values).toEqual(expect.arrayContaining([employees[2].employee_no]));
+    const exitWorkbook = await downloadWorkbook(
+      '/api/payroll/final-settlements.xlsx?status=PAID&family=termination',
+    );
+    expect(exitWorkbook.getWorksheet('Severance')?.getRow(2).values).toEqual(
+      expect.arrayContaining([approved.reference, 'Severance pay']),
+    );
+    const deductionWorkbook = await downloadWorkbook(
+      '/api/payroll/employee-deductions.xlsx?status=APPROVED',
+    );
+    expect(
+      deductionWorkbook.getWorksheet('Employee deductions')?.getRow(2).values,
+    ).toEqual(expect.arrayContaining([deduction.reference, 'TZS']));
+    const retirementWorkbook = await downloadWorkbook(
+      `${retirement}/upcoming.xlsx?search=${encodeURIComponent(employees[2].employee_no)}`,
+    );
+    expect(
+      retirementWorkbook.getWorksheet('Upcoming retirement')?.getRow(2).values,
+    ).toEqual(expect.arrayContaining([employees[2].employee_no]));
 
     const priorExitDate = `${year}-01-31`;
-    const laterPolicy = await call().post(`${retirement}/policies`).set('Authorization', maker.authorization).send({
-      effective_from: start, normal_age_years: 60, notice_days: 180, authority_reference: 'Fixture employer retirement policy 60',
-    }).expect(201);
-    await call().post(`${retirement}/policies/${laterPolicy.body.id}/approve`).set('Authorization', finance.authorization).expect(201);
-    await db.getRepository(Employee).update(hire.id, { date_of_birth: `${year - 60}-01-31` });
+    const laterPolicy = await call()
+      .post(`${retirement}/policies`)
+      .set('Authorization', maker.authorization)
+      .send({
+        effective_from: start,
+        normal_age_years: 60,
+        notice_days: 180,
+        authority_reference: 'Fixture employer retirement policy 60',
+      })
+      .expect(201);
+    await call()
+      .post(`${retirement}/policies/${laterPolicy.body.id}/approve`)
+      .set('Authorization', finance.authorization)
+      .expect(201);
+    await db
+      .getRepository(Employee)
+      .update(hire.id, { date_of_birth: `${year - 60}-01-31` });
     const priorWorkDates = buildDateOnlyRange(hireDate, priorExitDate);
-    await db.getRepository(AttendanceDailySummary).save(priorWorkDates.map((date) => {
-      const workday = ![0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay());
-      return { companyId, employeeId: hire.id, attendanceDate: date, scheduleSource: 'PUBLISHED',
-        attendanceStatus: workday ? AttendanceStatus.PRESENT : AttendanceStatus.OFF_DAY,
-        primaryStatus: workday ? AttendanceStatus.PRESENT : AttendanceStatus.OFF_DAY, workMinutes: workday ? 480 : 0 };
-    }));
+    await db.getRepository(AttendanceDailySummary).save(
+      priorWorkDates.map((date) => {
+        const workday = ![0, 6].includes(
+          new Date(`${date}T00:00:00Z`).getUTCDay(),
+        );
+        return {
+          companyId,
+          employeeId: hire.id,
+          attendanceDate: date,
+          scheduleSource: 'PUBLISHED',
+          attendanceStatus: workday
+            ? AttendanceStatus.PRESENT
+            : AttendanceStatus.OFF_DAY,
+          primaryStatus: workday
+            ? AttendanceStatus.PRESENT
+            : AttendanceStatus.OFF_DAY,
+          workMinutes: workday ? 480 : 0,
+        };
+      }),
+    );
     const priorExit = await db.getRepository(OffboardingRequest).save({
-      company_id: companyId, employee_id: hire.id, offboarding_code: `END-${suffix}`,
-      offboarding_type: OffboardingTypeEnum.RETIREMENT, title: 'Normal retirement',
-      reason: 'The employee reached retirement age and became eligible for a contractual employer gratuity.',
-      last_working_date: priorExitDate, status: OffboardingRequestStatusEnum.APPROVED,
+      company_id: companyId,
+      employee_id: hire.id,
+      offboarding_code: `END-${suffix}`,
+      offboarding_type: OffboardingTypeEnum.RETIREMENT,
+      title: 'Normal retirement',
+      reason:
+        'The employee reached retirement age and became eligible for a contractual employer gratuity.',
+      last_working_date: priorExitDate,
+      status: OffboardingRequestStatusEnum.APPROVED,
     });
     const priorPath = `/api/offboarding/requests/${priorExit.id}/final-settlement`;
-    const referral = (status: string, expected_version: number) => call().post(`${priorPath}/pension-referral`)
-      .set('Authorization', maker.authorization).send({ scheme: 'NSSF', reference: 'NSSF-FIXTURE-2027-31', status,
-        expected_version, note: 'Synthetic pension referral evidence.' });
+    const referral = (status: string, expected_version: number) =>
+      call()
+        .post(`${priorPath}/pension-referral`)
+        .set('Authorization', maker.authorization)
+        .send({
+          scheme: 'NSSF',
+          reference: 'NSSF-FIXTURE-2027-31',
+          status,
+          expected_version,
+          note: 'Synthetic pension referral evidence.',
+        });
     await referral('CLOSED', 0).expect(409);
     const referred = (await referral('REFERRED', 0).expect(201)).body;
     await referral('ACKNOWLEDGED', 0).expect(409);
     await referral('ACKNOWLEDGED', referred.version).expect(201);
-    const correct = (reference?: string) => call().post(priorPath).set('Authorization', maker.authorization).send({
-      period_id: periods[0].id, route: 'INDEPENDENT', reason: 'RETIREMENT_NORMAL', due_date: priorExitDate,
-      employment_evidence: 'Normal retirement and verified employer gratuity', prior_payroll_reference: reference,
-      earnings: [{ kind: 'GRATUITY', title: 'Employer gratuity', amount: '125000.00', reference: 'GRAT-275' }],
-    });
+    const correct = (reference?: string) =>
+      call()
+        .post(priorPath)
+        .set('Authorization', maker.authorization)
+        .send({
+          period_id: periods[0].id,
+          route: 'INDEPENDENT',
+          reason: 'RETIREMENT_NORMAL',
+          due_date: priorExitDate,
+          employment_evidence:
+            'Normal retirement and verified employer gratuity',
+          prior_payroll_reference: reference,
+          earnings: [
+            {
+              kind: 'GRATUITY',
+              title: 'Employer gratuity',
+              amount: '125000.00',
+              reference: 'GRAT-275',
+            },
+          ],
+        });
     await correct().expect(409);
-    const expectPrepared = ({ status, body }: { status: number; body: Record<string, unknown> }) => {
-      expect({ status, detail: body.message }).toEqual({ status: 201, detail: undefined });
+    const expectPrepared = ({
+      status,
+      body,
+    }: {
+      status: number;
+      body: Record<string, unknown>;
+    }) => {
+      expect({ status, detail: body.message }).toEqual({
+        status: 201,
+        detail: undefined,
+      });
     };
     let baselineCorrectionNet: string | undefined;
     if (!priorUnfunded) {
-      const fullyPaid = await correct(newPayslip.reference).expect(expectPrepared);
+      const fullyPaid = await correct(newPayslip.reference).expect(
+        expectPrepared,
+      );
       baselineCorrectionNet = fullyPaid.body.net_amount;
-      expect(fullyPaid.body.inputs.decision.prior_payroll).toMatchObject({ reference: newPayslip.reference,
-        cash_paid: newResult.netSalary, transferred: '0.00', posted_account_ids: [oldLoan.id], collected_deduction_ids: [oldDeduction.id] });
-      const originalEvidence = (await status().expect(200)).body.balances.find((row: { target: string }) => row.target === originalHireTarget);
-      const correctionClock = jest.spyOn(payrollDates, 'payrollBusinessDate').mockReturnValue(`${year}-02-24`);
+      expect(fullyPaid.body.inputs.decision.prior_payroll).toMatchObject({
+        reference: newPayslip.reference,
+        cash_paid: newResult.netSalary,
+        transferred: '0.00',
+        posted_account_ids: [oldLoan.id],
+        collected_deduction_ids: [oldDeduction.id],
+      });
+      const originalEvidence = (await status().expect(200)).body.balances.find(
+        (row: { target: string }) => row.target === originalHireTarget,
+      );
+      const correctionClock = jest
+        .spyOn(payrollDates, 'payrollBusinessDate')
+        .mockReturnValue(`${year}-02-24`);
       try {
-        await settle({ ...partial, target: originalHireTarget, kind: 'REVERSAL', reverses_id: originalEvidence.history[0].id,
-          reference: `RETURN-HIRE-${suffix}`, evidence: 'Original salary transfer returned' }).expect(201);
-        await settle({ ...partial, target: originalHireTarget, amount: originalPartial, reference: `PARTIAL-HIRE-${suffix}` }).expect(201);
-        await call().post(`${priorPath}/${fullyPaid.body.id}/actions/submit`).set('Authorization', maker.authorization)
-          .send({ expected_version: fullyPaid.body.version, reason: 'Confirm original pay' }).expect(409);
-        await call().post(`${priorPath}/${fullyPaid.body.id}/actions/void`).set('Authorization', finance.authorization)
-          .send({ expected_version: fullyPaid.body.version, reason: 'Original bank evidence changed' }).expect(201);
+        await settle({
+          ...partial,
+          target: originalHireTarget,
+          kind: 'REVERSAL',
+          reverses_id: originalEvidence.history[0].id,
+          reference: `RETURN-HIRE-${suffix}`,
+          evidence: 'Original salary transfer returned',
+        }).expect(201);
+        await settle({
+          ...partial,
+          target: originalHireTarget,
+          amount: originalPartial,
+          reference: `PARTIAL-HIRE-${suffix}`,
+        }).expect(201);
+        await call()
+          .post(`${priorPath}/${fullyPaid.body.id}/actions/submit`)
+          .set('Authorization', maker.authorization)
+          .send({
+            expected_version: fullyPaid.body.version,
+            reason: 'Confirm original pay',
+          })
+          .expect(409);
+        await call()
+          .post(`${priorPath}/${fullyPaid.body.id}/actions/void`)
+          .set('Authorization', finance.authorization)
+          .send({
+            expected_version: fullyPaid.body.version,
+            reason: 'Original bank evidence changed',
+          })
+          .expect(201);
       } finally {
         correctionClock.mockRestore();
       }
     }
-    const correction = await correct(newPayslip.reference).expect(expectPrepared);
-    expect(correction.body.inputs.decision.prior_payroll).toMatchObject({ reference: newPayslip.reference, cash_paid: originalPartial,
-      transferred: '50000.00', posted_account_ids: priorUnfunded ? [] : [oldLoan.id], collected_deduction_ids: [] });
-    if (baselineCorrectionNet) expect(correction.body.net_amount).toBe(PayrollMoney.add(baselineCorrectionNet, '50000.00'));
-    const retirementWorkspace = await call().get(priorPath).set('Authorization', maker.authorization).expect(200);
-    expect(retirementWorkspace.body.pension_referral).toMatchObject({ scheme: 'NSSF', status: 'ACKNOWLEDGED' });
-    expect(correction.body.calculation).toMatchObject({ basicSalary: '0.00', grossSalary: PayrollMoney.add('125000.00', correction.body.inputs.decision.statutory_annual_leave_floor) });
-    expect(correction.body.calculation.lines).not.toEqual(expect.arrayContaining([expect.objectContaining({ code: 'STAFF_LOAN' })]));
-    expect(correction.body.calculation.lines).not.toEqual(expect.arrayContaining([expect.objectContaining({ code: 'JAN_OFFICE' })]));
-    expect(PayrollMoney.toCents(correction.body.net_amount)).toBeGreaterThan(0n);
-    expect(await db.getRepository(PublishedPayslip).findOneByOrFail({ id: newPayslip.id })).toMatchObject({
-      grossSalary: newPayslip.grossSalary, basicSalary: newPayslip.basicSalary, paymentStatus: 'PENDING',
+    const correction = await correct(newPayslip.reference).expect(
+      expectPrepared,
+    );
+    expect(correction.body.inputs.decision.prior_payroll).toMatchObject({
+      reference: newPayslip.reference,
+      cash_paid: originalPartial,
+      transferred: '50000.00',
+      posted_account_ids: priorUnfunded ? [] : [oldLoan.id],
+      collected_deduction_ids: [],
     });
-    const decideCorrection = (version: number, action: string, authorization: string) => call()
-      .post(`${priorPath}/${correction.body.id}/actions/${action}`).set('Authorization', authorization)
-      .send({ expected_version: version, reason: 'Verified prior pay and employer gratuity' });
-    const submittedCorrection = (await decideCorrection(correction.body.version, 'submit', maker.authorization).expect(201)).body;
-    await decideCorrection(submittedCorrection.version, 'approve', finance.authorization).expect(201);
-    const correctionDate = jest.spyOn(payrollDates, 'payrollBusinessDate').mockReturnValue(`${year}-02-24`);
+    if (baselineCorrectionNet)
+      expect(correction.body.net_amount).toBe(
+        PayrollMoney.add(baselineCorrectionNet, '50000.00'),
+      );
+    const retirementWorkspace = await call()
+      .get(priorPath)
+      .set('Authorization', maker.authorization)
+      .expect(200);
+    expect(retirementWorkspace.body.pension_referral).toMatchObject({
+      scheme: 'NSSF',
+      status: 'ACKNOWLEDGED',
+    });
+    expect(correction.body.calculation).toMatchObject({
+      basicSalary: '0.00',
+      grossSalary: PayrollMoney.add(
+        '125000.00',
+        correction.body.inputs.decision.statutory_annual_leave_floor,
+      ),
+    });
+    expect(correction.body.calculation.lines).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: 'STAFF_LOAN' })]),
+    );
+    expect(correction.body.calculation.lines).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: 'JAN_OFFICE' })]),
+    );
+    expect(PayrollMoney.toCents(correction.body.net_amount)).toBeGreaterThan(
+      0n,
+    );
+    expect(
+      await db
+        .getRepository(PublishedPayslip)
+        .findOneByOrFail({ id: newPayslip.id }),
+    ).toMatchObject({
+      grossSalary: newPayslip.grossSalary,
+      basicSalary: newPayslip.basicSalary,
+      paymentStatus: 'PENDING',
+    });
+    const decideCorrection = (
+      version: number,
+      action: string,
+      authorization: string,
+    ) =>
+      call()
+        .post(`${priorPath}/${correction.body.id}/actions/${action}`)
+        .set('Authorization', authorization)
+        .send({
+          expected_version: version,
+          reason: 'Verified prior pay and employer gratuity',
+        });
+    const submittedCorrection = (
+      await decideCorrection(
+        correction.body.version,
+        'submit',
+        maker.authorization,
+      ).expect(201)
+    ).body;
+    await decideCorrection(
+      submittedCorrection.version,
+      'approve',
+      finance.authorization,
+    ).expect(201);
+    const correctionDate = jest
+      .spyOn(payrollDates, 'payrollBusinessDate')
+      .mockReturnValue(`${year}-02-24`);
     try {
-      const transferred = (await status().expect(200)).body.balances.find((row: { target: string }) => row.target === originalHireTarget);
-      expect(transferred).toMatchObject({ status: 'TRANSFERRED', settled: originalPartial, transferred: '50000.00', outstanding: '0.00' });
-      await settle({ ...partial, target: originalHireTarget, amount: '50000.00', reference: 'Duplicate remaining wages' }).expect(409);
-      const confirmCorrection = (reference: string) => call().post(`${priorPath}/${correction.body.id}/payments`)
-        .set('Authorization', treasury.authorization).send({ kind: 'PAYMENT', amount: correction.body.net_amount,
-          reference, paid_on: priorExitDate, evidence: 'Employer gratuity bank confirmation' });
-      await confirmCorrection(`PARTIAL-HIRE-${suffix}`).expect(409);
-      const confirmedCorrection = await confirmCorrection(`GRATUITY-${suffix}`).expect(201);
-      expect(confirmedCorrection.body.settlement.status).toBe('PAID');
-      expect((await confirmCorrection(`GRATUITY-${suffix}`).expect(201)).body.payments).toHaveLength(1);
-      expect(await db.getRepository(EmployeeFinanceRepayment).countBy({ companyId, paymentReference: `PAYROLL-${locked.body.id}-${oldLoan.id}` })).toBe(1);
-      const [oldOffice] = await db.query(`SELECT amount::text, collected FROM payroll_deduction_allocations WHERE company_id = $1 AND deduction_id = $2`, [companyId, oldDeduction.id]);
-      expect(oldOffice).toMatchObject({ amount: '15000.00', collected: true });
-      expect(await db.getRepository(PublishedPayslip).findOneByOrFail({ id: newPayslip.id })).toMatchObject({
-        grossSalary: newPayslip.grossSalary, basicSalary: newPayslip.basicSalary, paymentStatus: 'PENDING',
+      const transferred = (await status().expect(200)).body.balances.find(
+        (row: { target: string }) => row.target === originalHireTarget,
+      );
+      expect(transferred).toMatchObject({
+        status: 'TRANSFERRED',
+        settled: originalPartial,
+        transferred: '50000.00',
+        outstanding: '0.00',
       });
-      if (priorUnfunded) await runAction('close', operator, locked.body.version).expect(201);
+      await settle({
+        ...partial,
+        target: originalHireTarget,
+        amount: '50000.00',
+        reference: 'Duplicate remaining wages',
+      }).expect(409);
+      const confirmCorrection = (reference: string) =>
+        call()
+          .post(`${priorPath}/${correction.body.id}/payments`)
+          .set('Authorization', treasury.authorization)
+          .send({
+            kind: 'PAYMENT',
+            amount: correction.body.net_amount,
+            reference,
+            paid_on: priorExitDate,
+            evidence: 'Employer gratuity bank confirmation',
+          });
+      await confirmCorrection(`PARTIAL-HIRE-${suffix}`).expect(409);
+      const confirmedCorrection = await confirmCorrection(
+        `GRATUITY-${suffix}`,
+      ).expect(201);
+      expect(confirmedCorrection.body.settlement.status).toBe('PAID');
+      expect(
+        (await confirmCorrection(`GRATUITY-${suffix}`).expect(201)).body
+          .payments,
+      ).toHaveLength(1);
+      expect(
+        await db
+          .getRepository(EmployeeFinanceRepayment)
+          .countBy({
+            companyId,
+            paymentReference: `PAYROLL-${locked.body.id}-${oldLoan.id}`,
+          }),
+      ).toBe(1);
+      const [oldOffice] = await db.query(
+        `SELECT amount::text, collected FROM payroll_deduction_allocations WHERE company_id = $1 AND deduction_id = $2`,
+        [companyId, oldDeduction.id],
+      );
+      expect(oldOffice).toMatchObject({ amount: '15000.00', collected: true });
+      expect(
+        await db
+          .getRepository(PublishedPayslip)
+          .findOneByOrFail({ id: newPayslip.id }),
+      ).toMatchObject({
+        grossSalary: newPayslip.grossSalary,
+        basicSalary: newPayslip.basicSalary,
+        paymentStatus: 'PENDING',
+      });
+      if (priorUnfunded)
+        await runAction('close', operator, locked.body.version).expect(201);
     } finally {
       correctionDate.mockRestore();
     }

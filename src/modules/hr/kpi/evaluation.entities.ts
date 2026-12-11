@@ -41,7 +41,12 @@ export class EvaluationTemplateVersion {
   @Column({ type: 'int' }) version: number;
   @Column({ type: 'varchar', length: 160 }) name: string;
   @Column({ type: 'jsonb' }) config: {
-    competencies: Array<{ code: string; name: string; description?: string; weight?: number }>;
+    competencies: Array<{
+      code: string;
+      name: string;
+      description?: string;
+      weight?: number;
+    }>;
     scale: Array<{ value: number; label: string; description?: string }>;
     requireHrReview: boolean;
     sectionWeights?: { kpi: number; competency: number } | null;

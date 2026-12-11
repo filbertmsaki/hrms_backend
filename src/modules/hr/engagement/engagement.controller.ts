@@ -104,10 +104,7 @@ export class EngagementController {
     'engagement:finance',
     'engagement:schedule',
   )
-  list(
-    @Req() req: Authed,
-    @Query() filters: EngagementRegisterDto,
-  ) {
+  list(@Req() req: Authed, @Query() filters: EngagementRegisterDto) {
     const access = hasPermission(req.user.permissions, 'engagement:read')
       ? 'engagement:read'
       : hasPermission(req.user.permissions, 'engagement:finance')
@@ -125,10 +122,7 @@ export class EngagementController {
 
   @Get('my-cases')
   @Permissions('engagement:own')
-  mine(
-    @Req() req: Authed,
-    @Query() filters: EngagementRegisterDto,
-  ) {
+  mine(@Req() req: Authed, @Query() filters: EngagementRegisterDto) {
     return this.service.list(
       req.user,
       false,
@@ -173,7 +167,7 @@ export class EngagementController {
       true,
       filters.kind,
       'engagement:export',
-      filters.report === 'trend' ? 0 : filters.page ?? 1,
+      filters.report === 'trend' ? 0 : (filters.page ?? 1),
       filters,
     );
     const rows = register.rows.map((row) => ({
@@ -192,7 +186,8 @@ export class EngagementController {
       title: 'Employee engagement register',
       company: String(actor.companyId),
       generatedAt: new Date().toISOString(),
-      period: [filters.from, filters.to].filter(Boolean).join(' to ') || 'All dates',
+      period:
+        [filters.from, filters.to].filter(Boolean).join(' to ') || 'All dates',
       filters: { ...filters },
       page: register.page,
       pageSize: 50,
@@ -214,20 +209,37 @@ export class EngagementController {
       limitations: [],
     };
     if (filters.report === 'trend') {
-      const trend = new Map<string, { Month: string; Type: string; Status: string; Cases: number }>();
+      const trend = new Map<
+        string,
+        { Month: string; Type: string; Status: string; Cases: number }
+      >();
       for (const row of register.rows) {
         if (row.kind === 'REWARD') continue;
         const month = row.effectiveDate.slice(0, 7);
         const key = [month, row.kind, row.status].join(':');
-        const group = trend.get(key) ?? { Month: month, Type: row.kind, Status: row.status, Cases: 0 };
+        const group = trend.get(key) ?? {
+          Month: month,
+          Type: row.kind,
+          Status: row.status,
+          Cases: 0,
+        };
         group.Cases += 1;
         trend.set(key, group);
       }
       report.title = 'Recognition and award trends';
       report.page = 1;
       report.pageSize = trend.size;
-      report.summary = [register.rows.filter((row) => row.kind !== 'REWARD').length + ' recognition and award cases'];
-      report.sections = [{ title: 'Cases by effective month', columns: ['Month', 'Type', 'Status', 'Cases'], rows: [...trend.values()] }];
+      report.summary = [
+        register.rows.filter((row) => row.kind !== 'REWARD').length +
+          ' recognition and award cases',
+      ];
+      report.sections = [
+        {
+          title: 'Cases by effective month',
+          columns: ['Month', 'Type', 'Status', 'Cases'],
+          rows: [...trend.values()],
+        },
+      ];
     }
     if (format === 'json') {
       response.json(report);
@@ -262,7 +274,7 @@ export class EngagementController {
       true,
       'REWARD',
       'engagement:finance',
-      filters.report === 'department' ? 0 : filters.page ?? 1,
+      filters.report === 'department' ? 0 : (filters.page ?? 1),
       filters,
     );
     const rows = result.rows.flatMap((reward) =>
@@ -297,7 +309,8 @@ export class EngagementController {
       title: 'Employee reward reconciliation',
       company: String(req.user.companyId),
       generatedAt: new Date().toISOString(),
-      period: [filters.from, filters.to].filter(Boolean).join(' to ') || 'All dates',
+      period:
+        [filters.from, filters.to].filter(Boolean).join(' to ') || 'All dates',
       filters: { ...filters },
       page: result.page,
       pageSize: 50,
@@ -325,39 +338,94 @@ export class EngagementController {
     };
     if (filters.report === 'department') {
       const categories = await this.service.categories(actor, 'REWARD', true);
-      const currencies = new Map(categories.map((category) =>
-        [category.id, 'currency' in category.policy ? category.policy.currency : null]));
-      const spend = new Map<string, { departmentId: number | null; currency: string; approved: bigint; paid: bigint; recovered: bigint; noncash: bigint }>();
+      const currencies = new Map(
+        categories.map((category) => [
+          category.id,
+          'currency' in category.policy ? category.policy.currency : null,
+        ]),
+      );
+      const spend = new Map<
+        string,
+        {
+          departmentId: number | null;
+          currency: string;
+          approved: bigint;
+          paid: bigint;
+          recovered: bigint;
+          noncash: bigint;
+        }
+      >();
       for (const reward of result.rows) {
-        const currency = 'categoryId' in reward ? currencies.get(reward.categoryId) : null;
-        if (!currency || !['APPROVED','SCHEDULED','DELIVERED'].includes(reward.status)) continue;
+        const currency =
+          'categoryId' in reward ? currencies.get(reward.categoryId) : null;
+        if (
+          !currency ||
+          !['APPROVED', 'SCHEDULED', 'DELIVERED'].includes(reward.status)
+        )
+          continue;
         for (const recipient of reward.recipients) {
-          const person = recipient as typeof recipient & { departmentId?: number | null; amount?: string; paymentStatus?: string; recoveredAmount?: string };
+          const person = recipient as typeof recipient & {
+            departmentId?: number | null;
+            amount?: string;
+            paymentStatus?: string;
+            recoveredAmount?: string;
+          };
           if (!person.amount) continue;
           const departmentId = person.departmentId ?? null;
           const key = [departmentId ?? 'unassigned', currency].join(':');
-          const group = spend.get(key) ?? { departmentId, currency, approved: 0n, paid: 0n, recovered: 0n, noncash: 0n };
+          const group = spend.get(key) ?? {
+            departmentId,
+            currency,
+            approved: 0n,
+            paid: 0n,
+            recovered: 0n,
+            noncash: 0n,
+          };
           const amount = PayrollMoney.toCents(person.amount);
           group.approved += amount;
           if (person.paymentStatus === 'PAID') group.paid += amount;
           if (reward.status === 'DELIVERED') group.noncash += amount;
-          if (person.recoveredAmount) group.recovered += PayrollMoney.toCents(person.recoveredAmount);
+          if (person.recoveredAmount)
+            group.recovered += PayrollMoney.toCents(person.recoveredAmount);
           spend.set(key, group);
         }
       }
       const totals = [...spend.values()];
-      const departmentNames = await this.service.departmentTitles(actor, totals.flatMap(({ departmentId }) => departmentId ?? []));
+      const departmentNames = await this.service.departmentTitles(
+        actor,
+        totals.flatMap(({ departmentId }) => departmentId ?? []),
+      );
       report.title = 'Reward expenditure by department';
       report.page = 1;
       report.pageSize = totals.length;
       report.summary = [totals.length + ' department and currency groups'];
-      report.limitations = ['Date filters apply to the effective date of the reward. Payments reflect confirmed payroll settlement.'];
-      report.sections = [{ title: 'Reward expenditure', columns: ['Department', 'Currency', 'Approved', 'Confirmed cash', 'Delivered noncash', 'Recovered'],
-        rows: totals.map((item) => ({
-          Department: item.departmentId ? departmentNames.get(item.departmentId) ?? String(item.departmentId) : 'Unassigned',
-          Currency: item.currency, Approved: PayrollMoney.fromCents(item.approved), 'Confirmed cash': PayrollMoney.fromCents(item.paid),
-          'Delivered noncash': PayrollMoney.fromCents(item.noncash), Recovered: PayrollMoney.fromCents(item.recovered),
-        })) }];
+      report.limitations = [
+        'Date filters apply to the effective date of the reward. Payments reflect confirmed payroll settlement.',
+      ];
+      report.sections = [
+        {
+          title: 'Reward expenditure',
+          columns: [
+            'Department',
+            'Currency',
+            'Approved',
+            'Confirmed cash',
+            'Delivered noncash',
+            'Recovered',
+          ],
+          rows: totals.map((item) => ({
+            Department: item.departmentId
+              ? (departmentNames.get(item.departmentId) ??
+                String(item.departmentId))
+              : 'Unassigned',
+            Currency: item.currency,
+            Approved: PayrollMoney.fromCents(item.approved),
+            'Confirmed cash': PayrollMoney.fromCents(item.paid),
+            'Delivered noncash': PayrollMoney.fromCents(item.noncash),
+            Recovered: PayrollMoney.fromCents(item.recovered),
+          })),
+        },
+      ];
     }
     response.setHeader('Cache-Control', 'private, no-store');
     if (format === 'json') {

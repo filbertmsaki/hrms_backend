@@ -101,12 +101,17 @@ export class KpiController {
   }
   @Post('position-mappings')
   @KpiPermissions(...admin)
-  createPositionMapping(@Req() req: SessionRequest, @Body() dto: PositionKpiMappingDto) {
+  createPositionMapping(
+    @Req() req: SessionRequest,
+    @Body() dto: PositionKpiMappingDto,
+  ) {
     return this.service.createPositionMapping(req.user, dto);
   }
   @Get('initiatives')
   @KpiPermissions(...admin)
-  initiatives(@Req() req: SessionRequest) { return this.service.initiativeSubjects(req.user); }
+  initiatives(@Req() req: SessionRequest) {
+    return this.service.initiativeSubjects(req.user);
+  }
 
   @Post('initiatives')
   @KpiPermissions(...admin)
@@ -115,7 +120,10 @@ export class KpiController {
   }
   @Post('position-suggestions/preview')
   @KpiPermissions(...assign)
-  previewPositionSuggestions(@Req() req: SessionRequest, @Body() dto: GeneratePositionKpisDto) {
+  previewPositionSuggestions(
+    @Req() req: SessionRequest,
+    @Body() dto: GeneratePositionKpisDto,
+  ) {
     return this.service.generatePositionAssignments(req.user, dto, true);
   }
   @Get('position-suggestions/movements')
@@ -125,12 +133,18 @@ export class KpiController {
   }
   @Post('position-suggestions')
   @KpiPermissions(...assign)
-  submitPositionSuggestions(@Req() req: SessionRequest, @Body() dto: GeneratePositionKpisDto) {
+  submitPositionSuggestions(
+    @Req() req: SessionRequest,
+    @Body() dto: GeneratePositionKpisDto,
+  ) {
     return this.service.generatePositionAssignments(req.user, dto, false);
   }
   @Post('me/assignments/:id/acknowledge')
   @KpiPermissions(P.selfService)
-  acknowledgeAssignment(@Req() req: SessionRequest, @Param('id', ParseIntPipe) id: number) {
+  acknowledgeAssignment(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
     return this.service.acknowledgeAssignment(req.user, id);
   }
   @Post('proposals/:id/approve')
@@ -149,8 +163,13 @@ export class KpiController {
       dto.target,
     );
     if (approved.subjectType === 'employee')
-      void this.workflow.resolveIssue(req.user.companyId!, 'assignment', approved.subjectId)
-        .catch(() => this.logger.warn('KPI reminder resolution failed after assignment approval'));
+      void this.workflow
+        .resolveIssue(req.user.companyId!, 'assignment', approved.subjectId)
+        .catch(() =>
+          this.logger.warn(
+            'KPI reminder resolution failed after assignment approval',
+          ),
+        );
     return approved;
   }
   @Post('proposals/:id/reject')
@@ -338,6 +357,14 @@ export class KpiController {
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.service.dailyWorkSummary(req.user, id);
+  }
+  @Get('me/assignments/:id/activity-result-preview')
+  @KpiPermissions(P.selfService, ...read)
+  activityResultPreview(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.service.activityResultPreview(req.user, id);
   }
   @Patch('assignments/:id')
   @KpiPermissions('kpi_assignments:update', ...assign)

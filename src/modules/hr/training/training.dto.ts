@@ -24,7 +24,8 @@ import { evidenceCode } from '../shared/hr-evidence.dto';
 import { deliveryMethods, type DeliveryMethod } from './training.entity';
 
 export class TrainingCalendarDto {
-  @IsOptional() @IsIn(['register','compliance','hours','effectiveness'])
+  @IsOptional()
+  @IsIn(['register', 'compliance', 'hours', 'effectiveness'])
   report?: 'register' | 'compliance' | 'hours' | 'effectiveness';
   @IsDateString({ strict: true }) from: string;
   @IsDateString({ strict: true }) to: string;
@@ -33,15 +34,27 @@ export class TrainingCalendarDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) branchId?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) departmentId?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) participantId?: number;
-  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1000000) page?: number;
-  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) pageSize?: number;
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1000000)
+  page?: number;
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  pageSize?: number;
   @IsOptional() @IsString() @MaxLength(120) category?: string;
   @IsOptional() @IsString() @MaxLength(150) trainer?: string;
   @IsOptional() @IsString() @MaxLength(200) venue?: string;
   @IsOptional() @IsIn(deliveryMethods) delivery?: DeliveryMethod;
-  @IsOptional() @IsIn(['DRAFT','PENDING_APPROVAL','SCHEDULED','COMPLETED','CANCELLED']) status?: string;
-  @IsOptional() @IsIn(['true','false']) mandatory?: string;
-  @IsOptional() @IsIn(['true','false']) assigned?: string;
+  @IsOptional()
+  @IsIn(['DRAFT', 'PENDING_APPROVAL', 'SCHEDULED', 'COMPLETED', 'CANCELLED'])
+  status?: string;
+  @IsOptional() @IsIn(['true', 'false']) mandatory?: string;
+  @IsOptional() @IsIn(['true', 'false']) assigned?: string;
 }
 
 export class TrainingProviderDto {
@@ -78,8 +91,12 @@ export class TrainingProgramDto {
   @IsOptional() @IsString() @MaxLength(150) qualificationRequired?: string;
   @IsOptional() @IsInt() @Min(1) targetPositionId?: number;
   @IsOptional() @IsBoolean() mandatory?: boolean;
-  @IsOptional() @IsArray() @ArrayMaxSize(12) @Type(() => TrainingGapRuleDto)
-  @ValidateNested({ each: true }) gapRules?: TrainingGapRuleDto[];
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(12)
+  @Type(() => TrainingGapRuleDto)
+  @ValidateNested({ each: true })
+  gapRules?: TrainingGapRuleDto[];
 }
 
 export class TrainingBudgetDto {
@@ -163,8 +180,16 @@ export class TrainingParticipantDecisionDto {
   @Max(100)
   score?: number;
   @IsOptional() @IsInt() @Min(1) @Max(5) learnerSatisfaction?: number;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100) baselineScore?: number;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100) followupScore?: number;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(100)
+  baselineScore?: number;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(100)
+  followupScore?: number;
 }
 
 export class TrainingCertificateDto {
@@ -174,9 +199,16 @@ export class TrainingCertificateDto {
 
 export class TrainingCredentialReviewDto {
   @IsIn(['VERIFY', 'REJECT', 'REVOKE']) action: 'VERIFY' | 'REJECT' | 'REVOKE';
-  @IsIn(['LICENSE', 'CERTIFICATE', 'CPD']) credentialType: 'LICENSE' | 'CERTIFICATE' | 'CPD';
+  @IsIn(['LICENSE', 'CERTIFICATE', 'CPD']) credentialType:
+    | 'LICENSE'
+    | 'CERTIFICATE'
+    | 'CPD';
   @IsString() @Matches(/\S/) @MaxLength(300) issuerReference: string;
-  @IsOptional() @IsString() @Matches(/\S/) @MaxLength(300) evidenceReference?: string;
+  @IsOptional()
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(300)
+  evidenceReference?: string;
   @IsOptional() @Matches(evidenceCode) providerCode?: string;
   @IsOptional() @IsString() @MaxLength(12000) signedEvidence?: string;
   @IsOptional() @IsBoolean() lookupIssuer?: boolean;

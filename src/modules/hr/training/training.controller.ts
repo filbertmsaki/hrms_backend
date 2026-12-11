@@ -81,22 +81,30 @@ export class TrainingController {
 
   @Get('calendar')
   @PermissionsAny(...management)
-  calendar(
-    @Req() req: Authed,
-    @Query() filters: TrainingCalendarDto,
-  ) {
-    if (filters.page !== undefined || filters.pageSize !== undefined) return this.service.calendarPage(req.user, true, filters);
-    return this.service.calendar(req.user, true, filters.from, filters.to, filters);
+  calendar(@Req() req: Authed, @Query() filters: TrainingCalendarDto) {
+    if (filters.page !== undefined || filters.pageSize !== undefined)
+      return this.service.calendarPage(req.user, true, filters);
+    return this.service.calendar(
+      req.user,
+      true,
+      filters.from,
+      filters.to,
+      filters,
+    );
   }
 
   @Get('my-calendar')
   @Permissions('training:own')
-  mine(
-    @Req() req: Authed,
-    @Query() filters: TrainingCalendarDto,
-  ) {
-    if (filters.page !== undefined || filters.pageSize !== undefined) return this.service.calendarPage(req.user, false, filters);
-    return this.service.calendar(req.user, false, filters.from, filters.to, filters);
+  mine(@Req() req: Authed, @Query() filters: TrainingCalendarDto) {
+    if (filters.page !== undefined || filters.pageSize !== undefined)
+      return this.service.calendarPage(req.user, false, filters);
+    return this.service.calendar(
+      req.user,
+      false,
+      filters.from,
+      filters.to,
+      filters,
+    );
   }
   @Get('needs')
   @Permissions('training:manage')
@@ -136,7 +144,10 @@ export class TrainingController {
 
   @Get('employees/:id/credentials')
   @Permissions('training:certify')
-  employeeCredentials(@Req() req: Authed, @Param('id', ParseIntPipe) id: number) {
+  employeeCredentials(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
     return this.service.credentials(req.user, id);
   }
 
@@ -162,14 +173,17 @@ export class TrainingController {
     if (!['json', 'csv', 'xlsx', 'pdf'].includes(format))
       throw new NotFoundException('Report format not found.');
     const variant = filters.report ?? 'register';
-    const rows = variant === 'compliance' ? [] : await this.service.calendar(
-      req.user,
-      true,
-      filters.from,
-      filters.to,
-      filters,
-      true,
-    );
+    const rows =
+      variant === 'compliance'
+        ? []
+        : await this.service.calendar(
+            req.user,
+            true,
+            filters.from,
+            filters.to,
+            filters,
+            true,
+          );
     const report: KpiReportDocument = {
       kind: 'hr',
       title: 'Training and certification register',
@@ -236,19 +250,43 @@ export class TrainingController {
       ],
     };
     if (variant === 'compliance') {
-      const compliance = await this.service.mandatoryCompliance(req.user, filters);
-      const compliant = compliance.filter(({ status }) => status === 'COMPLIANT').length;
+      const compliance = await this.service.mandatoryCompliance(
+        req.user,
+        filters,
+      );
+      const compliant = compliance.filter(
+        ({ status }) => status === 'COMPLIANT',
+      ).length;
       report.title = 'Mandatory training compliance';
       report.period = filters.to;
-      report.summary = [compliant + ' of ' + compliance.length + ' employee requirements met'];
-      report.sections = [{ title: 'Mandatory requirements', columns: ['Employee', 'Department', 'Program', 'Status'],
-        rows: compliance.map((item) => ({ Employee: item.employee, Department: item.department, Program: item.program, Status: item.status })) }];
+      report.summary = [
+        compliant + ' of ' + compliance.length + ' employee requirements met',
+      ];
+      report.sections = [
+        {
+          title: 'Mandatory requirements',
+          columns: ['Employee', 'Department', 'Program', 'Status'],
+          rows: compliance.map((item) => ({
+            Employee: item.employee,
+            Department: item.department,
+            Program: item.program,
+            Status: item.status,
+          })),
+        },
+      ];
     } else if (variant === 'hours') {
-      const employeeTotals = new Map<number, { Employee: string; Sessions: number; Minutes: number }>();
+      const employeeTotals = new Map<
+        number,
+        { Employee: string; Sessions: number; Minutes: number }
+      >();
       for (const session of rows) {
         for (const entry of session.participants) {
           if (!entry.verifiedMinutes) continue;
-          const total = employeeTotals.get(entry.employeeId) ?? { Employee: entry.employeeName, Sessions: 0, Minutes: 0 };
+          const total = employeeTotals.get(entry.employeeId) ?? {
+            Employee: entry.employeeName,
+            Sessions: 0,
+            Minutes: 0,
+          };
           total.Sessions++;
           total.Minutes += entry.verifiedMinutes;
           employeeTotals.set(entry.employeeId, total);
@@ -256,30 +294,75 @@ export class TrainingController {
       }
       const totals = [...employeeTotals.values()];
       report.title = 'Verified training hours';
-      report.summary = [totals.length + ' employees with verified training time'];
-      report.sections = [{ title: 'Training hours by employee', columns: ['Employee', 'Sessions', 'Hours'],
-        rows: totals.sort((a, b) => a.Employee.localeCompare(b.Employee)).map((item) =>
-          ({ Employee: item.Employee, Sessions: item.Sessions, Hours: Math.round(item.Minutes / 0.6) / 100 })) }];
+      report.summary = [
+        totals.length + ' employees with verified training time',
+      ];
+      report.sections = [
+        {
+          title: 'Training hours by employee',
+          columns: ['Employee', 'Sessions', 'Hours'],
+          rows: totals
+            .sort((a, b) => a.Employee.localeCompare(b.Employee))
+            .map((item) => ({
+              Employee: item.Employee,
+              Sessions: item.Sessions,
+              Hours: Math.round(item.Minutes / 0.6) / 100,
+            })),
+        },
+      ];
     } else if (variant === 'effectiveness') {
-      const groups = new Map<number, { program: string; ratings: number[]; changes: number[] }>();
+      const groups = new Map<
+        number,
+        { program: string; ratings: number[]; changes: number[] }
+      >();
       for (const session of rows) {
-        const group = groups.get(session.programId) ?? { program: session.program?.title ?? '', ratings: [], changes: [] };
+        const group = groups.get(session.programId) ?? {
+          program: session.program?.title ?? '',
+          ratings: [],
+          changes: [],
+        };
         for (const entry of session.participants) {
-          if (entry.learnerSatisfaction != null) group.ratings.push(entry.learnerSatisfaction);
+          if (entry.learnerSatisfaction != null)
+            group.ratings.push(entry.learnerSatisfaction);
           if (entry.baselineScore != null && entry.followupScore != null)
-            group.changes.push(Number(entry.followupScore) - Number(entry.baselineScore));
+            group.changes.push(
+              Number(entry.followupScore) - Number(entry.baselineScore),
+            );
         }
         groups.set(session.programId, group);
       }
-      const mean = (values: number[]) => values.length ?
-        Math.round(values.reduce((total, value) => total + value, 0) / values.length * 100) / 100 : null;
+      const mean = (values: number[]) =>
+        values.length
+          ? Math.round(
+              (values.reduce((total, value) => total + value, 0) /
+                values.length) *
+                100,
+            ) / 100
+          : null;
       report.title = 'Training effectiveness';
       report.summary = [groups.size + ' program versions in scope'];
-      report.limitations = ['The before-and-after difference describes recorded changes. Other factors may contribute.'];
-      report.sections = [{ title: 'Training outcomes', columns: ['Program', 'Learner responses', 'Mean satisfaction (1–5)', 'Paired reviews', 'Mean change (percentage points)'],
-        rows: [...groups.values()].map((group) => ({ Program: group.program,
-          'Learner responses': group.ratings.length, 'Mean satisfaction (1–5)': mean(group.ratings),
-          'Paired reviews': group.changes.length, 'Mean change (percentage points)': mean(group.changes) })) }];
+      report.limitations = [
+        'The before-and-after difference describes recorded changes. Other factors may contribute.',
+      ];
+      report.sections = [
+        {
+          title: 'Training outcomes',
+          columns: [
+            'Program',
+            'Learner responses',
+            'Mean satisfaction (1–5)',
+            'Paired reviews',
+            'Mean change (percentage points)',
+          ],
+          rows: [...groups.values()].map((group) => ({
+            Program: group.program,
+            'Learner responses': group.ratings.length,
+            'Mean satisfaction (1–5)': mean(group.ratings),
+            'Paired reviews': group.changes.length,
+            'Mean change (percentage points)': mean(group.changes),
+          })),
+        },
+      ];
     }
     res.setHeader('Cache-Control', 'private, no-store');
     if (format === 'json') {

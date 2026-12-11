@@ -149,14 +149,18 @@ export class PayrollSettlementService {
 
   async balances(manager: EntityManager, run: PayrollRun) {
     const entries = await this.entries(manager, run);
-    const corrections = await manager.query<{ employee_id: number; reference: string; transferred: string }[]>(
+    const corrections = await manager.query<
+      { employee_id: number; reference: string; transferred: string }[]
+    >(
       `SELECT employee_id, reference, inputs #>> '{decision,prior_payroll,transferred}' AS transferred
          FROM payroll_exit_settlements WHERE company_id = $1 AND inputs #>> '{decision,prior_payroll,run_id}' = $2
           AND status IN ('APPROVED','IN_PAYMENT','PAID')
           AND coalesce((inputs #>> '{decision,prior_payroll,transferred}')::numeric, 0) > 0`,
       [run.companyId, String(run.id)],
     );
-    const transferredByEmployee = new Map(corrections.map((row) => [row.employee_id, row]));
+    const transferredByEmployee = new Map(
+      corrections.map((row) => [row.employee_id, row]),
+    );
     const groups = new Map<string, Entry[]>();
     for (const entry of entries) {
       const key = `${entry.target}:${entry.currency}`;
@@ -170,23 +174,30 @@ export class PayrollSettlementService {
         (total, entry) => total + cents(entry.amount),
         0n,
       );
-      const correction = item.employeeId ? transferredByEmployee.get(item.employeeId) : undefined;
+      const correction = item.employeeId
+        ? transferredByEmployee.get(item.employeeId)
+        : undefined;
       const transferred = cents(correction?.transferred);
       const outstanding = cents(item.due) - settled - transferred;
-      const status = correction ? 'TRANSFERRED' : !cents(item.due)
-        ? 'NOT_DUE'
-        : !outstanding
-          ? 'PAID'
-          : settled > 0n
-            ? 'PARTIAL'
-            : history.at(-1)?.kind === 'FAILED'
-              ? 'FAILED'
-              : 'PENDING';
+      const status = correction
+        ? 'TRANSFERRED'
+        : !cents(item.due)
+          ? 'NOT_DUE'
+          : !outstanding
+            ? 'PAID'
+            : settled > 0n
+              ? 'PARTIAL'
+              : history.at(-1)?.kind === 'FAILED'
+                ? 'FAILED'
+                : 'PENDING';
       return {
         ...item,
         settled: money(settled),
         outstanding: money(outstanding),
-        ...(correction && { transferred: money(transferred), correctionReference: correction.reference }),
+        ...(correction && {
+          transferred: money(transferred),
+          correctionReference: correction.reference,
+        }),
         status,
         history,
         overdue: Boolean(
@@ -481,17 +492,28 @@ export class PayrollSettlementService {
     )
       throw new ConflictException('This settlement has already been reversed.');
     if (dto.kind === 'REVERSAL' && balance.employeeId) {
-      await this.deductions.assertCollectionCanReverse(manager, run.companyId, balance.employeeId, run.id, null);
+      await this.deductions.assertCollectionCanReverse(
+        manager,
+        run.companyId,
+        balance.employeeId,
+        run.id,
+        null,
+      );
       const [correction] = await manager.query(
         `SELECT 1 FROM payroll_exit_settlements WHERE company_id = $1 AND employee_id = $2
            AND inputs #>> '{decision,prior_payroll,run_id}' = $3::text
            AND status IN ('APPROVED', 'IN_PAYMENT', 'PAID') LIMIT 1`,
         [run.companyId, balance.employeeId, String(run.id)],
       );
-      if (correction) throw new ConflictException('Reconcile the linked final wage correction before reversing the original payroll transfer.');
+      if (correction)
+        throw new ConflictException(
+          'Reconcile the linked final wage correction before reversing the original payroll transfer.',
+        );
     }
     if (balance.correctionReference) {
-      throw new ConflictException(`The unpaid salary was transferred to final settlement ${balance.correctionReference}.`);
+      throw new ConflictException(
+        `The unpaid salary was transferred to final settlement ${balance.correctionReference}.`,
+      );
     }
     if (
       dto.kind === 'SETTLEMENT' &&
@@ -529,9 +551,12 @@ export class PayrollSettlementService {
       (item) => item.employeeId === balance.employeeId,
     );
     if (result?.publishedPayslipId) {
-      if (dto.kind === 'SETTLEMENT') await this.deductions.assertPayableAllocations(
-        manager, run.companyId, result.employeeDeductions?.map((line) => line.deductionId) ?? [],
-      );
+      if (dto.kind === 'SETTLEMENT')
+        await this.deductions.assertPayableAllocations(
+          manager,
+          run.companyId,
+          result.employeeDeductions?.map((line) => line.deductionId) ?? [],
+        );
       const outstanding = cents(balance.outstanding) - amount;
       const reversed = new Set(
         balance.history.map((entry) => entry.reversesId),
@@ -562,11 +587,20 @@ export class PayrollSettlementService {
       );
       if (result.employeeDeductions?.length) {
         await this.deductions.reconcile(
-          manager, run, result.employeeId, outstanding === 0n,
+          manager,
+          run,
+          result.employeeId,
+          outstanding === 0n,
         );
       }
       await this.finalSettlementPosting.onRunPayment(
-        manager, actor, run, result, outstanding === 0n, date, reference,
+        manager,
+        actor,
+        run,
+        result,
+        outstanding === 0n,
+        date,
+        reference,
       );
     }
     await this.audit.log(

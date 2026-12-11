@@ -5,7 +5,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { DataSource, type EntityManager, In, LessThanOrEqual, MoreThan } from 'typeorm';
+import {
+  DataSource,
+  type EntityManager,
+  In,
+  LessThanOrEqual,
+  MoreThan,
+} from 'typeorm';
 import Decimal from 'decimal.js';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { narrowActorToPermissions } from '../../../common/utils/access-grants.util';
@@ -22,11 +28,17 @@ import {
   PayrollRun,
 } from '../payroll/entities/payroll-run.entity';
 import { PublishedPayslip } from '../payroll/entities/published-payslip.entity';
-import { PayrollCalendar, PayrollPeriod } from '../payroll/entities/payroll-calendar.entities';
+import {
+  PayrollCalendar,
+  PayrollPeriod,
+} from '../payroll/entities/payroll-calendar.entities';
 import { EmployeePayrollEnrollment } from '../payroll/entities/employee-payroll-enrollment.entities';
 import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
 import { SalaryComponent } from '../payroll/entities/salary-component.entity';
-import { EmployeePayrollEnrollmentStatusEnum, SalaryComponentCategoryEnum } from '../payroll/payroll.enums';
+import {
+  EmployeePayrollEnrollmentStatusEnum,
+  SalaryComponentCategoryEnum,
+} from '../payroll/payroll.enums';
 import { lockPayrollLifecycle } from '../payroll/services/payroll-change-window';
 import { payrollBusinessDate } from '../payroll/services/payroll-setup.helpers';
 import { normalizeDateInput } from '../shared/hr.utils';
@@ -126,10 +138,17 @@ export class EngagementService {
     const calendarId = dto.automatic_payroll_calendar_id;
     if (calendarId) {
       if (dto.kind !== 'REWARD' || !dto.component_code)
-        throw new BadRequestException('Automatic handoff requires a payroll-backed reward category.');
+        throw new BadRequestException(
+          'Automatic handoff requires a payroll-backed reward category.',
+        );
       this.companyAction(actor, 'engagement:schedule');
       this.companyAction(actor, 'payroll:inputs');
-      if (!await this.db.manager.existsBy(PayrollCalendar, { companyId, id: calendarId }))
+      if (
+        !(await this.db.manager.existsBy(PayrollCalendar, {
+          companyId,
+          id: calendarId,
+        }))
+      )
         throw new NotFoundException('Payroll calendar not found.');
     }
     const effectiveFrom = normalizeDateInput(
@@ -205,7 +224,9 @@ export class EngagementService {
                   nonPayrollAuthority: dto.non_payroll_authority?.trim(),
                   carryForwardDays: dto.carry_forward_days,
                   automaticPayrollCalendarId: calendarId,
-                  automaticSchedulerMembershipId: calendarId ? this.access.ensureActorMembershipId(actor) : undefined,
+                  automaticSchedulerMembershipId: calendarId
+                    ? this.access.ensureActorMembershipId(actor)
+                    : undefined,
                 }
               : {}),
           },
@@ -246,13 +267,11 @@ export class EngagementService {
         'Choose an award policy effective by the campaign opening.',
       );
     if (
-      (await this.db
-        .getRepository(CompanyUser)
-        .countBy({
-          company_id: companyId,
-          id: In(dto.panel_ids),
-          status: 'active',
-        })) !== dto.panel_ids.length
+      (await this.db.getRepository(CompanyUser).countBy({
+        company_id: companyId,
+        id: In(dto.panel_ids),
+        status: 'active',
+      })) !== dto.panel_ids.length
     ) {
       throw new BadRequestException(
         'Committee members must have active company memberships.',
@@ -287,20 +306,18 @@ export class EngagementService {
     const companyId = this.access.ensureActorCompanyId(
       this.authorize(actor, 'engagement:nominate'),
     );
-    return this.db
-      .getRepository(RewardBudget)
-      .find({
-        where: { companyId },
-        select: {
-          id: true,
-          title: true,
-          currency: true,
-          startsOn: true,
-          endsOn: true,
-        },
-        order: { startsOn: 'DESC' },
-        take: 250,
-      });
+    return this.db.getRepository(RewardBudget).find({
+      where: { companyId },
+      select: {
+        id: true,
+        title: true,
+        currency: true,
+        startsOn: true,
+        endsOn: true,
+      },
+      order: { startsOn: 'DESC' },
+      take: 250,
+    });
   }
 
   async createBudget(actor: AuthenticatedUser, dto: RewardBudgetDto) {
@@ -385,13 +402,11 @@ export class EngagementService {
           'Choose the category revision effective on the case date.',
         );
       const campaign = dto.campaign_id
-        ? await manager
-            .getRepository(AwardCampaign)
-            .findOneBy({
-              id: dto.campaign_id,
-              companyId,
-              categoryId: category.id,
-            })
+        ? await manager.getRepository(AwardCampaign).findOneBy({
+            id: dto.campaign_id,
+            companyId,
+            categoryId: category.id,
+          })
         : null;
       if (
         (dto.kind === 'AWARD') !== Boolean(dto.campaign_id) ||
@@ -410,13 +425,11 @@ export class EngagementService {
       }
       if (
         dto.budget_id &&
-        !(await manager
-          .getRepository(RewardBudget)
-          .existsBy({
-            id: dto.budget_id,
-            companyId,
-            currency: category.policy.currency,
-          }))
+        !(await manager.getRepository(RewardBudget).existsBy({
+          id: dto.budget_id,
+          companyId,
+          currency: category.policy.currency,
+        }))
       ) {
         throw new BadRequestException(
           'Choose a budget matching the reward currency.',
@@ -893,11 +906,23 @@ export class EngagementService {
       }
       const saved = await repository.save(row);
       await this.event(manager, saved, actorId, dto.action, details);
-      if (dto.action === 'APPROVE' && saved.kind === 'REWARD' && category.policy.automaticPayrollCalendarId) {
-        await manager.query(`
+      if (
+        dto.action === 'APPROVE' &&
+        saved.kind === 'REWARD' &&
+        category.policy.automaticPayrollCalendarId
+      ) {
+        await manager.query(
+          `
           INSERT INTO engagement_reward_handoffs (company_id, case_id, calendar_id, scheduler_membership_id)
           VALUES ($1,$2,$3,$4) ON CONFLICT (company_id, case_id) DO NOTHING
-        `, [companyId, saved.id, category.policy.automaticPayrollCalendarId, category.policy.automaticSchedulerMembershipId]);
+        `,
+          [
+            companyId,
+            saved.id,
+            category.policy.automaticPayrollCalendarId,
+            category.policy.automaticSchedulerMembershipId,
+          ],
+        );
       }
       if (['APPROVE', 'PUBLISH', 'REJECT', 'DELIVER'].includes(dto.action)) {
         const releasedTo =
@@ -917,7 +942,11 @@ export class EngagementService {
               company_id: companyId,
               receiver_company_user_id: member.id,
               category: NotificationCategoryEnum.HR,
-              event_key: 'hr.engagement.' + saved.kind.toLowerCase() + '.' + dto.action.toLowerCase(),
+              event_key:
+                'hr.engagement.' +
+                saved.kind.toLowerCase() +
+                '.' +
+                dto.action.toLowerCase(),
               recipient_type: dto.action === 'REJECT' ? 'OWNER' : 'EMPLOYEE',
               title: 'Employee engagement update',
               message:
@@ -986,10 +1015,12 @@ export class EngagementService {
     if (kind) qb.andWhere('record.kind = :kind', { kind });
     const from = filters.from ? normalizeDateInput(filters.from, 'from') : null;
     const to = filters.to ? normalizeDateInput(filters.to, 'to') : null;
-    if (from && to && from > to) throw new BadRequestException('The end date must follow the start date.');
+    if (from && to && from > to)
+      throw new BadRequestException('The end date must follow the start date.');
     if (from) qb.andWhere('record.effective_date >= :from', { from });
     if (to) qb.andWhere('record.effective_date <= :to', { to });
-    if (filters.status) qb.andWhere('record.status = :status', { status: filters.status });
+    if (filters.status)
+      qb.andWhere('record.status = :status', { status: filters.status });
     if (management) {
       if (
         permission === 'engagement:finance' ||
@@ -1036,7 +1067,10 @@ export class EngagementService {
       );
     }
     if (filters.employeeId || filters.departmentId || filters.branchId) {
-      if (!management) throw new BadRequestException('Recipient filters require management access.');
+      if (!management)
+        throw new BadRequestException(
+          'Recipient filters require management access.',
+        );
       qb.andWhere(
         `EXISTS (SELECT 1 FROM engagement_recipients recipient
           JOIN employees employee ON employee.company_id = recipient.company_id AND employee.id = recipient.employee_id
@@ -1044,31 +1078,51 @@ export class EngagementService {
             AND (:employeeFilter::int IS NULL OR recipient.employee_id = :employeeFilter)
             AND (:departmentFilter::int IS NULL OR recipient.department_id = :departmentFilter)
             AND (:branchFilter::int IS NULL OR employee.primary_branch_id = :branchFilter))`,
-        { employeeFilter: filters.employeeId ?? null, departmentFilter: filters.departmentId ?? null, branchFilter: filters.branchId ?? null },
+        {
+          employeeFilter: filters.employeeId ?? null,
+          departmentFilter: filters.departmentId ?? null,
+          branchFilter: filters.branchId ?? null,
+        },
       );
     }
-    const summary = await qb.clone().select('record.status', 'status').addSelect('COUNT(*)::int', 'count')
-      .groupBy('record.status').getRawMany<{ status: string; count: number }>();
-    qb
-      .orderBy('record.effective_date', 'DESC')
-      .addOrderBy('record.id', 'DESC');
+    const summary = await qb
+      .clone()
+      .select('record.status', 'status')
+      .addSelect('COUNT(*)::int', 'count')
+      .groupBy('record.status')
+      .getRawMany<{ status: string; count: number }>();
+    qb.orderBy('record.effective_date', 'DESC').addOrderBy('record.id', 'DESC');
     if (page > 0) qb.skip((page - 1) * 50).take(50);
     const [rows, total] = await qb.getManyAndCount();
     const recipients = rows.length
       ? await this.db
           .getRepository(EngagementRecipient)
           .createQueryBuilder('recipient')
-          .where('recipient.companyId = :companyId AND recipient.caseId = ANY(:caseIds::int[])',
-            { companyId, caseIds: rows.map(({ id }) => id) }).getMany()
+          .where(
+            'recipient.companyId = :companyId AND recipient.caseId = ANY(:caseIds::int[])',
+            { companyId, caseIds: rows.map(({ id }) => id) },
+          )
+          .getMany()
       : [];
     const paymentStates = await this.paymentStates(companyId, recipients);
-    const handoffs = management && rewardPermissions.length && rows.length
-      ? await this.db.query<Array<{ case_id: number; status: string; message: string | null }>>(`
+    const handoffs =
+      management && rewardPermissions.length && rows.length
+        ? await this.db.query<
+            Array<{ case_id: number; status: string; message: string | null }>
+          >(
+            `
           SELECT case_id, status, message FROM engagement_reward_handoffs
           WHERE company_id = $1 AND case_id = ANY($2::int[])
-        `, [companyId, rows.map((row) => row.id)])
-      : [];
-    const handoffByCase = new Map(handoffs.map((item) => [item.case_id, { status: item.status, message: item.message }]));
+        `,
+            [companyId, rows.map((row) => row.id)],
+          )
+        : [];
+    const handoffByCase = new Map(
+      handoffs.map((item) => [
+        item.case_id,
+        { status: item.status, message: item.message },
+      ]),
+    );
     return {
       total,
       page,
@@ -1088,19 +1142,32 @@ export class EngagementService {
           const financial =
             row.kind !== 'REWARD' ||
             companyFinancial ||
-            all.every(({ employeeId }) => financeIds.has(employeeId) || employeeId === personalId);
+            all.every(
+              ({ employeeId }) =>
+                financeIds.has(employeeId) || employeeId === personalId,
+            );
           return {
             ...row,
-            ...(financial && handoffByCase.has(row.id) ? { handoff: handoffByCase.get(row.id) } : {}),
+            ...(financial && handoffByCase.has(row.id)
+              ? { handoff: handoffByCase.get(row.id) }
+              : {}),
             recipients: financial
               ? all
-              : all.map(({ id, employeeId, employeeName, acknowledgedAt, amount }) => ({
-                  id,
-                  employeeId,
-                  employeeName,
-                  acknowledgedAt,
-                  ...(row.requestedBy === membershipId ? { amount } : {}),
-                })),
+              : all.map(
+                  ({
+                    id,
+                    employeeId,
+                    employeeName,
+                    acknowledgedAt,
+                    amount,
+                  }) => ({
+                    id,
+                    employeeId,
+                    employeeName,
+                    acknowledgedAt,
+                    ...(row.requestedBy === membershipId ? { amount } : {}),
+                  }),
+                ),
           };
         }
         const isRecipient = all.some(
@@ -1124,10 +1191,12 @@ export class EngagementService {
 
   async departmentTitles(actor: AuthenticatedUser, departmentIds: number[]) {
     const companyId = this.access.ensureActorCompanyId(actor);
-    const rows = departmentIds.length ? await this.db.query<Array<{ id: number; name: string }>>(
-      'SELECT id, name FROM departments WHERE company_id = $1 AND id = ANY($2::int[])',
-      [companyId, departmentIds],
-    ) : [];
+    const rows = departmentIds.length
+      ? await this.db.query<Array<{ id: number; name: string }>>(
+          'SELECT id, name FROM departments WHERE company_id = $1 AND id = ANY($2::int[])',
+          [companyId, departmentIds],
+        )
+      : [];
     return new Map(rows.map((row) => [row.id, row.name]));
   }
 
@@ -1168,19 +1237,31 @@ export class EngagementService {
           'A different user must schedule the approved reward.',
         );
       const requested = await manager.findOneBy(PayrollPeriod, {
-        id: dto.period_id, companyId,
+        id: dto.period_id,
+        companyId,
       });
       if (!requested) throw new NotFoundException('Payroll period not found.');
-      const needsCarry = !this.payroll.acceptingInputs(requested) && dto.carry_forward === true;
+      const needsCarry =
+        !this.payroll.acceptingInputs(requested) && dto.carry_forward === true;
       const scheduled = rows.every((row) => row.status === 'SCHEDULED');
-      const priorIds = [...new Set(allocations.flatMap((row) => row.payrollInputId ?? []))];
+      const priorIds = [
+        ...new Set(allocations.flatMap((row) => row.payrollInputId ?? [])),
+      ];
       const priorInputs = priorIds.length
-        ? await manager.findBy(PayrollPeriodInput, { companyId, id: In(priorIds) })
+        ? await manager.findBy(PayrollPeriodInput, {
+            companyId,
+            id: In(priorIds),
+          })
         : [];
       if (scheduled) {
-        if (!priorIds.length || priorInputs.length !== priorIds.length ||
-          allocations.some((row) => !row.payrollInputId)) {
-          throw new ConflictException('A scheduled reward has an incomplete payroll allocation.');
+        if (
+          !priorIds.length ||
+          priorInputs.length !== priorIds.length ||
+          allocations.some((row) => !row.payrollInputId)
+        ) {
+          throw new ConflictException(
+            'A scheduled reward has an incomplete payroll allocation.',
+          );
         }
         const existingPeriod = priorInputs[0].periodId;
         if (priorInputs.every((input) => input.periodId === existingPeriod)) {
@@ -1188,60 +1269,102 @@ export class EngagementService {
             return { periodId: existingPeriod, inputIds: priorIds };
           if (needsCarry && existingPeriod !== requested.id) {
             const carried = await manager.findBy(EngagementEvent, {
-              companyId, caseId: In(dto.case_ids), action: 'PAYROLL_CARRIED_FORWARD',
+              companyId,
+              caseId: In(dto.case_ids),
+              action: 'PAYROLL_CARRIED_FORWARD',
             });
-            const matches = new Set(carried.filter((entry) =>
-              entry.details.sourcePeriodId === requested.id && entry.details.periodId === existingPeriod,
-            ).map((entry) => entry.caseId));
+            const matches = new Set(
+              carried
+                .filter(
+                  (entry) =>
+                    entry.details.sourcePeriodId === requested.id &&
+                    entry.details.periodId === existingPeriod,
+                )
+                .map((entry) => entry.caseId),
+            );
             if (matches.size === rows.length)
               return { periodId: existingPeriod, inputIds: priorIds };
           }
         }
-        if (!needsCarry || priorInputs.some((input) => input.periodId !== requested.id))
-          throw new ConflictException('These rewards are assigned to a different payroll period.');
-        if (await repo.countBy({ companyId, payrollInputId: In(priorIds) }) !== allocations.length)
-          throw new ConflictException('Include every reward linked to the original payroll inputs.');
+        if (
+          !needsCarry ||
+          priorInputs.some((input) => input.periodId !== requested.id)
+        )
+          throw new ConflictException(
+            'These rewards are assigned to a different payroll period.',
+          );
+        if (
+          (await repo.countBy({ companyId, payrollInputId: In(priorIds) })) !==
+          allocations.length
+        )
+          throw new ConflictException(
+            'Include every reward linked to the original payroll inputs.',
+          );
       }
       if (
-        !scheduled && (rows.some((row) => row.status !== 'APPROVED') || priorIds.length)
+        !scheduled &&
+        (rows.some((row) => row.status !== 'APPROVED') || priorIds.length)
       ) {
         throw new ConflictException(
           'Schedule approved rewards that have no active payroll allocation.',
         );
       }
       const categories = await manager.findBy(EngagementCategory, {
-        companyId, id: In(rows.map((row) => row.categoryId)),
+        companyId,
+        id: In(rows.map((row) => row.categoryId)),
       });
-      const categoryById = new Map(categories.map((category) => [category.id, category]));
+      const categoryById = new Map(
+        categories.map((category) => [category.id, category]),
+      );
       let periodId = requested.id;
       if (needsCarry) {
-        const carryDays = Math.min(...rows.map(
-          (row) => categoryById.get(row.categoryId)?.policy.carryForwardDays ?? 0,
-        ));
+        const carryDays = Math.min(
+          ...rows.map(
+            (row) =>
+              categoryById.get(row.categoryId)?.policy.carryForwardDays ?? 0,
+          ),
+        );
         if (carryDays < 1)
-          throw new ConflictException('The approved reward policy does not allow carry-forward.');
+          throw new ConflictException(
+            'The approved reward policy does not allow carry-forward.',
+          );
         const latest = new Date(requested.paymentDate + 'T00:00:00Z');
         latest.setUTCDate(latest.getUTCDate() + carryDays);
-        const employeeIds = [...new Set(allocations.map((row) => row.employeeId))];
+        const employeeIds = [
+          ...new Set(allocations.map((row) => row.employeeId)),
+        ];
         const enrollments = await manager.findBy(EmployeePayrollEnrollment, {
-          companyId, calendarId: requested.calendarId, employeeId: In(employeeIds),
+          companyId,
+          calendarId: requested.calendarId,
+          employeeId: In(employeeIds),
           status: EmployeePayrollEnrollmentStatusEnum.ACTIVE,
         });
         const candidates = await manager.find(PayrollPeriod, {
-          where: { companyId, calendarId: requested.calendarId,
+          where: {
+            companyId,
+            calendarId: requested.calendarId,
             startDate: MoreThan(requested.endDate),
             paymentDate: LessThanOrEqual(latest.toISOString().slice(0, 10)),
           },
           order: { startDate: 'ASC' },
         });
-        const next = candidates.find((period) => this.payroll.acceptingInputs(period) &&
-          employeeIds.every((employeeId) => enrollments.some((enrollment) =>
-            enrollment.employeeId === employeeId && enrollment.effectiveFrom <= period.endDate &&
-            (!enrollment.effectiveTo || enrollment.effectiveTo >= period.startDate),
-          )),
+        const next = candidates.find(
+          (period) =>
+            this.payroll.acceptingInputs(period) &&
+            employeeIds.every((employeeId) =>
+              enrollments.some(
+                (enrollment) =>
+                  enrollment.employeeId === employeeId &&
+                  enrollment.effectiveFrom <= period.endDate &&
+                  (!enrollment.effectiveTo ||
+                    enrollment.effectiveTo >= period.startDate),
+              ),
+            ),
         );
         if (!next)
-          throw new ConflictException('No eligible payroll period falls within the approved carry-forward window.');
+          throw new ConflictException(
+            'No eligible payroll period falls within the approved carry-forward window.',
+          );
         periodId = next.id;
         for (const prior of priorInputs)
           await this.payroll.cancelExpiredRewardInput(scoped, prior, manager);
@@ -1329,10 +1452,18 @@ export class EngagementService {
       for (const row of rows) {
         row.status = 'SCHEDULED';
         await cases.save(row);
-        await this.event(manager, row, memberId, needsCarry ? 'PAYROLL_CARRIED_FORWARD' : 'PAYROLL_SCHEDULED', {
-          periodId,
-          ...(needsCarry ? { sourcePeriodId: requested.id, previousInputIds: priorIds } : {}),
-        });
+        await this.event(
+          manager,
+          row,
+          memberId,
+          needsCarry ? 'PAYROLL_CARRIED_FORWARD' : 'PAYROLL_SCHEDULED',
+          {
+            periodId,
+            ...(needsCarry
+              ? { sourcePeriodId: requested.id, previousInputIds: priorIds }
+              : {}),
+          },
+        );
       }
       return { periodId, inputIds };
     });
@@ -1456,7 +1587,10 @@ export class EngagementService {
         throw new ConflictException(
           'A recovery must reference a confirmed paid reward.',
         );
-      const errorReference = this.text(dto.calculation_error_reference, 'Calculation error evidence');
+      const errorReference = this.text(
+        dto.calculation_error_reference,
+        'Calculation error evidence',
+      );
       const [deduction] = await manager.query<
         Array<{
           amount: string;
@@ -1541,7 +1675,11 @@ export class EngagementService {
     });
   }
 
-  async recordPaymentException(actor: AuthenticatedUser, id: number, dto: RewardPaymentExceptionDto) {
+  async recordPaymentException(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: RewardPaymentExceptionDto,
+  ) {
     const scoped = this.authorize(actor, 'engagement:finance');
     const companyId = this.access.ensureActorCompanyId(scoped);
     const memberId = this.access.ensureActorMembershipId(scoped);
@@ -1552,29 +1690,51 @@ export class EngagementService {
         lock: { mode: 'pessimistic_write' },
       });
       const recipient = await manager.findOneBy(EngagementRecipient, {
-        id: dto.recipient_id, companyId, caseId: id,
+        id: dto.recipient_id,
+        companyId,
+        caseId: id,
       });
       if (!reward || !recipient?.payrollInputId)
         throw new NotFoundException('Scheduled reward allocation not found.');
       await this.employees(scoped, companyId, [recipient.employeeId], manager);
       if (actor.employeeId === recipient.employeeId)
-        throw new ForbiddenException('An independent finance reviewer must record this exception.');
-      const state = (await this.paymentStates(companyId, [recipient], manager)).get(recipient.id);
+        throw new ForbiddenException(
+          'An independent finance reviewer must record this exception.',
+        );
+      const state = (
+        await this.paymentStates(companyId, [recipient], manager)
+      ).get(recipient.id);
       const opening = dto.action === 'OPEN';
-      if (!state || (opening ? state.paymentStatus !== 'FAILED' : state.paymentStatus !== 'PAID'))
-        throw new ConflictException(opening
-          ? 'Payroll must record a payment failure first.'
-          : 'Payroll must confirm payment before the exception can close.');
+      if (
+        !state ||
+        (opening
+          ? state.paymentStatus !== 'FAILED'
+          : state.paymentStatus !== 'PAID')
+      )
+        throw new ConflictException(
+          opening
+            ? 'Payroll must record a payment failure first.'
+            : 'Payroll must confirm payment before the exception can close.',
+        );
       const desiredState = opening ? 'OPEN' : 'RESOLVED';
       if (state.paymentException === desiredState)
         return { recipientId: recipient.id, status: desiredState };
       if (!opening && state.paymentException !== 'OPEN')
         throw new ConflictException('There is no open exception to resolve.');
-      await this.event(manager, reward, memberId, opening ? 'PAYMENT_EXCEPTION_OPEN' : 'PAYMENT_EXCEPTION_RESOLVED', {
-        recipientId: recipient.id,
-        evidenceReference: this.text(dto.evidence_reference, 'Evidence reference'),
-        reason: this.text(dto.reason, 'Reason'),
-      });
+      await this.event(
+        manager,
+        reward,
+        memberId,
+        opening ? 'PAYMENT_EXCEPTION_OPEN' : 'PAYMENT_EXCEPTION_RESOLVED',
+        {
+          recipientId: recipient.id,
+          evidenceReference: this.text(
+            dto.evidence_reference,
+            'Evidence reference',
+          ),
+          reason: this.text(dto.reason, 'Reason'),
+        },
+      );
       return { recipientId: recipient.id, status: desiredState };
     });
   }
@@ -1613,13 +1773,11 @@ export class EngagementService {
       .findBy({ companyId, id: In(ids) });
     const byId = new Map(inputs.map((input) => [input.id, input]));
     const runs = inputs.length
-      ? await manager
-          .getRepository(PayrollRun)
-          .findBy({
-            companyId,
-            periodId: In(inputs.map(({ periodId }) => periodId)),
-            status: 'LOCKED',
-          })
+      ? await manager.getRepository(PayrollRun).findBy({
+          companyId,
+          periodId: In(inputs.map(({ periodId }) => periodId)),
+          status: 'LOCKED',
+        })
       : [];
     const lockedByPeriod = new Map(
       runs.map((run) => [run.periodId, run.results]),
@@ -1657,7 +1815,9 @@ export class EngagementService {
     const recoveries = new Map(
       recovery.map((item) => [item.recipient_id, item]),
     );
-    const exceptions = await manager.query<Array<{ recipient_id: number; action: string }>>(
+    const exceptions = await manager.query<
+      Array<{ recipient_id: number; action: string }>
+    >(
       `
       SELECT DISTINCT ON (details->>'recipientId') (details->>'recipientId')::int AS recipient_id, action
       FROM engagement_case_events
@@ -1667,7 +1827,9 @@ export class EngagementService {
       `,
       [companyId, [...new Set(recipients.map(({ caseId }) => caseId))]],
     );
-    const exceptionByRecipient = new Map(exceptions.map((entry) => [entry.recipient_id, entry.action]));
+    const exceptionByRecipient = new Map(
+      exceptions.map((entry) => [entry.recipient_id, entry.action]),
+    );
     const states = new Map<number, PaymentState>();
     for (const recipient of recipients) {
       const input = byId.get(recipient.payrollInputId ?? 0);
@@ -1698,14 +1860,23 @@ export class EngagementService {
           : payslip?.paymentStatus === 'PAID'
             ? payslip.paymentReference
             : null,
-        ...(exception ? { paymentException: exception === 'PAYMENT_EXCEPTION_OPEN' ? 'OPEN' : 'RESOLVED' } : {}),
+        ...(exception
+          ? {
+              paymentException:
+                exception === 'PAYMENT_EXCEPTION_OPEN' ? 'OPEN' : 'RESOLVED',
+            }
+          : {}),
         ...(correction
           ? {
               recoveredAmount: correction.collected,
               recoveryAuthorized: correction.authorized,
-              recoveryStatus: PayrollMoney.toCents(correction.collected) >= PayrollMoney.toCents(recipient.amount ?? '0')
-                ? 'RECOVERED'
-                : PayrollMoney.toCents(correction.collected) > 0n ? 'PARTIALLY_RECOVERED' : 'AUTHORIZED',
+              recoveryStatus:
+                PayrollMoney.toCents(correction.collected) >=
+                PayrollMoney.toCents(recipient.amount ?? '0')
+                  ? 'RECOVERED'
+                  : PayrollMoney.toCents(correction.collected) > 0n
+                    ? 'PARTIALLY_RECOVERED'
+                    : 'AUTHORIZED',
             }
           : {}),
       });
@@ -1715,14 +1886,12 @@ export class EngagementService {
 
   async certificate(actor: AuthenticatedUser, id: number) {
     const companyId = this.access.ensureActorCompanyId(actor);
-    const row = await this.db
-      .getRepository(EngagementCase)
-      .findOneBy({
-        companyId,
-        id,
-        kind: In(['RECOGNITION', 'AWARD']),
-        status: In(['APPROVED', 'PUBLISHED']),
-      });
+    const row = await this.db.getRepository(EngagementCase).findOneBy({
+      companyId,
+      id,
+      kind: In(['RECOGNITION', 'AWARD']),
+      status: In(['APPROVED', 'PUBLISHED']),
+    });
     if (!row) throw new NotFoundException('Certificate not available.');
     const people = await this.db
       .getRepository(EngagementRecipient)
