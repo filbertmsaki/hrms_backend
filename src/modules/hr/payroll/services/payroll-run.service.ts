@@ -96,6 +96,10 @@ import { orderedLevels } from './enrollment-approval';
 import { acceptsPeriodInput } from './employee-payroll-components.service';
 import { PayrollAuditService } from './payroll-audit.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
+import {
+  PayrollWageAdjustmentsService,
+  wagesPayable,
+} from './payroll-wage-adjustments.service';
 import { PayrollMoney } from './payroll-money.util';
 import { loadPayrollHolidayLookup } from './payroll-non-working-days';
 import {
@@ -134,6 +138,7 @@ export class PayrollRunService {
     private readonly finalSettlementPosting: FinalSettlementPostingService,
     private readonly actions: ActionItemsService,
     private readonly notifications: NotificationsService,
+    private readonly wages: PayrollWageAdjustmentsService,
   ) {}
 
   async exportReport(actor: AuthenticatedUser, periodId: number) {
@@ -707,6 +712,26 @@ export class PayrollRunService {
             'This payroll period has not reached its cutoff date.',
           );
         await this.assertUnchanged(manager, actor, period, run);
+        const administrativeHolds = await manager
+          .getRepository(EmployeePayrollProfile)
+          .findBy({
+            companyId: period.companyId,
+            employeeId: In(
+              run.results
+                .filter(
+                  (result) =>
+                    !result.wageAdjustment?.hold &&
+                    PayrollMoney.toCents(result.netSalary) > 0n,
+                )
+                .map((result) => result.employeeId),
+            ),
+            payrollHold: true,
+          });
+        if (administrativeHolds.length)
+          throw new ConflictException(
+            'Resolve existing payroll hold flags by authorizing a wage hold for this period or clearing the administrative hold before locking.',
+          );
+        await this.wages.post(manager, run);
         for (const result of run.results) {
           const published = await this.payslips.publish(
             actor,
@@ -727,10 +752,11 @@ export class PayrollRunService {
             },
             manager,
             result.proration,
+            result.wageAdjustment,
           );
           result.publishedPayslipId = published.id;
           if (
-            !PayrollMoney.toCents(result.netSalary) &&
+            !PayrollMoney.toCents(wagesPayable(result)) &&
             result.recoveries.length
           )
             await this.payslips.postInternalRunRecoveries(
@@ -803,7 +829,7 @@ export class PayrollRunService {
                 item.employeeId === result.employeeId &&
                 item.correctionReference,
             ) &&
-            PayrollMoney.toCents(result.netSalary) > 0n &&
+            PayrollMoney.toCents(wagesPayable(result)) > 0n &&
             !(await manager.getRepository(PublishedPayslip).existsBy({
               companyId: period.companyId,
               employeeId: result.employeeId,
@@ -1204,39 +1230,30 @@ export class PayrollRunService {
       .orderBy('enrollment.employeeId', 'ASC')
       .addOrderBy('enrollment.id', 'ASC')
       .getMany();
-    const [
-      settings,
-      mappings,
-      profiles,
-      rawInputs,
-      newEmployeePolicy,
-      finalSettlements,
-    ] = await Promise.all([
-      manager.getRepository(PayrollSettings).findOneByOrFail({ companyId }),
-      manager.getRepository(PayrollAccountingMapping).find({
-        where: { companyId },
-        relations: { component: true },
-        order: { id: 'ASC' },
-      }),
-      manager.getRepository(EmployeePayrollProfile).findBy({
-        companyId,
-        employeeId: In(rows.map((row) => row.employeeId)),
-        payrollHold: true,
-      }),
-      manager.getRepository(PayrollPeriodInput).findBy({
-        companyId,
-        periodId: period.id,
-        ...(preview && { employeeId: preview.employeeId }),
-        status: In(['DRAFT', 'APPROVED']),
-      }),
-      manager.getRepository(PayrollPolicy).findOneBy({
-        companyId,
-        policyKey: 'NEW_EMPLOYEE_PRORATION',
-        isActive: true,
-        treatment: 'NEXT_PERIOD',
-      }),
-      preview ? Promise.resolve([]) : settlementPayrollSources(manager, period),
-    ]);
+    const [settings, mappings, rawInputs, newEmployeePolicy, finalSettlements] =
+      await Promise.all([
+        manager.getRepository(PayrollSettings).findOneByOrFail({ companyId }),
+        manager.getRepository(PayrollAccountingMapping).find({
+          where: { companyId },
+          relations: { component: true },
+          order: { id: 'ASC' },
+        }),
+        manager.getRepository(PayrollPeriodInput).findBy({
+          companyId,
+          periodId: period.id,
+          ...(preview && { employeeId: preview.employeeId }),
+          status: In(['DRAFT', 'APPROVED']),
+        }),
+        manager.getRepository(PayrollPolicy).findOneBy({
+          companyId,
+          policyKey: 'NEW_EMPLOYEE_PRORATION',
+          isActive: true,
+          treatment: 'NEXT_PERIOD',
+        }),
+        preview
+          ? Promise.resolve([])
+          : settlementPayrollSources(manager, period),
+      ]);
     const specialEmployees = new Set(
       finalSettlements
         .filter((item) => item.route !== 'REGULAR')
@@ -1254,7 +1271,6 @@ export class PayrollRunService {
       throw new ConflictException(
         'Approve or cancel outstanding period inputs before calculating payroll.',
       );
-    const held = new Set(profiles.map((profile) => profile.employeeId));
     const componentMappings = new Map(
       [...mappings]
         .reverse()
@@ -1298,20 +1314,12 @@ export class PayrollRunService {
         );
       }
     }
-    const excluded = new Map(
-      profiles.map((profile) => [
-        profile.employeeId,
-        profile.payrollHoldReason || 'Payroll hold',
-      ]),
-    );
+    const excluded = new Map<number, string>();
     const payableRows = rows.filter(
-      (row) =>
-        !held.has(row.employeeId) && !specialEmployees.has(row.employeeId),
+      (row) => !specialEmployees.has(row.employeeId),
     );
     for (const id of specialEmployees)
       excluded.set(id, 'Wages allocated to an approved final settlement');
-    if (!payableRows.length)
-      throw new ConflictException('No enrollment is payable for this period.');
     const results: PayrollRunResult[] = [];
     const fingerprints: string[] = [];
     const legacyFingerprints: string[] = [];
@@ -1675,9 +1683,10 @@ export class PayrollRunService {
         'An approved final settlement is missing from its scheduled payroll.',
       );
     }
+    if (!preview) await this.wages.apply(manager, period, results);
     if (!results.length)
       throw new ConflictException(
-        'No enrollment has payable days for this period.',
+        'No enrollment has payable days or approved wage releases for this period.',
       );
     const [company, calendar, previous] = await Promise.all([
       manager.getRepository(Company).findOneByOrFail({ id: companyId }),
@@ -1982,6 +1991,9 @@ export class PayrollRunService {
           priority: NotificationPriorityEnum.HIGH,
           title,
           actionUrl: url,
+          dueAt: run.reportContext?.period.paymentDate
+            ? new Date(`${run.reportContext.period.paymentDate}T00:00:00+03:00`)
+            : undefined,
           metadata: { period_id: run.periodId, stage: pending.name },
         },
         {},

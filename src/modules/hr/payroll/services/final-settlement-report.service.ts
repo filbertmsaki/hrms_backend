@@ -531,6 +531,10 @@ export class FinalSettlementReportService {
       doc.text(
         `Unpaid wages transferred ${row.currency} ${priorPayroll.transferred ?? '0.00'}`,
       );
+      if (priorPayroll.held_wages)
+        doc.text(
+          `Wages remaining in the original hold ledger ${row.currency} ${priorPayroll.held_wages}`,
+        );
     }
     doc.text(`Net amount ${row.currency} ${row.net_amount}`);
     doc.end();

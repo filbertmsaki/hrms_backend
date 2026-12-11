@@ -163,7 +163,7 @@ export class IntercompanyEmploymentService {
       ]);
       const [existing] = await manager.query<{ id: number }[]>(
         `SELECT id FROM intercompany_employment_handoffs WHERE source_company_id = $1 AND source_employee_id = $2
-        AND (status NOT IN ('COMPLETED','CANCELLED') OR (status = 'COMPLETED' AND end_date >= $3::date))`,
+        AND (status NOT IN ('COMPLETED','CANCELLED') OR (status = 'COMPLETED' AND COALESCE(end_date, 'infinity'::date) >= $3::date))`,
         [company, employee.id, effective],
       );
       if (existing)

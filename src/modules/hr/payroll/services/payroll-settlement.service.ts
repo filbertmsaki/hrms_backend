@@ -23,6 +23,10 @@ import { payrollBusinessDate } from './payroll-setup.helpers';
 import { PublishedPayslipService } from './published-payslip.service';
 import { EmployeeDeductionsService } from './employee-deductions.service';
 import { FinalSettlementPostingService } from './final-settlement-posting.service';
+import {
+  PayrollWageAdjustmentsService,
+  wagesPayable,
+} from './payroll-wage-adjustments.service';
 
 type StatementLine = {
   lineNumber: number;
@@ -119,7 +123,7 @@ function listObligations(run: PayrollRun): Obligation[] {
         run.reportContext?.legacyIdentities?.[result.employeeId]?.name ??
         `Employee #${result.employeeId}`,
       currency: result.currency,
-      due: result.netSalary,
+      due: wagesPayable(result),
       employeeId: result.employeeId,
     })),
     ...statutory.values(),
@@ -134,6 +138,7 @@ export class PayrollSettlementService {
     private readonly payslips: PublishedPayslipService,
     private readonly deductions: EmployeeDeductionsService,
     private readonly finalSettlementPosting: FinalSettlementPostingService,
+    private readonly wages: PayrollWageAdjustmentsService,
   ) {}
 
   private async entries(manager: EntityManager, run: PayrollRun) {
@@ -558,6 +563,12 @@ export class PayrollSettlementService {
           result.employeeDeductions?.map((line) => line.deductionId) ?? [],
         );
       const outstanding = cents(balance.outstanding) - amount;
+      await this.wages.reconcileReleasePayments(
+        manager,
+        run,
+        result,
+        cents(balance.settled) + amount,
+      );
       const reversed = new Set(
         balance.history.map((entry) => entry.reversesId),
       );

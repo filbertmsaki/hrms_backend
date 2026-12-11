@@ -21,6 +21,7 @@ import {
   stylePayrollReportTitles,
 } from './payroll-run-report-layout';
 import type { PayrollSettlementService } from './payroll-settlement.service';
+import { wagesPayable } from './payroll-wage-adjustments.service';
 
 export type PayrollWorkbookDetails = {
   context: PayrollReportContext | null;
@@ -290,6 +291,20 @@ export function addPayrollReportSchedules(
         ['Reverses Entry ID', 18],
       ])
     : null;
+  const wageAdjustments = results.some((row) => row.wageAdjustment)
+    ? reportSheet(workbook, 'Wage Adjustments', infoRows, [
+        ['Payroll Number', 20, '@'],
+        ['Employee', 38],
+        ['Currency', 12],
+        ['Period', 24],
+        ['Earned Net Pay', 21, MONEY],
+        ['Held', 21, MONEY],
+        ['Released', 21, MONEY],
+        ['Payable', 21, MONEY],
+        ['Confirmed Paid', 21, MONEY],
+        ['References', 44],
+      ])
+    : null;
   const currentById = new Map(results.map((row) => [row.employeeId, row]));
   const priorById = new Map(
     details.previous?.results.map((row) => [row.employeeId, row]),
@@ -498,19 +513,20 @@ export function addPayrollReportSchedules(
       const status = balance?.status ?? 'PROVISIONAL';
       const reportedOnly = legacy?.paymentStatus === 'PAID' && !last;
       const payRow = payment.rowCount + 1;
-      due += cents(row.netSalary);
+      const payable = wagesPayable(row);
+      due += cents(payable);
       confirmed += cents(balance?.settled);
       payment.addRow([
         ...identity(row, details.context, row.employeeId),
         currency,
-        Number(row.netSalary),
+        Number(payable),
         reportedOnly ? 'Paid (reported)' : status,
         legacy?.paymentDate ?? last?.date,
         legacy?.paymentReference ?? last?.reference,
         last ? Number(balance?.settled) : null,
         {
           formula: `ROUND(D${payRow}-H${payRow},2)`,
-          result: Number(balance?.outstanding ?? row.netSalary),
+          result: Number(balance?.outstanding ?? payable),
         },
         reportedOnly
           ? 'Evidence not captured'
@@ -520,6 +536,32 @@ export function addPayrollReportSchedules(
               ? 'Reconciled'
               : 'Outstanding',
       ]);
+      const adjustment = row.wageAdjustment;
+      if (adjustment && wageAdjustments) {
+        wageAdjustments.addRow([
+          ...identity(row, details.context, row.employeeId),
+          currency,
+          details.context?.period.name,
+          amount(cents(row.netSalary)),
+          amount(cents(adjustment.hold?.amount)),
+          amount(
+            adjustment.releases.reduce(
+              (total, release) => total + cents(release.amount),
+              0n,
+            ),
+          ),
+          amount(cents(payable)),
+          balance ? amount(cents(balance.settled)) : null,
+          [
+            adjustment.hold?.reference,
+            ...adjustment.releases.map(
+              (release) => `${release.reference} (hold #${release.holdId})`,
+            ),
+          ]
+            .filter(Boolean)
+            .join(', '),
+        ]);
+      }
     }
     const last = payment.rowCount;
     const range = (column: string) =>
@@ -539,11 +581,16 @@ export function addPayrollReportSchedules(
     );
     stylePayrollReportGrandTotal(totalRow, payment.columnCount);
     const check = totalRow.number;
+    const netAdjustment = amount(due - add(rows, (row) => row.netSalary));
+    const adjustmentFormula = netAdjustment ? `-(${netAdjustment})` : '';
     payment.addRow([
       'Net due vs register',
       null,
       currency,
-      { formula: `ROUND(D${check}-${registerRef('Net Pay')},2)`, result: 0 },
+      {
+        formula: `ROUND(D${check}-${registerRef('Net Pay')}${adjustmentFormula},2)`,
+        result: 0,
+      },
     ]);
     summary.addRow([
       null,
@@ -701,21 +748,54 @@ export function addPayrollReportSchedules(
   }
   const deductions = new Map<
     string,
-    Array<{ result: PayrollRunResult; amount: string }>
+    Array<{
+      result: PayrollRunResult;
+      label: string;
+      amount: bigint;
+      outstanding: bigint | null;
+    }>
   >();
   for (const result of results) {
-    for (const item of result.employeeDeductions ?? []) {
-      const rows = deductions.get(item.categoryCode) ?? [];
-      rows.push({ result, amount: item.amount });
-      deductions.set(item.categoryCode, rows);
+    const components = new Map<string, { label: string; amount: bigint }>();
+    for (const line of result.lines) {
+      const group = reportLineGroup(result, line);
+      if (
+        group !== 'statutory' &&
+        group !== 'deductions' &&
+        group !== 'repayments'
+      )
+        continue;
+      const component = components.get(line.code);
+      components.set(line.code, {
+        label: component?.label ?? line.label,
+        amount: (component?.amount ?? 0n) + cents(line.amount),
+      });
+    }
+    for (const [code, component] of components) {
+      if (component.amount === 0n) continue;
+      const allocations =
+        result.employeeDeductions?.filter(
+          (item) => item.componentCode === code,
+        ) ?? [];
+      const outstanding =
+        allocations.length &&
+        allocations.every((item) => item.outstandingAfter !== undefined)
+          ? allocations.reduce(
+              (total, item) => total + cents(item.outstandingAfter),
+              0n,
+            )
+          : null;
+      const rows = deductions.get(code) ?? [];
+      rows.push({ result, ...component, outstanding });
+      deductions.set(code, rows);
     }
   }
   const deductionSheets = [...deductions.keys()].sort().map((code) => {
     const used = new Set(
       workbook.worksheets.map((sheet) => sheet.name.toLowerCase()),
     );
-    const base = `Deduction ${code}`;
-    let name = base.slice(0, 31);
+    const base = `Deduction ${code.replace(/[\\/[\]*?:]/g, '_')}`;
+    let name = base.slice(0, 31).replace(/'+$/, '');
     for (let i = 2; used.has(name.toLowerCase()); i++) {
       const suffix = ` ${i}`;
       name = base.slice(0, 31 - suffix.length) + suffix;
@@ -723,26 +803,39 @@ export function addPayrollReportSchedules(
     const sheet = reportSheet(workbook, name, infoRows, [
       ['Payroll Number', 20, '@'],
       ['Employee', 42],
-      ['Category', 22],
+      ['Component Code', 24],
+      ['Deduction', 35],
       ['Currency', 12],
       ['Amount', 18, MONEY],
+      ['Outstanding After Allocation', 33, MONEY],
+      ['Department', 30],
+      ['Payroll Period', 25],
     ]);
     const totals = new Map<string, bigint>();
     for (const row of deductions.get(code)!) {
-      const value = cents(row.amount);
       const { currency, employeeId } = row.result;
+      const departments = new Set(
+        row.result.organizationalAllocations?.flatMap((allocation) =>
+          allocation.department ? [allocation.department] : [],
+        ),
+      );
       sheet.addRow([
         ...identity(row.result, details.context, employeeId),
         code,
+        row.label,
         currency,
-        amount(value),
+        amount(row.amount),
+        row.outstanding === null ? null : amount(row.outstanding),
+        [...departments].join(', ') || null,
+        details.context?.period.name ??
+          `${period.startDate} to ${period.endDate}`,
       ]);
-      totals.set(currency, (totals.get(currency) ?? 0n) + value);
+      totals.set(currency, (totals.get(currency) ?? 0n) + row.amount);
     }
     for (const [currency, total] of totals) {
       stylePayrollReportGrandTotal(
-        sheet.addRow([null, 'Total', code, currency, amount(total)]),
-        5,
+        sheet.addRow([null, 'Total', code, null, currency, amount(total)]),
+        9,
         true,
       );
     }
@@ -755,6 +848,7 @@ export function addPayrollReportSchedules(
     payment,
     remittances,
     ...(settlementEntries ? [settlementEntries] : []),
+    ...(wageAdjustments ? [wageAdjustments] : []),
     ...deductionSheets,
   ]) {
     stylePayrollReportTable(sheet, headerRow);

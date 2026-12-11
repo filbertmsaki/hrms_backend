@@ -9,6 +9,7 @@ import { createE2eApp } from './helpers/create-e2e-app';
 import { TrainingRemindersService } from '../src/modules/hr/training/training-reminders.service';
 import { payrollBusinessDate } from '../src/modules/hr/payroll/services/payroll-setup.helpers';
 import { RewardHandoffService } from '../src/modules/hr/engagement/reward-handoff.service';
+import { EngagementService } from '../src/modules/hr/engagement/engagement.service';
 import { HrEvidencePollService } from '../src/modules/hr/shared/hr-evidence-poll.service';
 
 function testIssuer() {
@@ -214,11 +215,31 @@ describe('Performance and development HTTP workflows', () => {
       action: 'APPROVE',
       version: reviewed.body.version,
     }).expect(201);
-    await post('reviewer', path, {
+    const queued = await post('reviewer', path, {
       action: 'PUBLISH',
       version: approved.body.version,
       comment: 'Excellent customer service',
+      announce_on: '2099-01-01',
     }).expect(201);
+    expect(queued.body).toMatchObject({
+      status: 'APPROVED',
+      announceOn: '2099-01-01',
+    });
+    expect(
+      JSON.stringify(
+        (await get('learner', `${engagement}/my-cases`).expect(200)).body,
+      ),
+    ).not.toContain('Excellent customer service');
+    await db.query(
+      'UPDATE engagement_cases SET announce_on = $2::date WHERE id = $1',
+      [created.body.id, payrollBusinessDate()],
+    );
+    const service = application.get(EngagementService);
+    const executed = await Promise.all([
+      service.publishScheduledAnnouncements(),
+      service.publishScheduledAnnouncements(),
+    ]);
+    expect(executed.reduce((total, count) => total + count, 0)).toBe(1);
     const mine = await get('learner', `${engagement}/my-cases`).expect(200);
     const trend = await get(
       'maker',
@@ -322,6 +343,13 @@ describe('Performance and development HTTP workflows', () => {
       action: 'APPROVE',
       version: submitted.body.version,
     }).expect(201);
+    await post('maker', secondPath, {
+      action: 'RESCHEDULE',
+      version: second.version,
+      reason: 'Move session to the first occurrence',
+      startsAt: `${year}-02-08T10:00:00+03:00`,
+      endsAt: `${year}-02-08T11:00:00+03:00`,
+    }).expect(409);
     const next = await post('maker', secondPath, {
       action: 'SUBMIT',
       version: second.version,
@@ -342,6 +370,20 @@ describe('Performance and development HTTP workflows', () => {
       `${training}/calendar?from=${from}&to=${to}`,
     ).expect(200);
     expect(outside.body).toEqual([]);
+    await post('learner', `${training}/sessions/${first.id}/request`).expect(
+      409,
+    );
+    const companyId = accounts.maker.companyId;
+    const shiftId = await id(
+      `INSERT INTO shifts (company_id,name,code,shift_type,start_time,end_time,expected_work_minutes,minimum_work_minutes)
+      VALUES ($1,'Training calendar shift','RECURRENCE-AM','FIXED','08:00','17:00',480,420) RETURNING id`,
+      [companyId],
+    );
+    await id(
+      `INSERT INTO shift_schedules (company_id,employee_id,shift_id,schedule_date,effective_from,effective_to)
+      VALUES ($1,$2,$3,$4,$4,$4) RETURNING id`,
+      [companyId, accounts.learner.employeeId, shiftId, `${year}-02-08`],
+    );
     await post('learner', `${training}/sessions/${first.id}/request`).expect(
       201,
     );
@@ -409,6 +451,24 @@ describe('Performance and development HTTP workflows', () => {
       ],
     }).expect(201);
     const body = { periodId, employeeIds: [employee] };
+    await db.query(
+      "UPDATE phase1a_kpi_definitions SET status = 'archived' WHERE id = $1",
+      [definitionId],
+    );
+    expect(
+      (
+        await post('maker', `${kpi}/position-suggestions/preview`, body).expect(
+          201,
+        )
+      ).body[0],
+    ).toMatchObject({
+      status: 'MAPPING_REVIEW_REQUIRED',
+      reason: expect.stringContaining('no published version'),
+    });
+    await db.query(
+      "UPDATE phase1a_kpi_definitions SET status = 'published' WHERE id = $1",
+      [definitionId],
+    );
     const preview = await post(
       'maker',
       `${kpi}/position-suggestions/preview`,

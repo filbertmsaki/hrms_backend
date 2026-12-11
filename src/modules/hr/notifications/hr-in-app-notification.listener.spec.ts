@@ -4,6 +4,7 @@ import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { NotificationQueueService } from '../../notifications/notification-queue.service';
 import { SmsNotificationManagementService } from '../../sms/sms-notification-management.service';
 import { HrInAppNotificationListener } from './hr-in-app-notification.listener';
+import { ConfigService } from '@nestjs/config';
 import { ActionItemIssueReportedEvent } from './events/action-item.events';
 import {
   EmployeeInvitationAcceptedEvent,
@@ -65,6 +66,7 @@ describe('HrInAppNotificationListener', () => {
       smsNotificationManagementService as unknown as SmsNotificationManagementService,
       notificationQueueService as unknown as NotificationQueueService,
       companyUserRepository as unknown as Repository<CompanyUser>,
+      new ConfigService({ APP_FRONTEND_URL: 'http://localhost:5173' }),
     );
   });
 
@@ -284,7 +286,7 @@ describe('HrInAppNotificationListener', () => {
       5,
       'Family travel',
       [{ companyUserId: 44, name: 'Manager', email: 'manager@example.com' }],
-      'http://localhost:5173/leave/99/review',
+      'http://localhost:5173/dashboard/leave-management/requests?highlight=99',
       99,
       33,
       55,
@@ -300,6 +302,7 @@ describe('HrInAppNotificationListener', () => {
         sender_company_user_id: 33,
         receiver_company_user_id: 44,
         entity_id: 99,
+        action_url: '/dashboard/leave-management/requests?highlight=99',
         dedupe_key: 'leave:submitted:approver:99:1:44',
       }),
     );
@@ -494,7 +497,7 @@ describe('HrInAppNotificationListener', () => {
       expect.objectContaining({
         receiver_company_user_id: 30,
         type: 'ONBOARDING_TASK_ASSIGNED',
-        action_url: 'http://localhost:5173/dashboard/me/requests/actions',
+        action_url: '/dashboard/me/requests/actions',
         channels: ['IN_APP', 'EMAIL', 'SMS', 'PUSH'],
       }),
     );
@@ -537,7 +540,7 @@ describe('HrInAppNotificationListener', () => {
         'AICL/091',
         'Amina Moshi',
         20,
-        'https://hrms.example.com/dashboard/employees/profile/AICL%2F091',
+        'http://localhost:5173/dashboard/employees/profile/AICL%2F091',
       ),
     );
 
@@ -551,8 +554,7 @@ describe('HrInAppNotificationListener', () => {
           'Amina Moshi accepted your invitation and has started onboarding.',
         entity_type: 'EMPLOYEE',
         entity_id: 91,
-        action_url:
-          'https://hrms.example.com/dashboard/employees/profile/AICL%2F091',
+        action_url: '/dashboard/employees/profile/AICL%2F091',
         dedupe_key: 'employee-invitation:accepted:44:20',
         channels: ['IN_APP', 'EMAIL'],
       }),

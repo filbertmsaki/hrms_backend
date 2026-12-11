@@ -376,6 +376,23 @@ describe('Notification automation with PostgreSQL', () => {
     await expect(
       birthdays.register(company.id, [], 1, null, clock),
     ).resolves.toMatchObject({ employees: [] });
+    await db
+      .getRepository(Employee)
+      .update(person.id, { exit_date: '2028-02-28' });
+    try {
+      const dayBefore = new Date('2028-02-28T05:30:00Z');
+      await expect(
+        birthdays.calendar(company.id, colleague.id, 2, dayBefore),
+      ).resolves.toMatchObject({ birthdays: [] });
+      await expect(
+        birthdays.register(company.id, [person.id], 1, null, clock),
+      ).resolves.toMatchObject({ employees: [], departments: [] });
+      await expect(
+        birthdays.greet(company.id, colleague.id, person.id, publish, clock),
+      ).rejects.toThrow('unavailable');
+    } finally {
+      await db.getRepository(Employee).update(person.id, { exit_date: null });
+    }
     await settings.savePreferences(company.id, employee.id, {
       birthdayPublication: false,
     });
@@ -891,13 +908,34 @@ describe('Notification automation with PostgreSQL', () => {
     expect(
       (await birthdays.calendar(unrelated.id, outsider.id, 1, clock)).birthdays,
     ).toEqual([{ name: 'Example 1', day: 29, month: 2 }]);
-    const [subject] = await birthdays.listEligible(company.id);
+    const [subject] = await birthdays.listEligible(company.id, {
+      asOf: '2028-02-29',
+    });
     expect(
       await birthdays.destinations(outbound, subject, 'GROUP'),
     ).toContainEqual({
       companyId: unrelated.id,
       memberId: outsider.id,
     });
+    const isQueuedBirthdayEligible = () =>
+      birthdays.isEligible(
+        outbound,
+        String(subject.id),
+        '2028:2028-02-29',
+        outsider.id,
+        unrelated.id,
+        'GROUP',
+        clock,
+      );
+    await expect(isQueuedBirthdayEligible()).resolves.toBe(true);
+    await db
+      .getRepository(Employee)
+      .update(subject.id, { exit_date: '2028-02-28' });
+    try {
+      await expect(isQueuedBirthdayEligible()).resolves.toBe(false);
+    } finally {
+      await db.getRepository(Employee).update(subject.id, { exit_date: null });
+    }
     await settings.updateGroup(unrelated.id, null, employee.user_id);
     expect(
       (await birthdays.calendar(unrelated.id, outsider.id, 1, clock)).birthdays,

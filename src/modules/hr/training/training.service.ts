@@ -650,7 +650,25 @@ export class TrainingService {
             throw new BadRequestException(
               'The program revision is not effective on that date.',
             );
+          const proposed = { ...row, ...dates };
+          await this.checkVenue(manager, proposed);
           if (row.status === 'SCHEDULED') {
+            const confirmed = await manager.findBy(TrainingParticipant, {
+              companyId,
+              sessionId: id,
+              status: 'CONFIRMED',
+            });
+            const employees = await manager.findBy(Employee, {
+              company_id: companyId,
+              id: In(confirmed.map(({ employeeId }) => employeeId)),
+            });
+            for (const employee of employees)
+              await this.participantEligibility(
+                manager,
+                proposed,
+                program,
+                employee,
+              );
             await this.adjustBudget(manager, row, -cost, 0n, false);
             await manager.update(
               TrainingParticipant,
@@ -1368,10 +1386,11 @@ export class TrainingService {
     person: Employee,
   ) {
     const date = payrollBusinessDate(row.startsAt);
+    const endDate = payrollBusinessDate(new Date(row.endsAt.getTime() - 1));
     if (
       person.employment_status !== EmploymentStatusEnum.ACTIVE ||
       (person.hire_date && date < person.hire_date) ||
-      (person.exit_date && person.exit_date < date)
+      (person.exit_date && person.exit_date < endDate)
     ) {
       throw new ConflictException(
         'The employee must be in active employment on the session date.',
@@ -1413,7 +1432,7 @@ export class TrainingService {
           AND participant.status = ANY($6) AND session.status IN ('SCHEDULED','COMPLETED')
           AND session.starts_at < $5 AND session.ends_at > $4)
       OR EXISTS(SELECT 1 FROM attendance_business_trips WHERE company_id = $1 AND employee_id = $2
-        AND LOWER(status) = 'approved' AND start_date <= $7 AND end_date >= $7
+        AND LOWER(status) = 'approved' AND start_date <= $8 AND end_date >= $7
         AND (field_start_at IS NULL OR field_end_at IS NULL OR (field_start_at < $5 AND field_end_at > $4))) AS conflict
     `,
       [
@@ -1424,6 +1443,7 @@ export class TrainingService {
         row.endsAt,
         reservedSeats,
         date,
+        endDate,
       ],
     );
     if (overlap.conflict)
@@ -1524,8 +1544,7 @@ export class TrainingService {
           result.push(old);
           continue;
         }
-        if (dto)
-          await this.participantEligibility(manager, row, program, person);
+        await this.participantEligibility(manager, row, program, person);
         const full = seats >= row.capacity;
         const status = full ? 'WAITLISTED' : dto ? 'CONFIRMED' : 'REQUESTED';
         if (status === 'CONFIRMED') seats++;
@@ -1554,16 +1573,17 @@ export class TrainingService {
       row.companyId,
     ]);
     const date = payrollBusinessDate(row.startsAt);
+    const endDate = payrollBusinessDate(new Date(row.endsAt.getTime() - 1));
     const locked = await manager.query<unknown[]>(
       `SELECT id FROM attendance_periods WHERE company_id = $1 AND
-      status = 'LOCKED' AND start_date <= $2 AND end_date >= $2 LIMIT 1`,
-      [row.companyId, date],
+      status = 'LOCKED' AND start_date <= $3 AND end_date >= $2 LIMIT 1`,
+      [row.companyId, date, endDate],
     );
     if (locked.length)
       throw new ConflictException(
         'Attendance is locked for this date. Reopen the period before correcting evidence.',
       );
-    return date;
+    return { date, endDate };
   }
 
   private async projectDuty(
@@ -1575,7 +1595,7 @@ export class TrainingService {
     to: Date | null,
     full: boolean,
   ) {
-    const date = await this.attendanceWindow(manager, row);
+    const { date, endDate } = await this.attendanceWindow(manager, row);
     if (person.officialDutyId) {
       await manager.update(
         OfficialDutyAssignment,
@@ -1592,8 +1612,8 @@ export class TrainingService {
         organizer: row.trainer,
         fieldStartAt: from,
         fieldEndAt: to,
-        startDate: date,
-        endDate: date,
+        startDate: payrollBusinessDate(from),
+        endDate: payrollBusinessDate(new Date(to.getTime() - 1)),
         status: 'approved',
         approvedByCompanyUserId: actor.companyMembershipId,
         reason: 'Verified training attendance',
@@ -1610,7 +1630,7 @@ export class TrainingService {
       companyId: row.companyId,
       employeeId: person.employeeId,
       dateFrom: date,
-      dateTo: date,
+      dateTo: endDate,
       attempts: 0,
       status: AttendanceProcessingJobStatusEnum.PENDING,
       requestedByCompanyUserId: actor.companyMembershipId,

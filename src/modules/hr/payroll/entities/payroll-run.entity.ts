@@ -14,6 +14,7 @@ import type { PayrollProration } from '../services/payroll-proration';
 import type { PayrollRunStage } from '../payroll.enums';
 import type { StatutoryLine } from '../services/statutory-calculator';
 import type { PayrollDeductionApplication } from '../services/employee-deductions.service';
+import type { WageAdjustmentSnapshot } from '../services/payroll-wage-adjustments.service';
 
 export const payrollMovementTypes = [
   'Transfer',
@@ -87,6 +88,7 @@ export type PayrollRunResult = {
   grossSalary: string;
   totalDeductions: string;
   netSalary: string;
+  wageAdjustment?: WageAdjustmentSnapshot;
   employerContributions: string;
   lines: FinanceSalaryLine[];
   journal: {

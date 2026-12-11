@@ -24,6 +24,7 @@ import { payrollBusinessDate } from '../../payroll/services/payroll-setup.helper
 import { lockPayrollLifecycle } from '../../payroll/services/payroll-change-window';
 import { PayrollAuditLog } from '../../payroll/entities/payroll-audit-log.entity';
 import { NotificationsService } from '../../../notifications/notifications.service';
+import { NotificationAutomationSettingsService } from '../../../notifications/automation/notification-automation-settings.service';
 
 export class RetirementPolicyDto {
   @IsDateString({ strict: true })
@@ -79,6 +80,7 @@ export class RetirementPlanningService {
     private readonly access: HrAccessService,
     private readonly notifications: NotificationsService,
     private readonly advisoryLock: PostgresAdvisoryLockService,
+    private readonly automation: NotificationAutomationSettingsService,
   ) {}
 
   async policies(actor: AuthenticatedUser) {
@@ -241,7 +243,19 @@ export class RetirementPlanningService {
               AND n.dedupe_key = concat_ws(':', 'retirement', r.employee_id, r.expected_date, r.milestone))`,
           [today],
         );
+        const managed = new Map<number, boolean>();
+        let sent = 0;
         for (const row of rows) {
+          if (!managed.has(row.company_id)) {
+            managed.set(
+              row.company_id,
+              await this.automation.isManaged(
+                row.company_id,
+                'hr.offboarding.retirement_due',
+              ),
+            );
+          }
+          if (managed.get(row.company_id)) continue;
           await this.notifications.createAndPush({
             company_id: row.company_id,
             receiver_company_user_id: row.company_user_id,
@@ -250,10 +264,14 @@ export class RetirementPlanningService {
             related_module: 'OFFBOARDING',
             entity_type: 'RETIREMENT_PLANNING',
             entity_id: row.employee_id,
+            event_key: 'hr.offboarding.retirement_due',
+            recipient_type: 'EMPLOYEE',
+            action_url: '/dashboard/me/employment',
             dedupe_key: `retirement:${row.employee_id}:${row.expected_date}:${row.milestone}`,
           });
+          sent++;
         }
-        return rows.length;
+        return sent;
       },
     );
   }

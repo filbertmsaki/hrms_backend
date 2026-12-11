@@ -950,6 +950,7 @@ export class KpiService {
       const result: Array<{
         employeeId: number;
         status: string;
+        reason?: string;
         assignmentId?: number;
         source?: Record<string, unknown>;
       }> = [];
@@ -1008,7 +1009,49 @@ export class KpiService {
           [companyId, role.position_id, period.endDate],
         );
         if (!mapping) {
-          result.push({ employeeId, status: 'MAPPING_REQUIRED' });
+          result.push({
+            employeeId,
+            status: 'MAPPING_REQUIRED',
+            reason: role.position_id
+              ? 'The position has no published KPI mapping effective for this period.'
+              : 'The employee has no primary position effective at the end of this period.',
+          });
+          continue;
+        }
+        const needsReview: typeof result = [];
+        for (const item of mapping.responsibilities) {
+          const version = await this.assignmentDefinitionVersion(
+            manager,
+            companyId,
+            item.definitionId,
+          );
+          let reason: string | undefined;
+          if (!version || version.frequency !== period.frequency) {
+            reason =
+              'The mapped KPI has no published version for this reporting frequency.';
+          } else {
+            try {
+              validateTarget(
+                version.measurementType,
+                version.direction,
+                item.target,
+              );
+            } catch (error) {
+              if (!(error instanceof BadRequestException)) throw error;
+              reason =
+                'The mapped target is incompatible with the current published KPI version.';
+            }
+          }
+          if (reason)
+            needsReview.push({
+              employeeId,
+              status: 'MAPPING_REVIEW_REQUIRED',
+              reason,
+              source: item,
+            });
+        }
+        if (needsReview.length) {
+          result.push(...needsReview);
           continue;
         }
         for (const item of [...mapping.responsibilities].sort(
@@ -1910,6 +1953,28 @@ export class KpiService {
       throw error;
     }
   }
+  private assignmentDefinitionVersion(
+    manager: EntityManager,
+    companyId: number,
+    definitionId: number,
+  ) {
+    return manager
+      .getRepository(KpiDefinitionVersion)
+      .createQueryBuilder('v')
+      .innerJoin(
+        KpiDefinition,
+        'd',
+        'd.id = v.definitionId AND d.companyId = v.companyId',
+      )
+      .where(
+        `v.companyId = :companyId AND v.definitionId = :definitionId
+        AND d.status = 'published' AND v.publishedAt IS NOT NULL`,
+        { companyId, definitionId },
+      )
+      .orderBy('v.version', 'DESC')
+      .getOne();
+  }
+
   async createAssignment(
     actor: AuthenticatedUser,
     dto: AssignmentDto,
@@ -1944,21 +2009,11 @@ export class KpiService {
       throw new ForbiddenException(
         'Branch manager cannot assign department KPI',
       );
-    const definition = await this.definitions.findOneBy({
-      id: dto.definitionId,
+    const published = await this.assignmentDefinitionVersion(
+      generation?.manager ?? this.db.manager,
       companyId,
-      status: 'published',
-    });
-    if (!definition)
-      throw new BadRequestException('Published KPI definition required');
-    const published = await this.versions
-      .createQueryBuilder('v')
-      .where(
-        'v.companyId = :companyId AND v.definitionId = :definitionId AND v.publishedAt IS NOT NULL',
-        { companyId, definitionId: definition.id },
-      )
-      .orderBy('v.version', 'DESC')
-      .getOne();
+      dto.definitionId,
+    );
     if (!published)
       throw new BadRequestException('Published KPI version required');
     const period = await this.periods.findOneBy({
@@ -2003,7 +2058,7 @@ export class KpiService {
     validateTarget(published.measurementType, published.direction, dto.target);
     const save = async (manager: EntityManager) => {
       await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-        `kpi:${companyId}:${definition.id}:${dto.subjectType}:${dto.subjectId}`,
+        `kpi:${companyId}:${dto.definitionId}:${dto.subjectType}:${dto.subjectId}`,
       ]);
       const overlaps = await manager
         .getRepository(KpiAssignment)
@@ -2014,7 +2069,7 @@ export class KpiService {
           'a.companyId = :companyId AND v.definition_id = :definitionId AND a.subjectType = :subjectType AND a.subjectId = :subjectId AND a.status IN (:...statuses)',
           {
             companyId,
-            definitionId: definition.id,
+            definitionId: dto.definitionId,
             subjectType: dto.subjectType,
             subjectId: dto.subjectId,
             statuses: ['active', 'pending_approval'],

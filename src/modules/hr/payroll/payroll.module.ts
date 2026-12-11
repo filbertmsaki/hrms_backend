@@ -83,6 +83,7 @@ import { PayrollAuditService } from './services/payroll-audit.service';
 import { PayrollOvertimeRequestService } from './services/payroll-overtime-request.service';
 import { PayrollRunService } from './services/payroll-run.service';
 import { PayrollSettlementService } from './services/payroll-settlement.service';
+import { PayrollWageAdjustmentsService } from './services/payroll-wage-adjustments.service';
 import { FinalSettlementPostingService } from './services/final-settlement-posting.service';
 import { FinalSettlementService } from './services/final-settlement.service';
 import { FinalSettlementReportService } from './services/final-settlement-report.service';
@@ -188,6 +189,7 @@ export const PAYROLL_ENTITIES = [
     PublishedPayslipService,
     PayrollRunService,
     PayrollSettlementService,
+    PayrollWageAdjustmentsService,
     FinalSettlementPostingService,
     FinalSettlementService,
     FinalSettlementReportService,

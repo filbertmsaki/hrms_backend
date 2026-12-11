@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
@@ -14,6 +15,7 @@ import { NotificationCategoryEnum } from '../../notifications/enums/notification
 import { NotificationPriorityEnum } from '../../notifications/enums/notification-priority.enum';
 import { NotificationTypeEnum } from '../../notifications/enums/notification-type.enum';
 import { NotificationChannelEnum } from '../../notifications/enums/notification-channel.enum';
+import { notificationPathFromFrontendUrl } from '../../notifications/notification-action-path';
 import {
   EmployeeInvitationAcceptedEvent,
   LeaveApprovalRequiredEvent,
@@ -70,6 +72,7 @@ export class HrInAppNotificationListener {
     private readonly notificationQueueService: NotificationQueueService,
     @InjectRepository(CompanyUser)
     private readonly companyUserRepository: Repository<CompanyUser>,
+    private readonly config: ConfigService,
   ) {}
 
   @OnEvent(ActionItemIssueReportedEvent.EVENT)
@@ -204,7 +207,9 @@ export class HrInAppNotificationListener {
         priority: 'HIGH',
         branchId: input.approverBranchId ?? null,
         departmentId: input.approverDepartmentId ?? null,
-        actionUrl: input.actionUrl ?? null,
+        actionUrl: input.actionUrl
+          ? (this.notificationPath(input.actionUrl) ?? null)
+          : null,
         metadata: input.metadata ?? null,
       });
       return item?.id ?? null;
@@ -2240,13 +2245,25 @@ export class HrInAppNotificationListener {
     input: Parameters<NotificationsService['createAndPush']>[0],
   ): Promise<void> {
     try {
-      await this.notificationsService.createAndPush(input);
+      await this.notificationsService.createAndPush({
+        ...input,
+        action_url: input.action_url
+          ? this.notificationPath(input.action_url)
+          : undefined,
+      });
     } catch (error) {
       this.logger.error(
         'In-app HR notification delivery failed',
         error instanceof Error ? error.stack : String(error),
       );
     }
+  }
+
+  private notificationPath(url: string) {
+    return notificationPathFromFrontendUrl(
+      url,
+      this.config.get<string>('APP_FRONTEND_URL'),
+    );
   }
 
   private async sendMany(

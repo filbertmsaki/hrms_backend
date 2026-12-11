@@ -5,6 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import {
   DataSource,
   type EntityManager,
@@ -23,6 +24,10 @@ import { Employee } from '../employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import { PerformanceEvaluation } from '../kpi/evaluation.entities';
 import { PayrollMoney } from '../payroll/services/payroll-money.util';
+import {
+  outstandingWageHolds,
+  wagesPayable,
+} from '../payroll/services/payroll-wage-adjustments.service';
 import { PayrollRunService } from '../payroll/services/payroll-run.service';
 import {
   PayrollPeriodInput,
@@ -849,7 +854,7 @@ export class EngagementService {
             );
           row.status = 'REJECTED';
           break;
-        case 'PUBLISH':
+        case 'PUBLISH': {
           if (
             row.kind === 'REWARD' ||
             row.status !== 'APPROVED' ||
@@ -861,8 +866,22 @@ export class EngagementService {
             );
           }
           row.publicMessage = comment;
-          row.status = 'PUBLISHED';
+          const today = payrollBusinessDate();
+          if (dto.announce_on && dto.announce_on < today)
+            throw new BadRequestException(
+              'The announcement date cannot be in the past.',
+            );
+          if (dto.announce_on && dto.announce_on > today) {
+            row.announceOn = dto.announce_on;
+            row.announcementRequestedBy = actorId;
+            details.announceOn = dto.announce_on;
+          } else {
+            row.announceOn = null;
+            row.announcementRequestedBy = null;
+            row.status = 'PUBLISHED';
+          }
           break;
+        }
         case 'DELIVER':
           if (
             row.kind !== 'REWARD' ||
@@ -907,11 +926,20 @@ export class EngagementService {
           }
           if (row.status === 'APPROVED')
             await this.commitBudget(manager, row, category, recipients, true);
+          row.announceOn = null;
+          row.announcementRequestedBy = null;
           row.status = 'CANCELLED';
           break;
       }
       const saved = await repository.save(row);
-      await this.event(manager, saved, actorId, dto.action, details);
+      const pendingAnnouncement = dto.action === 'PUBLISH' && saved.announceOn;
+      await this.event(
+        manager,
+        saved,
+        actorId,
+        pendingAnnouncement ? 'PUBLICATION_SCHEDULED' : dto.action,
+        details,
+      );
       if (
         dto.action === 'APPROVE' &&
         saved.kind === 'REWARD' &&
@@ -930,45 +958,94 @@ export class EngagementService {
           ],
         );
       }
-      if (['APPROVE', 'PUBLISH', 'REJECT', 'DELIVER'].includes(dto.action)) {
+      if (
+        !pendingAnnouncement &&
+        ['APPROVE', 'PUBLISH', 'REJECT', 'DELIVER'].includes(dto.action)
+      ) {
         const releasedTo =
           dto.action === 'REJECT'
             ? [saved.requestedBy]
             : people.flatMap(({ company_user_id }) => company_user_id ?? []);
-        const recipients = releasedTo.length
-          ? await manager.findBy(CompanyUser, {
-              company_id: companyId,
-              status: 'active',
-              id: In(releasedTo),
-            })
-          : [];
-        for (const member of recipients) {
-          await this.notifications.createAndPush(
-            {
-              company_id: companyId,
-              receiver_company_user_id: member.id,
-              category: NotificationCategoryEnum.HR,
-              event_key:
-                'hr.engagement.' +
-                saved.kind.toLowerCase() +
-                '.' +
-                dto.action.toLowerCase(),
-              recipient_type: dto.action === 'REJECT' ? 'OWNER' : 'EMPLOYEE',
-              title: 'Employee engagement update',
-              message:
-                'Open your engagement records to see the latest decision.',
-              related_module: 'engagement',
-              entity_type: 'engagement_case',
-              entity_id: saved.id,
-              action_url: '/dashboard/me/engagement',
-              dedupe_key: `engagement:${saved.id}:${dto.action}:${member.id}`,
-            },
-            manager,
-          );
-        }
+        await this.notifyDecision(manager, saved, dto.action, releasedTo);
       }
       return saved;
     });
+  }
+
+  @Cron('0 */5 * * * *', { waitForCompletion: true })
+  async publishScheduledAnnouncements() {
+    const today = payrollBusinessDate();
+    return this.db.transaction(async (manager) => {
+      const rows = await manager
+        .getRepository(EngagementCase)
+        .createQueryBuilder('record')
+        .where("record.status = 'APPROVED' AND record.announceOn <= :today", {
+          today,
+        })
+        .orderBy('record.announceOn', 'ASC')
+        .addOrderBy('record.id', 'ASC')
+        .take(20)
+        .setLock('pessimistic_write')
+        .setOnLocked('skip_locked')
+        .getMany();
+      for (const row of rows) {
+        const scheduledFor = row.announceOn;
+        const scheduledBy = row.announcementRequestedBy!;
+        row.announceOn = null;
+        row.announcementRequestedBy = null;
+        row.status = 'PUBLISHED';
+        await manager.save(row);
+        await this.event(manager, row, scheduledBy, 'PUBLISH', {
+          scheduledFor,
+        });
+        const members = await manager.query<{ membership_id: number }[]>(
+          `SELECT DISTINCT e.company_user_id AS membership_id
+           FROM engagement_recipients r JOIN employees e ON e.company_id = r.company_id AND e.id = r.employee_id
+           WHERE r.company_id = $1 AND r.case_id = $2 AND e.company_user_id IS NOT NULL`,
+          [row.companyId, row.id],
+        );
+        await this.notifyDecision(
+          manager,
+          row,
+          'PUBLISH',
+          members.map(({ membership_id }) => membership_id),
+        );
+      }
+      return rows.length;
+    });
+  }
+
+  private async notifyDecision(
+    manager: EntityManager,
+    row: EngagementCase,
+    action: string,
+    membershipIds: number[],
+  ) {
+    if (!membershipIds.length) return;
+    const members = await manager.findBy(CompanyUser, {
+      company_id: row.companyId,
+      status: 'active',
+      id: In(membershipIds),
+    });
+    for (const member of members) {
+      await this.notifications.createAndPush(
+        {
+          company_id: row.companyId,
+          receiver_company_user_id: member.id,
+          category: NotificationCategoryEnum.HR,
+          event_key: `hr.engagement.${row.kind.toLowerCase()}.${action.toLowerCase()}`,
+          recipient_type: action === 'REJECT' ? 'OWNER' : 'EMPLOYEE',
+          title: 'Employee engagement update',
+          message: 'Open your engagement records to see the latest decision.',
+          related_module: 'engagement',
+          entity_type: 'engagement_case',
+          entity_id: row.id,
+          action_url: '/dashboard/me/engagement',
+          dedupe_key: `engagement:${row.id}:${action}:${member.id}`,
+        },
+        manager,
+      );
+    }
   }
 
   async list(
@@ -1589,7 +1666,19 @@ export class EngagementService {
             id: result.publishedPayslipId,
           })
         : null;
-      if (!run || payslip?.paymentStatus !== 'PAID')
+      const hold = result?.wageAdjustment?.hold;
+      const holdCleared =
+        !hold ||
+        (await outstandingWageHolds(manager, companyId, [hold.id])).get(
+          hold.id,
+        ) === 0n;
+      if (
+        !run ||
+        !result ||
+        !holdCleared ||
+        (payslip?.paymentStatus !== 'PAID' &&
+          !(hold && PayrollMoney.toCents(wagesPayable(result)) === 0n))
+      )
         throw new ConflictException(
           'A recovery must reference a confirmed paid reward.',
         );
@@ -1622,7 +1711,7 @@ export class EngagementService {
           dto.deduction_id,
           recipient.employeeId,
           input.periodId,
-          result!.currency,
+          result.currency,
           errorReference,
         ],
       );
@@ -1788,6 +1877,13 @@ export class EngagementService {
     const lockedByPeriod = new Map(
       runs.map((run) => [run.periodId, run.results]),
     );
+    const holdBalances = await outstandingWageHolds(
+      manager,
+      companyId,
+      runs.flatMap(({ results }) =>
+        results.flatMap(({ wageAdjustment }) => wageAdjustment?.hold?.id ?? []),
+      ),
+    );
     const payslipIds = runs.flatMap((run) =>
       run.results.flatMap((result) => result.publishedPayslipId ?? []),
     );
@@ -1855,16 +1951,29 @@ export class EngagementService {
       const correction = recoveries.get(recipient.id);
       const exception = exceptionByRecipient.get(recipient.id);
       const nonCash = rewardMode.get(recipient.caseId) === 'NON_CASH';
+      const hold = result?.wageAdjustment?.hold;
+      const held = hold && holdBalances.get(hold.id) !== 0n;
+      const releasedInFull =
+        result &&
+        hold &&
+        !held &&
+        PayrollMoney.toCents(wagesPayable(result)) === 0n;
+      const cashStatus =
+        payslip?.paymentStatus === 'FAILED'
+          ? 'FAILED'
+          : held
+            ? 'WAGES_HELD'
+            : releasedInFull
+              ? 'PAID'
+              : (payslip?.paymentStatus ??
+                (result ? 'PROCESSED' : input.status));
       states.set(recipient.id, {
         payrollPeriodId: input.periodId,
-        paymentStatus:
-          nonCash && result
-            ? 'TAX_RECORDED'
-            : (payslip?.paymentStatus ?? (result ? 'PROCESSED' : input.status)),
+        paymentStatus: nonCash && result ? 'TAX_RECORDED' : cashStatus,
         confirmedReference: nonCash
           ? recipient.paymentReference
-          : payslip?.paymentStatus === 'PAID'
-            ? payslip.paymentReference
+          : cashStatus === 'PAID'
+            ? (payslip?.paymentReference ?? null)
             : null,
         ...(exception
           ? {

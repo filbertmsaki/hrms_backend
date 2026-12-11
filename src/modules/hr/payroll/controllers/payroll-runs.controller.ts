@@ -34,6 +34,11 @@ import {
   PayrollStatementDto,
 } from '../dto/payroll-run.dto';
 import { PayrollRunService } from '../services/payroll-run.service';
+import { PayrollWageAdjustmentsService } from '../services/payroll-wage-adjustments.service';
+import {
+  DecidePayrollWageAdjustmentDto,
+  RequestPayrollWageAdjustmentDto,
+} from '../dto/payroll-wage-adjustment.dto';
 
 type Authed = Request & { user: AuthenticatedUser };
 
@@ -41,7 +46,61 @@ type Authed = Request & { user: AuthenticatedUser };
 @UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
 @RequireCompanyWidePermissions()
 export class PayrollRunsController {
-  constructor(private readonly runs: PayrollRunService) {}
+  constructor(
+    private readonly runs: PayrollRunService,
+    private readonly wages: PayrollWageAdjustmentsService,
+  ) {}
+
+  @Get('periods/:periodId/wage-adjustments')
+  @PermissionsAny(
+    'payroll:runs-read',
+    'payroll:inputs',
+    'payroll:inputs-approve',
+  )
+  @Header('Cache-Control', 'private, no-store')
+  listWageAdjustments(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+  ) {
+    return this.wages.list(req.user, periodId);
+  }
+
+  @Get('periods/:periodId/wage-adjustments.xlsx')
+  @AuthorizeCompanyAction('payroll.run.export')
+  @Header('Cache-Control', 'private, no-store')
+  async exportWageAdjustments(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+  ) {
+    return new StreamableFile(
+      await this.wages.exportReport(req.user, periodId),
+      {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        disposition: `attachment; filename="payroll-wage-adjustments-${periodId}.xlsx"`,
+      },
+    );
+  }
+
+  @Post('periods/:periodId/wage-adjustments')
+  @Permissions('payroll:inputs')
+  requestWageAdjustment(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: RequestPayrollWageAdjustmentDto,
+  ) {
+    return this.wages.request(req.user, periodId, dto);
+  }
+
+  @Post('periods/:periodId/wage-adjustments/:id/decision')
+  @Permissions('payroll:inputs-approve')
+  decideWageAdjustment(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DecidePayrollWageAdjustmentDto,
+  ) {
+    return this.wages.decide(req.user, periodId, id, dto);
+  }
 
   @Get('periods/:periodId')
   @Permissions('payroll:runs-read')

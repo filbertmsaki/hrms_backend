@@ -395,6 +395,69 @@ export class MyPayslipPdfService {
     );
 
     this.netPay(doc, payslip.netSalary, payslip.currency);
+    if (payslip.wageAdjustment) {
+      const { hold, releases, payable } = payslip.wageAdjustment;
+      this.amountTable(doc, next(`Payment Adjustments (${payslip.currency})`), [
+        {
+          title: 'Held and released wages',
+          rows: [
+            ...(hold
+              ? [
+                  {
+                    label: `Salary held (${hold.reference})`,
+                    amount: hold.amount,
+                  },
+                ]
+              : []),
+            ...releases.map((release) => ({
+              label: [
+                'Held salary approved for release',
+                release.reference,
+                release.originalPeriod,
+                release.holdReference,
+              ]
+                .filter(Boolean)
+                .join(' · '),
+              amount: release.amount,
+            })),
+          ],
+          total: { label: 'Amount payable', amount: payable },
+        },
+      ]);
+    }
+    if (payslip.wagePayment) {
+      const { confirmedPayroll, heldBalance, confirmedReleases } =
+        payslip.wagePayment;
+      this.amountTable(
+        doc,
+        next(`Wage Payment Reconciliation (${payslip.currency})`),
+        [
+          {
+            title: 'Confirmed payments and remaining holds',
+            rows: [
+              ...(heldBalance === null
+                ? []
+                : [{ label: 'Current held balance', amount: heldBalance }]),
+              ...(payslip.wageAdjustment?.releases.flatMap(
+                ({ id, reference }) =>
+                  confirmedReleases[id] === undefined
+                    ? []
+                    : [
+                        {
+                          label: `Confirmed release (${reference})`,
+                          amount: confirmedReleases[id],
+                        },
+                      ],
+              ) ?? []),
+            ],
+            total: {
+              label: 'Confirmed payroll payments',
+              amount: confirmedPayroll,
+            },
+          },
+        ],
+      );
+    }
 
     const employer = payslip.lines.filter(
       (l) =>

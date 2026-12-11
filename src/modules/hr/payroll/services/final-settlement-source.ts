@@ -42,6 +42,7 @@ export type PriorPayrollCorrection = {
   reference: string;
   net: string;
   cash_paid: string;
+  held_wages?: string;
   transferred: string;
   payment_entry_ids: number[];
   posted_account_ids: number[];

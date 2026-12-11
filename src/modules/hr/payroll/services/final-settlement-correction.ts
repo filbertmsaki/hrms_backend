@@ -9,6 +9,7 @@ import type {
 import type { PublishedPayslip } from '../entities/published-payslip.entity';
 import type { PriorPayrollCorrection } from './final-settlement-source';
 import { PayrollMoney as Money } from './payroll-money.util';
+import { wagesPayable } from './payroll-wage-adjustments.service';
 
 type AmountLine = { amount: string };
 
@@ -69,12 +70,17 @@ export async function capturePriorPayroll(
       ),
     }),
   ]);
-  const due = Money.toCents(prior.netSalary);
+  const due = Money.toCents(wagesPayable(prior));
+  const held = Money.toCents(prior.wageAdjustment?.hold?.amount);
+  const releases = (prior.wageAdjustment?.releases ?? []).reduce(
+    (total, release) => total + Money.toCents(release.amount),
+    0n,
+  );
   // Older locked runs could be marked paid by the payslip payment route.
   const paid =
     entries.length || payslip.paymentStatus !== 'PAID'
       ? entries.reduce((sum, entry) => sum + Money.toCents(entry.amount), 0n)
-      : payslip.paymentDate && payslip.paymentReference
+      : !prior.wageAdjustment && payslip.paymentDate && payslip.paymentReference
         ? due
         : 0n;
   if (
@@ -84,6 +90,11 @@ export async function capturePriorPayroll(
   ) {
     throw new ConflictException(
       'Reconcile the original payroll payment evidence before preparing the correction.',
+    );
+  }
+  if (releases && paid !== due) {
+    throw new ConflictException(
+      'Reconcile the earlier-period wage releases on the original payroll before transferring its unsettled current wages.',
     );
   }
   const expectedOffice = prior.employeeDeductions ?? [];
@@ -132,7 +143,8 @@ export async function capturePriorPayroll(
     run_id: run.id,
     reference: payslip.reference,
     net: prior.netSalary,
-    cash_paid: Money.fromCents(paid),
+    cash_paid: Money.fromCents(paid - releases),
+    ...(held ? { held_wages: Money.fromCents(held) } : {}),
     transferred: Money.fromCents(due - paid),
     payment_entry_ids: entries.map(({ id }) => id),
     posted_account_ids: posted.sort((a, b) => a - b),

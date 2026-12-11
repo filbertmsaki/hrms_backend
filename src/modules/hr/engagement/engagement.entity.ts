@@ -131,6 +131,10 @@ export class EngagementCase {
     | null;
   @Column({ name: 'public_message', type: 'text', nullable: true })
   publicMessage: string | null;
+  @Column({ name: 'announce_on', type: 'date', nullable: true })
+  announceOn: string | null;
+  @Column({ name: 'announcement_requested_by', type: 'int', nullable: true })
+  announcementRequestedBy: number | null;
   @VersionColumn() version: number;
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

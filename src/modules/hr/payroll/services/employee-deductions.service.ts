@@ -66,6 +66,7 @@ export type PayrollDeductionApplication = {
   componentCode: string;
   name: string;
   amount: string;
+  outstandingAfter?: string;
 };
 
 type DeductionRegisterRow = Deduction & {
@@ -1121,6 +1122,7 @@ export class EmployeeDeductionsService {
         componentCode: component.code,
         name: component.name,
         amount: Money.fromCents(amount),
+        outstandingAfter: Money.fromCents(outstanding - amount),
       });
     }
     return result;
@@ -1137,7 +1139,9 @@ export class EmployeeDeductionsService {
             item.deductionId,
             run.id,
             item.amount,
-            Money.toCents(result.netSalary) === 0n,
+            Money.toCents(
+              result.wageAdjustment?.payable ?? result.netSalary,
+            ) === 0n,
           ],
         );
       }

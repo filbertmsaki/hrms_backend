@@ -135,7 +135,29 @@ describe('payroll run Excel report', () => {
       'Movement Detail',
       'Payment Reconciliation',
       'Statutory Remittances',
+      'Deduction ADVANCE',
+      'Deduction BANK_FINANCE',
+      'Deduction INSURANCE',
+      'Deduction NSSF_EE',
+      'Deduction PAYE',
+      'Deduction STAFF_LOAN',
+      'Deduction STUDENT_BOARD',
     ]);
+    const deductionSheets = workbook.worksheets.filter((sheet) =>
+      sheet.name.startsWith('Deduction '),
+    );
+    expect(deductionSheets.every((sheet) => sheet.rowCount === 5)).toBe(true);
+    expect(
+      cell(workbook.getWorksheet('Deduction STAFF_LOAN')!, 4, 'Amount', 3)
+        .value,
+    ).toBe(60000.2);
+    expect(
+      deductionSheets.reduce(
+        (total, sheet) =>
+          total + Math.round(Number(cell(sheet, 5, 'Amount', 3).value) * 100),
+        0,
+      ),
+    ).toBe(38_651_130);
     const report = workbook.worksheets[0];
     expect(report.getCell('B1').value).toBe('Payroll Operator');
     expect(report.getCell('B2').value).toEqual(
@@ -298,7 +320,9 @@ describe('payroll run Excel report', () => {
           wrapText: true,
         });
       });
-      const grandTotalLabel = grandTotalLabels.get(sheet.name);
+      const grandTotalLabel = sheet.name.startsWith('Deduction ')
+        ? 'Total'
+        : grandTotalLabels.get(sheet.name);
       for (let index = 1; index <= sheet.rowCount; index++) {
         const row = sheet.getRow(index);
         const hasGrandTotal =

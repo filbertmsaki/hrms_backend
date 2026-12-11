@@ -13,6 +13,7 @@ import { Company } from '../../../companies/entities/company.entity';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import type { PayrollProration } from '../services/payroll-proration';
+import type { WageAdjustmentSnapshot } from '../services/payroll-wage-adjustments.service';
 
 export const PublishedPayslipLineCategory = {
   BASIC: 'BASIC',
@@ -105,6 +106,9 @@ export class PublishedPayslip {
 
   @Column({ name: 'net_salary', type: 'numeric', precision: 18, scale: 2 })
   netSalary: string;
+
+  @Column({ name: 'wage_adjustment', type: 'jsonb', nullable: true })
+  wageAdjustment: WageAdjustmentSnapshot | null;
 
   @Column({
     name: 'total_deductions',

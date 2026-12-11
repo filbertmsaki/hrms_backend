@@ -84,6 +84,21 @@ export const NOTIFICATION_SOURCES = {
       FROM probation_cases p WHERE p.company_id = $1
         AND p.status IN ('ACTIVE', 'OBJECTIVES_PENDING', 'SELF_ASSESSMENT_PENDING', 'MANAGER_REVIEW_PENDING', 'HR_REVIEW_PENDING', 'EXTENDED')`,
   },
+  'hr.kpi.period_ending': {
+    name: 'Assigned KPI reporting period ends',
+    module: 'kpi',
+    entityType: 'KPI_PERIOD',
+    route: '/dashboard/me/kpi',
+    employeeRoute: '/dashboard/me/kpi',
+    allowedAudiences: ['EMPLOYEE'],
+    dateKind: DATE_ONLY,
+    select: `SELECT DISTINCT p.id::text || ':' || e.id::text source_id, p.end_date::text due, e.id employee_id,
+      NULL::int owner_id, concat_ws(':', p.id, p.end_date) revision
+      FROM phase1a_kpi_assignments a JOIN phase1a_kpi_periods p ON p.company_id = a.company_id AND p.id = a.period_id
+      JOIN employees e ON e.company_id = a.company_id AND e.id = a.subject_id
+      WHERE a.company_id = $1 AND a.subject_type = 'employee' AND a.status = 'active'
+        AND e.employment_status = 'active' AND (e.exit_date IS NULL OR e.exit_date >= p.end_date)`,
+  },
   'hr.payroll.cutoff': {
     name: 'Payroll input cutoff',
     module: 'payroll',
@@ -254,6 +269,7 @@ export const NOTIFICATION_SOURCES = {
     module: 'offboarding',
     entityType: 'RETIREMENT_PLAN',
     route: '/dashboard/employees/offboarding',
+    employeeRoute: '/dashboard/me/employment',
     allowedAudiences: ['EMPLOYEE', 'HR', 'EMPLOYEE_AND_HR'],
     permission: 'offboarding_retirement:policy',
     dateKind: DATE_ONLY,
@@ -261,13 +277,13 @@ export const NOTIFICATION_SOURCES = {
       NULL::int owner_id, p.id::text || ':' || dates.retirement_date::text revision
       FROM employees e JOIN offboarding_retirement_policies p ON p.company_id = e.company_id
       CROSS JOIN LATERAL (SELECT (e.date_of_birth + make_interval(years => p.normal_age_years))::date retirement_date) dates
-      WHERE e.company_id = $1 AND e.employment_status = 'active' AND e.exit_date IS NULL AND p.approved_at IS NOT NULL
+      WHERE e.company_id = $1 AND e.employment_status IN ('active', 'suspended') AND e.exit_date IS NULL AND p.approved_at IS NOT NULL
         AND dates.retirement_date >= p.effective_from
         AND (p.effective_to IS NULL OR dates.retirement_date <= p.effective_to)
         AND NOT EXISTS (SELECT 1 FROM offboarding_requests r WHERE r.company_id = e.company_id
           AND r.employee_id = e.id AND r.offboarding_type = 'retirement'
           AND r.status NOT IN ('rejected', 'cancelled', 'completed'))
-      ORDER BY e.id, p.effective_from DESC, p.id DESC`,
+      ORDER BY e.id, dates.retirement_date, p.id`,
   },
   'hr.offboarding.last_working_day': {
     name: 'Scheduled last working day',

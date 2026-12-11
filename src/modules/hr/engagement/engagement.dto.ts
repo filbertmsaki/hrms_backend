@@ -151,6 +151,10 @@ export class EngagementDecisionDto {
   @Max(100, { each: true })
   scores?: number[];
   @IsOptional() @IsString() @MaxLength(120) delivery_reference?: string;
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  announce_on?: string;
 }
 
 export class ScheduleRewardsDto {

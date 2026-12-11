@@ -13,7 +13,10 @@ import { NotificationCategoryEnum } from '../enums/notification-category.enum';
 import { NotificationPriorityEnum } from '../enums/notification-priority.enum';
 import type { NotificationScheduleSlotDto } from './notification-automation.dto';
 import { NotificationAudiencesService } from './notification-audiences.service';
-import { NotificationBirthdaysService } from './notification-birthdays.service';
+import {
+  birthdayWhileEmployed,
+  NotificationBirthdaysService,
+} from './notification-birthdays.service';
 import {
   AutomationPolicy,
   BIRTHDAY_EVENT,
@@ -144,6 +147,7 @@ export class NotificationAutomationService {
       for (let afterId = 0; ; ) {
         const page = await this.birthdays.listEligible(policy.company_id, {
           afterId,
+          asOf: today,
         });
         for (const employee of page) {
           for (const occurrenceYear of [year - 1, year, year + 1]) {
@@ -152,7 +156,8 @@ export class NotificationAutomationService {
               occurrenceYear,
               policy.settings.leapDay,
             );
-            if (!birthday) continue;
+            if (!birthday || !birthdayWhileEmployed(employee, birthday))
+              continue;
             for (const slot of slots) {
               const planned = notificationOccurrenceTime(
                 birthday,
@@ -167,6 +172,7 @@ export class NotificationAutomationService {
                 policy,
                 employee,
                 audience,
+                now,
               );
               for (const member of members) {
                 const self =

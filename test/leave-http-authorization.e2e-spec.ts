@@ -12,6 +12,8 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { DataSource } from 'typeorm';
 import { hashPassword } from '../src/common/utils/hash.util';
+import * as payrollDates from '../src/modules/hr/payroll/services/payroll-setup.helpers';
+import { addDaysToDateOnly } from '../src/modules/hr/shared/hr.utils';
 import { createE2eApp } from './helpers/create-e2e-app';
 
 const EMPLOYEE = [
@@ -513,12 +515,7 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
       version, hire_date, employment_status, employment_type) VALUES($1,$2,'Host','Worker','female',1,'2020-01-01','active','full_time') RETURNING id`,
       [co.B, `HOST-${suffix}`],
     );
-    const day = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Africa/Dar_es_Salaam',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
+    const day = addDaysToDateOnly(payrollDates.payrollBusinessDate(), 1);
     const endpoint = '/api/intercompany-employment-handoffs';
     const created = await as('hr').post(endpoint, {
       source_employee_id: emp.emp,
@@ -582,14 +579,33 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
           )
         ).status,
       ).toBe(201);
-    const completed = await as('financeA').post(
-      `${endpoint}/${handoff.id}/decisions`,
-      decision('COMPLETE'),
+    const complete = () =>
+      as('financeA').post(
+        `${endpoint}/${handoff.id}/decisions`,
+        decision('COMPLETE'),
+      );
+    const early = await complete();
+    expect(early.status).toBe(409);
+    expect(early.body.message).toContain(
+      'The effective date has not been reached',
     );
-    expect(completed.status).toBe(201);
-    expect(completed.body.data ?? completed.body).toMatchObject({
-      status: 'COMPLETED',
-    });
+    const cutover = jest
+      .spyOn(payrollDates, 'payrollBusinessDate')
+      .mockReturnValue(day);
+    try {
+      const completed = await complete();
+      expect(completed.status).toBe(201);
+      expect(completed.body.data ?? completed.body).toMatchObject({
+        status: 'COMPLETED',
+      });
+      const replay = await complete();
+      expect(replay.status).toBe(201);
+      expect(replay.body.data ?? replay.body).toEqual(
+        completed.body.data ?? completed.body,
+      );
+    } finally {
+      cutover.mockRestore();
+    }
     const [events] = await ds.query(
       `SELECT COUNT(*)::int AS count FROM employee_employment_events WHERE source_entity_type = 'INTERCOMPANY_HANDOFF' AND source_entity_id = $1`,
       [handoff.id],

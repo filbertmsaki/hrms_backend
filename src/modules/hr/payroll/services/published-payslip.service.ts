@@ -45,6 +45,12 @@ export type FinancePayslip = {
   proration?: PayrollProration;
   grossSalary: string;
   netSalary: string;
+  wageAdjustment?: NonNullable<PublishedPayslip['wageAdjustment']>;
+  wagePayment?: {
+    confirmedPayroll: string;
+    heldBalance: string | null;
+    confirmedReleases: Record<string, string>;
+  };
   totalDeductions: string;
   employerContributions: string;
   lines: FinanceSalaryLine[];
@@ -72,6 +78,7 @@ type PublishedValues = Pick<
   | 'proration'
   | 'grossSalary'
   | 'netSalary'
+  | 'wageAdjustment'
   | 'totalDeductions'
   | 'employerContributions'
   | 'lines'
@@ -96,12 +103,17 @@ export class PublishedPayslipService {
     dto: PublishPayslipDto,
     transaction?: EntityManager,
     proration?: PayrollProration,
+    wageAdjustment?: NonNullable<PublishedPayslip['wageAdjustment']>,
   ): Promise<FinancePayslip> {
     const companyId = this.hrAccess.ensureActorCompanyId(actor);
     const publishedByCompanyUserId =
       this.hrAccess.ensureActorMembershipId(actor);
     const employeeId = dto.employee_id;
-    const values = finalizedValues(dto, proration ?? null);
+    const values = finalizedValues(
+      dto,
+      proration ?? null,
+      wageAdjustment ?? null,
+    );
     const publish = async (manager: EntityManager) => {
       await this.assertEmployeeInScope(manager, actor, companyId, employeeId);
       const repository = manager.getRepository(PublishedPayslip);
@@ -391,7 +403,33 @@ export class PublishedPayslipService {
   ): Promise<FinancePayslip> {
     const row = await this.payslips.findOneBy({ companyId, employeeId, id });
     if (!row) throw new NotFoundException('Payslip not found.');
-    return financePayslip(row);
+    const payslip = financePayslip(row);
+    if (!row.wageAdjustment) return payslip;
+    const { hold, releases } = row.wageAdjustment;
+    const ids = [...(hold ? [hold.id] : []), ...releases.map(({ id }) => id)];
+    const [wagePayment] = await this.dataSource.query<
+      NonNullable<FinancePayslip['wagePayment']>[]
+    >(
+      `WITH posted AS (
+         SELECT id, run_id, source_hold_id, posted_amount, paid_amount
+           FROM payroll_wage_adjustments
+          WHERE company_id = $1 AND employee_id = $2 AND currency = $3
+            AND id = ANY($4::int[]) AND run_id IS NOT NULL
+       )
+       SELECT COALESCE((SELECT SUM(s.amount) FROM payroll_settlement_entries s
+                 WHERE s.company_id = $1 AND s.target = 'salary:' || $2::int::text AND s.currency = $3
+                   AND s.run_id = (SELECT MIN(run_id) FROM posted)), 0)::text AS "confirmedPayroll",
+              (SELECT (h.posted_amount - COALESCE(SUM(r.paid_amount), 0))::text
+                 FROM posted h LEFT JOIN payroll_wage_adjustments r
+                   ON r.company_id = $1 AND r.employee_id = $2 AND r.source_hold_id = h.id
+                WHERE h.source_hold_id IS NULL
+                GROUP BY h.id, h.posted_amount) AS "heldBalance",
+              COALESCE((SELECT jsonb_object_agg(id, paid_amount::text) FROM posted
+                         WHERE source_hold_id IS NOT NULL), '{}'::jsonb) AS "confirmedReleases"
+        WHERE (SELECT COUNT(*) = cardinality($4::int[]) AND MIN(run_id) = MAX(run_id) FROM posted)`,
+      [companyId, employeeId, row.currency, ids],
+    );
+    return wagePayment ? { ...payslip, wagePayment } : payslip;
   }
 
   async historyForEmployee(
@@ -421,6 +459,7 @@ export class PublishedPayslipService {
 function finalizedValues(
   dto: PublishPayslipDto,
   proration: PayrollProration | null,
+  wageAdjustment: PublishedPayslip['wageAdjustment'],
 ): PublishedValues {
   if (dto.confirmed_approved !== true) {
     throw new BadRequestException(
@@ -436,6 +475,7 @@ function finalizedValues(
     proration,
     grossSalary: PayrollMoney.add(dto.gross_salary),
     netSalary: PayrollMoney.add(dto.net_salary),
+    wageAdjustment,
     totalDeductions: PayrollMoney.add(dto.total_deductions),
     employerContributions: PayrollMoney.add(dto.employer_contributions),
     lines: dto.lines.map(({ category, code, label, amount }) => ({
@@ -475,7 +515,16 @@ function finalizedValues(
     }
   }
 
-  if (!hasBasicLine) {
+  const releases = wageAdjustment?.releases ?? [];
+  const releaseOnly =
+    values.lines.length === 0 &&
+    proration === null &&
+    !wageAdjustment?.hold &&
+    releases.length > 0 &&
+    releases.every(({ amount }) => PayrollMoney.toCents(amount) > 0n) &&
+    PayrollMoney.add(...releases.map(({ amount }) => amount)) ===
+      wageAdjustment?.payable;
+  if (!hasBasicLine && !releaseOnly) {
     throw new BadRequestException('A basic salary line is required.');
   }
   if (
@@ -501,6 +550,7 @@ function finalizedSignature(values: PublishedValues) {
     values.proration,
     values.grossSalary,
     values.netSalary,
+    values.wageAdjustment ?? null,
     values.totalDeductions,
     values.employerContributions,
     values.lines.map(({ category, code, label, amount }) => [
@@ -558,6 +608,7 @@ function financePayslip(row: PublishedPayslip): FinancePayslip {
     ...(row.proration ? { proration: row.proration } : {}),
     grossSalary: row.grossSalary,
     netSalary: row.netSalary,
+    ...(row.wageAdjustment && { wageAdjustment: row.wageAdjustment }),
     totalDeductions: row.totalDeductions,
     employerContributions: row.employerContributions,
     lines: row.lines.map(({ category, code, label, amount }) => ({

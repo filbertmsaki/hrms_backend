@@ -740,9 +740,9 @@ export class FinalSettlementService {
       },
       manager,
     );
-    if (jurisdiction && jurisdiction !== 'TZ-MAINLAND') {
+    if (jurisdiction !== 'TZ-MAINLAND') {
       throw new ConflictException(
-        'Use the final settlement policy for the employee’s statutory jurisdiction. This calculation uses Mainland Tanzania rules.',
+        'Confirm a supported statutory jurisdiction for this employee before calculating final settlement. This calculation uses Mainland Tanzania rules.',
       );
     }
     if (dto.due_date !== exitDate)
@@ -1181,7 +1181,11 @@ export class FinalSettlementService {
     const cumulative = lines.length ? await calc(lines) : baseline;
     const calculation =
       previous && priorPayroll
-        ? subtractSettledPayroll(cumulative, previous, priorPayroll.cash_paid)
+        ? subtractSettledPayroll(
+            cumulative,
+            previous,
+            Money.add(priorPayroll.cash_paid, priorPayroll.held_wages),
+          )
         : cumulative;
     const inputs: SettlementInputs = {
       lines,

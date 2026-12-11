@@ -252,6 +252,10 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       status: 'active',
     });
     companyId = company.id;
+    await db.query(
+      'INSERT INTO leave_statutory_company_settings (company_id, default_jurisdiction_code) VALUES ($1, $2)',
+      [companyId, 'TZ-MAINLAND'],
+    );
     await provisionPayroll(db.manager, company, {
       mode: 'active',
       log: () => undefined,
@@ -1629,7 +1633,13 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       'Movement Detail',
       'Payment Reconciliation',
       'Statutory Remittances',
+      'Deduction AUTHORIZED_DUE',
+      'Deduction HESLB',
       'Deduction JAN_OFFICE',
+      'Deduction NSSF_EE',
+      'Deduction PAYE',
+      'Deduction STAFF_LOAN',
+      'Deduction WELFARE',
       'Employee Rewards',
     ]);
     expect(workbook.getWorksheet('Employee Rewards')?.rowCount).toBe(2);
@@ -2951,6 +2961,23 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
             },
           ],
         });
+    try {
+      for (const jurisdiction of [null, 'TZ-ZANZIBAR']) {
+        await db.query(
+          'UPDATE leave_statutory_company_settings SET default_jurisdiction_code = $2 WHERE company_id = $1',
+          [companyId, jurisdiction],
+        );
+        const invalidJurisdiction = await prepareExit('REGULAR').expect(409);
+        expect(invalidJurisdiction.body.message).toContain(
+          'Confirm a supported statutory jurisdiction',
+        );
+      }
+    } finally {
+      await db.query(
+        'UPDATE leave_statutory_company_settings SET default_jurisdiction_code = $2 WHERE company_id = $1',
+        [companyId, 'TZ-MAINLAND'],
+      );
+    }
     const actionExit = (
       row: { id: number; version: number },
       action: string,

@@ -27,9 +27,21 @@ import type { CreateNotificationInput } from '../notification-orchestrator.servi
 export type BirthdayEmployee = EmployeeAudience & {
   name: string;
   month_day: string;
+  hire_date: string | null;
+  exit_date: string | null;
   publication: boolean;
   greetings: boolean;
 };
+
+export function birthdayWhileEmployed(
+  employee: BirthdayEmployee,
+  date: string,
+) {
+  return (
+    (!employee.hire_date || date >= employee.hire_date) &&
+    (!employee.exit_date || date <= employee.exit_date)
+  );
+}
 
 @Injectable()
 export class NotificationBirthdaysService {
@@ -41,7 +53,7 @@ export class NotificationBirthdaysService {
 
   listEligible(
     companyId: number,
-    options: { employeeId?: number; afterId?: number } = {},
+    options: { asOf: string; employeeId?: number; afterId?: number },
   ) {
     return this.database.query<BirthdayEmployee[]>(
       `
@@ -49,6 +61,7 @@ export class NotificationBirthdaysService {
         e.primary_branch_id AS branch_id, e.primary_department_id AS department_id,
         concat_ws(' ', COALESCE(NULLIF(e.preferred_name, ''), e.first_name), e.last_name) name,
         to_char(e.date_of_birth,'MM-DD') month_day,
+        e.hire_date::text, e.exit_date::text,
         (p.settings->'birthdayPublication') IS NOT DISTINCT FROM 'true'::jsonb publication,
         (p.settings->'birthdayGreetings') IS DISTINCT FROM 'false'::jsonb greetings
       FROM employees e
@@ -57,9 +70,16 @@ export class NotificationBirthdaysService {
       LEFT JOIN notification_automation_preferences p ON p.company_id = e.company_id AND p.member_id = e.company_user_id
       WHERE e.company_id = $1 AND e.employment_status = 'active' AND e.date_of_birth IS NOT NULL
         AND ($2::int IS NULL OR e.id = $2) AND e.id > $3
+        AND (e.hire_date IS NULL OR e.hire_date <= $4::date)
+        AND (e.exit_date IS NULL OR e.exit_date >= $4::date)
       ORDER BY e.id LIMIT 500
     `,
-      [companyId, options.employeeId ?? null, options.afterId ?? 0],
+      [
+        companyId,
+        options.employeeId ?? null,
+        options.afterId ?? 0,
+        options.asOf,
+      ],
     );
   }
 
@@ -103,6 +123,7 @@ export class NotificationBirthdaysService {
     policy: AutomationPolicy,
     subject: BirthdayEmployee,
     audience: NotificationAudience,
+    now = new Date(),
   ) {
     if (audience !== 'GROUP') {
       return (await this.recipients(policy, subject, audience)).map(
@@ -126,7 +147,7 @@ export class NotificationBirthdaysService {
     for (const peer of peers) {
       if (
         !peer.settings.acceptGroupBirthdays ||
-        !policyIsInEffect({ ...peer, enabled: true }, new Date())
+        !policyIsInEffect({ ...peer, enabled: true }, now)
       )
         continue;
       const subscribers = await this.database.query<{ member_id: number }[]>(
@@ -202,7 +223,10 @@ export class NotificationBirthdaysService {
       )
         continue;
       for (let afterId = 0; ; ) {
-        const rows = await this.listEligible(scope.companyId, { afterId });
+        const rows = await this.listEligible(scope.companyId, {
+          afterId,
+          asOf: start,
+        });
         for (const employee of rows) {
           const self = !scope.crossCompany && employee.member_id === memberId;
           if (!self && !employee.publication) continue;
@@ -216,7 +240,11 @@ export class NotificationBirthdaysService {
               ),
             )
             .find(
-              (date): date is string => !!date && date >= start && date <= end,
+              (date): date is string =>
+                !!date &&
+                date >= start &&
+                date <= end &&
+                birthdayWhileEmployed(employee, date),
             );
           if (!occurrence) continue;
           const allowed =
@@ -265,7 +293,14 @@ export class NotificationBirthdaysService {
       !policyIsInEffect({ ...policy, enabled: true }, now)
     )
       return null;
-    const [employee] = await this.listEligible(companyId, { employeeId });
+    const zone = validNotificationTimezone(
+      await this.settings.timezone(companyId),
+    );
+    const today = formatDateInTimeZone(now, zone);
+    const [employee] = await this.listEligible(companyId, {
+      employeeId,
+      asOf: today,
+    });
     if (
       !employee?.member_id ||
       !employee.publication ||
@@ -287,14 +322,12 @@ export class NotificationBirthdaysService {
       `SELECT concat_ws(' ', u.first_name, u.last_name) name
       FROM company_users cu JOIN users u ON u.id = cu.user_id AND u.status = 'active'
       JOIN employees e ON e.company_id = cu.company_id AND e.company_user_id = cu.id AND e.employment_status = 'active'
-      WHERE cu.id = $1 AND cu.company_id = $2 AND cu.status = 'active' LIMIT 1`,
-      [sender, companyId],
+      WHERE cu.id = $1 AND cu.company_id = $2 AND cu.status = 'active'
+        AND (e.hire_date IS NULL OR e.hire_date <= $3::date)
+        AND (e.exit_date IS NULL OR e.exit_date >= $3::date) LIMIT 1`,
+      [sender, companyId, today],
     );
     if (!author) return null;
-    const zone = validNotificationTimezone(
-      await this.settings.timezone(companyId),
-    );
-    const today = formatDateInTimeZone(now, zone);
     if (
       birthdayInYear(
         employee.month_day,
@@ -392,7 +425,7 @@ export class NotificationBirthdaysService {
       upcoming: string | null;
     }[] = [];
     for (let afterId = 0; ; ) {
-      const page = await this.listEligible(companyId, { afterId });
+      const page = await this.listEligible(companyId, { afterId, asOf: today });
       for (const employee of page) {
         if (
           !employee.publication ||
@@ -407,7 +440,10 @@ export class NotificationBirthdaysService {
               startYear + offset,
               policy.settings.leapDay,
             ),
-          ).find((day): day is string => !!day && day >= today) ?? null;
+          ).find(
+            (day): day is string =>
+              !!day && day >= today && birthdayWhileEmployed(employee, day),
+          ) ?? null;
         if (end && (!next || next > end)) continue;
         counts.set(
           employee.department_id,
@@ -450,8 +486,12 @@ export class NotificationBirthdaysService {
     now: Date,
   ): Promise<boolean> {
     if (!policyIsInEffect(policy, now)) return false;
+    const zone = validNotificationTimezone(
+      await this.settings.timezone(policy.company_id),
+    );
     const [subject] = await this.listEligible(policy.company_id, {
       employeeId: Number(sourceId),
+      asOf: formatDateInTimeZone(now, zone),
     });
     const [yearText, date] = revision.split(':');
     if (
@@ -460,11 +500,12 @@ export class NotificationBirthdaysService {
         subject.month_day,
         Number(yearText),
         policy.settings.leapDay,
-      ) !== date
+      ) !== date ||
+      !birthdayWhileEmployed(subject, date)
     ) {
       return false;
     }
-    return (await this.destinations(policy, subject, audience)).some(
+    return (await this.destinations(policy, subject, audience, now)).some(
       (target) =>
         target.companyId === recipientCompanyId &&
         target.memberId === recipient,
