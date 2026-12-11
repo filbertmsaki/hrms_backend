@@ -26,34 +26,28 @@ describe('KPI approved daily activity result preview', () => {
     const internal = service as unknown as Record<string, unknown>;
     internal.access = { ensureActorCompanyId: () => 4 };
     internal.assignments = {
-      findOneBy: jest
-        .fn()
-        .mockResolvedValue({
-          id: 10,
-          companyId: 4,
-          subjectType: 'employee',
-          subjectId: 7,
-          definitionVersionId: 2,
-          periodId: 3,
-        }),
+      findOneBy: jest.fn().mockResolvedValue({
+        id: 10,
+        companyId: 4,
+        subjectType: 'employee',
+        subjectId: 7,
+        definitionVersionId: 2,
+        periodId: 3,
+      }),
     };
     internal.versions = {
-      findOneBy: jest
-        .fn()
-        .mockResolvedValue({
-          id: 2,
-          activityAggregation: mode,
-          measurementUnit: mode === 'sum' ? 'tickets' : '%',
-        }),
+      findOneBy: jest.fn().mockResolvedValue({
+        id: 2,
+        activityAggregation: mode,
+        measurementUnit: mode === 'sum' ? 'tickets' : '%',
+      }),
     };
     internal.periods = {
-      findOneBy: jest
-        .fn()
-        .mockResolvedValue({
-          id: 3,
-          startDate: '2026-12-01',
-          endDate: '2026-12-31',
-        }),
+      findOneBy: jest.fn().mockResolvedValue({
+        id: 3,
+        startDate: '2026-12-01',
+        endDate: '2026-12-31',
+      }),
     };
     internal.db = {
       getRepository: () => ({ createQueryBuilder: () => query }),
