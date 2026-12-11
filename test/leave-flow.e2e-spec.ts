@@ -359,7 +359,7 @@ describe('Leave Flow (e2e)', () => {
         {
           provide: LeaveDurationCalculatorService,
           useValue: {
-            nextScheduledDay: jest.fn().mockResolvedValue('2026-06-11'),
+            nextScheduledDay: jest.fn().mockResolvedValue('2026-06-15'),
             calculate: jest.fn().mockResolvedValue({
               totalDays: 1,
               requestedMinutes: null,
@@ -745,6 +745,7 @@ describe('Leave Flow (e2e)', () => {
               };
             }
             return {
+              save: leaveRequestRepository.save,
               findOneOrFail: jest.fn().mockResolvedValue({
                 id: 88,
                 company_id: 10,
@@ -801,6 +802,9 @@ describe('Leave Flow (e2e)', () => {
 
     const body = response.body as { status: string };
     expect(body.status).toBe(LeaveStatusEnum.APPROVED);
+    expect(leaveRequestRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 88, expected_return_date: '2026-06-15' }),
+    );
     expect(signApproval).toHaveBeenCalledWith(
       10,
       88,
