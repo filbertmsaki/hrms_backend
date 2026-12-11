@@ -171,6 +171,27 @@ export class MyDailyActivitiesController {
     return this.service.addMyEvidence(req.user, entryId, dto);
   }
 
+  @Patch('entries/:entryId/evidence/:evidenceId')
+  @Permissions('work_activities:self-service-update')
+  replaceEvidence(
+    @Req() req: AuthedRequest,
+    @Param('entryId', ParseIntPipe) entryId: number,
+    @Param('evidenceId', ParseIntPipe) evidenceId: number,
+    @Body() dto: AddDailyActivityEvidenceDto,
+  ) {
+    return this.service.replaceMyEvidence(req.user, entryId, evidenceId, dto);
+  }
+
+  @Delete('entries/:entryId/evidence/:evidenceId')
+  @Permissions('work_activities:self-service-update')
+  removeEvidence(
+    @Req() req: AuthedRequest,
+    @Param('entryId', ParseIntPipe) entryId: number,
+    @Param('evidenceId', ParseIntPipe) evidenceId: number,
+  ) {
+    return this.service.removeMyEvidence(req.user, entryId, evidenceId);
+  }
+
   @Post('entries/:entryId/comments')
   @Permissions('work_activities:self-service-update')
   addComment(
