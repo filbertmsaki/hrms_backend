@@ -35,6 +35,7 @@ import {
   toObject,
 } from './helpers/hikvision-utils';
 import { HikvisionAccessControlService } from './hikvision-access-control.service';
+import { buildAnyCredentialUserVerifyModeCandidates } from './helpers/user-verify-mode.helper';
 
 export type HikvisionUserRightPlanInput = {
   door_no: number;
@@ -2046,35 +2047,11 @@ export class HikvisionUserManagementService {
     hasFingerprint: boolean,
     hasCard: boolean,
   ): string[] {
-    if (hasFingerprint && hasCard && hasPassword) {
-      return ['fpAndCardAndPw', 'cardOrFpOrPw'];
-    }
-
-    if (hasFingerprint && hasPassword) {
-      return ['fpAndPw', 'cardOrFpOrPw', 'fpAndCardAndPw'];
-    }
-
-    if (hasCard && hasPassword) {
-      return ['cardAndPw', 'cardOrFpOrPw', 'fpAndCardAndPw'];
-    }
-
-    if (hasFingerprint && hasCard) {
-      return ['fpAndCard', 'fpOrCard', 'cardOrFpOrPw'];
-    }
-
-    if (hasFingerprint) {
-      return ['fp', 'fpOrCard', 'cardOrFpOrPw'];
-    }
-
-    if (hasCard) {
-      return ['card', 'fpOrCard', 'cardOrFpOrPw'];
-    }
-
-    if (hasPassword) {
-      return ['cardOrFpOrPw', 'cardAndPw', 'fpAndPw', 'fpAndCardAndPw'];
-    }
-
-    return ['cardOrFpOrPw'];
+    return buildAnyCredentialUserVerifyModeCandidates(
+      hasPassword,
+      hasFingerprint,
+      hasCard,
+    );
   }
 
   private extractCredentialUserVerifyMode(

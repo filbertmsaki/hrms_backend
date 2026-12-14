@@ -66,6 +66,7 @@ import {
   compareReaderUser,
   type ReaderUserVerification,
 } from './reader-user-verification';
+import { buildAnyCredentialUserVerifyModeCandidates } from '../../../hikvision/helpers/user-verify-mode.helper';
 
 type CredentialBundle = {
   password: string | null;
@@ -884,6 +885,141 @@ export class EmployeeDeviceAssignmentsService {
 
     return {
       message: 'Employee access disabled on device successfully',
+      assignment: await this.findAssignmentDetailsOrFail(saved.id),
+    };
+  }
+
+  /**
+   * Changes only the reader user's verify mode. Door rights, validity and other
+   * reader settings are left untouched, unlike modifyUser which rewrites them all.
+   */
+  changeUserVerifyMode(
+    companyId: number,
+    employeeId: number,
+    deviceId: number,
+    userVerifyMode: string,
+  ) {
+    return this.deviceAccessLock.run(companyId, deviceId, () =>
+      this.changeUserVerifyModeWithLock(
+        companyId,
+        employeeId,
+        deviceId,
+        userVerifyMode,
+      ),
+    );
+  }
+
+  private async changeUserVerifyModeWithLock(
+    companyId: number,
+    employeeId: number,
+    deviceId: number,
+    userVerifyMode: string,
+  ) {
+    await this.findEmployeeOrFail(companyId, employeeId, true);
+    await this.findHikvisionDeviceOrFail(companyId, deviceId);
+    const assignment = await this.findAssignmentByEmployeeOrFail(
+      companyId,
+      employeeId,
+      deviceId,
+    );
+    const employeeNo = assignment.employeeNo.trim();
+
+    // Device first: rejects modes the reader does not support.
+    await this.hikvisionUserManagementService.updateUserOnDevice(
+      companyId,
+      deviceId,
+      { employee_no: employeeNo, user_verify_mode: userVerifyMode },
+    );
+
+    let confirmed: boolean | null = null;
+    try {
+      const observed =
+        await this.hikvisionUserManagementService.getUserByEmployeeNumber(
+          companyId,
+          deviceId,
+          employeeNo,
+        );
+      confirmed =
+        observed.user?.user_verify_mode?.toLowerCase() ===
+        userVerifyMode.toLowerCase();
+    } catch {
+      confirmed = null;
+    }
+
+    const now = new Date().toISOString();
+    const previous = (
+      assignment.metadata?.hikvision as
+        | { reader_verification?: ReaderUserVerification | null }
+        | undefined
+    )?.reader_verification;
+    // Only the verify mode was written, so the other compared fields keep
+    // their previous verification result.
+    const otherDifferences = (previous?.differences ?? []).filter(
+      (item) => item !== 'Verify mode',
+    );
+    const verification: ReaderUserVerification =
+      confirmed === null
+        ? { status: 'UNAVAILABLE', checked_at: now, differences: [] }
+        : !confirmed
+          ? {
+              status: 'MISMATCH',
+              checked_at: now,
+              differences: [...otherDifferences, 'Verify mode'],
+            }
+          : {
+              status:
+                previous && previous.status !== 'UNAVAILABLE'
+                  ? otherDifferences.length
+                    ? 'MISMATCH'
+                    : 'VERIFIED'
+                  : 'UNAVAILABLE',
+              checked_at: now,
+              differences: otherDifferences,
+            };
+
+    assignment.userVerifyMode = userVerifyMode;
+    assignment.syncStatus = EmployeeDeviceAssignmentSyncStatusEnum.SYNCED;
+    assignment.lastSyncedAt = new Date();
+    assignment.metadata = mergeMetadata(assignment.metadata, {
+      hikvision: {
+        user_verify_mode: userVerifyMode,
+        user_verify_mode_changed_at: now,
+      },
+    });
+    this.storeReaderVerification(assignment, verification);
+    const saved = await this.assignmentRepository.save(assignment);
+
+    // Saved credentials remember the mode they were synced with, and later
+    // fingerprint/card syncs prefer that value. Keep them in step so a resync
+    // does not put the old mode back on the reader.
+    const credentials = await this.credentialRepository.find({
+      where: [
+        { companyId, employeeId, deviceId },
+        { companyId, employeeId, deviceId: IsNull() },
+      ],
+    });
+    const stale = credentials.filter((credential) => {
+      const hikvision = credential.metadata?.hikvision as
+        | { user_verify_mode?: unknown }
+        | undefined;
+      return (
+        typeof hikvision?.user_verify_mode === 'string' &&
+        hikvision.user_verify_mode !== userVerifyMode
+      );
+    });
+    for (const credential of stale) {
+      credential.metadata = mergeMetadata(credential.metadata, {
+        hikvision: { user_verify_mode: userVerifyMode },
+      });
+    }
+    if (stale.length) await this.credentialRepository.save(stale);
+
+    return {
+      message:
+        confirmed === false
+          ? 'The reader accepted the change but reported a different verification mode. Check the reader user.'
+          : 'Verification mode updated on the reader',
+      reader_confirmed: confirmed,
       assignment: await this.findAssignmentDetailsOrFail(saved.id),
     };
   }
@@ -2331,28 +2467,11 @@ export class EmployeeDeviceAssignmentsService {
     hasFingerprint: boolean,
     hasCard: boolean,
   ): string[] {
-    if (hasFingerprint && hasCard && hasPassword) {
-      return ['fpAndCardAndPw', 'cardOrFpOrPw'];
-    }
-    if (hasFingerprint && hasPassword) {
-      return ['fpAndPw', 'cardOrFpOrPw', 'fpAndCardAndPw'];
-    }
-    if (hasCard && hasPassword) {
-      return ['cardAndPw', 'cardOrFpOrPw', 'fpAndCardAndPw'];
-    }
-    if (hasFingerprint && hasCard) {
-      return ['fpAndCard', 'fpOrCard', 'cardOrFpOrPw'];
-    }
-    if (hasFingerprint) {
-      return ['fp', 'fpOrCard', 'cardOrFpOrPw'];
-    }
-    if (hasCard) {
-      return ['card', 'fpOrCard', 'cardOrFpOrPw'];
-    }
-    if (hasPassword) {
-      return ['cardOrFpOrPw', 'cardAndPw', 'fpAndPw', 'fpAndCardAndPw'];
-    }
-    return ['cardOrFpOrPw'];
+    return buildAnyCredentialUserVerifyModeCandidates(
+      hasPassword,
+      hasFingerprint,
+      hasCard,
+    );
   }
 
   private extractCredentialUserVerifyMode(

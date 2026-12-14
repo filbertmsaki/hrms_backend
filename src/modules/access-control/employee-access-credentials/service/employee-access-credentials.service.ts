@@ -19,6 +19,7 @@ import { EmployeeDeviceAssignment } from '../../employee-device-assignments/enti
 import { EmployeeAccessCredential } from '../entity/employee-access-credential.entity';
 import { EmployeeAccessCredentialStatusEnum } from '../enum/employee-access-credential-status.enum';
 import { EmployeeAccessCredentialTypeEnum } from '../enum/employee-access-credential-type.enum';
+import { buildAnyCredentialUserVerifyModeCandidates } from '../../../hikvision/helpers/user-verify-mode.helper';
 
 type EmployeeAccessCredentialInput = {
   credential_type?: EmployeeAccessCredentialTypeEnum;
@@ -670,31 +671,14 @@ export class EmployeeAccessCredentialsService {
   private buildCredentialUserVerifyModeCandidates(
     credentialType: EmployeeAccessCredentialTypeEnum,
   ): string[] {
-    switch (credentialType) {
-      case EmployeeAccessCredentialTypeEnum.PASSWORD:
-      case EmployeeAccessCredentialTypeEnum.PIN:
-        return ['cardOrFpOrPw', 'cardAndPw', 'fpAndPw', 'fpAndCardAndPw'];
-      case EmployeeAccessCredentialTypeEnum.CARD:
-        return [
-          'cardOrFpOrPw',
-          'cardAndPw',
-          'fpAndCard',
-          'fpAndCardAndPw',
-          'fpOrCard',
-          'card',
-        ];
-      case EmployeeAccessCredentialTypeEnum.FINGERPRINT:
-        return [
-          'cardOrFpOrPw',
-          'fpAndPw',
-          'fpAndCard',
-          'fpAndCardAndPw',
-          'fpOrCard',
-          'fp',
-        ];
-      default:
-        return ['cardOrFpOrPw'];
-    }
+    const isPassword =
+      credentialType === EmployeeAccessCredentialTypeEnum.PASSWORD ||
+      credentialType === EmployeeAccessCredentialTypeEnum.PIN;
+    return buildAnyCredentialUserVerifyModeCandidates(
+      isPassword,
+      credentialType === EmployeeAccessCredentialTypeEnum.FINGERPRINT,
+      credentialType === EmployeeAccessCredentialTypeEnum.CARD,
+    );
   }
 
   private extractCredentialUserVerifyMode(

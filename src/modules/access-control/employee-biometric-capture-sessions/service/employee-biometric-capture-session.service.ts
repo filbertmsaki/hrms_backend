@@ -30,6 +30,7 @@ import { UpdateBiometricCaptureSessionDto } from '../dto/update-biometric-captur
 import { EmployeeBiometricCaptureSession } from '../entity/employee-biometric-capture-session.entity';
 import { EmployeeBiometricCaptureStatusEnum } from '../enum/employee-biometric-capture-status.enum';
 import { EmployeeBiometricCaptureTypeEnum } from '../enum/employee-biometric-capture-type.enum';
+import { buildAnyCredentialUserVerifyModeCandidates } from '../../../hikvision/helpers/user-verify-mode.helper';
 
 type FingerprintActor = {
   performedByCompanyUserId?: number;
@@ -1612,19 +1613,11 @@ export class EmployeeBiometricCaptureSessionService {
     hasPassword: boolean,
     hasCard: boolean,
   ): string[] {
-    if (hasPassword && hasCard) {
-      return ['fpAndCardAndPw', 'fpAndPw', 'fpAndCard', 'cardOrFpOrPw'];
-    }
-
-    if (hasPassword) {
-      return ['fpAndPw', 'cardOrFpOrPw', 'fpAndCardAndPw'];
-    }
-
-    if (hasCard) {
-      return ['fpAndCard', 'fpOrCard', 'cardOrFpOrPw', 'fp'];
-    }
-
-    return ['fp', 'fpOrCard', 'cardOrFpOrPw'];
+    return buildAnyCredentialUserVerifyModeCandidates(
+      hasPassword,
+      true,
+      hasCard,
+    );
   }
 
   private extractFingerprintSetupStatus(

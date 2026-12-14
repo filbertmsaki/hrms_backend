@@ -52,6 +52,7 @@ import {
   AccessGrant,
   calculateEffectiveAccess,
 } from './effective-access-calculator';
+import { buildAnyCredentialUserVerifyModeCandidates } from '../../hikvision/helpers/user-verify-mode.helper';
 
 @Injectable()
 export class AccessControlSyncService {
@@ -2454,28 +2455,11 @@ export class AccessControlSyncService {
     hasFingerprint: boolean,
     hasCard: boolean,
   ): string[] {
-    if (hasFingerprint && hasCard && hasPassword) {
-      return ['fpAndCardAndPw', 'cardOrFpOrPw'];
-    }
-    if (hasFingerprint && hasPassword) {
-      return ['fpAndPw', 'cardOrFpOrPw', 'fpAndCardAndPw'];
-    }
-    if (hasCard && hasPassword) {
-      return ['cardAndPw', 'cardOrFpOrPw', 'fpAndCardAndPw'];
-    }
-    if (hasFingerprint && hasCard) {
-      return ['fpAndCard', 'fpOrCard', 'cardOrFpOrPw'];
-    }
-    if (hasFingerprint) {
-      return ['fp', 'fpOrCard', 'cardOrFpOrPw'];
-    }
-    if (hasCard) {
-      return ['card', 'fpOrCard', 'cardOrFpOrPw'];
-    }
-    if (hasPassword) {
-      return ['cardOrFpOrPw', 'cardAndPw', 'fpAndPw', 'fpAndCardAndPw'];
-    }
-    return ['cardOrFpOrPw'];
+    return buildAnyCredentialUserVerifyModeCandidates(
+      hasPassword,
+      hasFingerprint,
+      hasCard,
+    );
   }
 
   private async resolveSupportedUserVerifyModeForDevice(
