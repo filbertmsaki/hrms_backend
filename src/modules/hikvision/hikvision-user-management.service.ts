@@ -72,6 +72,12 @@ export type HikvisionDeviceCardInput = {
 
 export type HikvisionUserSearchOptions = {
   search_id?: string;
+  /**
+   * Reader searchID sent unchanged. Readers expect the same searchID for every
+   * page of one search; a new ID per page can restart the search and repeat
+   * page one. Build it once per run with buildAttendanceDeviceSearchId.
+   */
+  device_search_id?: string;
   search_result_position?: number;
   max_results?: number;
   employee_nos?: string[];
@@ -937,6 +943,11 @@ export class HikvisionUserManagementService {
     let page = 0;
     let totalMatches = 0;
     let responseStatus = 'OK';
+    // One searchID for every page of this pull.
+    const deviceSearchId = buildAttendanceDeviceSearchId(
+      options.search_id ?? 'sync_users',
+      device.id,
+    );
 
     try {
       // Pull sync intentionally pages through device users so a partial failure does not
@@ -946,7 +957,7 @@ export class HikvisionUserManagementService {
           companyId,
           device.id,
           {
-            search_id: options.search_id ?? `${Date.now()}`,
+            device_search_id: deviceSearchId,
             search_result_position: cursor,
             max_results: pageSize,
             employee_nos: options.employee_nos,
@@ -1511,10 +1522,12 @@ export class HikvisionUserManagementService {
 
     return {
       UserInfoSearchCond: {
-        searchID: buildAttendanceDeviceSearchId(
-          options.search_id?.trim() || 'sync_users',
-          employeeNos[0] ?? 'all',
-        ),
+        searchID:
+          options.device_search_id?.trim() ||
+          buildAttendanceDeviceSearchId(
+            options.search_id?.trim() || 'sync_users',
+            employeeNos[0] ?? 'all',
+          ),
         searchResultPosition: this.ensureNonNegativeInteger(
           options.search_result_position ?? 0,
           'search_result_position',
