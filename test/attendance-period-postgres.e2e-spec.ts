@@ -93,7 +93,12 @@ describe('Attendance closing and import against PostgreSQL', () => {
       ),
       access,
     );
-    workingTime = new WorkforceWorkingTimeController(customDataSource, access, resolver, new WorkforceOrganizationService(customDataSource));
+    workingTime = new WorkforceWorkingTimeController(
+      customDataSource,
+      access,
+      resolver,
+      new WorkforceOrganizationService(customDataSource),
+    );
     const [company] = await runner.query(
       `INSERT INTO companies (name, slug) VALUES ('Attendance Test', 'attendance-close-test') RETURNING id`,
     );
@@ -184,15 +189,31 @@ describe('Attendance closing and import against PostgreSQL', () => {
       effective_to: day,
       reason: 'Confirmed revised coverage',
     };
-    await expect(assignments.reconcile(
-      actor, WorkforceAssignmentOrigin.SHIFT_ASSIGNMENT, created.id, end,
-    )).rejects.toThrow('permission');
+    await expect(
+      assignments.reconcile(
+        actor,
+        WorkforceAssignmentOrigin.SHIFT_ASSIGNMENT,
+        created.id,
+        end,
+      ),
+    ).rejects.toThrow('permission');
     const locked = await periods.create(actor, '2026-01-06', '2026-01-06');
-    await runner.query("UPDATE attendance_periods SET status='LOCKED' WHERE id=$1", [locked.id]);
-    await expect(assignments.reconcile(
-      scheduler, WorkforceAssignmentOrigin.SHIFT_ASSIGNMENT, created.id, end,
-    )).rejects.toThrow('locked attendance period');
-    await runner.query("UPDATE attendance_periods SET status='OPEN' WHERE id=$1", [locked.id]);
+    await runner.query(
+      "UPDATE attendance_periods SET status='LOCKED' WHERE id=$1",
+      [locked.id],
+    );
+    await expect(
+      assignments.reconcile(
+        scheduler,
+        WorkforceAssignmentOrigin.SHIFT_ASSIGNMENT,
+        created.id,
+        end,
+      ),
+    ).rejects.toThrow('locked attendance period');
+    await runner.query(
+      "UPDATE attendance_periods SET status='OPEN' WHERE id=$1",
+      [locked.id],
+    );
     await assignments.reconcile(
       scheduler,
       WorkforceAssignmentOrigin.SHIFT_ASSIGNMENT,
@@ -350,12 +371,43 @@ describe('Attendance closing and import against PostgreSQL', () => {
               ($1,'Prepared hours','FUTURE-SHIFT','FIXED','10:00','19:00','INACTIVE') RETURNING id`,
       [actor.companyId],
     );
-    await versions.scheduleRevision(actor.companyId!, actor.id, 'SHIFT', live.id, draft.id, tomorrow);
-    const current = await versions.find(actor.companyId!, 'SHIFT', live.id, today);
-    const future = await versions.find(actor.companyId!, 'SHIFT', live.id, tomorrow);
+    await versions.scheduleRevision(
+      actor.companyId!,
+      actor.id,
+      'SHIFT',
+      live.id,
+      draft.id,
+      tomorrow,
+    );
+    const current = await versions.find(
+      actor.companyId!,
+      'SHIFT',
+      live.id,
+      today,
+    );
+    const future = await versions.find(
+      actor.companyId!,
+      'SHIFT',
+      live.id,
+      tomorrow,
+    );
     expect(current?.configuration?.master.start_time).toBe('08:00:00');
-    expect(future?.configuration?.master).toMatchObject({ id: live.id, name: 'Live hours', start_time: '10:00:00', status: 'ACTIVE' });
-    await expect(versions.scheduleRevision(actor.companyId!, actor.id, 'SHIFT', live.id, draft.id, today)).rejects.toThrow('after today');
+    expect(future?.configuration?.master).toMatchObject({
+      id: live.id,
+      name: 'Live hours',
+      start_time: '10:00:00',
+      status: 'ACTIVE',
+    });
+    await expect(
+      versions.scheduleRevision(
+        actor.companyId!,
+        actor.id,
+        'SHIFT',
+        live.id,
+        draft.id,
+        today,
+      ),
+    ).rejects.toThrow('after today');
   });
 
   it('evaluates working time from stored plan intervals and separately assigned availability', async () => {
@@ -367,45 +419,99 @@ describe('Attendance closing and import against PostgreSQL', () => {
       [actor.companyId, day, actor.id],
     );
     for (const date of [day, '2026-01-06', '2026-01-07']) {
-      const span = (from: string, through: string) => ({ startsAt: `${date}T${from}:00Z`, endsAt: `${date}T${through}:00Z` });
+      const span = (from: string, through: string) => ({
+        startsAt: `${date}T${from}:00Z`,
+        endsAt: `${date}T${through}:00Z`,
+      });
       const planned = {
         timezone: 'UTC',
-        attendanceObligation: { workingMinutes: 240, intervals: [span('08:00','10:00'), span('11:00','13:00')] },
-        shiftSessions: [span('08:00','10:00'), span('11:00','13:00')],
-        availability: [{ ...span('09:00','12:00'),kind: 'ON_CALL' }, { ...span('15:00','17:00'),kind: 'STANDBY' }],
+        attendanceObligation: {
+          workingMinutes: 240,
+          intervals: [span('08:00', '10:00'), span('11:00', '13:00')],
+        },
+        shiftSessions: [span('08:00', '10:00'), span('11:00', '13:00')],
+        availability: [
+          { ...span('09:00', '12:00'), kind: 'ON_CALL' },
+          { ...span('15:00', '17:00'), kind: 'STANDBY' },
+        ],
       };
       await runner.query(
         `INSERT INTO workforce_daily_plans (company_id,employee_id,attendance_date,schedule_snapshot) VALUES ($1,$2,$3,$4)`,
-        [actor.companyId,employeeId,date,planned],
+        [actor.companyId, employeeId, date, planned],
       );
     }
     const issues = await runner.query(
       `SELECT * FROM workforce_working_time_issues($1,$2::date,$3::date) ORDER BY attendance_date,reason`,
-      [actor.companyId,day,'2026-01-07'],
+      [actor.companyId, day, '2026-01-07'],
     );
-    expect(issues.filter((item) => item.reason === 'DAILY_AVAILABILITY_MINUTES')).toHaveLength(3);
-    expect(issues.find((item) => item.reason === 'SHIFT_REST_MINUTES')).toMatchObject({ measured_minutes: 0, limit_minutes: 90, block_period: true });
-    expect(issues.find((item) => item.reason === 'CONSECUTIVE_WORK_DAYS')).toMatchObject({ measured_minutes: 3, limit_minutes: 2 });
-    expect(issues.some((item) => ['DAILY_WORK_MINUTES','WEEKLY_REST_MINUTES'].includes(item.reason))).toBe(false);
-    await runner.query(`UPDATE workforce_daily_plans SET stale=true WHERE company_id=$1 AND attendance_date=$2`, [actor.companyId,day]);
-    const remaining = await runner.query(`SELECT * FROM workforce_working_time_issues($1,$2::date,$3::date)`, [actor.companyId,day,'2026-01-07']);
-    expect(remaining.some((item) => item.reason === 'CONSECUTIVE_WORK_DAYS')).toBe(false);
+    expect(
+      issues.filter((item) => item.reason === 'DAILY_AVAILABILITY_MINUTES'),
+    ).toHaveLength(3);
+    expect(
+      issues.find((item) => item.reason === 'SHIFT_REST_MINUTES'),
+    ).toMatchObject({
+      measured_minutes: 0,
+      limit_minutes: 90,
+      block_period: true,
+    });
+    expect(
+      issues.find((item) => item.reason === 'CONSECUTIVE_WORK_DAYS'),
+    ).toMatchObject({ measured_minutes: 3, limit_minutes: 2 });
+    expect(
+      issues.some((item) =>
+        ['DAILY_WORK_MINUTES', 'WEEKLY_REST_MINUTES'].includes(item.reason),
+      ),
+    ).toBe(false);
+    await runner.query(
+      `UPDATE workforce_daily_plans SET stale=true WHERE company_id=$1 AND attendance_date=$2`,
+      [actor.companyId, day],
+    );
+    const remaining = await runner.query(
+      `SELECT * FROM workforce_working_time_issues($1,$2::date,$3::date)`,
+      [actor.companyId, day, '2026-01-07'],
+    );
+    expect(
+      remaining.some((item) => item.reason === 'CONSECUTIVE_WORK_DAYS'),
+    ).toBe(false);
   });
 
   it('records a scoped availability assignment, rejects overlaps, and preserves its cancellation', async () => {
-    const [{ date }] = await runner.query(`SELECT (workforce_company_today($1)+2)::text AS date`, [actor.companyId]);
-    const request = { user: actor } as Parameters<WorkforceWorkingTimeController['assign']>[0];
-    const value = { employee_id: employeeId, date, kind: 'ON_CALL' as const,
-      starts_at: `${date}T17:00:00Z`, ends_at: `${date}T21:00:00Z`, reason: 'Coverage' };
+    const [{ date }] = await runner.query(
+      `SELECT (workforce_company_today($1)+2)::text AS date`,
+      [actor.companyId],
+    );
+    const request = { user: actor } as Parameters<
+      WorkforceWorkingTimeController['assign']
+    >[0];
+    const value = {
+      employee_id: employeeId,
+      date,
+      kind: 'ON_CALL' as const,
+      starts_at: `${date}T17:00:00Z`,
+      ends_at: `${date}T21:00:00Z`,
+      reason: 'Coverage',
+    };
     const result = await workingTime.assign(request, value);
-    await expect(workingTime.assign(request, { ...value, kind: 'STANDBY' })).rejects.toThrow('duplicates or overlaps');
+    await expect(
+      workingTime.assign(request, { ...value, kind: 'STANDBY' }),
+    ).rejects.toThrow('duplicates or overlaps');
     rotationAccess.getAccessibleEmployeeIds.mockResolvedValueOnce([]);
-    await expect(workingTime.list(request, employeeId, date, date)).rejects.toThrow('Employee not found');
-    expect(await workingTime.list(request, employeeId, date, date)).toMatchObject([{ id: result.id, kind: 'ON_CALL' }]);
+    await expect(
+      workingTime.list(request, employeeId, date, date),
+    ).rejects.toThrow('Employee not found');
+    expect(
+      await workingTime.list(request, employeeId, date, date),
+    ).toMatchObject([{ id: result.id, kind: 'ON_CALL' }]);
     await workingTime.remove(request, employeeId, result.id);
     expect(await workingTime.list(request, employeeId, date, date)).toEqual([]);
-    const [cancelled] = await runner.query('SELECT cancelled_by,cancelled_at FROM workforce_day_assignments WHERE id=$1', [result.id]);
-    expect(cancelled).toMatchObject({ cancelled_by: actor.id, cancelled_at: expect.any(Date) });
+    const [cancelled] = await runner.query(
+      'SELECT cancelled_by,cancelled_at FROM workforce_day_assignments WHERE id=$1',
+      [result.id],
+    );
+    expect(cancelled).toMatchObject({
+      cancelled_by: actor.id,
+      cancelled_at: expect.any(Date),
+    });
     expect((await workingTime.assign(request, value)).id).not.toBe(result.id);
   });
 
@@ -510,9 +616,10 @@ describe('Attendance closing and import against PostgreSQL', () => {
        VALUES ($1,$2,$3,'SHIFT_ASSIGNMENT','PENDING')`,
       [actor.companyId, employeeId, day],
     );
-    await runner.query("DELETE FROM workforce_assignments WHERE id=$1 AND origin='SHIFT_ASSIGNMENT'", [
-      assignment.id,
-    ]);
+    await runner.query(
+      "DELETE FROM workforce_assignments WHERE id=$1 AND origin='SHIFT_ASSIGNMENT'",
+      [assignment.id],
+    );
     expect(
       await runner.query(
         `SELECT date_from::text AS date, metadata->>'source' AS source FROM attendance_recalculation_jobs
@@ -627,21 +734,63 @@ describe('Attendance closing and import against PostgreSQL', () => {
     const structure = {
       structure: { code: 'MONTHLY', effectiveFrom: day, effectiveTo: null },
       lines: [
-        { calculationMethod: 'HOURLY_FORMULA', component: { id: 1, code: 'NIGHT_SHIFT_PREMIUM', status: 'ACTIVE', category: 'EARNING', includeInGross: true,
-          calculationConfig: { hourly_multiplier: '1', monthly_hours_divisor: '160' } } },
-        { calculationMethod: 'DAILY_RATE', amount: '3000', component: { id: 2, code: 'SHIFT_ALLOWANCE', status: 'ACTIVE', category: 'EARNING', includeInGross: true } },
+        {
+          calculationMethod: 'HOURLY_FORMULA',
+          component: {
+            id: 1,
+            code: 'NIGHT_SHIFT_PREMIUM',
+            status: 'ACTIVE',
+            category: 'EARNING',
+            includeInGross: true,
+            calculationConfig: {
+              hourly_multiplier: '1',
+              monthly_hours_divisor: '160',
+            },
+          },
+        },
+        {
+          calculationMethod: 'DAILY_RATE',
+          amount: '3000',
+          component: {
+            id: 2,
+            code: 'SHIFT_ALLOWANCE',
+            status: 'ACTIVE',
+            category: 'EARNING',
+            includeInGross: true,
+          },
+        },
       ],
     } as unknown as ResolvedSalaryStructure;
-    const readiness = new EnrollmentReadinessService(null!,null!,null!);
+    const readiness = new EnrollmentReadinessService(null!, null!, null!);
     const premiums = await readiness['attendancePremiums'](
-      runner.manager, { id: payroll.id, startDate: day, endDate: day } as never,
-      { companyId: actor.companyId, employeeId, effectiveFrom: day, effectiveTo: null, salaryStructureCode: 'MONTHLY' } as never,
-      [{ id: 78, effectiveFrom: day, effectiveTo: null, baseSalary: '1000000', salaryStructureCode: 'MONTHLY' } as never],
-      structure.lines, structure, { payableFrom: day, payableTo: day },
+      runner.manager,
+      { id: payroll.id, startDate: day, endDate: day } as never,
+      {
+        companyId: actor.companyId,
+        employeeId,
+        effectiveFrom: day,
+        effectiveTo: null,
+        salaryStructureCode: 'MONTHLY',
+      } as never,
+      [
+        {
+          id: 78,
+          effectiveFrom: day,
+          effectiveTo: null,
+          baseSalary: '1000000',
+          salaryStructureCode: 'MONTHLY',
+        } as never,
+      ],
+      structure.lines,
+      structure,
+      { payableFrom: day, payableTo: day },
     );
     expect(premiums.problems).toEqual([]);
-    expect(premiums.inputs.map(({ component, amount }) => [component.code, amount])).toEqual([
-      ['NIGHT_SHIFT_PREMIUM', '12500.00'], ['SHIFT_ALLOWANCE', '3000.00'],
+    expect(
+      premiums.inputs.map(({ component, amount }) => [component.code, amount]),
+    ).toEqual([
+      ['NIGHT_SHIFT_PREMIUM', '12500.00'],
+      ['SHIFT_ALLOWANCE', '3000.00'],
     ]);
     await expect(
       periods.transition(actor, period.id, {
@@ -845,8 +994,12 @@ describe('Attendance closing and import against PostgreSQL', () => {
       ...criteria,
       assignments: preview.assignments,
     });
-    await expect(rotations.publish(actor, proposal.id)).rejects.toThrow('before publishing');
-    await expect(rotations.decideProposal(actor, proposal.id, { status: 'APPROVED' })).rejects.toThrow('different user');
+    await expect(rotations.publish(actor, proposal.id)).rejects.toThrow(
+      'before publishing',
+    );
+    await expect(
+      rotations.decideProposal(actor, proposal.id, { status: 'APPROVED' }),
+    ).rejects.toThrow('different user');
     const [reviewerUser] = await runner.query(
       `INSERT INTO users (user_no, first_name, last_name, phone, email, password)
        VALUES ('AT-APPROVER','Rotation','Approver','+255700111223','rotation-approver@example.test','test-fixture') RETURNING id`,
@@ -855,8 +1008,14 @@ describe('Attendance closing and import against PostgreSQL', () => {
       'INSERT INTO company_users (company_id,user_id) VALUES ($1,$2) RETURNING id',
       [actor.companyId, reviewerUser.id],
     );
-    const reviewer = { ...actor, id: reviewerUser.id, companyMembershipId: reviewerMembership.id };
-    await rotations.decideProposal(reviewer, proposal.id, { status: 'APPROVED' });
+    const reviewer = {
+      ...actor,
+      id: reviewerUser.id,
+      companyMembershipId: reviewerMembership.id,
+    };
+    await rotations.decideProposal(reviewer, proposal.id, {
+      status: 'APPROVED',
+    });
     const rotation = await rotations.publish(actor, proposal.id);
     expect(await rotations.list(actor)).toEqual([
       expect.objectContaining({ id: rotation.id }),

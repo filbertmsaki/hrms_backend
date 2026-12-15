@@ -64,7 +64,10 @@ export function calculatePayrollProration(
   const dates = buildDateOnlyRange(period.startDate, period.endDate);
   const days =
     method === Method.WORKING_DAYS
-      ? dates.filter((date) => scheduledWorkDate?.(date) ?? !nonWorkingReason(date, isHoliday))
+      ? dates.filter(
+          (date) =>
+            scheduledWorkDate?.(date) ?? !nonWorkingReason(date, isHoliday),
+        )
       : dates;
   const count = (from: string, to: string) =>
     days.filter((date) => date >= from && date <= to).length;

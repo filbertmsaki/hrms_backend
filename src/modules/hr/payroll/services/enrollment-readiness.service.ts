@@ -93,7 +93,10 @@ import {
   fitSalaryOverridesToStructure,
   type StructureLineWithComponent,
 } from './salary-breakdown';
-import { SalaryStructureResolver, type ResolvedSalaryStructure } from './salary-structures.service';
+import {
+  SalaryStructureResolver,
+  type ResolvedSalaryStructure,
+} from './salary-structures.service';
 import { statutorySkipReason } from './statutory-calculator';
 import { StatutoryConfigurationService } from './statutory-configuration.service';
 
@@ -383,10 +386,21 @@ export class EnrollmentReadinessService {
         'A final settlement component is already present in ordinary payroll inputs.',
       );
     }
-    if (arrearsInputs.some(({ componentCode }) =>
-      ordinaryCodes.has(componentCode) || settlementInputs.some((item) => item.componentCode === componentCode),
-    )) throw new ConflictException('An arrears component is already present in another payroll input.');
-    const periodInputs = [...approvedPeriodInputs, ...settlementInputs, ...arrearsInputs];
+    if (
+      arrearsInputs.some(
+        ({ componentCode }) =>
+          ordinaryCodes.has(componentCode) ||
+          settlementInputs.some((item) => item.componentCode === componentCode),
+      )
+    )
+      throw new ConflictException(
+        'An arrears component is already present in another payroll input.',
+      );
+    const periodInputs = [
+      ...approvedPeriodInputs,
+      ...settlementInputs,
+      ...arrearsInputs,
+    ];
     const inputComponents = periodInputs.length
       ? await manager.getRepository(SalaryComponent).findBy({
           companyId,
@@ -426,12 +440,21 @@ export class EnrollmentReadinessService {
               : undefined),
         )
       : null;
-    const premiums = firstPeriod && baseLines.some(({ component }) => component.code in attendancePremiumMetrics)
-      ? await this.attendancePremiums(
-          manager, firstPeriod, row, options?.periodSalary ?? (compensation ? [compensation] : []),
-          baseLines, resolved, options?.periodCalculation?.snapshot,
-        )
-      : { inputs: [], problems: [], evidence: [] };
+    const premiums =
+      firstPeriod &&
+      baseLines.some(
+        ({ component }) => component.code in attendancePremiumMetrics,
+      )
+        ? await this.attendancePremiums(
+            manager,
+            firstPeriod,
+            row,
+            options?.periodSalary ?? (compensation ? [compensation] : []),
+            baseLines,
+            resolved,
+            options?.periodCalculation?.snapshot,
+          )
+        : { inputs: [], problems: [], evidence: [] };
     const individual = await resolveEmployeePayrollComponents(
       manager,
       companyId,
@@ -474,10 +497,16 @@ export class EnrollmentReadinessService {
         ),
     );
     for (const { component } of premiums.inputs) {
-      if (periodComponents.some((item) => item.component.code === component.code) ||
+      if (
+        periodComponents.some(
+          (item) => item.component.code === component.code,
+        ) ||
         assignedLines.some((item) => item.component.code === component.code) ||
-        adjustments.lines.some((item) => item.code === component.code)) {
-        premiums.problems.push(`${component.code} already has a payroll input for this period.`);
+        adjustments.lines.some((item) => item.code === component.code)
+      ) {
+        premiums.problems.push(
+          `${component.code} already has a payroll input for this period.`,
+        );
       }
     }
     const unpaidComponent = unpaidAttendance?.input?.component;
@@ -946,7 +975,11 @@ export class EnrollmentReadinessService {
     if (overtime?.problem)
       add('OVERTIME_CONFIGURATION', false, overtime.problem);
     if (premiums.problems.length)
-      add('ATTENDANCE_PREMIUM_CONFIGURATION', false, [...new Set(premiums.problems)].join(' '));
+      add(
+        'ATTENDANCE_PREMIUM_CONFIGURATION',
+        false,
+        [...new Set(premiums.problems)].join(' '),
+      );
     const positiveBasic = PayrollMoney.toCents(compensation?.baseSalary) > 0n;
     add(
       'SALARY_SIMULATION',
@@ -1030,7 +1063,9 @@ export class EnrollmentReadinessService {
         ? { employeeComponents: individual.revisions }
         : {}),
       ...(overtime?.input ? { overtime: overtime.ids } : {}),
-      ...(premiums.evidence.length ? { attendancePremiums: premiums.evidence } : {}),
+      ...(premiums.evidence.length
+        ? { attendancePremiums: premiums.evidence }
+        : {}),
       preview: validation.preview,
     };
     const fingerprint = enrollmentFingerprint(fingerprintInputs);
@@ -1106,7 +1141,9 @@ export class EnrollmentReadinessService {
       const share =
         row.status === 'UNPAID_LEAVE'
           ? 1
-          : row.scheduled > 0 ? Math.min(1, row.unpaid / row.scheduled) : 0;
+          : row.scheduled > 0
+            ? Math.min(1, row.unpaid / row.scheduled)
+            : 0;
       return total.plus(
         new Decimal(calculation.basicForDates(row.date, row.date)).times(share),
       );
@@ -1149,7 +1186,9 @@ export class EnrollmentReadinessService {
     const start = proration?.payableFrom ?? period.startDate;
     const end = proration?.payableTo ?? period.endDate;
     const rows = await manager.query<
-      (Pick<PayrollOvertimeRequest, 'id' | 'workDate' | 'requestedMinutes'> & { awaitingHandoff: boolean })[]
+      (Pick<PayrollOvertimeRequest, 'id' | 'workDate' | 'requestedMinutes'> & {
+        awaitingHandoff: boolean;
+      })[]
     >(
       `WITH snapshot AS (
          SELECT attendance_date, (reference_data->>'approved_overtime_minutes')::integer AS minutes,
@@ -1185,7 +1224,8 @@ export class EnrollmentReadinessService {
     if (!payable.length) return null;
     if (payable.some((row) => row.awaitingHandoff)) {
       return {
-        problem: 'Lock and transfer attendance for the approved overtime dates before preparing payroll.',
+        problem:
+          'Lock and transfer attendance for the approved overtime dates before preparing payroll.',
         input: null,
       };
     }
@@ -1267,20 +1307,30 @@ export class EnrollmentReadinessService {
   ) {
     const from = proration?.payableFrom ?? period.startDate;
     const through = proration?.payableTo ?? period.endDate;
-    const rows = await manager.query<{
-      date: string;
-      period_id: number;
-      version: number;
-      metrics: Partial<Record<(typeof attendancePremiumMetrics)[AttendancePremiumCode], number | boolean>> | null;
-    }[]>(
+    const rows = await manager.query<
+      {
+        date: string;
+        period_id: number;
+        version: number;
+        metrics: Partial<
+          Record<
+            (typeof attendancePremiumMetrics)[AttendancePremiumCode],
+            number | boolean
+          >
+        > | null;
+      }[]
+    >(
       `SELECT i.attendance_date::text AS date,i.attendance_period_id AS period_id,i.snapshot_version AS version,
          i.reference_data->'payroll_metrics' AS metrics
        FROM attendance_payroll_inputs i JOIN attendance_periods p ON p.id=i.attendance_period_id
        WHERE p.company_id=$1 AND p.status='LOCKED' AND i.employee_id=$2 AND i.payroll_period_id=$3
          AND i.attendance_date BETWEEN $4 AND $5 ORDER BY i.attendance_date`,
-      [enrollment.companyId,enrollment.employeeId,period.id,from,through],
+      [enrollment.companyId, enrollment.employeeId, period.id, from, through],
     );
-    const amounts = new Map<string, { component: SalaryComponent; amount: Decimal }>();
+    const amounts = new Map<
+      string,
+      { component: SalaryComponent; amount: Decimal }
+    >();
     const evidence: (string | number)[][] = [];
     const problems: string[] = [];
     if (proration) {
@@ -1301,34 +1351,87 @@ export class EnrollmentReadinessService {
                    OR COALESCE((s.flags->>'worksOnRestDay')::boolean,false)))
                ))
              )
-         ) AS present`, [enrollment.companyId,enrollment.employeeId,from,through,period.id,codes],
+         ) AS present`,
+        [
+          enrollment.companyId,
+          enrollment.employeeId,
+          from,
+          through,
+          period.id,
+          codes,
+        ],
       );
-      if (missing?.present) problems.push('Lock and transfer attendance for the dates that qualify for a payroll premium.');
+      if (missing?.present)
+        problems.push(
+          'Lock and transfer attendance for the dates that qualify for a payroll premium.',
+        );
     }
     const structures = currentStructure ? [currentStructure] : [];
     for (const row of rows) {
-      const entries = (Object.entries(attendancePremiumMetrics) as [AttendancePremiumCode, (typeof attendancePremiumMetrics)[AttendancePremiumCode]][])
-        .map(([code, metric]) => ({ code, quantity: Number(row.metrics?.[metric] ?? 0) }))
+      const entries = (
+        Object.entries(attendancePremiumMetrics) as [
+          AttendancePremiumCode,
+          (typeof attendancePremiumMetrics)[AttendancePremiumCode],
+        ][]
+      )
+        .map(([code, metric]) => ({
+          code,
+          quantity: Number(row.metrics?.[metric] ?? 0),
+        }))
         .filter(({ quantity }) => quantity > 0);
-      if (!entries.length || !coversDate(enrollment.effectiveFrom, enrollment.effectiveTo, row.date)) continue;
-      const compensation = salary.find((version) => coversDate(version.effectiveFrom, version.effectiveTo, row.date)) ??
-        await manager.getRepository(EmployeeCompensationVersion).createQueryBuilder('salary')
-          .where({ companyId: enrollment.companyId, employeeId: enrollment.employeeId, status: In(approved) })
-          .andWhere('salary.effectiveFrom <= :date AND (salary.effectiveTo IS NULL OR salary.effectiveTo >= :date)', { date: row.date })
-          .orderBy('salary.effectiveFrom', 'DESC').addOrderBy('salary.id', 'DESC').getOne();
+      if (
+        !entries.length ||
+        !coversDate(enrollment.effectiveFrom, enrollment.effectiveTo, row.date)
+      )
+        continue;
+      const compensation =
+        salary.find((version) =>
+          coversDate(version.effectiveFrom, version.effectiveTo, row.date),
+        ) ??
+        (await manager
+          .getRepository(EmployeeCompensationVersion)
+          .createQueryBuilder('salary')
+          .where({
+            companyId: enrollment.companyId,
+            employeeId: enrollment.employeeId,
+            status: In(approved),
+          })
+          .andWhere(
+            'salary.effectiveFrom <= :date AND (salary.effectiveTo IS NULL OR salary.effectiveTo >= :date)',
+            { date: row.date },
+          )
+          .orderBy('salary.effectiveFrom', 'DESC')
+          .addOrderBy('salary.id', 'DESC')
+          .getOne());
       if (!compensation) {
-        problems.push('Attendance premiums require an approved salary effective on each work date.');
+        problems.push(
+          'Attendance premiums require an approved salary effective on each work date.',
+        );
         continue;
       }
-      const structureCode = compensation.salaryStructureCode ?? enrollment.salaryStructureCode;
-      let structure = structures.find(({ structure: item }) => item.code===structureCode && coversDate(item.effectiveFrom,item.effectiveTo,row.date));
+      const structureCode =
+        compensation.salaryStructureCode ?? enrollment.salaryStructureCode;
+      let structure = structures.find(
+        ({ structure: item }) =>
+          item.code === structureCode &&
+          coversDate(item.effectiveFrom, item.effectiveTo, row.date),
+      );
       if (!structure) {
-        structure = await this.resolver.resolve(enrollment.companyId, structureCode, row.date, manager) ?? undefined;
+        structure =
+          (await this.resolver.resolve(
+            enrollment.companyId,
+            structureCode,
+            row.date,
+            manager,
+          )) ?? undefined;
         if (structure) structures.push(structure);
       }
       for (const { code, quantity } of entries) {
-        const line = structure?.lines.find((entry) => entry.component.code === code);
-        if (!line || compensation.componentOverrides?.[code]?.excluded) continue;
+        const line = structure?.lines.find(
+          (entry) => entry.component.code === code,
+        );
+        if (!line || compensation.componentOverrides?.[code]?.excluded)
+          continue;
         const { component, calculationMethod } = line;
         const config = component.calculationConfig;
         const dailyRate = Number(line.amount ?? component.defaultAmount);
@@ -1336,21 +1439,57 @@ export class EnrollmentReadinessService {
         const divisor = Number(config?.monthly_hours_divisor);
         const daily = code === 'SHIFT_ALLOWANCE';
         const validRate = daily
-          ? calculationMethod === SalaryComponentCalculationEnum.DAILY_RATE && Number.isFinite(dailyRate) && dailyRate > 0
-          : calculationMethod === SalaryComponentCalculationEnum.HOURLY_FORMULA &&
-            Number.isFinite(multiplier) && multiplier > 0 && Number.isFinite(divisor) && divisor > 0;
-        if (!validRate || component.status !== PayrollRecordStatusEnum.ACTIVE ||
-          component.category !== SalaryComponentCategoryEnum.EARNING || !component.includeInGross) {
-          problems.push(`${code} requires an active earning and a configured ${daily ? 'daily amount' : 'hourly multiplier and divisor'}.`);
+          ? calculationMethod === SalaryComponentCalculationEnum.DAILY_RATE &&
+            Number.isFinite(dailyRate) &&
+            dailyRate > 0
+          : calculationMethod ===
+              SalaryComponentCalculationEnum.HOURLY_FORMULA &&
+            Number.isFinite(multiplier) &&
+            multiplier > 0 &&
+            Number.isFinite(divisor) &&
+            divisor > 0;
+        if (
+          !validRate ||
+          component.status !== PayrollRecordStatusEnum.ACTIVE ||
+          component.category !== SalaryComponentCategoryEnum.EARNING ||
+          !component.includeInGross
+        ) {
+          problems.push(
+            `${code} requires an active earning and a configured ${daily ? 'daily amount' : 'hourly multiplier and divisor'}.`,
+          );
           continue;
         }
-        const amount = daily ? new Decimal(dailyRate) : new Decimal(compensation.baseSalary).times(multiplier).times(quantity).div(divisor).div(60);
+        const amount = daily
+          ? new Decimal(dailyRate)
+          : new Decimal(compensation.baseSalary)
+              .times(multiplier)
+              .times(quantity)
+              .div(divisor)
+              .div(60);
         const prior = amounts.get(code);
-        amounts.set(code, { component, amount: prior ? prior.amount.plus(amount) : amount });
-        evidence.push([code,row.date,row.period_id,row.version,quantity,compensation.id,component.id]);
+        amounts.set(code, {
+          component,
+          amount: prior ? prior.amount.plus(amount) : amount,
+        });
+        evidence.push([
+          code,
+          row.date,
+          row.period_id,
+          row.version,
+          quantity,
+          compensation.id,
+          component.id,
+        ]);
       }
     }
-    return { inputs: [...amounts.values()].map(({ component, amount }) => ({ component, amount: amount.toFixed(2, Decimal.ROUND_HALF_UP) })), problems, evidence };
+    return {
+      inputs: [...amounts.values()].map(({ component, amount }) => ({
+        component,
+        amount: amount.toFixed(2, Decimal.ROUND_HALF_UP),
+      })),
+      problems,
+      evidence,
+    };
   }
 
   /** Calculate due amounts using existing schedules. The preview never posts recoveries. */

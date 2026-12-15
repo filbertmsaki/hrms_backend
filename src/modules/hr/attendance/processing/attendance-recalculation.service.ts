@@ -165,21 +165,31 @@ export class AttendanceRecalculationService {
     const previous = await this.jobRepository.findOne({ where: { id: jobId } });
     if (!previous) throw new BadRequestException('Recalculation job not found');
     if (previous.status === AttendanceProcessingJobStatusEnum.PROCESSING) {
-      if (!previous.lockManaged && previous.updatedAt.getTime() > Date.now() - LEGACY_WORKER_GRACE_MS) {
-        throw new BadRequestException('Recalculation job is already processing');
+      if (
+        !previous.lockManaged &&
+        previous.updatedAt.getTime() > Date.now() - LEGACY_WORKER_GRACE_MS
+      ) {
+        throw new BadRequestException(
+          'Recalculation job is already processing',
+        );
       }
       if (previous.attempts >= MAX_AUTOMATIC_JOB_ATTEMPTS) {
         const status = AttendanceProcessingJobStatusEnum.FAILED;
-        const error = 'The worker stopped before completing the final automatic attempt.';
+        const error =
+          'The worker stopped before completing the final automatic attempt.';
         await this.jobRepository.update(
           { id: jobId, attempts: previous.attempts, status: previous.status },
           { status, lastError: error, processedAt: new Date() },
         );
         return { jobId, status, error };
       }
-    } else if (previous.status !== AttendanceProcessingJobStatusEnum.PENDING &&
-      previous.status !== AttendanceProcessingJobStatusEnum.FAILED) {
-      throw new BadRequestException(`Recalculation job cannot be executed from status ${previous.status}`);
+    } else if (
+      previous.status !== AttendanceProcessingJobStatusEnum.PENDING &&
+      previous.status !== AttendanceProcessingJobStatusEnum.FAILED
+    ) {
+      throw new BadRequestException(
+        `Recalculation job cannot be executed from status ${previous.status}`,
+      );
     }
 
     const claimResult = await this.jobRepository
@@ -203,8 +213,14 @@ export class AttendanceRecalculationService {
     }
 
     const job = previous;
-    const owner = { id: jobId, attempts: previous.attempts + 1, status: AttendanceProcessingJobStatusEnum.PROCESSING };
-    let result: Awaited<ReturnType<AttendanceRecalculationService['executeRefreshMode']>>;
+    const owner = {
+      id: jobId,
+      attempts: previous.attempts + 1,
+      status: AttendanceProcessingJobStatusEnum.PROCESSING,
+    };
+    let result: Awaited<
+      ReturnType<AttendanceRecalculationService['executeRefreshMode']>
+    >;
     let mode: AttendanceRefreshRunModeEnum;
 
     try {
@@ -218,19 +234,28 @@ export class AttendanceRecalculationService {
         mode,
         requestedByCompanyUserId: job.requestedByCompanyUserId ?? null,
       });
-      if ('status' in result && (result.status === 'PARTIAL' || result.status === 'FAILED')) {
-        throw new Error(`Device refresh returned ${result.status.toLowerCase()} results.`);
+      if (
+        'status' in result &&
+        (result.status === 'PARTIAL' || result.status === 'FAILED')
+      ) {
+        throw new Error(
+          `Device refresh returned ${result.status.toLowerCase()} results.`,
+        );
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Recalculation failed';
+      const message =
+        error instanceof Error ? error.message : 'Recalculation failed';
       const status = AttendanceProcessingJobStatusEnum.FAILED;
       const saved = await this.jobRepository.update(owner, {
-        status, lastError: message, processedAt: new Date(),
+        status,
+        lastError: message,
+        processedAt: new Date(),
       });
-      if (!saved.affected) throw new BadRequestException('Recalculation job is already processing');
-      this.logger.warn(
-        `Recalculation job ${job.id} failed: ${message}`,
-      );
+      if (!saved.affected)
+        throw new BadRequestException(
+          'Recalculation job is already processing',
+        );
+      this.logger.warn(`Recalculation job ${job.id} failed: ${message}`);
 
       return {
         jobId: job.id,
@@ -244,7 +269,8 @@ export class AttendanceRecalculationService {
       processedAt: new Date(),
       metadata: { ...(job.metadata ?? {}), refresh_mode: mode, result },
     });
-    if (!saved.affected) throw new BadRequestException('Recalculation job is already processing');
+    if (!saved.affected)
+      throw new BadRequestException('Recalculation job is already processing');
     return { jobId, status, result };
   }
 
@@ -258,16 +284,27 @@ export class AttendanceRecalculationService {
     };
     const jobs = await this.jobRepository.find({
       where: [
-        { ...allowedEmployees, status: AttendanceProcessingJobStatusEnum.PENDING },
+        {
+          ...allowedEmployees,
+          status: AttendanceProcessingJobStatusEnum.PENDING,
+        },
         {
           ...allowedEmployees,
           status: AttendanceProcessingJobStatusEnum.FAILED,
           attempts: LessThan(MAX_AUTOMATIC_JOB_ATTEMPTS),
           processedAt: LessThan(new Date(Date.now() - RETRY_DELAY_MS)),
         },
-        { ...allowedEmployees, status: AttendanceProcessingJobStatusEnum.PROCESSING, lockManaged: true },
-        { ...allowedEmployees, status: AttendanceProcessingJobStatusEnum.PROCESSING, lockManaged: false,
-          updatedAt: LessThan(new Date(Date.now() - LEGACY_WORKER_GRACE_MS)) },
+        {
+          ...allowedEmployees,
+          status: AttendanceProcessingJobStatusEnum.PROCESSING,
+          lockManaged: true,
+        },
+        {
+          ...allowedEmployees,
+          status: AttendanceProcessingJobStatusEnum.PROCESSING,
+          lockManaged: false,
+          updatedAt: LessThan(new Date(Date.now() - LEGACY_WORKER_GRACE_MS)),
+        },
       ],
       order: { updatedAt: 'ASC', id: 'ASC' },
       take: limit * 2,

@@ -422,7 +422,9 @@ export async function provisionShifts(
   const breakRepo = manager.getRepository(ShiftBreak);
   const draft = options.mode === 'draft';
   const shiftSeeds = options.overrides?.attendance?.officeScheduleOnly
-    ? SHIFT_SEEDS.filter(({ code }) => code === 'SHIFT-DAY' || code === 'SHIFT-SAT')
+    ? SHIFT_SEEDS.filter(
+        ({ code }) => code === 'SHIFT-DAY' || code === 'SHIFT-SAT',
+      )
     : SHIFT_SEEDS;
 
   let createdShiftCount = 0;
@@ -437,7 +439,9 @@ export async function provisionShifts(
           companyId: company.id,
           code: seed.code,
           name: options.overrides?.attendance?.officeScheduleOnly
-            ? (seed.code === 'SHIFT-DAY' ? 'Full Day' : 'Saturday Half Day')
+            ? seed.code === 'SHIFT-DAY'
+              ? 'Full Day'
+              : 'Saturday Half Day'
             : seed.name,
           description: seed.description,
           shiftType: seed.shiftType,
@@ -590,13 +594,16 @@ export async function provisionAttendancePolicy(
     where: { company_id: company.id, is_active: true },
   });
   const active = options.mode === 'active' && !hasActive;
-  const officeRules: Partial<AttendancePolicy> = options.overrides?.attendance?.officeScheduleOnly ? {
-    overtime_start_after_minutes: 0,
-    max_overtime_minutes_per_day: 0,
-    max_overtime_minutes_per_month: 0,
-    max_missing_punch_allowed: 0,
-    ignore_missing_checkout_if_hours_valid: false,
-  } : {};
+  const officeRules: Partial<AttendancePolicy> = options.overrides?.attendance
+    ?.officeScheduleOnly
+    ? {
+        overtime_start_after_minutes: 0,
+        max_overtime_minutes_per_day: 0,
+        max_overtime_minutes_per_month: 0,
+        max_missing_punch_allowed: 0,
+        ignore_missing_checkout_if_hours_valid: false,
+      }
+    : {};
   await repo.save(
     repo.create({
       ...ATTENDANCE_POLICY_VALUES,

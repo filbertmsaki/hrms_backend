@@ -1122,24 +1122,36 @@ export class OnboardingService {
     actor: AuthenticatedUser,
     manager: EntityManager,
   ): Promise<void> {
-    const shift = provisioning.attendance_mode === OnboardingAttendanceModeEnum.SHIFT
-      ? provisioning.shift_assignment
-      : undefined;
-    const timetable = provisioning.attendance_mode === OnboardingAttendanceModeEnum.TIMETABLE
-      ? provisioning.timetable_assignment
-      : undefined;
+    const shift =
+      provisioning.attendance_mode === OnboardingAttendanceModeEnum.SHIFT
+        ? provisioning.shift_assignment
+        : undefined;
+    const timetable =
+      provisioning.attendance_mode === OnboardingAttendanceModeEnum.TIMETABLE
+        ? provisioning.timetable_assignment
+        : undefined;
     const assignment = shift ?? timetable;
     if (!assignment) return;
 
-    await writeWorkforceAssignment(manager, companyId, actor.companyMembershipId ?? null, {
-      scope_type: 'EMPLOYEE',
-      scope_id: employee.id,
-      shift_id: shift?.shift_id,
-      timetable_id: timetable?.timetable_id,
-      effective_from: this.resolveProvisioningEffectiveFrom(request, employee, assignment.effective_from),
-      effective_to: assignment.effective_to ?? undefined,
-      reason: 'Provisioned during onboarding',
-    }, 'onboarding');
+    await writeWorkforceAssignment(
+      manager,
+      companyId,
+      actor.companyMembershipId ?? null,
+      {
+        scope_type: 'EMPLOYEE',
+        scope_id: employee.id,
+        shift_id: shift?.shift_id,
+        timetable_id: timetable?.timetable_id,
+        effective_from: this.resolveProvisioningEffectiveFrom(
+          request,
+          employee,
+          assignment.effective_from,
+        ),
+        effective_to: assignment.effective_to ?? undefined,
+        reason: 'Provisioned during onboarding',
+      },
+      'onboarding',
+    );
   }
 
   private async assignProvisioningDevices(
@@ -1262,7 +1274,14 @@ export class OnboardingService {
       manager,
     );
 
-    await this.assignProvisioningSchedule(companyId, request, employee, provisioning, actor, manager);
+    await this.assignProvisioningSchedule(
+      companyId,
+      request,
+      employee,
+      provisioning,
+      actor,
+      manager,
+    );
 
     if (provisioning.device_assignment?.device_ids.length) {
       const operations = manager.getRepository(OnboardingProvisioningOperation);

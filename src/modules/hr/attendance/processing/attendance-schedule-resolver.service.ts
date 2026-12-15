@@ -10,12 +10,22 @@ import { ShiftAssignment } from '../shift/shift-assignments/entities/shift-assig
 import { ShiftRotationGroup } from '../shift/shift-rotation-groups/entities/shift-rotation-group.entity';
 import { ShiftRotationRule } from '../shift/shift-rotation-rules/entities/shift-rotation-rule.entity';
 import { Shift } from '../shift/shifts/entities/shift.entity';
-import { resolveShiftWorkingIntervals, unpaidBreakMinutesForShift } from '../shift/shifts/shift-working-intervals';
+import { ShiftStatusEnum } from '../shift/shifts/enums/shift-status.enum';
+import {
+  resolveShiftWorkingIntervals,
+  unpaidBreakMinutesForShift,
+} from '../shift/shifts/shift-working-intervals';
 import { Timetable } from '../timetable/timetables/entities/timetable.entity';
 import { addDaysToDateOnly, attendanceWallTime } from '../../shared/hr.utils';
-import { ResolvedAttendanceSchedule, WorkingShiftSession } from './entities/resolved-attendance-schedule.type';
+import {
+  ResolvedAttendanceSchedule,
+  WorkingShiftSession,
+} from './entities/resolved-attendance-schedule.type';
 import { AttendanceDailySummary } from './entities/attendance-daily-summary.entity';
-import { EmployeeDailySchedule, withFinalizedSchedule } from './entities/employee-daily-schedule.type';
+import {
+  EmployeeDailySchedule,
+  withFinalizedSchedule,
+} from './entities/employee-daily-schedule.type';
 import { AttendanceHolidayPolicyModeEnum } from '../policies/enums/attendance-holiday-policy-mode.enum';
 import { AttendanceRoundingModeEnum } from '../policies/enums/attendance-rounding-mode.enum';
 import {
@@ -28,8 +38,14 @@ import {
   ScopedAssignment,
 } from './attendance-scope-assignments.service';
 import { WorkforceConfigurationVersionsService } from './workforce-configuration-versions.service';
-import { WorkforceOverride, WorkforceOverridesService } from './workforce-overrides.service';
-import { WorkforceDayAssignment, WorkforceOrganizationService } from './workforce-organization.service';
+import {
+  WorkforceOverride,
+  WorkforceOverridesService,
+} from './workforce-overrides.service';
+import {
+  WorkforceDayAssignment,
+  WorkforceOrganizationService,
+} from './workforce-organization.service';
 
 /**
  * The company policy's daily overtime limit is a ceiling: a shift or timetable
@@ -84,7 +100,9 @@ type AttendanceScheduleRangeContext = {
   globalConfig: GlobalAttendanceConfiguration;
   fallbackTimezone: string;
   overrideForDate?: (scheduleDate: string) => WorkforceOverride | undefined;
-  finalizedScheduleForDate?: (scheduleDate: string) => EmployeeDailySchedule | null | undefined;
+  finalizedScheduleForDate?: (
+    scheduleDate: string,
+  ) => EmployeeDailySchedule | null | undefined;
   dayAssignmentsForDate?: (date: string) => WorkforceDayAssignment[];
   shiftAssignmentForDate?: (scheduleDate: string) => ShiftAssignment | null;
   timetableDefinitionForDate?: (
@@ -136,40 +154,104 @@ export class AttendanceScheduleResolverService {
   ): Promise<ResolvedAttendanceSchedule> {
     const finalized = sharedContext?.finalizedScheduleForDate
       ? sharedContext.finalizedScheduleForDate(scheduleDate)
-      : (await this.summaryRepository?.findOne({
-          select: { scheduleSnapshot: true },
-          where: { companyId, employeeId, attendanceDate: scheduleDate, finalizedAt: Not(IsNull()) },
-        }))?.scheduleSnapshot;
-    const current = await this.resolveCurrentForDate(companyId, employeeId, scheduleDate, preferredTimezone, sharedContext);
+      : (
+          await this.summaryRepository?.findOne({
+            select: { scheduleSnapshot: true },
+            where: {
+              companyId,
+              employeeId,
+              attendanceDate: scheduleDate,
+              finalizedAt: Not(IsNull()),
+            },
+          })
+        )?.scheduleSnapshot;
+    const current = await this.resolveCurrentForDate(
+      companyId,
+      employeeId,
+      scheduleDate,
+      preferredTimezone,
+      sharedContext,
+    );
     if (finalized?.source) return withFinalizedSchedule(current, finalized);
     const assignments = sharedContext?.dayAssignmentsForDate
       ? sharedContext.dayAssignmentsForDate(scheduleDate)
-      : await this.organization?.dayAssignments(companyId, employeeId, scheduleDate) ?? [];
+      : ((await this.organization?.dayAssignments(
+          companyId,
+          employeeId,
+          scheduleDate,
+        )) ?? []);
     return this.applyDayAssignments(companyId, current, assignments);
   }
 
-  async previewAdditionalShift(companyId: number, employeeId: number, date: string, shiftId: number) {
+  async previewAdditionalShift(
+    companyId: number,
+    employeeId: number,
+    date: string,
+    shiftId: number,
+  ) {
     const [base, assignments] = await Promise.all([
       this.resolveCurrentForDate(companyId, employeeId, date),
       this.organization?.dayAssignments(companyId, employeeId, date) ?? [],
     ]);
-    const proposed = await this.applyDayAssignments(companyId, base, [...assignments, {
-      id: 0, date, kind: 'SHIFT', shift_id: shiftId, starts_at: null, ends_at: null, reason: '',
-    }]);
+    const proposed = await this.applyDayAssignments(companyId, base, [
+      ...assignments,
+      {
+        id: 0,
+        date,
+        kind: 'SHIFT',
+        shift_id: shiftId,
+        starts_at: null,
+        ends_at: null,
+        reason: '',
+      },
+    ]);
     if (proposed.source !== 'MULTIPLE_SHIFTS') return proposed;
-    const adjacent = await this.resolveForDateRange(companyId, employeeId, [addDaysToDateOnly(date, -1), addDaysToDateOnly(date, 1)]);
-    const extra = proposed.shiftSessions?.find((session) => session.shiftId === shiftId);
-    if (extra && adjacent.some((schedule) => !schedule.isOffDay && schedule.scheduleStartAt && schedule.scheduleEndAt &&
-      (schedule.shiftSessions ?? [{ startAt: schedule.scheduleStartAt, endAt: schedule.scheduleEndAt }])
-        .some((session) => extra.startAt < session.endAt && session.startAt < extra.endAt))) {
-      return { ...proposed, source: 'NONE', remarks: 'The additional shift overlaps a shift on an adjacent work date.' };
+    const adjacent = await this.resolveForDateRange(companyId, employeeId, [
+      addDaysToDateOnly(date, -1),
+      addDaysToDateOnly(date, 1),
+    ]);
+    const extra = proposed.shiftSessions?.find(
+      (session) => session.shiftId === shiftId,
+    );
+    if (
+      extra &&
+      adjacent.some(
+        (schedule) =>
+          !schedule.isOffDay &&
+          schedule.scheduleStartAt &&
+          schedule.scheduleEndAt &&
+          (
+            schedule.shiftSessions ?? [
+              {
+                startAt: schedule.scheduleStartAt,
+                endAt: schedule.scheduleEndAt,
+              },
+            ]
+          ).some(
+            (session) =>
+              extra.startAt < session.endAt && session.startAt < extra.endAt,
+          ),
+      )
+    ) {
+      return {
+        ...proposed,
+        source: 'NONE',
+        remarks:
+          'The additional shift overlaps a shift on an adjacent work date.',
+      };
     }
     return proposed;
   }
 
-  async dailyPlans(companyId: number, employeeId: number, from: string, through: string):
-    Promise<Array<{ date: string; snapshot: EmployeeDailySchedule }>> {
-    return this.organization?.dailyPlans(companyId, employeeId, from, through) ?? [];
+  async dailyPlans(
+    companyId: number,
+    employeeId: number,
+    from: string,
+    through: string,
+  ): Promise<Array<{ date: string; snapshot: EmployeeDailySchedule }>> {
+    return (
+      this.organization?.dailyPlans(companyId, employeeId, from, through) ?? []
+    );
   }
 
   private async applyDayAssignments(
@@ -179,43 +261,96 @@ export class AttendanceScheduleResolverService {
   ): Promise<ResolvedAttendanceSchedule> {
     if (current.source === 'OUTSIDE_EMPLOYMENT') return current;
     const availability = assignments.flatMap((item) =>
-      item.kind === 'SHIFT' || !item.starts_at || !item.ends_at ? [] : [{
-        kind: item.kind, startAt: item.starts_at, endAt: item.ends_at,
-      }],
+      item.kind === 'SHIFT' || !item.starts_at || !item.ends_at
+        ? []
+        : [
+            {
+              kind: item.kind,
+              startAt: item.starts_at,
+              endAt: item.ends_at,
+            },
+          ],
     );
     const added = assignments.filter((item) => item.kind === 'SHIFT');
     if (!added.length || (current.isOffDay && current.overrideId)) {
       return availability.length ? { ...current, availability } : current;
     }
     const { employeeId, scheduleDate, timezone, branchId } = current;
-    const config = await this.resolveGlobalConfiguration(companyId, employeeId, current.policyId, scheduleDate);
-    const resolved = await Promise.all(added.map(({ shift_id }) =>
-      this.resolveWithShift(companyId, employeeId, scheduleDate, shift_id!, timezone, 'ADDITIONAL_SHIFT', branchId, config),
-    ));
-    if (current.scheduleStartAt && current.scheduleEndAt) resolved.push(current);
-    if (resolved.some((schedule) => !schedule.scheduleStartAt || !schedule.scheduleEndAt)) {
-      return { ...current, source: 'NONE', remarks: 'An assigned shift has no usable configuration for this date.',
-        scheduleStartAt: null, scheduleEndAt: null };
+    const config = await this.resolveGlobalConfiguration(
+      companyId,
+      employeeId,
+      current.policyId,
+      scheduleDate,
+    );
+    const resolved = await Promise.all(
+      added.map(({ shift_id }) =>
+        this.resolveWithShift(
+          companyId,
+          employeeId,
+          scheduleDate,
+          shift_id!,
+          timezone,
+          'ADDITIONAL_SHIFT',
+          branchId,
+          config,
+        ),
+      ),
+    );
+    if (current.scheduleStartAt && current.scheduleEndAt)
+      resolved.push(current);
+    if (
+      resolved.some(
+        (schedule) => !schedule.scheduleStartAt || !schedule.scheduleEndAt,
+      )
+    ) {
+      return {
+        ...current,
+        source: 'NONE',
+        remarks: 'An assigned shift has no usable configuration for this date.',
+        scheduleStartAt: null,
+        scheduleEndAt: null,
+      };
     }
-    resolved.sort((a, b) => a.scheduleStartAt!.getTime() - b.scheduleStartAt!.getTime());
+    resolved.sort(
+      (a, b) => a.scheduleStartAt!.getTime() - b.scheduleStartAt!.getTime(),
+    );
     const sessions: WorkingShiftSession[] = resolved.map((schedule) => {
       const startAt = schedule.scheduleStartAt!;
       const endAt = schedule.scheduleEndAt!;
       return {
-        startAt, endAt, shiftId: schedule.shiftId, shiftVersionId: schedule.shiftVersionId,
+        startAt,
+        endAt,
+        shiftId: schedule.shiftId,
+        shiftVersionId: schedule.shiftVersionId,
         workingIntervals: schedule.workingIntervals ?? [{ startAt, endAt }],
-        expectedMinutes: schedule.expectedWorkMinutes ?? Math.floor((endAt.getTime()-startAt.getTime())/60_000),
+        expectedMinutes:
+          schedule.expectedWorkMinutes ??
+          Math.floor((endAt.getTime() - startAt.getTime()) / 60_000),
         unpaidBreakMinutes: schedule.unpaidBreakMinutes,
-        night: schedule.isNightShift === true, punchWindows: schedule.punchWindows,
+        night: schedule.isNightShift === true,
+        punchWindows: schedule.punchWindows,
       };
     });
-    if (sessions.some((session, index) => index > 0 && session.startAt < sessions[index-1].endAt)) {
-      return { ...current, source: 'NONE', remarks: 'The independently assigned shifts overlap on this date.',
-        scheduleStartAt: null, scheduleEndAt: null };
+    if (
+      sessions.some(
+        (session, index) =>
+          index > 0 && session.startAt < sessions[index - 1].endAt,
+      )
+    ) {
+      return {
+        ...current,
+        source: 'NONE',
+        remarks: 'The independently assigned shifts overlap on this date.',
+        scheduleStartAt: null,
+        scheduleEndAt: null,
+      };
     }
     const first = resolved[0];
     const last = resolved.at(-1)!;
-    const minutes = sessions.reduce((sum, session) => sum + session.expectedMinutes, 0);
+    const minutes = sessions.reduce(
+      (sum, session) => sum + session.expectedMinutes,
+      0,
+    );
     return {
       ...current,
       source: 'MULTIPLE_SHIFTS',
@@ -225,13 +360,23 @@ export class AttendanceScheduleResolverService {
       worksOnRestDay: current.isOffDay && !current.isHoliday,
       isHoliday: current.isHoliday || first.isHoliday,
       holidayId: current.holidayId ?? first.holidayId,
-      allowMobileAttendance: resolved.every((schedule) => schedule.allowMobileAttendance !== false),
-      allowRemoteAttendance: resolved.every((schedule) => schedule.allowRemoteAttendance),
+      allowMobileAttendance: resolved.every(
+        (schedule) => schedule.allowMobileAttendance !== false,
+      ),
+      allowRemoteAttendance: resolved.every(
+        (schedule) => schedule.allowRemoteAttendance,
+      ),
       requireGeofence: resolved.some((schedule) => schedule.requireGeofence),
       requiresCheckout: resolved.some((schedule) => schedule.requiresCheckout),
       allowOvertime: resolved.every((schedule) => schedule.allowOvertime),
-      overtimeRequiresApproval: resolved.some((schedule) => schedule.overtimeRequiresApproval),
-      maxOvertimeMinutes: resolved.reduce((limit, schedule) => capOvertimeMinutes(schedule.maxOvertimeMinutes, limit), 0),
+      overtimeRequiresApproval: resolved.some(
+        (schedule) => schedule.overtimeRequiresApproval,
+      ),
+      maxOvertimeMinutes: resolved.reduce(
+        (limit, schedule) =>
+          capOvertimeMinutes(schedule.maxOvertimeMinutes, limit),
+        0,
+      ),
       scheduleStartAt: first.scheduleStartAt,
       scheduleEndAt: last.scheduleEndAt,
       flexibleStartFrom: undefined,
@@ -239,9 +384,17 @@ export class AttendanceScheduleResolverService {
       workingIntervals: sessions.flatMap((session) => session.workingIntervals),
       shiftSessions: sessions,
       availability,
-      unpaidBreakMinutes: resolved.reduce((sum, schedule) => sum + (schedule.unpaidBreakMinutes ?? 0),0),
+      unpaidBreakMinutes: resolved.reduce(
+        (sum, schedule) => sum + (schedule.unpaidBreakMinutes ?? 0),
+        0,
+      ),
       expectedWorkMinutes: minutes,
-      fullDayWorkMinutes: resolved.reduce((sum,schedule) => sum + (schedule.fullDayWorkMinutes ?? schedule.expectedWorkMinutes ?? 0),0),
+      fullDayWorkMinutes: resolved.reduce(
+        (sum, schedule) =>
+          sum +
+          (schedule.fullDayWorkMinutes ?? schedule.expectedWorkMinutes ?? 0),
+        0,
+      ),
       halfDayWorkMinutes: Math.floor(minutes / 2),
       lateAfterMinutes: first.lateAfterMinutes,
       graceInMinutes: first.graceInMinutes,
@@ -295,7 +448,9 @@ export class AttendanceScheduleResolverService {
       employeeId,
       scheduleDate,
     );
-    const assignedPolicyId = scope?.policyConflict ? undefined : scope?.policy?.policy_id ?? undefined;
+    const assignedPolicyId = scope?.policyConflict
+      ? undefined
+      : (scope?.policy?.policy_id ?? undefined);
     const globalConfig =
       assignedPolicyId || this.versions
         ? await this.resolveGlobalConfiguration(
@@ -339,9 +494,24 @@ export class AttendanceScheduleResolverService {
 
     const override = context.overrideForDate
       ? context.overrideForDate(scheduleDate)
-      : (await this.overrides.listForRange(companyId, employeeId, scheduleDate, scheduleDate))[0];
+      : (
+          await this.overrides.listForRange(
+            companyId,
+            employeeId,
+            scheduleDate,
+            scheduleDate,
+          )
+        )[0];
     if (override) {
-      return this.resolvePublishedOverride(companyId, employeeId, scheduleDate, fallbackTimezone, branchId, override, globalConfig);
+      return this.resolvePublishedOverride(
+        companyId,
+        employeeId,
+        scheduleDate,
+        fallbackTimezone,
+        branchId,
+        override,
+        globalConfig,
+      );
     }
     if (scope?.schedule) {
       if (scope.scheduleConflict)
@@ -356,15 +526,17 @@ export class AttendanceScheduleResolverService {
       );
     }
 
-    const fromShiftAssignment = this.scopeAssignments ? null : await this.resolveFromShiftAssignment(
-      companyId,
-      employeeId,
-      scheduleDate,
-      fallbackTimezone,
-      branchId,
-      globalConfig,
-      context.shiftAssignmentForDate,
-    );
+    const fromShiftAssignment = this.scopeAssignments
+      ? null
+      : await this.resolveFromShiftAssignment(
+          companyId,
+          employeeId,
+          scheduleDate,
+          fallbackTimezone,
+          branchId,
+          globalConfig,
+          context.shiftAssignmentForDate,
+        );
     if (fromShiftAssignment) {
       return fromShiftAssignment;
     }
@@ -445,10 +617,20 @@ export class AttendanceScheduleResolverService {
     const effectiveTo = assignment.effective_to;
     if (assignment.shift_id !== null) {
       if (assignment.origin === 'SHIFT_ASSIGNMENT') {
-        return this.resolveFromShiftAssignment(companyId, employeeId, scheduleDate, fallbackTimezone,
-          branchId, globalConfig, () => ({
-            shiftId: assignment.shift_id!, effectiveFrom, effectiveTo, rotationGroupId: assignment.rotation_group_id ?? null,
-          }));
+        return this.resolveFromShiftAssignment(
+          companyId,
+          employeeId,
+          scheduleDate,
+          fallbackTimezone,
+          branchId,
+          globalConfig,
+          () => ({
+            shiftId: assignment.shift_id!,
+            effectiveFrom,
+            effectiveTo,
+            rotationGroupId: assignment.rotation_group_id ?? null,
+          }),
+        );
       }
       const source = `${assignment.scope_type}_SHIFT_ASSIGNMENT`;
       if (!assignment.working_days.includes(this.getDayOfWeek(scheduleDate))) {
@@ -495,7 +677,9 @@ export class AttendanceScheduleResolverService {
         assignment.timetable_id,
         scheduleDate,
         effectiveFrom,
-        assignment.origin === 'EMPLOYEE_TIMETABLE' ? 'EMPLOYEE_TIMETABLE' : 'SCOPED_TIMETABLE',
+        assignment.origin === 'EMPLOYEE_TIMETABLE'
+          ? 'EMPLOYEE_TIMETABLE'
+          : 'SCOPED_TIMETABLE',
       );
     if (!definition) return null;
     const schedule = await this.resolveResolvedTimetableDefinition(
@@ -523,27 +707,39 @@ export class AttendanceScheduleResolverService {
     const [context, shiftAssignments, overrides, finalized, dayAssignments] =
       await Promise.all([
         this.createSharedContext(companyId, employeeId, preferredTimezone),
-        this.scopeAssignments ? Promise.resolve([] as ShiftAssignment[]) : this.shiftAssignmentRepository
-          .createQueryBuilder('assignment')
-          .where('assignment.company_id = :companyId', { companyId })
-          .andWhere('assignment.employee_id = :employeeId', { employeeId })
-          .andWhere('assignment.status = :status', {
-            status: ShiftAssignmentStatusEnum.ACTIVE,
-          })
-          .andWhere('assignment.effective_from <= :dateTo', { dateTo })
-          .andWhere(
-            '(assignment.effective_to IS NULL OR assignment.effective_to >= :dateFrom)',
-            { dateFrom },
-          )
-          .orderBy('assignment.isPrimary', 'DESC')
-          .addOrderBy('assignment.effectiveFrom', 'DESC')
-          .getMany(),
+        this.scopeAssignments
+          ? Promise.resolve([] as ShiftAssignment[])
+          : this.shiftAssignmentRepository
+              .createQueryBuilder('assignment')
+              .where('assignment.company_id = :companyId', { companyId })
+              .andWhere('assignment.employee_id = :employeeId', { employeeId })
+              .andWhere('assignment.status = :status', {
+                status: ShiftAssignmentStatusEnum.ACTIVE,
+              })
+              .andWhere('assignment.effective_from <= :dateTo', { dateTo })
+              .andWhere(
+                '(assignment.effective_to IS NULL OR assignment.effective_to >= :dateFrom)',
+                { dateFrom },
+              )
+              .orderBy('assignment.isPrimary', 'DESC')
+              .addOrderBy('assignment.effectiveFrom', 'DESC')
+              .getMany(),
         this.overrides.listForRange(companyId, employeeId, dateFrom, dateTo),
         this.summaryRepository?.find({
           select: { attendanceDate: true, scheduleSnapshot: true },
-          where: { companyId, employeeId, attendanceDate: In(scheduleDates), finalizedAt: Not(IsNull()) },
+          where: {
+            companyId,
+            employeeId,
+            attendanceDate: In(scheduleDates),
+            finalizedAt: Not(IsNull()),
+          },
         }),
-        this.organization?.dayAssignments(companyId, employeeId, dateFrom, dateTo) ?? [],
+        this.organization?.dayAssignments(
+          companyId,
+          employeeId,
+          dateFrom,
+          dateTo,
+        ) ?? [],
       ]);
     const assignmentsByDate = new Map<string, WorkforceDayAssignment[]>();
     for (const assignment of dayAssignments) {
@@ -552,12 +748,20 @@ export class AttendanceScheduleResolverService {
       assignmentsByDate.set(assignment.date, matching);
     }
     context.dayAssignmentsForDate = (date) => assignmentsByDate.get(date) ?? [];
-    const snapshots = new Map(finalized?.map((summary) => [summary.attendanceDate, summary.scheduleSnapshot]));
+    const snapshots = new Map(
+      finalized?.map((summary) => [
+        summary.attendanceDate,
+        summary.scheduleSnapshot,
+      ]),
+    );
     context.finalizedScheduleForDate = (date) => snapshots.get(date);
     if (overrides) {
-      context.overrideForDate = (date) => overrides.find((override) =>
-        override.effective_from <= date && (!override.effective_to || override.effective_to >= date),
-      );
+      context.overrideForDate = (date) =>
+        overrides.find(
+          (override) =>
+            override.effective_from <= date &&
+            (!override.effective_to || override.effective_to >= date),
+        );
     }
     context.shiftAssignmentForDate = (scheduleDate) =>
       shiftAssignments.find(
@@ -568,18 +772,19 @@ export class AttendanceScheduleResolverService {
     let definitionsPromise: Promise<
       Map<string, TimetableScheduleDefinition | null>
     > | null = null;
-    if (!this.scopeAssignments) context.timetableDefinitionForDate = async (scheduleDate) => {
-      definitionsPromise ??= this.timetableScheduleGenerationService
-        .buildScheduleDefinitions(companyId, employeeId, scheduleDates)
-        .then(
-          (definitions) =>
-            new Map(
-              scheduleDates.map((date, index) => [date, definitions[index]]),
-            ),
-        );
-      const definitions = await definitionsPromise;
-      return definitions.get(scheduleDate) ?? null;
-    };
+    if (!this.scopeAssignments)
+      context.timetableDefinitionForDate = async (scheduleDate) => {
+        definitionsPromise ??= this.timetableScheduleGenerationService
+          .buildScheduleDefinitions(companyId, employeeId, scheduleDates)
+          .then(
+            (definitions) =>
+              new Map(
+                scheduleDates.map((date, index) => [date, definitions[index]]),
+              ),
+          );
+        const definitions = await definitionsPromise;
+        return definitions.get(scheduleDate) ?? null;
+      };
     const schedules: ResolvedAttendanceSchedule[] = [];
     for (
       let offset = 0;
@@ -643,17 +848,42 @@ export class AttendanceScheduleResolverService {
   ): Promise<ResolvedAttendanceSchedule> {
     const holiday = override.holiday_id
       ? this.versions
-        ? await this.versions.findHoliday(this.holidayRepository, companyId, branchId, scheduleDate, override.holiday_id)
-        : await this.holidayRepository.findOne({ where: { companyId, id: override.holiday_id } })
+        ? await this.versions.findHoliday(
+            this.holidayRepository,
+            companyId,
+            branchId,
+            scheduleDate,
+            override.holiday_id,
+          )
+        : await this.holidayRepository.findOne({
+            where: { companyId, id: override.holiday_id },
+          })
       : await this.resolveHoliday(companyId, branchId, scheduleDate);
     const holidayId = holiday?.id ?? null;
-    const resolved = !override.is_off_day && override.shift_id
-      ? await this.resolveWithShift(companyId, employeeId, scheduleDate, override.shift_id, timezone,
-          override.origin, branchId, globalConfig)
-      : this.buildResolvedWithoutShift({
-          employeeId, scheduleDate, source: override.origin, timezone, shiftId: null,
-          timetableId: override.work_schedule_id, branchId, isOffDay: override.is_off_day, holidayId, globalConfig,
-        });
+    const resolved =
+      !override.is_off_day && override.shift_id
+        ? await this.resolveWithShift(
+            companyId,
+            employeeId,
+            scheduleDate,
+            override.shift_id,
+            timezone,
+            override.origin,
+            branchId,
+            globalConfig,
+          )
+        : this.buildResolvedWithoutShift({
+            employeeId,
+            scheduleDate,
+            source: override.origin,
+            timezone,
+            shiftId: null,
+            timetableId: override.work_schedule_id,
+            branchId,
+            isOffDay: override.is_off_day,
+            holidayId,
+            globalConfig,
+          });
     return {
       ...resolved,
       timetableId: override.work_schedule_id,
@@ -672,7 +902,12 @@ export class AttendanceScheduleResolverService {
     fallbackTimezone: string,
     branchId: number | null,
     globalConfig: GlobalAttendanceConfiguration,
-    shiftAssignmentForDate?: (scheduleDate: string) => Pick<ShiftAssignment, 'shiftId' | 'effectiveFrom' | 'effectiveTo' | 'rotationGroupId'> | null,
+    shiftAssignmentForDate?: (
+      scheduleDate: string,
+    ) => Pick<
+      ShiftAssignment,
+      'shiftId' | 'effectiveFrom' | 'effectiveTo' | 'rotationGroupId'
+    > | null,
   ): Promise<ResolvedAttendanceSchedule | null> {
     const assignment = shiftAssignmentForDate
       ? shiftAssignmentForDate(scheduleDate)
@@ -785,7 +1020,7 @@ export class AttendanceScheduleResolverService {
           companyId,
           employeeId,
           scheduleDate,
-        companyDefaultOnly,
+          companyDefaultOnly,
         );
     if (!definition) {
       return null;
@@ -811,9 +1046,11 @@ export class AttendanceScheduleResolverService {
     branchIdFallback?: number | null,
   ): Promise<ResolvedAttendanceSchedule> {
     const timezone = definition.timezone || fallbackTimezone;
-    const timetable = definition.timetableConfiguration ?? await this.timetableRepository.findOne({
-      where: { id: definition.timetableId, companyId },
-    });
+    const timetable =
+      definition.timetableConfiguration ??
+      (await this.timetableRepository.findOne({
+        where: { id: definition.timetableId, companyId },
+      }));
 
     const base = !definition.shiftId
       ? this.resolveTimetableOnlyDefinition(
@@ -837,7 +1074,8 @@ export class AttendanceScheduleResolverService {
 
     base.timetableId = definition.timetableId;
     base.workScheduleVersionId = definition.configurationVersionId;
-    if (!definition.shiftId) base.unpaidBreakMinutes = definition.unpaidBreakMinutes;
+    if (!definition.shiftId)
+      base.unpaidBreakMinutes = definition.unpaidBreakMinutes;
     base.isHoliday = !!definition.holidayId;
     base.holidayId = definition.holidayId;
     base.holidayName = definition.holidayName;
@@ -941,19 +1179,32 @@ export class AttendanceScheduleResolverService {
     branchId: number | null,
     globalConfig: GlobalAttendanceConfiguration,
   ): Promise<ResolvedAttendanceSchedule> {
-    const version = await this.versions?.find(companyId, 'SHIFT', shiftId, scheduleDate);
+    const version = await this.versions?.find(
+      companyId,
+      'SHIFT',
+      shiftId,
+      scheduleDate,
+    );
     const shift = this.versions
-      ? (version?.configuration
-        ? this.versions.hydrate(this.shiftRepository, version.configuration.master)
-        : null)
-      : await this.shiftRepository.findOne({ where: { id: shiftId, companyId } });
+      ? version?.configuration
+        ? this.versions.hydrate(
+            this.shiftRepository,
+            version.configuration.master,
+          )
+        : null
+      : await this.shiftRepository.findOne({
+          where: { id: shiftId, companyId },
+        });
     const holiday = await this.resolveHoliday(
       companyId,
       branchId,
       scheduleDate,
     );
 
-    if (!shift || (source === 'ADDITIONAL_SHIFT' && shift.status !== 'ACTIVE')) {
+    if (
+      !shift ||
+      (source === 'ADDITIONAL_SHIFT' && shift.status !== ShiftStatusEnum.ACTIVE)
+    ) {
       return {
         employeeId,
         scheduleDate,
@@ -996,25 +1247,36 @@ export class AttendanceScheduleResolverService {
     }
 
     const workingIntervals = shift.workingIntervals?.length
-      ? resolveShiftWorkingIntervals(shift.workingIntervals, scheduleDate, timezone)
+      ? resolveShiftWorkingIntervals(
+          shift.workingIntervals,
+          scheduleDate,
+          timezone,
+        )
       : undefined;
-    const scheduleStartAt = workingIntervals?.[0].startAt ?? this.buildDateWithTime(
-      scheduleDate,
-      shift.startTime,
-      timezone,
-    );
-    const scheduleEndAt = workingIntervals?.at(-1)?.endAt ?? this.buildDateWithTime(
-      scheduleDate,
-      shift.endTime,
-      timezone,
-      shift.crossesMidnight || shift.endTime <= shift.startTime,
-    );
+    const scheduleStartAt =
+      workingIntervals?.[0].startAt ??
+      this.buildDateWithTime(scheduleDate, shift.startTime, timezone);
+    const scheduleEndAt =
+      workingIntervals?.at(-1)?.endAt ??
+      this.buildDateWithTime(
+        scheduleDate,
+        shift.endTime,
+        timezone,
+        shift.crossesMidnight || shift.endTime <= shift.startTime,
+      );
 
-    const validIntervals = workingIntervals?.every((interval, index) =>
-      interval.endAt > interval.startAt && (index === 0 || interval.startAt >= workingIntervals[index - 1].endAt),
-    ) ?? true;
+    const validIntervals =
+      workingIntervals?.every(
+        (interval, index) =>
+          interval.endAt > interval.startAt &&
+          (index === 0 ||
+            interval.startAt >= workingIntervals[index - 1].endAt),
+      ) ?? true;
     const unpaidBreakMinutes = version?.configuration?.breaks
-      ? unpaidBreakMinutesForShift(version.configuration.breaks, shift.workingIntervals)
+      ? unpaidBreakMinutesForShift(
+          version.configuration.breaks,
+          shift.workingIntervals,
+        )
       : undefined;
     return {
       employeeId,
@@ -1049,7 +1311,9 @@ export class AttendanceScheduleResolverService {
       scheduleStartAt: validIntervals ? scheduleStartAt : null,
       scheduleEndAt: validIntervals ? scheduleEndAt : null,
       workingIntervals: validIntervals ? workingIntervals : undefined,
-      remarks: validIntervals ? undefined : 'Working intervals overlap or have zero duration after the time-zone transition.',
+      remarks: validIntervals
+        ? undefined
+        : 'Working intervals overlap or have zero duration after the time-zone transition.',
       lateAfterMinutes: shift.lateAfterMinutes ?? globalConfig.lateAfterMinutes,
       halfDayAfterMinutes:
         shift.halfDayAfterMinutes ?? globalConfig.halfDayAfterMinutes,
@@ -1172,18 +1436,26 @@ export class AttendanceScheduleResolverService {
     assignedPolicyId?: number,
     workDate?: string,
   ): Promise<GlobalAttendanceConfiguration> {
-    const revision = this.versions && workDate
-      ? await this.attendanceCompanyConfigService.resolveForWorkDate(companyId, employeeId, workDate, assignedPolicyId)
-      : undefined;
-    const policy = revision ? revision.policy : assignedPolicyId
-      ? await this.attendanceCompanyConfigService.resolvePolicyForCompany(
-          companyId,
-          assignedPolicyId,
-        )
-      : await this.attendanceCompanyConfigService.resolveRuntimeDefaults(
-          companyId,
-          employeeId,
-        );
+    const revision =
+      this.versions && workDate
+        ? await this.attendanceCompanyConfigService.resolveForWorkDate(
+            companyId,
+            employeeId,
+            workDate,
+            assignedPolicyId,
+          )
+        : undefined;
+    const policy = revision
+      ? revision.policy
+      : assignedPolicyId
+        ? await this.attendanceCompanyConfigService.resolvePolicyForCompany(
+            companyId,
+            assignedPolicyId,
+          )
+        : await this.attendanceCompanyConfigService.resolveRuntimeDefaults(
+            companyId,
+            employeeId,
+          );
 
     return {
       policyId: policy?.id,
@@ -1221,7 +1493,13 @@ export class AttendanceScheduleResolverService {
     branchId: number | null,
     scheduleDate: string,
   ): Promise<AttendanceHoliday | null> {
-    if (this.versions) return this.versions.findHoliday(this.holidayRepository, companyId, branchId, scheduleDate);
+    if (this.versions)
+      return this.versions.findHoliday(
+        this.holidayRepository,
+        companyId,
+        branchId,
+        scheduleDate,
+      );
     const [, month, day] = scheduleDate.split('-');
     const monthDay = `${month}-${day}`;
     const qb = this.holidayRepository

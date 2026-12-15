@@ -37,15 +37,17 @@ export type EmployeeDailySchedule = {
   allowOvertime: boolean;
   nightShift?: boolean;
   worksOnRestDay?: boolean;
-  shiftSessions?: Array<SavedInterval & {
-    shiftId: number | null;
-    shiftVersionId?: string;
-    expectedMinutes: number;
-    unpaidBreakMinutes?: number;
-    night: boolean;
-    intervals: SavedInterval[];
-    punchWindows?: ResolvedAttendanceSchedule['punchWindows'];
-  }>;
+  shiftSessions?: Array<
+    SavedInterval & {
+      shiftId: number | null;
+      shiftVersionId?: string;
+      expectedMinutes: number;
+      unpaidBreakMinutes?: number;
+      night: boolean;
+      intervals: SavedInterval[];
+      punchWindows?: ResolvedAttendanceSchedule['punchWindows'];
+    }
+  >;
   availability?: Array<SavedInterval & { kind: 'ON_CALL' | 'STANDBY' }>;
   scheduled: ScheduleSpan;
   attendanceObligation: ScheduleSpan;
@@ -91,11 +93,16 @@ export function withFinalizedSchedule(
     expectedWorkMinutes: snapshot.scheduled.workingMinutes,
     isNightShift: snapshot.nightShift,
     worksOnRestDay: snapshot.worksOnRestDay,
-    shiftSessions: snapshot.shiftSessions?.map(({ startsAt, endsAt, intervals, ...session }) => ({
-      ...session, ...restoreInterval({ startsAt, endsAt }), workingIntervals: intervals.map(restoreInterval),
-    })),
+    shiftSessions: snapshot.shiftSessions?.map(
+      ({ startsAt, endsAt, intervals, ...session }) => ({
+        ...session,
+        ...restoreInterval({ startsAt, endsAt }),
+        workingIntervals: intervals.map(restoreInterval),
+      }),
+    ),
     availability: snapshot.availability?.map(({ startsAt, endsAt, kind }) => ({
-      ...restoreInterval({ startsAt, endsAt }), kind,
+      ...restoreInterval({ startsAt, endsAt }),
+      kind,
     })),
     unpaidBreakMinutes: snapshot.unpaidBreakMinutes,
     holidayName: snapshot.holidayName,

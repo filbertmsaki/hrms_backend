@@ -180,11 +180,18 @@ describe('AttendanceScheduleResolverService', () => {
   });
 
   it('uses a published employee schedule before a direct shift assignment', async () => {
-    overrides.listForRange.mockResolvedValue([{
-      id: '3', origin: 'PUBLISHED_EMPLOYEE_SCHEDULE',
-      effective_from: '2026-08-09', effective_to: '2026-08-09',
-      shift_id: 42, work_schedule_id: 8, is_off_day: false, holiday_id: null,
-    }]);
+    overrides.listForRange.mockResolvedValue([
+      {
+        id: '3',
+        origin: 'PUBLISHED_EMPLOYEE_SCHEDULE',
+        effective_from: '2026-08-09',
+        effective_to: '2026-08-09',
+        shift_id: 42,
+        work_schedule_id: 8,
+        is_off_day: false,
+        holiday_id: null,
+      },
+    ]);
 
     const resolved = await service.resolveForDate(1, 1, '2026-08-09');
 
@@ -228,11 +235,16 @@ describe('AttendanceScheduleResolverService', () => {
 
   it('loads schedule sources once for a range and keeps shift schedule precedence', async () => {
     const dates = ['2026-08-09', '2026-08-10'];
-    overrides.listForRange.mockResolvedValue([{
-      id: '4', origin: 'SHIFT_SCHEDULE',
-      effective_from: '2026-08-01', effective_to: null,
-      is_off_day: true, holiday_id: 5,
-    }]);
+    overrides.listForRange.mockResolvedValue([
+      {
+        id: '4',
+        origin: 'SHIFT_SCHEDULE',
+        effective_from: '2026-08-01',
+        effective_to: null,
+        is_off_day: true,
+        holiday_id: 5,
+      },
+    ]);
     holidayRepository.findOne.mockResolvedValue({
       id: 5,
       countsAsWorkingDay: false,
@@ -243,7 +255,12 @@ describe('AttendanceScheduleResolverService', () => {
     expect(resolved).toHaveLength(2);
     expect(resolved.every((row) => row.source === 'SHIFT_SCHEDULE')).toBe(true);
     expect(resolved.every((row) => row.isOffDay)).toBe(true);
-    expect(overrides.listForRange).toHaveBeenCalledWith(1, 1, dates[0], dates[1]);
+    expect(overrides.listForRange).toHaveBeenCalledWith(
+      1,
+      1,
+      dates[0],
+      dates[1],
+    );
     expect(shiftAssignmentBuilder.getMany).toHaveBeenCalledTimes(1);
     expect(shiftAssignmentBuilder.getOne).not.toHaveBeenCalled();
   });

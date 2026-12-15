@@ -34,12 +34,12 @@ export type ScopedAssignment = {
   rotation_group_id?: number | null;
   precedence?: number;
 };
-type ScopeAssignmentRow = ScopedAssignment & {
+export type ScopeAssignmentRow = ScopedAssignment & {
   company_id: number;
   scope_id: number;
   effective_to: string | null;
   reason: string;
-  assigned_by: number;
+  assigned_by: number | null;
   created_at: Date;
 };
 type ScopeAssignmentDetail = ScopeAssignmentRow & {
@@ -49,6 +49,29 @@ type ScopeAssignmentDetail = ScopeAssignmentRow & {
   scope_name: string | null;
 };
 type NamedOption = { id: number; name: string };
+type GroupMembership = {
+  id: string;
+  employee_id: number;
+  effective_from: string;
+  effective_to: string | null;
+};
+type AssignmentConflict = {
+  origin: WorkforceAssignmentOrigin;
+  preferred_id: number;
+  overlapping_id: number;
+  shared_dates: string;
+  employee_no: string;
+  employee_name: string;
+};
+type OverrideConflict = {
+  preferred_origin: string;
+  preferred_source_id: number;
+  overlapping_origin: string;
+  overlapping_source_id: number;
+  shared_dates: string;
+  employee_no: string;
+  employee_name: string;
+};
 
 @Injectable()
 export class AttendanceScopeAssignmentsService {
@@ -141,7 +164,9 @@ export class AttendanceScopeAssignmentsService {
 
   async listMemberships(actor: AuthenticatedUser, groupId: number) {
     const companyId = await this.companyId(actor);
-    return this.dataSource.query(
+    return this.dataSource.query<
+      (GroupMembership & { name: string; employee_no: string })[]
+    >(
       `SELECT m.id::text, m.employee_id, m.effective_from::text, m.effective_to::text,
         concat_ws(' ', e.first_name, e.last_name) AS name, e.employee_no
        FROM workforce_group_memberships m JOIN employees e ON e.id = m.employee_id AND e.company_id = m.company_id
@@ -177,7 +202,7 @@ export class AttendanceScopeAssignmentsService {
         throw new NotFoundException(
           'The group or employee does not belong to the active company.',
         );
-      const [membership] = await manager.query(
+      const [membership] = await manager.query<GroupMembership[]>(
         `INSERT INTO workforce_group_memberships (company_id, group_id, employee_id, effective_from, effective_to)
          VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING
          RETURNING id::text, employee_id, effective_from::text, effective_to::text`,
@@ -201,7 +226,7 @@ export class AttendanceScopeAssignmentsService {
     if (!/^\d{1,18}$/.test(membershipId))
       throw new BadRequestException('Invalid membership ID.');
     const to = normalizeDateInput(date, 'effective_to');
-    const rows = await this.dataSource.query(
+    const rows = await this.dataSource.query<GroupMembership[]>(
       `WITH changed AS (
         UPDATE workforce_group_memberships SET effective_to = $4
         WHERE company_id = $1 AND group_id = $2 AND id = $3
@@ -235,7 +260,7 @@ export class AttendanceScopeAssignmentsService {
   async conflicts(actor: AuthenticatedUser) {
     const companyId = await this.companyId(actor);
     const timetableEmployees = await this.timetableReaders(actor);
-    return this.dataSource.query(
+    return this.dataSource.query<AssignmentConflict[]>(
       `SELECT c.origin, c.preferred_id, c.overlapping_id, c.shared_dates::text,
          e.employee_no, concat_ws(' ',e.first_name,e.last_name) AS employee_name
        FROM workforce_assignment_conflicts c JOIN employees e ON e.company_id=c.company_id AND e.id=c.employee_id
@@ -259,7 +284,7 @@ export class AttendanceScopeAssignmentsService {
       throw new ForbiddenException('An active company is required.');
     }
     const employees = await this.access.getAccessibleEmployeeIds(actor);
-    return this.dataSource.query(
+    return this.dataSource.query<OverrideConflict[]>(
       `SELECT c.preferred_origin,c.preferred_source_id,c.overlapping_origin,c.overlapping_source_id,
          c.shared_dates::text,e.employee_no,concat_ws(' ',e.first_name,e.last_name) AS employee_name
        FROM workforce_override_conflicts c JOIN employees e ON e.company_id=c.company_id AND e.id=c.employee_id

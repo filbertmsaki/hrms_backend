@@ -134,9 +134,14 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     if (db?.isInitialized && companyId) {
       // The test creates one isolated company. Tables without a company FK
       // need explicit cleanup before removing it.
-      await db.query(`DELETE FROM attendance_payroll_inputs i USING attendance_periods p
-        WHERE i.attendance_period_id=p.id AND p.company_id=$1`, [companyId]);
-      await db.query('DELETE FROM attendance_periods WHERE company_id=$1', [companyId]);
+      await db.query(
+        `DELETE FROM attendance_payroll_inputs i USING attendance_periods p
+        WHERE i.attendance_period_id=p.id AND p.company_id=$1`,
+        [companyId],
+      );
+      await db.query('DELETE FROM attendance_periods WHERE company_id=$1', [
+        companyId,
+      ]);
       for (const table of [
         'engagement_reward_recoveries',
         'engagement_cases',
@@ -1166,17 +1171,25 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       status: 'APPROVED',
     });
     // Attendance closing is exercised separately. Payroll requires its locked transfer.
-    const overtimeWorkday = ![0, 6].includes(new Date(`${overtime.workDate}T00:00:00Z`).getUTCDay());
-    await db.getRepository(AttendanceDailySummary).save([employeeId, employees[9].id].map((employee) => ({
-      companyId,
-      employeeId: employee,
-      attendanceDate: overtime.workDate,
-      scheduleSource: 'PUBLISHED',
-      attendanceStatus: overtimeWorkday ? AttendanceStatus.PRESENT : AttendanceStatus.OFF_DAY,
-      primaryStatus: overtimeWorkday ? AttendanceStatus.PRESENT : AttendanceStatus.OFF_DAY,
-      workMinutes: overtimeWorkday ? 480 : 0,
-      finalizedAt: new Date(),
-    })));
+    const overtimeWorkday = ![0, 6].includes(
+      new Date(`${overtime.workDate}T00:00:00Z`).getUTCDay(),
+    );
+    await db.getRepository(AttendanceDailySummary).save(
+      [employeeId, employees[9].id].map((employee) => ({
+        companyId,
+        employeeId: employee,
+        attendanceDate: overtime.workDate,
+        scheduleSource: 'PUBLISHED',
+        attendanceStatus: overtimeWorkday
+          ? AttendanceStatus.PRESENT
+          : AttendanceStatus.OFF_DAY,
+        primaryStatus: overtimeWorkday
+          ? AttendanceStatus.PRESENT
+          : AttendanceStatus.OFF_DAY,
+        workMinutes: overtimeWorkday ? 480 : 0,
+        finalizedAt: new Date(),
+      })),
+    );
     await db.query(
       `WITH locked AS (
          INSERT INTO attendance_periods (company_id,start_date,end_date,status,snapshot_version,approved_by,approved_at,locked_at)
@@ -1188,7 +1201,14 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
        ) INSERT INTO attendance_payroll_inputs
          (attendance_period_id,snapshot_version,payroll_period_id,employee_id,attendance_date,reference_data,imported_by)
        SELECT period_id,version,$4,employee_id,attendance_date,result,$5 FROM saved`,
-      [companyId,overtime.workDate,employeeId,periods[0].id,maker.companyUserId,overtime.id],
+      [
+        companyId,
+        overtime.workDate,
+        employeeId,
+        periods[0].id,
+        maker.companyUserId,
+        overtime.id,
+      ],
     );
     const configureRun = async (stages: ('Review' | 'Approval')[]) =>
       call()
@@ -2750,22 +2770,24 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       (date) => ![0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay()),
     );
     await db.getRepository(AttendanceDailySummary).save(
-      rosterDates.filter((date) => date !== overtime.workDate).map((date) => {
-        const workday = workingDates.includes(date);
-        return {
-          companyId,
-          employeeId,
-          attendanceDate: date,
-          scheduleSource: 'PUBLISHED',
-          attendanceStatus: workday
-            ? AttendanceStatus.PRESENT
-            : AttendanceStatus.OFF_DAY,
-          primaryStatus: workday
-            ? AttendanceStatus.PRESENT
-            : AttendanceStatus.OFF_DAY,
-          workMinutes: workday ? 480 : 0,
-        };
-      }),
+      rosterDates
+        .filter((date) => date !== overtime.workDate)
+        .map((date) => {
+          const workday = workingDates.includes(date);
+          return {
+            companyId,
+            employeeId,
+            attendanceDate: date,
+            scheduleSource: 'PUBLISHED',
+            attendanceStatus: workday
+              ? AttendanceStatus.PRESENT
+              : AttendanceStatus.OFF_DAY,
+            primaryStatus: workday
+              ? AttendanceStatus.PRESENT
+              : AttendanceStatus.OFF_DAY,
+            workMinutes: workday ? 480 : 0,
+          };
+        }),
     );
     const completedLeave = workingDates.slice(0, 3);
     const extendedLeave = [exitDate, addDaysToDateOnly(exitDate, 1)];
@@ -3366,24 +3388,26 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .update(hire.id, { date_of_birth: `${year - 60}-01-31` });
     const priorWorkDates = buildDateOnlyRange(hireDate, priorExitDate);
     await db.getRepository(AttendanceDailySummary).save(
-      priorWorkDates.filter((date) => date !== overtime.workDate).map((date) => {
-        const workday = ![0, 6].includes(
-          new Date(`${date}T00:00:00Z`).getUTCDay(),
-        );
-        return {
-          companyId,
-          employeeId: hire.id,
-          attendanceDate: date,
-          scheduleSource: 'PUBLISHED',
-          attendanceStatus: workday
-            ? AttendanceStatus.PRESENT
-            : AttendanceStatus.OFF_DAY,
-          primaryStatus: workday
-            ? AttendanceStatus.PRESENT
-            : AttendanceStatus.OFF_DAY,
-          workMinutes: workday ? 480 : 0,
-        };
-      }),
+      priorWorkDates
+        .filter((date) => date !== overtime.workDate)
+        .map((date) => {
+          const workday = ![0, 6].includes(
+            new Date(`${date}T00:00:00Z`).getUTCDay(),
+          );
+          return {
+            companyId,
+            employeeId: hire.id,
+            attendanceDate: date,
+            scheduleSource: 'PUBLISHED',
+            attendanceStatus: workday
+              ? AttendanceStatus.PRESENT
+              : AttendanceStatus.OFF_DAY,
+            primaryStatus: workday
+              ? AttendanceStatus.PRESENT
+              : AttendanceStatus.OFF_DAY,
+            workMinutes: workday ? 480 : 0,
+          };
+        }),
     );
     const priorExit = await db.getRepository(OffboardingRequest).save({
       company_id: companyId,

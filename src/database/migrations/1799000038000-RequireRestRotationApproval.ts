@@ -35,11 +35,14 @@ export class RequireRestRotationApproval1799000038000 implements MigrationInterf
       CREATE INDEX workforce_rest_rotation_decision_queue
         ON workforce_rest_rotation_proposals (company_id,status,submitted_at);
     `);
-    await ensurePermissions(queryRunner, [{
-      name: approvalPermission,
-      displayName: 'Approve rest-day rotation proposals',
-      description: 'Review and approve or reject rest-day rotation proposals submitted by another user',
-    }]);
+    await ensurePermissions(queryRunner, [
+      {
+        name: approvalPermission,
+        displayName: 'Approve rest-day rotation proposals',
+        description:
+          'Review and approve or reject rest-day rotation proposals submitted by another user',
+      },
+    ]);
     await grantPermissionsToSystemRoles(queryRunner, {
       COMPANY_ADMIN: [approvalPermission],
       HR_ADMIN: [approvalPermission],

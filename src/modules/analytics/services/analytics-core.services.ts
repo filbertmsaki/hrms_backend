@@ -1647,9 +1647,15 @@ export class AnalyticsSnapshotService {
         status: row.attendance_status ?? 'UNKNOWN',
         workMinutes: row.work_minutes ?? 0,
         lateMinutes: row.late_minutes ?? 0,
-        missingPunchCount: row.punch_status === 'MISSING_BOTH' ? 2
-          : row.punch_status === 'MISSING_CHECK_IN' || row.punch_status === 'MISSING_CHECK_OUT' ? 1
-            : row.punch_status ? 0 : (row.check_in_at ? 0 : 1) + (row.check_out_at ? 0 : 1),
+        missingPunchCount:
+          row.punch_status === 'MISSING_BOTH'
+            ? 2
+            : row.punch_status === 'MISSING_CHECK_IN' ||
+                row.punch_status === 'MISSING_CHECK_OUT'
+              ? 1
+              : row.punch_status
+                ? 0
+                : (row.check_in_at ? 0 : 1) + (row.check_out_at ? 0 : 1),
         finalizedAt: sqlDateOrNull(row.finalized_at),
         sourceSnapshotHash: hash(row),
         snapshotRunId: run.id,

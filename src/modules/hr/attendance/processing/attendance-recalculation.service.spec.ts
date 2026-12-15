@@ -63,10 +63,12 @@ describe('AttendanceRecalculationService', () => {
       update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     advisoryLocks = {
-      runWithLock: jest.fn(async (_key: string, apply: () => Promise<unknown>) => ({
-        acquired: true,
-        result: await apply(),
-      })),
+      runWithLock: jest.fn(
+        async (_key: string, apply: () => Promise<unknown>) => ({
+          acquired: true,
+          result: await apply(),
+        }),
+      ),
     };
     attendanceProcessingService = {
       processRange: jest.fn().mockResolvedValue({ status: 'SUCCESS' }),
@@ -181,14 +183,31 @@ describe('AttendanceRecalculationService', () => {
 
   it('reclaims an interrupted job under its advisory lock and fences the result by attempt', async () => {
     jobRepository.findOne.mockResolvedValue({
-      id: 41, companyId: 3, employeeId: 7, dateFrom: '2026-07-01', dateTo: '2026-07-01',
-      status: AttendanceProcessingJobStatusEnum.PROCESSING, attempts: 2, lockManaged: true,
+      id: 41,
+      companyId: 3,
+      employeeId: 7,
+      dateFrom: '2026-07-01',
+      dateTo: '2026-07-01',
+      status: AttendanceProcessingJobStatusEnum.PROCESSING,
+      attempts: 2,
+      lockManaged: true,
     });
-    await expect(service.executeJob(41)).resolves.toMatchObject({ status: AttendanceProcessingJobStatusEnum.SUCCESS });
-    expect(advisoryLocks.runWithLock).toHaveBeenCalledWith('attendance:recalculation:41', expect.any(Function));
+    await expect(service.executeJob(41)).resolves.toMatchObject({
+      status: AttendanceProcessingJobStatusEnum.SUCCESS,
+    });
+    expect(advisoryLocks.runWithLock).toHaveBeenCalledWith(
+      'attendance:recalculation:41',
+      expect.any(Function),
+    );
     expect(jobRepository.update).toHaveBeenCalledWith(
-      { id: 41, attempts: 3, status: AttendanceProcessingJobStatusEnum.PROCESSING },
-      expect.objectContaining({ status: AttendanceProcessingJobStatusEnum.SUCCESS }),
+      {
+        id: 41,
+        attempts: 3,
+        status: AttendanceProcessingJobStatusEnum.PROCESSING,
+      },
+      expect.objectContaining({
+        status: AttendanceProcessingJobStatusEnum.SUCCESS,
+      }),
     );
   });
 

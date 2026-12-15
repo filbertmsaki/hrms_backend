@@ -3582,19 +3582,21 @@ export class EmployeesService {
       return 'No default timetable is set up, so no shift was assigned. Assign a timetable from attendance.';
     }
 
-    const assign = (transaction: EntityManager) => writeWorkforceAssignment(
-      transaction,
-      companyId,
-      actor.companyMembershipId ?? null,
-      {
-        scope_type: 'EMPLOYEE',
-        scope_id: employee.id,
-        timetable_id: timetable.id,
-        effective_from: employee.hire_date ?? new Date().toISOString().slice(0, 10),
-        reason: 'Default work schedule assigned during employee creation',
-      },
-      'default',
-    );
+    const assign = (transaction: EntityManager) =>
+      writeWorkforceAssignment(
+        transaction,
+        companyId,
+        actor.companyMembershipId ?? null,
+        {
+          scope_type: 'EMPLOYEE',
+          scope_id: employee.id,
+          timetable_id: timetable.id,
+          effective_from:
+            employee.hire_date ?? new Date().toISOString().slice(0, 10),
+          reason: 'Default work schedule assigned during employee creation',
+        },
+        'default',
+      );
     if (manager) await assign(manager);
     else await this.dataSource.transaction(assign);
     return null;

@@ -16,7 +16,11 @@ import { Timetable } from '../timetable/timetables/entities/timetable.entity';
 import { TimetableStatusEnum } from '../timetable/timetables/enums/timetable-status.enum';
 import { TimetableTypeEnum } from '../timetable/timetables/enums/timetable-type.enum';
 import { formatDateOnly } from '../../shared/hr.utils';
-import { WorkforceConfiguration, WorkforceConfigurationVersion, WorkforceConfigurationVersionsService } from './workforce-configuration-versions.service';
+import {
+  WorkforceConfiguration,
+  WorkforceConfigurationVersion,
+  WorkforceConfigurationVersionsService,
+} from './workforce-configuration-versions.service';
 import { WorkforceOrganizationService } from './workforce-organization.service';
 
 type TimetableScheduleSourceRule = 'DAY' | 'ROTATION' | 'OVERRIDE';
@@ -109,13 +113,14 @@ export class TimetableScheduleGenerationService {
     companyDefaultOnly = false,
   ): Promise<TimetableScheduleDefinition | null> {
     const employee = await this.findEmployee(companyId, employeeId);
-    const resolution = companyDefaultOnly ? await this.resolveDefaultContext(companyId, employee, scheduleDate)
+    const resolution = companyDefaultOnly
+      ? await this.resolveDefaultContext(companyId, employee, scheduleDate)
       : await this.resolveTimetableContext(
-      companyId,
-      employeeId,
-      scheduleDate,
-      employee,
-    );
+          companyId,
+          employeeId,
+          scheduleDate,
+          employee,
+        );
     if (!resolution) {
       return null;
     }
@@ -200,16 +205,17 @@ export class TimetableScheduleGenerationService {
             (!assignment.effectiveTo || assignment.effectiveTo >= date),
         ),
     );
-    const defaultTimetable = hasUnassignedDate && !this.versions
-      ? await this.timetableRepository.findOne({
-          where: {
-            companyId,
-            isDefault: true,
-            status: TimetableStatusEnum.ACTIVE,
-          },
-          order: { updatedAt: 'DESC', id: 'DESC' },
-        })
-      : null;
+    const defaultTimetable =
+      hasUnassignedDate && !this.versions
+        ? await this.timetableRepository.findOne({
+            where: {
+              companyId,
+              isDefault: true,
+              status: TimetableStatusEnum.ACTIVE,
+            },
+            order: { updatedAt: 'DESC', id: 'DESC' },
+          })
+        : null;
 
     const buildDefinition = async (scheduleDate: string) => {
       const assignment = assignments.find(
@@ -218,10 +224,20 @@ export class TimetableScheduleGenerationService {
           (!candidate.effectiveTo || candidate.effectiveTo >= scheduleDate),
       );
       if (!assignment && this.versions) {
-        const historicalDefault = await this.resolveDefaultContext(companyId, employee, scheduleDate);
-        return historicalDefault ? this.buildScheduleDefinitionFromContext(
-          companyId, employeeId, scheduleDate, employee, historicalDefault,
-        ) : null;
+        const historicalDefault = await this.resolveDefaultContext(
+          companyId,
+          employee,
+          scheduleDate,
+        );
+        return historicalDefault
+          ? this.buildScheduleDefinitionFromContext(
+              companyId,
+              employeeId,
+              scheduleDate,
+              employee,
+              historicalDefault,
+            )
+          : null;
       }
       const resolution: TimetableResolutionContext | null = assignment
         ? timetableById.has(assignment.timetableId)
@@ -277,30 +293,55 @@ export class TimetableScheduleGenerationService {
     resolution: TimetableResolutionContext,
   ): Promise<TimetableScheduleDefinition | null> {
     const { effectiveFrom, assignmentSource } = resolution;
-    const version = resolution.version ?? await this.versions?.find(companyId, 'WORK_SCHEDULE', resolution.timetable.id, scheduleDate);
+    const version =
+      resolution.version ??
+      (await this.versions?.find(
+        companyId,
+        'WORK_SCHEDULE',
+        resolution.timetable.id,
+        scheduleDate,
+      ));
     if (this.versions && !version?.configuration) return null;
     const configuration = version?.configuration ?? undefined;
-    const timetable = configuration && this.versions
-      ? this.versions.hydrate(this.timetableRepository, configuration.master)
-      : resolution.timetable;
-    if (configuration && timetable.status !== TimetableStatusEnum.ACTIVE) return null;
-    const organization = await this.organization?.find(companyId, employeeId, scheduleDate);
-    const branchId = organization ? organization.branch_id : employee?.primary_branch_id ?? null;
+    const timetable =
+      configuration && this.versions
+        ? this.versions.hydrate(this.timetableRepository, configuration.master)
+        : resolution.timetable;
+    if (configuration && timetable.status !== TimetableStatusEnum.ACTIVE)
+      return null;
+    const organization = await this.organization?.find(
+      companyId,
+      employeeId,
+      scheduleDate,
+    );
+    const branchId = organization
+      ? organization.branch_id
+      : (employee?.primary_branch_id ?? null);
     const holiday = await this.resolveHoliday(
       companyId,
       branchId,
       scheduleDate,
     );
-    const storedHolidayRule = holiday && configuration?.holidayRules?.find((rule) => rule.holiday_group_id === holiday.holidayGroupId);
+    const storedHolidayRule =
+      holiday &&
+      configuration?.holidayRules?.find(
+        (rule) => rule.holiday_group_id === holiday.holidayGroupId,
+      );
     const holidayRule = configuration
-      ? (storedHolidayRule && this.versions ? this.versions.hydrate(this.timetableHolidayRuleRepository, storedHolidayRule) : null)
-      : holiday ? await this.timetableHolidayRuleRepository.findOne({
-          where: {
-            timetableId: timetable.id,
-            holidayGroupId: holiday.holidayGroupId,
-          },
-        })
-      : null;
+      ? storedHolidayRule && this.versions
+        ? this.versions.hydrate(
+            this.timetableHolidayRuleRepository,
+            storedHolidayRule,
+          )
+        : null
+      : holiday
+        ? await this.timetableHolidayRuleRepository.findOne({
+            where: {
+              timetableId: timetable.id,
+              holidayGroupId: holiday.holidayGroupId,
+            },
+          })
+        : null;
 
     let baseSchedule =
       timetable.timetableType === TimetableTypeEnum.ROTATIONAL
@@ -417,18 +458,31 @@ export class TimetableScheduleGenerationService {
     return this.resolveDefaultContext(companyId, employee, scheduleDate);
   }
 
-  private async resolveDefaultContext(companyId: number, employee: Employee | null, scheduleDate: string): Promise<TimetableResolutionContext | null> {
-    const version = await this.versions?.findCompanyDefault(companyId, 'WORK_SCHEDULE', scheduleDate);
+  private async resolveDefaultContext(
+    companyId: number,
+    employee: Employee | null,
+    scheduleDate: string,
+  ): Promise<TimetableResolutionContext | null> {
+    const version = await this.versions?.findCompanyDefault(
+      companyId,
+      'WORK_SCHEDULE',
+      scheduleDate,
+    );
     const timetable = this.versions
-      ? (version?.configuration ? this.versions.hydrate(this.timetableRepository, version.configuration.master) : null)
+      ? version?.configuration
+        ? this.versions.hydrate(
+            this.timetableRepository,
+            version.configuration.master,
+          )
+        : null
       : await this.timetableRepository.findOne({
-      where: {
-        companyId,
-        isDefault: true,
-        status: TimetableStatusEnum.ACTIVE,
-      },
-      order: { updatedAt: 'DESC', id: 'DESC' },
-    });
+          where: {
+            companyId,
+            isDefault: true,
+            status: TimetableStatusEnum.ACTIVE,
+          },
+          order: { updatedAt: 'DESC', id: 'DESC' },
+        });
     if (!timetable) {
       return null;
     }
@@ -462,10 +516,16 @@ export class TimetableScheduleGenerationService {
     configuration?: WorkforceConfiguration,
   ): Promise<TimetableBaseSchedule | null> {
     const dayOfWeek = this.getDayOfWeek(scheduleDate);
-    const historicalDay = configuration?.days?.find((day) => day.day_of_week === dayOfWeek);
+    const historicalDay = configuration?.days?.find(
+      (day) => day.day_of_week === dayOfWeek,
+    );
     const day = configuration
-      ? (historicalDay && this.versions ? this.versions.hydrate(this.timetableDayRepository, historicalDay) : null)
-      : await this.timetableDayRepository.findOne({ where: { timetableId, dayOfWeek } });
+      ? historicalDay && this.versions
+        ? this.versions.hydrate(this.timetableDayRepository, historicalDay)
+        : null
+      : await this.timetableDayRepository.findOne({
+          where: { timetableId, dayOfWeek },
+        });
 
     if (!day) {
       return allowHolidayFallback
@@ -481,18 +541,30 @@ export class TimetableScheduleGenerationService {
         : null;
     }
 
-    const historicalOptions = configuration?.dayOptions?.filter((option) => option.timetable_day_id === day.id);
-    const historicalPrimary = historicalOptions?.find((option) => option.is_primary === true);
+    const historicalOptions = configuration?.dayOptions?.filter(
+      (option) => option.timetable_day_id === day.id,
+    );
+    const historicalPrimary = historicalOptions?.find(
+      (option) => option.is_primary === true,
+    );
     const options = configuration
-      ? (historicalPrimary && this.versions ? [this.versions.hydrate(this.timetableDayShiftOptionRepository, historicalPrimary)] : [])
+      ? historicalPrimary && this.versions
+        ? [
+            this.versions.hydrate(
+              this.timetableDayShiftOptionRepository,
+              historicalPrimary,
+            ),
+          ]
+        : []
       : await this.timetableDayShiftOptionRepository.find({
-      where: { timetableDayId: day.id, isPrimary: true },
-      order: { priorityOrder: 'ASC', id: 'ASC' },
-    });
-    const configuredOptions = configuration ? historicalOptions?.length ?? 0
+          where: { timetableDayId: day.id, isPrimary: true },
+          order: { priorityOrder: 'ASC', id: 'ASC' },
+        });
+    const configuredOptions = configuration
+      ? (historicalOptions?.length ?? 0)
       : await this.timetableDayShiftOptionRepository.count({
-        where: { timetableDayId: day.id },
-      });
+          where: { timetableDayId: day.id },
+        });
     const primaryOption = options[0];
     return {
       shiftId:
@@ -510,7 +582,11 @@ export class TimetableScheduleGenerationService {
       flexibleStartFrom: day.allowFlexibleTime ? day.flexibleStartFrom : null,
       flexibleStartTo: day.allowFlexibleTime ? day.flexibleStartTo : null,
       minimumWorkMinutes: day.minimumWorkMinutes,
-      unpaidBreakMinutes: configuration ? (day.breakRequired ? Math.max(0, day.breakMinutes ?? 0) : 0) : undefined,
+      unpaidBreakMinutes: configuration
+        ? day.breakRequired
+          ? Math.max(0, day.breakMinutes ?? 0)
+          : 0
+        : undefined,
     };
   }
 
@@ -520,17 +596,24 @@ export class TimetableScheduleGenerationService {
     scheduleDate: string,
     configuration?: WorkforceConfiguration,
   ): Promise<TimetableBaseSchedule | null> {
-    const historicalRotation = configuration?.rotations?.find((rotation) => rotation.status === TimetableRotationStatusEnum.ACTIVE);
+    const historicalRotation = configuration?.rotations?.find(
+      (rotation) => rotation.status === TimetableRotationStatusEnum.ACTIVE,
+    );
     const rotation = configuration
-      ? (historicalRotation && this.versions ? this.versions.hydrate(this.timetableRotationRepository, historicalRotation) : null)
+      ? historicalRotation && this.versions
+        ? this.versions.hydrate(
+            this.timetableRotationRepository,
+            historicalRotation,
+          )
+        : null
       : await this.timetableRotationRepository.findOne({
-      where: {
-        companyId: timetable.companyId,
-        timetableId: timetable.id,
-        status: TimetableRotationStatusEnum.ACTIVE,
-      },
-      order: { id: 'ASC' },
-    });
+          where: {
+            companyId: timetable.companyId,
+            timetableId: timetable.id,
+            status: TimetableRotationStatusEnum.ACTIVE,
+          },
+          order: { id: 'ASC' },
+        });
 
     if (!rotation || rotation.cycleDays < 1) {
       return null;
@@ -541,12 +624,19 @@ export class TimetableScheduleGenerationService {
       scheduleDate,
       rotation.cycleDays,
     );
-    const historicalRule = configuration?.rotationRules?.find((rule) => rule.rotation_id === rotation.id && rule.day_index === dayIndex);
+    const historicalRule = configuration?.rotationRules?.find(
+      (rule) => rule.rotation_id === rotation.id && rule.day_index === dayIndex,
+    );
     const rotationRule = configuration
-      ? (historicalRule && this.versions ? this.versions.hydrate(this.timetableRotationRuleRepository, historicalRule) : null)
+      ? historicalRule && this.versions
+        ? this.versions.hydrate(
+            this.timetableRotationRuleRepository,
+            historicalRule,
+          )
+        : null
       : await this.timetableRotationRuleRepository.findOne({
-      where: { rotationId: rotation.id, dayIndex },
-    });
+          where: { rotationId: rotation.id, dayIndex },
+        });
 
     if (!rotationRule) {
       return null;
@@ -593,7 +683,13 @@ export class TimetableScheduleGenerationService {
     branchId: number | null,
     scheduleDate: string,
   ): Promise<AttendanceHoliday | null> {
-    if (this.versions) return this.versions.findHoliday(this.holidayRepository, companyId, branchId, scheduleDate);
+    if (this.versions)
+      return this.versions.findHoliday(
+        this.holidayRepository,
+        companyId,
+        branchId,
+        scheduleDate,
+      );
     const [, month, day] = scheduleDate.split('-');
     const monthDay = `${month}-${day}`;
     const qb = this.holidayRepository

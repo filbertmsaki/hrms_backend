@@ -776,7 +776,10 @@ export class EmployeeSelfServiceService {
         today,
       );
     let scheduledBreakMinutes = resolvedSchedule?.unpaidBreakMinutes ?? 0;
-    if (resolvedSchedule?.unpaidBreakMinutes === undefined && resolvedSchedule?.shiftId) {
+    if (
+      resolvedSchedule?.unpaidBreakMinutes === undefined &&
+      resolvedSchedule?.shiftId
+    ) {
       const shiftBreaks = await this.shiftBreakRepository.find({
         where: { shiftId: resolvedSchedule.shiftId },
       });
@@ -785,7 +788,10 @@ export class EmployeeSelfServiceService {
           item.isPaid ? total : total + Math.max(0, item.durationMinutes ?? 0),
         0,
       );
-    } else if (resolvedSchedule?.unpaidBreakMinutes === undefined && resolvedSchedule?.timetableId) {
+    } else if (
+      resolvedSchedule?.unpaidBreakMinutes === undefined &&
+      resolvedSchedule?.timetableId
+    ) {
       const dayOfWeek = new Date(`${today}T00:00:00Z`).getUTCDay();
       const timetableDay = await this.timetableDayRepository.findOne({
         where: { timetableId: resolvedSchedule.timetableId, dayOfWeek },
@@ -797,9 +803,19 @@ export class EmployeeSelfServiceService {
 
     const summary = summaryResponse.data[0] ?? null;
     const splitShift = (resolvedSchedule?.workingIntervals?.length ?? 0) > 1;
-    const currentSession = splitShift ? await this.attendanceMobilePunchesService.getEmployeePunchState(companyId, employeeId, new Date()) : null;
+    const currentSession = splitShift
+      ? await this.attendanceMobilePunchesService.getEmployeePunchState(
+          companyId,
+          employeeId,
+          new Date(),
+        )
+      : null;
     const punchState = currentSession
-      ? (currentSession.hasCheckOut ? 'checked_out' : currentSession.hasCheckIn ? 'checked_in' : 'not_checked_in')
+      ? currentSession.hasCheckOut
+        ? 'checked_out'
+        : currentSession.hasCheckIn
+          ? 'checked_in'
+          : 'not_checked_in'
       : this.resolvePunchState(punches, summary);
     const firstPunch = punches[0] ?? null;
     const lastPunch = punches.length > 0 ? punches[punches.length - 1] : null;
@@ -911,9 +927,16 @@ export class EmployeeSelfServiceService {
           scheduleSnapshot: true,
         },
       }),
-      this.attendanceScheduleResolverService.dailyPlans?.(companyId, employeeId, fromDate, toDate) ?? [],
+      this.attendanceScheduleResolverService.dailyPlans?.(
+        companyId,
+        employeeId,
+        fromDate,
+        toDate,
+      ) ?? [],
     ]);
-    const plansByDate = new Map(plans.map((plan) => [plan.date, plan.snapshot] as const));
+    const plansByDate = new Map(
+      plans.map((plan) => [plan.date, plan.snapshot] as const),
+    );
     const processedByDate = new Map(
       processed.map((row) => [row.attendanceDate, row]),
     );
@@ -921,8 +944,13 @@ export class EmployeeSelfServiceService {
       schedules.map(async (current) => {
         const record = processedByDate.get(current.scheduleDate);
         const plan = plansByDate.get(current.scheduleDate);
-        const snapshot = record?.finalizedAt ? record.scheduleSnapshot : plan ?? record?.scheduleSnapshot;
-        const schedule = withFinalizedSchedule(current, record?.finalizedAt ? snapshot : null);
+        const snapshot = record?.finalizedAt
+          ? record.scheduleSnapshot
+          : (plan ?? record?.scheduleSnapshot);
+        const schedule = withFinalizedSchedule(
+          current,
+          record?.finalizedAt ? snapshot : null,
+        );
         return {
           date: schedule.scheduleDate,
           source:
@@ -936,20 +964,27 @@ export class EmployeeSelfServiceService {
           policy_id: schedule.policyId ?? null,
           expected_work_minutes: schedule.expectedWorkMinutes ?? null,
           shift_sessions: snapshot?.shiftSessions ?? [],
-          availability: (schedule.availability ?? []).map(({ kind, startAt, endAt }) => ({
-            kind, starts_at: startAt, ends_at: endAt,
-            start_time: this.formatTimeInTimezone(startAt, schedule.timezone),
-            end_time: this.formatTimeInTimezone(endAt, schedule.timezone),
-          })),
-          working_intervals: schedule.workingIntervals?.map(({ startAt, endAt }) => ({
-            starts_at: startAt,
-            ends_at: endAt,
-            start_time: this.formatTimeInTimezone(startAt, schedule.timezone),
-            end_time: this.formatTimeInTimezone(endAt, schedule.timezone),
-          })),
+          availability: (schedule.availability ?? []).map(
+            ({ kind, startAt, endAt }) => ({
+              kind,
+              starts_at: startAt,
+              ends_at: endAt,
+              start_time: this.formatTimeInTimezone(startAt, schedule.timezone),
+              end_time: this.formatTimeInTimezone(endAt, schedule.timezone),
+            }),
+          ),
+          working_intervals: schedule.workingIntervals?.map(
+            ({ startAt, endAt }) => ({
+              starts_at: startAt,
+              ends_at: endAt,
+              start_time: this.formatTimeInTimezone(startAt, schedule.timezone),
+              end_time: this.formatTimeInTimezone(endAt, schedule.timezone),
+            }),
+          ),
           schedule_snapshot:
             snapshot &&
-            (record?.finalizedAt || plan ||
+            (record?.finalizedAt ||
+              plan ||
               (snapshot.source === current.source &&
                 snapshot.shiftId === current.shiftId &&
                 snapshot.workScheduleId === current.timetableId &&

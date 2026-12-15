@@ -6,6 +6,7 @@ import {
 import { EntityManager } from 'typeorm';
 import { normalizeDateInput } from '../../shared/hr.utils';
 import { CreateAttendanceScopeAssignmentDto } from '../processing/dtos/create-attendance-scope-assignment.dto';
+import type { ScopeAssignmentRow } from '../processing/attendance-scope-assignments.service';
 
 const assignmentScopeTables = {
   BRANCH: 'branches',
@@ -174,7 +175,7 @@ export async function writeWorkforceAssignment(
       : dto.shift_id
         ? 'SHIFT_ASSIGNMENT'
         : 'EMPLOYEE_TIMETABLE';
-  const [assignment] = await manager.query(
+  const [assignment] = await manager.query<ScopeAssignmentRow[]>(
     `INSERT INTO workforce_assignments
       (company_id,scope_type,scope_id,effective_from,effective_to,shift_id,policy_id,working_days,reason,assigned_by,timetable_id,origin)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)

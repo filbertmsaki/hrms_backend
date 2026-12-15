@@ -74,20 +74,36 @@ export class AttendanceCompanyConfigService {
     workDate: string,
     assignedPolicyId?: number,
   ): Promise<{ policy: AttendancePolicy | null; versionId?: string }> {
-    const employee = !assignedPolicyId && employeeId
-      ? await this.employeeRepository?.findOne({ where: { id: employeeId, company_id: companyId } })
-      : null;
+    const employee =
+      !assignedPolicyId && employeeId
+        ? await this.employeeRepository?.findOne({
+            where: { id: employeeId, company_id: companyId },
+          })
+        : null;
     const metadataPolicy = Number(employee?.metadata?.attendance_policy_id);
-    const policyId = assignedPolicyId ?? (Number.isInteger(metadataPolicy) && metadataPolicy > 0 ? metadataPolicy : undefined);
+    const policyId =
+      assignedPolicyId ??
+      (Number.isInteger(metadataPolicy) && metadataPolicy > 0
+        ? metadataPolicy
+        : undefined);
     const version = policyId
       ? await this.versions?.find(companyId, 'POLICY', policyId, workDate)
       : undefined;
-    const selected = version?.configuration ? version
-      : policyId && assignedPolicyId ? undefined
-      : await this.versions?.findCompanyDefault(companyId, 'POLICY', workDate);
+    const selected = version?.configuration
+      ? version
+      : policyId && assignedPolicyId
+        ? undefined
+        : await this.versions?.findCompanyDefault(
+            companyId,
+            'POLICY',
+            workDate,
+          );
     return selected?.configuration && this.versions
       ? {
-          policy: this.versions.hydrate(this.attendancePolicyRepository, selected.configuration.master),
+          policy: this.versions.hydrate(
+            this.attendancePolicyRepository,
+            selected.configuration.master,
+          ),
           versionId: selected.id,
         }
       : { policy: null };

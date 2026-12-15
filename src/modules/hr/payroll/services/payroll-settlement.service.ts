@@ -607,24 +607,35 @@ export class PayrollSettlementService {
           outstanding === 0n,
         );
       }
-      if (dto.kind === 'SETTLEMENT' && outstanding === 0n &&
-          (result.arrears?.length || result.employeeDeductions?.length)) {
+      if (
+        dto.kind === 'SETTLEMENT' &&
+        outstanding === 0n &&
+        (result.arrears?.length || result.employeeDeductions?.length)
+      ) {
         const employee = await manager.getRepository(Employee).findOne({
           where: { company_id: run.companyId, id: result.employeeId },
           select: { company_user_id: true },
         });
-        if (employee?.company_user_id) await this.notifications.createAndPush({
-          company_id: run.companyId,
-          receiver_company_user_id: employee.company_user_id,
-          sender_company_user_id: this.access.ensureActorMembershipId(actor),
-          title: 'Payroll adjustments settled',
-          message: 'Your settled payroll adjustments are available in My Finance.',
-          related_module: 'PAYROLL',
-          entity_type: 'PAYROLL_SETTLEMENT',
-          entity_id: String(saved.id),
-          action_url: result.arrears?.length ? '/dashboard/me/finance/arrears' : '/dashboard/me/finance/deductions',
-          dedupe_key: `payroll:adjustments:settled:${saved.id}`,
-        }, manager);
+        if (employee?.company_user_id)
+          await this.notifications.createAndPush(
+            {
+              company_id: run.companyId,
+              receiver_company_user_id: employee.company_user_id,
+              sender_company_user_id:
+                this.access.ensureActorMembershipId(actor),
+              title: 'Payroll adjustments settled',
+              message:
+                'Your settled payroll adjustments are available in My Finance.',
+              related_module: 'PAYROLL',
+              entity_type: 'PAYROLL_SETTLEMENT',
+              entity_id: String(saved.id),
+              action_url: result.arrears?.length
+                ? '/dashboard/me/finance/arrears'
+                : '/dashboard/me/finance/deductions',
+              dedupe_key: `payroll:adjustments:settled:${saved.id}`,
+            },
+            manager,
+          );
       }
       await this.finalSettlementPosting.onRunPayment(
         manager,

@@ -96,10 +96,8 @@ export type PayrollArrearsAllocation = {
   outstandingAfter: string;
 };
 
-const { toCents, fromCents } = {
-  toCents: Money.toCents.bind(Money),
-  fromCents: Money.fromCents.bind(Money),
-};
+const toCents: typeof Money.toCents = (value) => Money.toCents(value);
+const fromCents: typeof Money.fromCents = (value) => Money.fromCents(value);
 const schedulingStates = [
   PayrollPeriodStatusEnum.SCHEDULED,
   PayrollPeriodStatusEnum.OPEN,

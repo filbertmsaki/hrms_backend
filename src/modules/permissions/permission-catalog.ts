@@ -1746,7 +1746,8 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
   {
     name: 'rest_day_rotations:approve',
     displayName: 'Approve rest-day rotation proposals',
-    description: 'Review and approve or reject rest-day rotation proposals submitted by another user',
+    description:
+      'Review and approve or reject rest-day rotation proposals submitted by another user',
   },
   {
     name: 'shift_schedules:delete',
@@ -2861,7 +2862,8 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
   {
     name: 'payroll:arrears-generate',
     displayName: 'Generate payroll arrears',
-    description: 'Compare approved employee compensation with historical payroll',
+    description:
+      'Compare approved employee compensation with historical payroll',
   },
   {
     name: 'payroll:deductions-read',

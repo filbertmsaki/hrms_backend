@@ -193,7 +193,14 @@ export class AttendanceRotationService {
          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(r.payload->'assignments') item
                          WHERE NOT ((item->>'employee_id')::int=ANY($5::int[])))
        )) ORDER BY (r.status IN ('PENDING','APPROVED')) DESC,r.submitted_at DESC LIMIT 100`,
-      [access.companyId, access.employees === null, access.departments, access.branches, access.employees, actor.companyMembershipId],
+      [
+        access.companyId,
+        access.employees === null,
+        access.departments,
+        access.branches,
+        access.employees,
+        actor.companyMembershipId,
+      ],
     );
   }
 
@@ -206,49 +213,96 @@ export class AttendanceRotationService {
       const [proposal] = await manager.query<RotationProposal[]>(
         `INSERT INTO workforce_rest_rotation_proposals (company_id,scope_type,scope_id,month,payload,submitted_by)
          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING *`,
-        [access.companyId, scope.type, scope.id, `${dto.month}-01`, dto, actor.companyMembershipId],
+        [
+          access.companyId,
+          scope.type,
+          scope.id,
+          `${dto.month}-01`,
+          dto,
+          actor.companyMembershipId,
+        ],
       );
-      if (!proposal) throw new ConflictException('A rotation proposal is already open for this scope and month.');
-      await this.audit.log({
-        companyId: access.companyId, entityType: 'REST_ROTATION_PROPOSAL', entityId: proposal.id,
-        action: 'SUBMIT', actorUserId: actor.id, afterState: { status: proposal.status },
-      }, manager);
+      if (!proposal)
+        throw new ConflictException(
+          'A rotation proposal is already open for this scope and month.',
+        );
+      await this.audit.log(
+        {
+          companyId: access.companyId,
+          entityType: 'REST_ROTATION_PROPOSAL',
+          entityId: proposal.id,
+          action: 'SUBMIT',
+          actorUserId: actor.id,
+          afterState: { status: proposal.status },
+        },
+        manager,
+      );
       return proposal;
     });
   }
 
-  async decideProposal(actor: AuthenticatedUser, id: number, decision: ReviewAttendanceScheduleChangeDto) {
+  async decideProposal(
+    actor: AuthenticatedUser,
+    id: number,
+    decision: ReviewAttendanceScheduleChangeDto,
+  ) {
     const access = await this.rotationAccess(actor);
     return this.dataSource.transaction(async (manager) => {
       await this.lockSchedules(manager, access.companyId);
       const before = await this.proposalForUpdate(access, id, manager);
       if (before.submitted_by === actor.companyMembershipId) {
-        throw new ForbiddenException('A different user must review the rotation proposal.');
+        throw new ForbiddenException(
+          'A different user must review the rotation proposal.',
+        );
       }
-      if (before.status !== 'PENDING' && !(before.status === 'APPROVED' && decision.status === 'REJECTED')) {
-        throw new ConflictException('The rotation proposal is no longer awaiting this decision.');
+      if (
+        before.status !== 'PENDING' &&
+        !(before.status === 'APPROVED' && decision.status === 'REJECTED')
+      ) {
+        throw new ConflictException(
+          'The rotation proposal is no longer awaiting this decision.',
+        );
       }
       const note = decision.note?.trim() || null;
-      if (decision.status === 'REJECTED' && !note) throw new BadRequestException('Enter a rejection reason.');
-      if (decision.status === 'APPROVED') await this.validateRotation(access, before.payload, manager);
+      if (decision.status === 'REJECTED' && !note)
+        throw new BadRequestException('Enter a rejection reason.');
+      if (decision.status === 'APPROVED')
+        await this.validateRotation(access, before.payload, manager);
       const [after] = await manager.query<RotationProposal[]>(
         `WITH changed AS (
            UPDATE workforce_rest_rotation_proposals
            SET status=$3,reviewed_by=$4,reviewed_at=clock_timestamp(),decision_note=$5
            WHERE company_id=$1 AND id=$2 RETURNING *
          ) SELECT * FROM changed`,
-        [access.companyId,id,decision.status,actor.companyMembershipId,note],
+        [
+          access.companyId,
+          id,
+          decision.status,
+          actor.companyMembershipId,
+          note,
+        ],
       );
-      await this.audit.log({
-        companyId: access.companyId, entityType: 'REST_ROTATION_PROPOSAL', entityId: id,
-        action: decision.status, actorUserId: actor.id, beforeState: { status: before.status },
-        afterState: { status: after.status, note },
-      }, manager);
+      await this.audit.log(
+        {
+          companyId: access.companyId,
+          entityType: 'REST_ROTATION_PROPOSAL',
+          entityId: id,
+          action: decision.status,
+          actorUserId: actor.id,
+          beforeState: { status: before.status },
+          afterState: { status: after.status, note },
+        },
+        manager,
+      );
       return after;
     });
   }
 
-  private async proposalForUpdate(access: RotationAccess, id: number, manager: EntityManager) {
+  private async proposalForUpdate(
+    access: RotationAccess,
+    id: number,
+    manager: EntityManager,
+  ) {
     const [proposal] = await manager.query<RotationProposal[]>(
       `SELECT * FROM workforce_rest_rotation_proposals r WHERE r.company_id=$1 AND r.id=$2
        AND ($3 OR (
@@ -257,60 +311,71 @@ export class AttendanceRotationService {
          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(r.payload->'assignments') item
                          WHERE NOT ((item->>'employee_id')::int=ANY($6::int[])))
        )) FOR UPDATE`,
-      [access.companyId,id,access.employees===null,access.departments,access.branches,access.employees],
+      [
+        access.companyId,
+        id,
+        access.employees === null,
+        access.departments,
+        access.branches,
+        access.employees,
+      ],
     );
-    if (!proposal) throw new NotFoundException('Rest-day rotation proposal not found.');
+    if (!proposal)
+      throw new NotFoundException('Rest-day rotation proposal not found.');
     return proposal;
   }
 
-  private async validateRotation(access: RotationAccess, dto: PublishSaturdayRotationDto, manager: EntityManager) {
+  private async validateRotation(
+    access: RotationAccess,
+    dto: PublishSaturdayRotationDto,
+    manager: EntityManager,
+  ) {
     const { companyId } = access;
     const scope = this.rotationScope(dto);
     const quota = dto.rest_days_per_employee ?? 1;
-      const calendar = await this.calendar(access, dto, manager);
-      const [existing] = await manager.query<{ id: number }[]>(
-        `SELECT id FROM attendance_saturday_rotations
+    const calendar = await this.calendar(access, dto, manager);
+    const [existing] = await manager.query<{ id: number }[]>(
+      `SELECT id FROM attendance_saturday_rotations
          WHERE company_id = $1 AND scope_type = $2 AND scope_id IS NOT DISTINCT FROM $3 AND month = $4`,
-        [companyId, scope.type, scope.id, `${dto.month}-01`],
+      [companyId, scope.type, scope.id, `${dto.month}-01`],
+    );
+    if (existing)
+      throw new ConflictException(
+        'A rotation is already published for this scope and month.',
       );
-      if (existing)
-        throw new ConflictException(
-          'A rotation is already published for this scope and month.',
-        );
-      const seen = new Set<string>();
-      const granted = new Map<number, number>();
-      const totals = new Map<string, number>();
-      for (const row of dto.assignments) {
-        if (
-          seen.has(`${row.employee_id}:${row.date}`) ||
-          !calendar.employees
-            .find((employee) => employee.id === row.employee_id)
-            ?.dates.includes(row.date)
-        ) {
-          throw new BadRequestException(
-            'Allocate distinct rest days from the employee’s eligible dates.',
-          );
-        }
-        seen.add(`${row.employee_id}:${row.date}`);
-        granted.set(row.employee_id, (granted.get(row.employee_id) ?? 0) + 1);
-        totals.set(row.date, (totals.get(row.date) ?? 0) + 1);
-      }
+    const seen = new Set<string>();
+    const granted = new Map<number, number>();
+    const totals = new Map<string, number>();
+    for (const row of dto.assignments) {
       if (
-        !seen.size ||
-        calendar.employees.some(
-          (employee) => granted.get(employee.id) !== quota,
-        ) ||
-        calendar.staff.some(
-          (day) =>
-            totals.has(day.date) &&
-            day.working - totals.get(day.date)! < dto.minimum_staff,
-        )
+        seen.has(`${row.employee_id}:${row.date}`) ||
+        !calendar.employees
+          .find((employee) => employee.id === row.employee_id)
+          ?.dates.includes(row.date)
       ) {
-        throw new ConflictException(
-          'The selected rest days do not meet the employee quota and minimum staffing requirement.',
+        throw new BadRequestException(
+          'Allocate distinct rest days from the employee’s eligible dates.',
         );
       }
-
+      seen.add(`${row.employee_id}:${row.date}`);
+      granted.set(row.employee_id, (granted.get(row.employee_id) ?? 0) + 1);
+      totals.set(row.date, (totals.get(row.date) ?? 0) + 1);
+    }
+    if (
+      !seen.size ||
+      calendar.employees.some(
+        (employee) => granted.get(employee.id) !== quota,
+      ) ||
+      calendar.staff.some(
+        (day) =>
+          totals.has(day.date) &&
+          day.working - totals.get(day.date)! < dto.minimum_staff,
+      )
+    ) {
+      throw new ConflictException(
+        'The selected rest days do not meet the employee quota and minimum staffing requirement.',
+      );
+    }
   }
 
   async publish(actor: AuthenticatedUser, proposalId: number) {
@@ -318,8 +383,15 @@ export class AttendanceRotationService {
     const { companyId } = access;
     return this.dataSource.transaction(async (manager) => {
       await this.lockSchedules(manager, companyId);
-      const proposal = await this.proposalForUpdate(access, proposalId, manager);
-      if (proposal.status !== 'APPROVED') throw new ConflictException('Approve the rotation proposal before publishing it.');
+      const proposal = await this.proposalForUpdate(
+        access,
+        proposalId,
+        manager,
+      );
+      if (proposal.status !== 'APPROVED')
+        throw new ConflictException(
+          'Approve the rotation proposal before publishing it.',
+        );
       const dto = proposal.payload;
       const scope = this.rotationScope(dto);
       const quota = dto.rest_days_per_employee ?? 1;
@@ -375,7 +447,8 @@ export class AttendanceRotationService {
       }
       await manager.query(
         `UPDATE workforce_rest_rotation_proposals SET status='PUBLISHED',published_rotation_id=$3
-         WHERE company_id=$1 AND id=$2`, [companyId,proposalId,rota.id],
+         WHERE company_id=$1 AND id=$2`,
+        [companyId, proposalId, rota.id],
       );
       return rota;
     });

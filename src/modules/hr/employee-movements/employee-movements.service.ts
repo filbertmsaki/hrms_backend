@@ -3649,11 +3649,16 @@ export class EmployeeMovementsService {
 
           await manager.getRepository(EmployeeMovement).save(movement);
 
-          await manager.query("SELECT set_config('hrms.workforce_effective_date', $1, true)", [movement.effectiveDate]);
+          await manager.query(
+            "SELECT set_config('hrms.workforce_effective_date', $1, true)",
+            [movement.effectiveDate],
+          );
           await this.applyStructuralChanges(movement, employee, manager);
           await this.createMovementOperations(movement, manager);
           await this.processImmediateOperations(movement, manager);
-          await manager.query("SELECT set_config('hrms.workforce_effective_date', '', true)");
+          await manager.query(
+            "SELECT set_config('hrms.workforce_effective_date', '', true)",
+          );
 
           const finalCompensation = await this.getCurrentCompensation(
             companyId,

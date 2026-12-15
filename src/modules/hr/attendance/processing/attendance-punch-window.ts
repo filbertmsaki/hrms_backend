@@ -43,14 +43,20 @@ export function isAttendancePunchInWindow(
 ) {
   const time = at.getTime();
   if (schedule.shiftSessions?.length) {
-    return schedule.shiftSessions.some((session) => isAttendancePunchInWindow({
-      ...schedule,
-      shiftSessions: undefined,
-      scheduleStartAt: session.startAt,
-      scheduleEndAt: session.endAt,
-      workingIntervals: session.workingIntervals,
-      punchWindows: session.punchWindows,
-    }, direction, at));
+    return schedule.shiftSessions.some((session) =>
+      isAttendancePunchInWindow(
+        {
+          ...schedule,
+          shiftSessions: undefined,
+          scheduleStartAt: session.startAt,
+          scheduleEndAt: session.endAt,
+          workingIntervals: session.workingIntervals,
+          punchWindows: session.punchWindows,
+        },
+        direction,
+        at,
+      ),
+    );
   }
   if ((schedule.workingIntervals?.length ?? 0) > 1) {
     const before =

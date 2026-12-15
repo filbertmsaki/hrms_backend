@@ -930,20 +930,24 @@ export class PayrollRunService {
         cutoffDate,
       })),
       sourcePeriods: sourcePeriods.map(({ id, name }) => ({ id, name })),
-      components: components.filter((component) =>
-        acceptsPeriodInput(component) && !managedAdjustmentComponent(component),
-      ).map((component) => ({
-        code: component.code,
-        name: component.name,
-        category: component.category,
-        paidPerDay: takesDailyInput(component),
-        dailyRate: component.calculationConfig?.daily_rate || null,
-        dailyRateLocked:
-          Boolean(component.calculationConfig?.daily_rate) &&
-          !component.allowEmployeeOverride,
-        oncePerYear:
-          component.frequency === SalaryComponentFrequencyEnum.ANNUAL,
-      })),
+      components: components
+        .filter(
+          (component) =>
+            acceptsPeriodInput(component) &&
+            !managedAdjustmentComponent(component),
+        )
+        .map((component) => ({
+          code: component.code,
+          name: component.name,
+          category: component.category,
+          paidPerDay: takesDailyInput(component),
+          dailyRate: component.calculationConfig?.daily_rate || null,
+          dailyRateLocked:
+            Boolean(component.calculationConfig?.daily_rate) &&
+            !component.allowEmployeeOverride,
+          oncePerYear:
+            component.frequency === SalaryComponentFrequencyEnum.ANNUAL,
+        })),
     };
   }
 
@@ -1031,10 +1035,14 @@ export class PayrollRunService {
       }
       const deduction =
         component.category === SalaryComponentCategoryEnum.DEDUCTION;
-      if (!transactionManager && (
-        managedAdjustmentComponent(component) || (deduction && dto.source_period_id)
-      )) {
-        throw new BadRequestException('Record arrears and recoveries in the payroll adjustment register.');
+      if (
+        !transactionManager &&
+        (managedAdjustmentComponent(component) ||
+          (deduction && dto.source_period_id))
+      ) {
+        throw new BadRequestException(
+          'Record arrears and recoveries in the payroll adjustment register.',
+        );
       }
       if (
         component.category !== SalaryComponentCategoryEnum.EARNING &&
@@ -1404,16 +1412,23 @@ export class PayrollRunService {
         ? await loadPayrollHolidayLookup(manager, companyId)
         : undefined;
     const scheduledWorkDates = new Map<number, Map<string, boolean>>();
-    if (settings.prorationMethod === PayrollProrationMethodEnum.WORKING_DAYS && payableRows.length) {
-      const dates = await manager.query<{ employee_id: number; date: string; working: boolean }[]>(
+    if (
+      settings.prorationMethod === PayrollProrationMethodEnum.WORKING_DAYS &&
+      payableRows.length
+    ) {
+      const dates = await manager.query<
+        { employee_id: number; date: string; working: boolean }[]
+      >(
         `SELECT i.employee_id,i.attendance_date::text date,(i.reference_data#>>'{payroll_metrics,scheduled_working_day}')::boolean working
          FROM attendance_payroll_inputs i JOIN attendance_periods attendance ON attendance.id=i.attendance_period_id
          WHERE attendance.company_id=$1 AND attendance.status='LOCKED' AND i.payroll_period_id=$2
            AND i.employee_id=ANY($3) AND i.reference_data#>>'{payroll_metrics,scheduled_working_day}' IS NOT NULL`,
-        [companyId,period.id,payableRows.map(({ employeeId }) => employeeId)],
+        [companyId, period.id, payableRows.map(({ employeeId }) => employeeId)],
       );
       for (const record of dates) {
-        const employee = scheduledWorkDates.get(record.employee_id) ?? new Map<string, boolean>();
+        const employee =
+          scheduledWorkDates.get(record.employee_id) ??
+          new Map<string, boolean>();
         employee.set(record.date, record.working);
         scheduledWorkDates.set(record.employee_id, employee);
       }
@@ -1566,11 +1581,21 @@ export class PayrollRunService {
         throw new ConflictException(
           `Employee #${row.employeeId} has multiple payable enrollments in this period. Review the enrollment change before calculating payroll.`,
         );
-      const arrears = preview && !preview.includeScheduledArrears ? [] :
-        await this.arrears.due(manager, period, row.employeeId, last.currency);
+      const arrears =
+        preview && !preview.includeScheduledArrears
+          ? []
+          : await this.arrears.due(
+              manager,
+              period,
+              row.employeeId,
+              last.currency,
+            );
       const arrearsAmounts = new Map<string, string>();
       for (const { componentCode, amount } of arrears)
-        arrearsAmounts.set(componentCode, PayrollMoney.add(arrearsAmounts.get(componentCode), amount));
+        arrearsAmounts.set(
+          componentCode,
+          PayrollMoney.add(arrearsAmounts.get(componentCode), amount),
+        );
       const { validation, fingerprint, legacyFingerprint } =
         await this.readiness.evaluate(
           actor,
@@ -1581,7 +1606,9 @@ export class PayrollRunService {
             setupCache,
             periodCalculation: calculation,
             periodSalary: versions,
-            arrearsInputs: [...arrearsAmounts].map(([componentCode, amount]) => ({ componentCode, amount })),
+            arrearsInputs: [...arrearsAmounts].map(
+              ([componentCode, amount]) => ({ componentCode, amount }),
+            ),
             settlementInputs: sumSettlementInputs(
               preview?.lines ?? finalSettlement?.inputs.lines ?? [],
             ),
@@ -1602,12 +1629,21 @@ export class PayrollRunService {
       const lines = validation.preview.lines.map((item) => {
         const line = toPayslipLine(item);
         if (!arrearsAmounts.has(line.code)) return line;
-        const original = [...new Set(arrears.filter(({ componentCode }) => componentCode === line.code)
-          .map(({ sourcePeriod }) => sourcePeriod.slice(0, 7)))].sort();
-        const periods = original.length <= 2 ? original.join(', ') : `${original[0]} to ${original.at(-1)}`;
+        const original = [
+          ...new Set(
+            arrears
+              .filter(({ componentCode }) => componentCode === line.code)
+              .map(({ sourcePeriod }) => sourcePeriod.slice(0, 7)),
+          ),
+        ].sort();
+        const periods =
+          original.length <= 2
+            ? original.join(', ')
+            : `${original[0]} to ${original.at(-1)}`;
         const periodLabel = ` (${periods})`;
         return {
-          ...line, category: Line.ARREARS,
+          ...line,
+          category: Line.ARREARS,
           label: line.label.slice(0, 150 - periodLabel.length) + periodLabel,
         };
       });
@@ -1793,8 +1829,14 @@ export class PayrollRunService {
       );
     }
     if (!preview) await this.wages.apply(manager, period, results);
-    if (results.some((result) => result.arrears?.length && result.wageAdjustment?.hold))
-      throw new ConflictException('Resolve the wage hold before settling arrears in the same payroll.');
+    if (
+      results.some(
+        (result) => result.arrears?.length && result.wageAdjustment?.hold,
+      )
+    )
+      throw new ConflictException(
+        'Resolve the wage hold before settling arrears in the same payroll.',
+      );
     if (!results.length)
       throw new ConflictException(
         'No enrollment has payable days or approved wage releases for this period.',
@@ -2286,5 +2328,8 @@ function toPayslipLine(item: {
 }
 
 function managedAdjustmentComponent(component: SalaryComponent) {
-  return component.reportGroup === 'ARREARS' || ['ARREARS', 'OVERPAYMENT'].includes(component.code);
+  return (
+    component.reportGroup === 'ARREARS' ||
+    ['ARREARS', 'OVERPAYMENT'].includes(component.code)
+  );
 }
