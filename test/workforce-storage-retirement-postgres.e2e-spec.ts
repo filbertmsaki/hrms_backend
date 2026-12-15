@@ -10,8 +10,15 @@ describe('Canonical workforce storage retirement (PostgreSQL)', () => {
   let source: DataSource;
 
   beforeAll(async () => {
-    if (!process.env.DB_NAME?.endsWith('_test_db'))
+    const databaseName = process.env.DB_NAME;
+    const usesIsolatedCiDatabase =
+      process.env.GITHUB_ACTIONS === 'true' &&
+      process.env.NODE_ENV === 'test' &&
+      process.env.DB_HOST === '127.0.0.1' &&
+      databaseName === 'hrms_e2e';
+    if (!databaseName?.endsWith('_test_db') && !usesIsolatedCiDatabase) {
       throw new Error('Use a disposable PostgreSQL test database.');
+    }
     source = await new DataSource({
       ...AppDataSource.options,
       migrations: [],
