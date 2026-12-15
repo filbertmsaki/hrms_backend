@@ -44,7 +44,10 @@ import { RequestAttendanceMobileDeviceDto } from './dtos/request-attendance-mobi
 import { AttendanceEventIngestionService } from '../processing/attendance-event-ingestion.service';
 import { AttendanceScheduleResolverService } from '../processing/attendance-schedule-resolver.service';
 import { ResolvedAttendanceSchedule } from '../processing/entities/resolved-attendance-schedule.type';
-import { attendanceSessionWindow, isAttendancePunchInWindow } from '../processing/attendance-punch-window';
+import {
+  attendanceSessionWindow,
+  isAttendancePunchInWindow,
+} from '../processing/attendance-punch-window';
 import { AttendanceProcessedEventDirectionEnum } from '../processing/enums/attendance-processed-event-direction.enum';
 import { HikvisionAttendanceLog } from '../../../hikvision/entities/hikvision-attendance-log.entity';
 import { AttendanceCompanyConfigService } from '../shared/attendance-company-config.service';
@@ -275,7 +278,9 @@ export class AttendanceMobilePunchesService {
     const policy = await this.resolvePolicy(
       params.companyId,
       params.policySetId ?? context.schedule.policyId ?? null,
-      !params.policySetId && context.schedule.policyVersionId ? context.attendanceDate : undefined,
+      !params.policySetId && context.schedule.policyVersionId
+        ? context.attendanceDate
+        : undefined,
     );
 
     const channel = params.channel ?? 'MOBILE';
@@ -1998,7 +2003,11 @@ export class AttendanceMobilePunchesService {
       companyId: params.companyId,
       employee: params.employee,
       attendanceDate: context.attendanceDate,
-      window: attendanceSessionWindow(context.schedule, params.punchTime, context.window),
+      window: attendanceSessionWindow(
+        context.schedule,
+        params.punchTime,
+        context.window,
+      ),
     });
 
     if (params.punchType === AttendancePunchTypeEnum.CHECK_IN) {
@@ -2284,7 +2293,10 @@ export class AttendanceMobilePunchesService {
         this.inferRawLogDirection(log) ===
         AttendanceProcessedEventDirectionEnum.OUT,
     );
-    const isInWindow = (timestamp: Date | null | undefined) => !!timestamp && timestamp >= params.window.start && timestamp <= params.window.end;
+    const isInWindow = (timestamp: Date | null | undefined) =>
+      !!timestamp &&
+      timestamp >= params.window.start &&
+      timestamp <= params.window.end;
 
     return {
       hasCheckIn:
@@ -2354,9 +2366,20 @@ export class AttendanceMobilePunchesService {
     }
   }
 
-  private async resolvePolicy(companyId: number, policySetId: number | null, workDate?: string) {
+  private async resolvePolicy(
+    companyId: number,
+    policySetId: number | null,
+    workDate?: string,
+  ) {
     if (workDate && policySetId) {
-      return (await this.attendanceCompanyConfigService.resolveForWorkDate(companyId, undefined, workDate, policySetId)).policy;
+      return (
+        await this.attendanceCompanyConfigService.resolveForWorkDate(
+          companyId,
+          undefined,
+          workDate,
+          policySetId,
+        )
+      ).policy;
     }
     return this.attendanceCompanyConfigService.resolvePolicyForCompany(
       companyId,

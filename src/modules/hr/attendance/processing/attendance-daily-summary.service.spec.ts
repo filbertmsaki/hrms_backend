@@ -721,18 +721,42 @@ describe('AttendanceDailySummaryService', () => {
   });
 
   it('requires separate punch pairs for independently assigned shifts', async () => {
-    employeeRepository.findOne.mockResolvedValue({ id: 1, employment_status: EmploymentStatusEnum.ACTIVE, exit_date: null });
+    employeeRepository.findOne.mockResolvedValue({
+      id: 1,
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      exit_date: null,
+    });
     const hours = (time: string) => new Date(`2026-06-12T${time}:00Z`);
-    const intervals = [{ startAt: hours('08:00'), endAt: hours('11:00') }, { startAt: hours('14:00'), endAt: hours('17:00') }];
-    scheduleResolver.resolveForDate.mockResolvedValue(buildSchedule({
-      source: 'MULTIPLE_SHIFTS', expectedWorkMinutes: 360, unpaidBreakMinutes: 0,
-      scheduleStartAt: intervals[0].startAt, scheduleEndAt: intervals[1].endAt, workingIntervals: intervals,
-      shiftSessions: intervals.map((interval,index) => ({ ...interval, shiftId: index + 1, expectedMinutes: 180,
-        workingIntervals: [interval], night: false })),
-    }));
-    processedEventBuilder.getMany.mockResolvedValue(['08:00','17:00'].map((time,index) => ({
-      id: index+1,rawLogId: index+10,employeeNo: 'EMP-001',eventTime: hours(time),direction: index ? 'OUT' : 'IN',
-    })));
+    const intervals = [
+      { startAt: hours('08:00'), endAt: hours('11:00') },
+      { startAt: hours('14:00'), endAt: hours('17:00') },
+    ];
+    scheduleResolver.resolveForDate.mockResolvedValue(
+      buildSchedule({
+        source: 'MULTIPLE_SHIFTS',
+        expectedWorkMinutes: 360,
+        unpaidBreakMinutes: 0,
+        scheduleStartAt: intervals[0].startAt,
+        scheduleEndAt: intervals[1].endAt,
+        workingIntervals: intervals,
+        shiftSessions: intervals.map((interval, index) => ({
+          ...interval,
+          shiftId: index + 1,
+          expectedMinutes: 180,
+          workingIntervals: [interval],
+          night: false,
+        })),
+      }),
+    );
+    processedEventBuilder.getMany.mockResolvedValue(
+      ['08:00', '17:00'].map((time, index) => ({
+        id: index + 1,
+        rawLogId: index + 10,
+        employeeNo: 'EMP-001',
+        eventTime: hours(time),
+        direction: index ? 'OUT' : 'IN',
+      })),
+    );
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
@@ -740,7 +764,9 @@ describe('AttendanceDailySummaryService', () => {
 
     await service.recomputeForEmployeeDate(10, 1, '2026-06-12');
 
-    expect(dailySummaryRepository.save).toHaveBeenCalledWith(expect.objectContaining({ workMinutes: 0, punchStatus: 'INVALID' }));
+    expect(dailySummaryRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({ workMinutes: 0, punchStatus: 'INVALID' }),
+    );
   });
 
   it('keeps an overnight shift on its start date and accepts exact schedule boundaries', async () => {

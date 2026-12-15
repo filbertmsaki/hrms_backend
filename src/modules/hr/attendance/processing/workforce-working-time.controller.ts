@@ -1,10 +1,33 @@
 import {
-  BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get,
-  NotFoundException, Param, ParseIntPipe, Post, Query, Req, UseGuards,
+  BadRequestException,
+  Body,
+  ConflictException,
+  Controller,
+  Delete,
+  ForbiddenException,
+  Get,
+  NotFoundException,
+  Param,
+  ParseIntPipe,
+  Post,
+  Query,
+  Req,
+  UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { IsBoolean, IsIn, IsInt, IsISO8601, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+import {
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsISO8601,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import type { Request } from 'express';
 import { DataSource, QueryFailedError } from 'typeorm';
 import { Permissions } from '../../../../common/decorators/permissions.decorator';
@@ -27,7 +50,11 @@ class WorkingTimeRuleDto {
   @IsOptional() @IsInt() @Min(0) @Max(2880) min_shift_rest_minutes?: number;
   @IsOptional() @IsInt() @Min(0) @Max(10080) min_weekly_rest_minutes?: number;
   @IsOptional() @IsInt() @Min(1) @Max(31) max_consecutive_days?: number;
-  @IsOptional() @IsInt() @Min(1) @Max(1440) max_daily_availability_minutes?: number;
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(1440)
+  max_daily_availability_minutes?: number;
   @IsOptional() @IsBoolean() on_call_counts_as_work?: boolean;
   @IsOptional() @IsBoolean() standby_counts_as_work?: boolean;
   @IsOptional() @IsBoolean() block_period?: boolean;
@@ -38,8 +65,14 @@ class DayAssignmentDto {
   @Matches(dateOnly) @IsISO8601({ strict: true }) date: string;
   @IsIn(['SHIFT', 'ON_CALL', 'STANDBY']) kind: 'SHIFT' | 'ON_CALL' | 'STANDBY';
   @IsOptional() @IsInt() @Min(1) shift_id?: number;
-  @IsOptional() @Matches(offsetAtEnd) @IsISO8601({ strict: true, strictSeparator: true }) starts_at?: string;
-  @IsOptional() @Matches(offsetAtEnd) @IsISO8601({ strict: true, strictSeparator: true }) ends_at?: string;
+  @IsOptional()
+  @Matches(offsetAtEnd)
+  @IsISO8601({ strict: true, strictSeparator: true })
+  starts_at?: string;
+  @IsOptional()
+  @Matches(offsetAtEnd)
+  @IsISO8601({ strict: true, strictSeparator: true })
+  ends_at?: string;
   @IsString() @MaxLength(500) reason: string;
 }
 
@@ -58,19 +91,31 @@ export class WorkforceWorkingTimeController {
   async rules(@Req() { user }: ActorRequest) {
     return this.dataSource.query(
       `SELECT *,effective_on::text FROM workforce_working_time_rules WHERE company_id=$1
-       ORDER BY effective_on DESC,id DESC`, [user.companyId],
+       ORDER BY effective_on DESC,id DESC`,
+      [user.companyId],
     );
   }
 
   @Post('rules')
   @Permissions('attendance_policies:update')
-  async setRule(@Req() { user }: ActorRequest, @Body() dto: WorkingTimeRuleDto) {
+  async setRule(
+    @Req() { user }: ActorRequest,
+    @Body() dto: WorkingTimeRuleDto,
+  ) {
     const companyId = user.companyId!;
-    if (await this.access.getAccessibleEmployeeIds(narrowActorToPermissions(user, ['attendance_policies:update'])) !== null) {
-      throw new ForbiddenException('Company-wide attendance policy permission is required.');
+    if (
+      (await this.access.getAccessibleEmployeeIds(
+        narrowActorToPermissions(user, ['attendance_policies:update']),
+      )) !== null
+    ) {
+      throw new ForbiddenException(
+        'Company-wide attendance policy permission is required.',
+      );
     }
     return this.dataSource.transaction(async (manager) => {
-      await manager.query('SELECT pg_advisory_xact_lock_shared(41951,$1)', [companyId]);
+      await manager.query('SELECT pg_advisory_xact_lock_shared(41951,$1)', [
+        companyId,
+      ]);
       const [rule] = await manager.query(
         `INSERT INTO workforce_working_time_rules (company_id,effective_on,max_daily_minutes,max_weekly_minutes,
           min_shift_rest_minutes,min_weekly_rest_minutes,max_consecutive_days,max_daily_availability_minutes,
@@ -78,31 +123,55 @@ export class WorkforceWorkingTimeController {
          SELECT $1,$2::date,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12 WHERE $2::date>=workforce_company_today($1)
          AND NOT EXISTS (SELECT 1 FROM attendance_periods WHERE company_id=$1 AND status='LOCKED' AND end_date>=$2::date)
          RETURNING *,effective_on::text`,
-        [companyId,dto.effective_on,dto.max_daily_minutes,dto.max_weekly_minutes,dto.min_shift_rest_minutes,
-          dto.min_weekly_rest_minutes,dto.max_consecutive_days,dto.max_daily_availability_minutes,
-          dto.on_call_counts_as_work ?? false,dto.standby_counts_as_work ?? false,dto.block_period ?? false,user.id],
+        [
+          companyId,
+          dto.effective_on,
+          dto.max_daily_minutes,
+          dto.max_weekly_minutes,
+          dto.min_shift_rest_minutes,
+          dto.min_weekly_rest_minutes,
+          dto.max_consecutive_days,
+          dto.max_daily_availability_minutes,
+          dto.on_call_counts_as_work ?? false,
+          dto.standby_counts_as_work ?? false,
+          dto.block_period ?? false,
+          user.id,
+        ],
       );
-      if (!rule) throw new BadRequestException('Choose a current or future date after all locked attendance periods.');
+      if (!rule)
+        throw new BadRequestException(
+          'Choose a current or future date after all locked attendance periods.',
+        );
       return rule;
     });
   }
 
   @Get('issues')
   @Permissions('shift_schedules:read')
-  async issues(@Req() { user }: ActorRequest, @Query('from') from: string, @Query('through') through: string) {
+  async issues(
+    @Req() { user }: ActorRequest,
+    @Query('from') from: string,
+    @Query('through') through: string,
+  ) {
     this.checkRange(from, through);
-    const accessible = await this.access.getAccessibleEmployeeIds(narrowActorToPermissions(user, ['shift_schedules:read']));
+    const accessible = await this.access.getAccessibleEmployeeIds(
+      narrowActorToPermissions(user, ['shift_schedules:read']),
+    );
     return this.dataSource.query(
       `SELECT *,attendance_date::text FROM workforce_working_time_issues($1,$2::date,$3::date)
        WHERE $4::integer[] IS NULL OR employee_id=ANY($4) ORDER BY attendance_date,employee_id,reason LIMIT 1000`,
-      [user.companyId,from,through,accessible],
+      [user.companyId, from, through, accessible],
     );
   }
 
   @Get('employees/:id/day-assignments')
   @Permissions('shift_schedules:read')
-  async list(@Req() { user }: ActorRequest, @Param('id', ParseIntPipe) id: number,
-    @Query('from') from: string, @Query('through') through: string) {
+  async list(
+    @Req() { user }: ActorRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Query('from') from: string,
+    @Query('through') through: string,
+  ) {
     this.checkRange(from, through);
     await this.assertEmployee(user, id, 'shift_schedules:read');
     return this.organization.dayAssignments(user.companyId!, id, from, through);
@@ -114,15 +183,26 @@ export class WorkforceWorkingTimeController {
     await this.assertEmployee(user, dto.employee_id, 'shift_schedules:create');
     const companyId = user.companyId!;
     const shift = dto.kind === 'SHIFT';
-    if (!dto.reason.trim() || (shift && (!dto.shift_id || dto.starts_at || dto.ends_at)) ||
-      (!shift && (dto.shift_id || !dto.starts_at || !dto.ends_at))) {
-      throw new BadRequestException('Enter a reason and the applicable shift or availability times.');
+    if (
+      !dto.reason.trim() ||
+      (shift && (!dto.shift_id || dto.starts_at || dto.ends_at)) ||
+      (!shift && (dto.shift_id || !dto.starts_at || !dto.ends_at))
+    ) {
+      throw new BadRequestException(
+        'Enter a reason and the applicable shift or availability times.',
+      );
     }
     try {
       return await this.dataSource.transaction(async (manager) => {
-        await manager.query('SELECT pg_advisory_xact_lock(41952,$1)', [companyId]);
-        await manager.query('SELECT pg_advisory_xact_lock_shared(41951,$1)', [companyId]);
-        await manager.query('SELECT pg_advisory_xact_lock(41958,$1)', [dto.employee_id]);
+        await manager.query('SELECT pg_advisory_xact_lock(41952,$1)', [
+          companyId,
+        ]);
+        await manager.query('SELECT pg_advisory_xact_lock_shared(41951,$1)', [
+          companyId,
+        ]);
+        await manager.query('SELECT pg_advisory_xact_lock(41958,$1)', [
+          dto.employee_id,
+        ]);
         const [eligible] = await manager.query(
           `SELECT EXISTS (SELECT 1 FROM workforce_employment_on($1,$2,$3::date) employment
              WHERE (employment.employment_status='active' OR employment.exit_date >= $3::date)
@@ -132,27 +212,57 @@ export class WorkforceWorkingTimeController {
              $4::timestamptz IS NULL OR (($4 AT TIME ZONE COALESCE((SELECT name FROM pg_timezone_names
                WHERE name=c.metadata->>'timezone'),'UTC'))::date=$3::date
                AND $5::timestamptz>$4::timestamptz AND $5::timestamptz<=$4::timestamptz+interval '24 hours') AS time_allowed
-           FROM companies c WHERE c.id=$1`, [companyId,dto.employee_id,dto.date,dto.starts_at,dto.ends_at],
+           FROM companies c WHERE c.id=$1`,
+          [companyId, dto.employee_id, dto.date, dto.starts_at, dto.ends_at],
         );
-        if (!eligible?.employed || !eligible.date_allowed || !eligible.time_allowed) {
-          throw new BadRequestException('Choose a current or future work date within employment and valid local availability times.');
+        if (
+          !eligible?.employed ||
+          !eligible.date_allowed ||
+          !eligible.time_allowed
+        ) {
+          throw new BadRequestException(
+            'Choose a current or future work date within employment and valid local availability times.',
+          );
         }
         if (shift) {
-          const preview = await this.schedules.previewAdditionalShift(companyId, dto.employee_id, dto.date, dto.shift_id!);
+          const preview = await this.schedules.previewAdditionalShift(
+            companyId,
+            dto.employee_id,
+            dto.date,
+            dto.shift_id!,
+          );
           if (preview.source !== 'MULTIPLE_SHIFTS') {
-            throw new ConflictException(preview.remarks || 'The additional shift conflicts with the employee schedule.');
+            throw new ConflictException(
+              preview.remarks ||
+                'The additional shift conflicts with the employee schedule.',
+            );
           }
         }
         const [assignment] = await manager.query(
           `INSERT INTO workforce_day_assignments (company_id,employee_id,attendance_date,kind,shift_id,starts_at,ends_at,reason,assigned_by)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,attendance_date::text AS date,kind,shift_id,starts_at,ends_at,reason`,
-          [companyId,dto.employee_id,dto.date,dto.kind,dto.shift_id,dto.starts_at,dto.ends_at,dto.reason.trim(),user.id],
+          [
+            companyId,
+            dto.employee_id,
+            dto.date,
+            dto.kind,
+            dto.shift_id,
+            dto.starts_at,
+            dto.ends_at,
+            dto.reason.trim(),
+            user.id,
+          ],
         );
         return assignment;
       });
     } catch (error) {
-      if (error instanceof QueryFailedError && ['23505','23P01'].includes(error.driverError.code)) {
-        throw new ConflictException('This assignment duplicates or overlaps an existing assignment.');
+      if (
+        error instanceof QueryFailedError &&
+        ['23505', '23P01'].includes(error.driverError.code)
+      ) {
+        throw new ConflictException(
+          'This assignment duplicates or overlaps an existing assignment.',
+        );
       }
       throw error;
     }
@@ -160,37 +270,63 @@ export class WorkforceWorkingTimeController {
 
   @Delete('employees/:employeeId/day-assignments/:id')
   @Permissions('shift_schedules:delete')
-  async remove(@Req() { user }: ActorRequest, @Param('employeeId', ParseIntPipe) employeeId: number,
-    @Param('id', ParseIntPipe) id: number) {
+  async remove(
+    @Req() { user }: ActorRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
     await this.assertEmployee(user, employeeId, 'shift_schedules:delete');
     return this.dataSource.transaction(async (manager) => {
-      await manager.query('SELECT pg_advisory_xact_lock(41952,$1)', [user.companyId]);
-      await manager.query('SELECT pg_advisory_xact_lock_shared(41951,$1)', [user.companyId]);
+      await manager.query('SELECT pg_advisory_xact_lock(41952,$1)', [
+        user.companyId,
+      ]);
+      await manager.query('SELECT pg_advisory_xact_lock_shared(41951,$1)', [
+        user.companyId,
+      ]);
       const [cancelled] = await manager.query(
         `WITH removed AS (
            UPDATE workforce_day_assignments SET cancelled_by=$4,cancelled_at=clock_timestamp()
            WHERE company_id=$1 AND employee_id=$2 AND id=$3 AND cancelled_at IS NULL
              AND attendance_date>=workforce_company_today($1) RETURNING id
-         ) SELECT id FROM removed`, [user.companyId,employeeId,id,user.id],
+         ) SELECT id FROM removed`,
+        [user.companyId, employeeId, id, user.id],
       );
-      if (!cancelled) throw new NotFoundException('Current or future assignment not found.');
+      if (!cancelled)
+        throw new NotFoundException('Current or future assignment not found.');
       return cancelled;
     });
   }
 
-  private async assertEmployee(user: AuthenticatedUser, employeeId: number, permission: string) {
-    const [employee] = await this.dataSource.query('SELECT id FROM employees WHERE company_id=$1 AND id=$2', [user.companyId,employeeId]);
+  private async assertEmployee(
+    user: AuthenticatedUser,
+    employeeId: number,
+    permission: string,
+  ) {
+    const [employee] = await this.dataSource.query(
+      'SELECT id FROM employees WHERE company_id=$1 AND id=$2',
+      [user.companyId, employeeId],
+    );
     if (!employee) throw new NotFoundException('Employee not found.');
-    const ids = await this.access.getAccessibleEmployeeIds(narrowActorToPermissions(user, [permission]));
-    if (ids && !ids.includes(employeeId)) throw new NotFoundException('Employee not found.');
+    const ids = await this.access.getAccessibleEmployeeIds(
+      narrowActorToPermissions(user, [permission]),
+    );
+    if (ids && !ids.includes(employeeId))
+      throw new NotFoundException('Employee not found.');
   }
 
   private checkRange(from: string, through: string) {
     const start = new Date(`${from}T00:00:00.000Z`);
     const end = new Date(`${through}T00:00:00.000Z`);
-    if (!dateOnly.test(from) || !dateOnly.test(through) || !Number.isFinite(+start) || !Number.isFinite(+end) ||
-      start.toISOString().slice(0,10) !== from || end.toISOString().slice(0,10) !== through ||
-      end < start || +end - +start > 62 * 86_400_000) {
+    if (
+      !dateOnly.test(from) ||
+      !dateOnly.test(through) ||
+      !Number.isFinite(+start) ||
+      !Number.isFinite(+end) ||
+      start.toISOString().slice(0, 10) !== from ||
+      end.toISOString().slice(0, 10) !== through ||
+      end < start ||
+      +end - +start > 62 * 86_400_000
+    ) {
       throw new BadRequestException('Choose a date range of up to 63 days.');
     }
   }

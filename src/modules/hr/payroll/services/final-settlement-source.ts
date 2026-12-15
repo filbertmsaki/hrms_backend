@@ -146,7 +146,11 @@ export function financialFingerprint(result: PayrollRunResult) {
         ]),
         finance: result.recoveries.map((line) => [line.accountId, line.amount]),
         ...(result.arrears?.length && {
-          arrears: result.arrears.map(({ arrearsId, policyId, amount }) => [arrearsId, policyId, amount]),
+          arrears: result.arrears.map(({ arrearsId, policyId, amount }) => [
+            arrearsId,
+            policyId,
+            amount,
+          ]),
         }),
         office:
           result.employeeDeductions?.map((line) => [

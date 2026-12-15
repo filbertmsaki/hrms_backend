@@ -27,9 +27,20 @@ const salary = (
 describe('payroll proration', () => {
   it('uses transferred working dates when a roster differs from the calendar', () => {
     const period = { startDate: '2026-11-06', endDate: '2026-11-08' };
-    const result = calculatePayrollProration(period, { from: period.startDate, to: period.endDate }, null,
-      [salary(period.startDate)], Method.WORKING_DAYS, undefined, (date) => date !== period.startDate);
-    expect(result.snapshot).toMatchObject({ periodDays: 3, divisor: 2, eligibleDays: 2 });
+    const result = calculatePayrollProration(
+      period,
+      { from: period.startDate, to: period.endDate },
+      null,
+      [salary(period.startDate)],
+      Method.WORKING_DAYS,
+      undefined,
+      (date) => date !== period.startDate,
+    );
+    expect(result.snapshot).toMatchObject({
+      periodDays: 3,
+      divisor: 2,
+      eligibleDays: 2,
+    });
   });
   it.each([
     ['2026-02', '28', 25, '1339285.71'],

@@ -12,7 +12,9 @@ export type WorkingShiftSession = AttendanceInterval & {
   punchWindows?: ResolvedAttendanceSchedule['punchWindows'];
 };
 
-export type WorkforceAvailability = AttendanceInterval & { kind: 'ON_CALL' | 'STANDBY' };
+export type WorkforceAvailability = AttendanceInterval & {
+  kind: 'ON_CALL' | 'STANDBY';
+};
 
 export type ResolvedAttendanceSchedule = {
   employeeId: number;

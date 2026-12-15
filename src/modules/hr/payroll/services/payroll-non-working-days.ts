@@ -13,14 +13,24 @@ export async function loadPayrollHolidayLookup(
   manager: EntityManager,
   companyId: number,
 ): Promise<NonWorkingDayLookup> {
-  const revisions = await manager.query<{
-    holiday_id: number;
-    effective_on: string;
-    holiday: { name: string; date: string; is_recurring: boolean; is_provisional: boolean;
-      branch_id: number | null; counts_as_working_day: boolean; type: AttendanceHolidayTypeEnum } | null;
-  }[]>(
+  const revisions = await manager.query<
+    {
+      holiday_id: number;
+      effective_on: string;
+      holiday: {
+        name: string;
+        date: string;
+        is_recurring: boolean;
+        is_provisional: boolean;
+        branch_id: number | null;
+        counts_as_working_day: boolean;
+        type: AttendanceHolidayTypeEnum;
+      } | null;
+    }[]
+  >(
     `SELECT holiday_id,effective_on::text,configuration AS holiday FROM workforce_holiday_versions
-     WHERE company_id=$1 ORDER BY holiday_id,effective_on DESC,id DESC`, [companyId],
+     WHERE company_id=$1 ORDER BY holiday_id,effective_on DESC,id DESC`,
+    [companyId],
   );
   const cached = new Map<string, string | null>();
   return (date) => {
@@ -29,12 +39,25 @@ export async function loadPayrollHolidayLookup(
     let exact: string | undefined;
     let recurring: string | undefined;
     for (const { holiday_id, effective_on, holiday } of revisions) {
-      if (selected.has(holiday_id) || (effective_on !== '-infinity' && effective_on > date)) continue;
+      if (
+        selected.has(holiday_id) ||
+        (effective_on !== '-infinity' && effective_on > date)
+      )
+        continue;
       selected.add(holiday_id);
-      if (!holiday || holiday.branch_id !== null || holiday.counts_as_working_day || holiday.type === AttendanceHolidayTypeEnum.OPTIONAL) continue;
-      const label = holiday.is_provisional ? `${holiday.name} (provisional)` : holiday.name;
+      if (
+        !holiday ||
+        holiday.branch_id !== null ||
+        holiday.counts_as_working_day ||
+        holiday.type === AttendanceHolidayTypeEnum.OPTIONAL
+      )
+        continue;
+      const label = holiday.is_provisional
+        ? `${holiday.name} (provisional)`
+        : holiday.name;
       if (holiday.date === date) exact ??= label;
-      if (holiday.is_recurring && holiday.date.slice(5) === date.slice(5)) recurring ??= label;
+      if (holiday.is_recurring && holiday.date.slice(5) === date.slice(5))
+        recurring ??= label;
     }
     const match = exact ?? recurring ?? null;
     cached.set(date, match);

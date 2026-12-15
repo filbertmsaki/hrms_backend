@@ -104,6 +104,8 @@ export class EvaluateWorkforceWorkingTime1799000041000 implements MigrationInter
   }
 
   async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query('DROP FUNCTION workforce_working_time_issues(integer,date,date)');
+    await queryRunner.query(
+      'DROP FUNCTION workforce_working_time_issues(integer,date,date)',
+    );
   }
 }

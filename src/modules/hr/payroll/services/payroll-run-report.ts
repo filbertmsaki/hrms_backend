@@ -79,14 +79,22 @@ function registerSheet(
   };
   const employees = new Set<number>();
   const detailedArrears = results.some((result) => result.arrears?.length);
-  const recoveryCodes = new Set(results.flatMap((result) =>
-    [
-      ...(result.employeeDeductions ?? []).map(({ componentCode }) => componentCode),
-      ...result.lines.filter((line) => ['LOAN', 'SALARY_ADVANCE'].includes(line.category) ||
-        ['LOAN', 'ADVANCE'].includes(result.report?.components[line.code]?.group ?? ''))
+  const recoveryCodes = new Set(
+    results.flatMap((result) => [
+      ...(result.employeeDeductions ?? []).map(
+        ({ componentCode }) => componentCode,
+      ),
+      ...result.lines
+        .filter(
+          (line) =>
+            ['LOAN', 'SALARY_ADVANCE'].includes(line.category) ||
+            ['LOAN', 'ADVANCE'].includes(
+              result.report?.components[line.code]?.group ?? '',
+            ),
+        )
         .map(({ code }) => code),
-    ],
-  ));
+    ]),
+  );
   const rows = results
     .map((result) => {
       if (employees.has(result.employeeId))
@@ -104,7 +112,10 @@ function registerSheet(
           groups[group].set(key, {
             key,
             code: line.code,
-            title: result.arrears?.find(({ componentCode }) => componentCode === line.code)?.componentName ??
+            title:
+              result.arrears?.find(
+                ({ componentCode }) => componentCode === line.code,
+              )?.componentName ??
               (line.label.trim() || line.code),
             order: metadata?.order ?? 100,
             reportingGroup: metadata?.group,
@@ -134,13 +145,23 @@ function registerSheet(
   const earnings = allEarnings.filter(
     (item) => !arrears.includes(item) && !acting.includes(item),
   );
-  const alphabetical = (items: Component[]) => items.sort((a, b) =>
-    order.compare(a.title, b.title) || order.compare(a.code, b.code));
-  const authorizedDeductions = [...sorted('deductions'), ...sorted('repayments')];
-  const recoveries = alphabetical(authorizedDeductions.filter(({ code }) => recoveryCodes.has(code)));
+  const alphabetical = (items: Component[]) =>
+    items.sort(
+      (a, b) =>
+        order.compare(a.title, b.title) || order.compare(a.code, b.code),
+    );
+  const authorizedDeductions = [
+    ...sorted('deductions'),
+    ...sorted('repayments'),
+  ];
+  const recoveries = alphabetical(
+    authorizedDeductions.filter(({ code }) => recoveryCodes.has(code)),
+  );
   const deductions = [
     ...alphabetical(sorted('statutory')),
-    ...alphabetical(authorizedDeductions.filter(({ code }) => !recoveryCodes.has(code))),
+    ...alphabetical(
+      authorizedDeductions.filter(({ code }) => !recoveryCodes.has(code)),
+    ),
     ...recoveries,
   ];
   const nonCash = sorted('nonCash');
@@ -179,7 +200,9 @@ function registerSheet(
   const headings = [
     ...fixed,
     ...earnings.map((item) => headerFor(item)),
-    ...(detailedArrears ? alphabetical(arrears).map((item) => headerFor(item)) : []),
+    ...(detailedArrears
+      ? alphabetical(arrears).map((item) => headerFor(item))
+      : []),
     'Gross Pay',
     ...deductions.map((item) => headerFor(item)),
     ...(recoveries.length ? ['Total Recovery'] : []),
@@ -349,31 +372,46 @@ function adjustmentSheets(
 ) {
   const definitions = [
     {
-      name: 'Arrears', itemHeaders: ['Original period', 'Source', 'Reference', 'Component'],
-      items: (result: PayrollRunResult) => (result.arrears ?? []).map((line) => ({
-        values: [line.sourcePeriod, line.sourceModule, line.reference, line.componentName],
-        amount: line.amount, remaining: line.outstandingAfter,
-      })),
+      name: 'Arrears',
+      itemHeaders: ['Original period', 'Source', 'Reference', 'Component'],
+      items: (result: PayrollRunResult) =>
+        (result.arrears ?? []).map((line) => ({
+          values: [
+            line.sourcePeriod,
+            line.sourceModule,
+            line.reference,
+            line.componentName,
+          ],
+          amount: line.amount,
+          remaining: line.outstandingAfter,
+        })),
     },
     {
-      name: 'Recovery', itemHeaders: ['Case number', 'Category', 'Component'],
-      items: (result: PayrollRunResult) => (result.employeeDeductions ?? []).map((line) => ({
-        values: [String(line.deductionId), line.categoryCode, line.name],
-        amount: line.amount, remaining: line.outstandingAfter,
-      })),
+      name: 'Recovery',
+      itemHeaders: ['Case number', 'Category', 'Component'],
+      items: (result: PayrollRunResult) =>
+        (result.employeeDeductions ?? []).map((line) => ({
+          values: [String(line.deductionId), line.categoryCode, line.name],
+          amount: line.amount,
+          remaining: line.outstandingAfter,
+        })),
     },
   ];
   for (const definition of definitions) {
-    const employees = results.map((result) => ({ result, items: definition.items(result) }))
+    const employees = results
+      .map((result) => ({ result, items: definition.items(result) }))
       .filter(({ items }) => items.length);
     if (!employees.length) continue;
     for (const summary of [true, false]) {
       const title = `${definition.name} ${summary ? 'Summary' : 'Details'}`;
       const sheet = createPayrollReportSheet(workbook, title);
       const headers = [
-        'Employee Number', 'Employee Full Name', 'Currency',
+        'Employee Number',
+        'Employee Full Name',
+        'Currency',
         ...(summary ? [] : definition.itemHeaders),
-        'Payroll amount', 'Outstanding after allocation',
+        'Payroll amount',
+        'Outstanding after allocation',
         definition.name === 'Arrears' ? 'Paid' : 'Collected',
       ];
       sheet.getCell('A1').value = 'Printed By';
@@ -385,24 +423,39 @@ function adjustmentSheets(
       sheet.getCell('A3').value = 'Payroll Period';
       sheet.getCell('B3').value = period.name;
       headers.forEach((heading, index) => {
-        sheet.getColumn(index + 1).width = index === 1 ? 32 : Math.max(16, heading.length + 2);
+        sheet.getColumn(index + 1).width =
+          index === 1 ? 32 : Math.max(16, heading.length + 2);
       });
-      stylePayrollReportTitles(sheet, 3, headers.length, [title, '', details.runStatus]);
+      stylePayrollReportTitles(sheet, 3, headers.length, [
+        title,
+        '',
+        details.runStatus,
+      ]);
       sheet.getRow(headerRow).values = headers;
       const totals = new Map<string, [bigint, bigint, bigint]>();
       for (const { result, items } of employees) {
         const { number, name } = employeeIdentity(result, details);
-        const values = summary ? [{
-          values: [],
-          amount: PayrollMoney.add(...items.map(({ amount }) => amount)),
-          remaining: PayrollMoney.add(...items.map(({ remaining }) => remaining)),
-        }] : items;
-        const confirmed = details.runStatus === 'Locked' && (
-          details.payslips.some((slip) => slip.employeeId === result.employeeId && slip.paymentStatus === 'PAID') ||
-          (definition.name === 'Arrears'
-            ? !result.wageAdjustment && cents(result.netSalary) === 0n
-            : cents(wagesPayable(result)) === 0n)
-        );
+        const values = summary
+          ? [
+              {
+                values: [],
+                amount: PayrollMoney.add(...items.map(({ amount }) => amount)),
+                remaining: PayrollMoney.add(
+                  ...items.map(({ remaining }) => remaining),
+                ),
+              },
+            ]
+          : items;
+        const confirmed =
+          details.runStatus === 'Locked' &&
+          (details.payslips.some(
+            (slip) =>
+              slip.employeeId === result.employeeId &&
+              slip.paymentStatus === 'PAID',
+          ) ||
+            (definition.name === 'Arrears'
+              ? !result.wageAdjustment && cents(result.netSalary) === 0n
+              : cents(wagesPayable(result)) === 0n));
         const currencyTotal = totals.get(result.currency) ?? [0n, 0n, 0n];
         totals.set(result.currency, currencyTotal);
         for (const item of values) {
@@ -413,8 +466,13 @@ function adjustmentSheets(
           const confirmedAmount = confirmed ? amount : 0n;
           currencyTotal[2] += confirmedAmount;
           const row = sheet.addRow([
-            number, name, result.currency, ...item.values,
-            excelPayrollAmount(amount), excelPayrollAmount(remaining), excelPayrollAmount(confirmedAmount),
+            number,
+            name,
+            result.currency,
+            ...item.values,
+            excelPayrollAmount(amount),
+            excelPayrollAmount(remaining),
+            excelPayrollAmount(confirmedAmount),
           ]);
           row.getCell(headers.length - 2).numFmt = money;
           row.getCell(headers.length - 1).numFmt = money;

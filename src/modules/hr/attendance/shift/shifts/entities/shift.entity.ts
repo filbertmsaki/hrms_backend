@@ -25,7 +25,10 @@ import { ShiftSchedule } from '../../shift-schedules/entities/shift-schedule.ent
 import { ShiftWorkingInterval } from '../shift-working-intervals';
 
 @Entity('shifts')
-@Check('valid_shift_working_interval_configuration', 'valid_shift_working_intervals(working_intervals)')
+@Check(
+  'valid_shift_working_interval_configuration',
+  'valid_shift_working_intervals(working_intervals)',
+)
 @Unique('shift_company_identity', ['companyId', 'id'])
 @Index('IDX_shifts_company_id', ['companyId'])
 @Index('IDX_shifts_branch_id', ['branchId'])

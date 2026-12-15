@@ -97,9 +97,14 @@ export async function seedAlliance(
   await seedAllAccessGroup(manager, company, context, deviceId, org);
 }
 
-async function seedDefaultAttendanceAssignment(manager: EntityManager, companyId: number, policyName: string) {
+async function seedDefaultAttendanceAssignment(
+  manager: EntityManager,
+  companyId: number,
+  policyName: string,
+) {
   await manager.query('SELECT pg_advisory_xact_lock(41952, $1)', [companyId]);
-  await manager.query(`
+  await manager.query(
+    `
     INSERT INTO workforce_assignments
       (company_id, scope_type, scope_id, effective_from, assigned_by, reason, timetable_id, policy_id)
     SELECT $1, 'COMPANY', 0, (CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Dar_es_Salaam')::date,
@@ -112,7 +117,9 @@ async function seedDefaultAttendanceAssignment(manager: EntityManager, companyId
         WHERE a.company_id = $1 AND a.scope_type = 'COMPANY' AND a.scope_id = 0
           AND a.origin = 'SCOPED' AND a.status = 'ACTIVE'
           AND (a.effective_to IS NULL OR a.effective_to >= (CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Dar_es_Salaam')::date))
-  `, [companyId, policyName]);
+  `,
+    [companyId, policyName],
+  );
 }
 
 async function seedCompanyProfile(

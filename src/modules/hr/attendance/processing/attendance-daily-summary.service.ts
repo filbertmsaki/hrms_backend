@@ -44,7 +44,11 @@ import { AttendanceDailySummaryAdjustment } from './entities/attendance-daily-su
 import { AttendanceDailySummary } from './entities/attendance-daily-summary.entity';
 import { EmployeeDailySchedule } from './entities/employee-daily-schedule.type';
 import { AttendanceInterval } from '../shift/shifts/shift-working-intervals';
-import { attendanceIntervalGaps, coveredIntervalMinutes, subtractAttendanceIntervals } from './attendance-intervals';
+import {
+  attendanceIntervalGaps,
+  coveredIntervalMinutes,
+  subtractAttendanceIntervals,
+} from './attendance-intervals';
 import { AttendanceProcessedEvent } from './entities/attendance-processed-event.entity';
 import { ResolvedAttendanceSchedule } from './entities/resolved-attendance-schedule.type';
 import {
@@ -463,14 +467,18 @@ export class AttendanceDailySummaryService {
 
     if (existing?.finalizedAt) return false;
 
-    const history = await this.transactionManager?.query<Pick<Employee, 'hire_date' | 'exit_date' | 'employment_status'>[]>(
+    const history = await this.transactionManager?.query<
+      Pick<Employee, 'hire_date' | 'exit_date' | 'employment_status'>[]
+    >(
       'SELECT hire_date::text,exit_date::text,employment_status FROM workforce_employment_on($1,$2,$3::date)',
       [companyId, employeeId, normalizedAttendanceDate],
     );
     const employment = history?.[0] ?? employee;
     const outsideEmployment =
-      (employment.employment_status !== EmploymentStatusEnum.ACTIVE && !employment.exit_date) ||
-      (employment.hire_date && normalizedAttendanceDate < employment.hire_date) ||
+      (employment.employment_status !== EmploymentStatusEnum.ACTIVE &&
+        !employment.exit_date) ||
+      (employment.hire_date &&
+        normalizedAttendanceDate < employment.hire_date) ||
       (employment.exit_date && normalizedAttendanceDate > employment.exit_date);
     if (outsideEmployment) {
       if (existing) {
@@ -506,31 +514,76 @@ export class AttendanceDailySummaryService {
       normalizedAttendanceDate,
       preferredTimezone,
     );
-    const hasScheduleExpectation = !baseSchedule.isOffDay && !baseSchedule.isHoliday;
+    const hasScheduleExpectation =
+      !baseSchedule.isOffDay && !baseSchedule.isHoliday;
     const noScheduleFound =
       baseSchedule.source === 'NONE' ||
       (hasScheduleExpectation &&
         (!baseSchedule.scheduleStartAt || !baseSchedule.scheduleEndAt));
 
-    const isAttendanceExempt = Boolean(employee.attendance_exempt_from &&
-      normalizedAttendanceDate >= employee.attendance_exempt_from);
-    const [approvedLeave, approvedDuty, scheduledBreakMinutes] = await this.loadPlanningEvidence(
-      companyId, employeeId, normalizedAttendanceDate, baseSchedule,
+    const isAttendanceExempt = Boolean(
+      employee.attendance_exempt_from &&
+      normalizedAttendanceDate >= employee.attendance_exempt_from,
     );
+    const [approvedLeave, approvedDuty, scheduledBreakMinutes] =
+      await this.loadPlanningEvidence(
+        companyId,
+        employeeId,
+        normalizedAttendanceDate,
+        baseSchedule,
+      );
     const planned = await this.resolvePlanObligation(
-      companyId, employeeId, normalizedAttendanceDate, baseSchedule, approvedLeave, approvedDuty, scheduledBreakMinutes,
+      companyId,
+      employeeId,
+      normalizedAttendanceDate,
+      baseSchedule,
+      approvedLeave,
+      approvedDuty,
+      scheduledBreakMinutes,
     );
-    const plannedSnapshot = this.snapshotSchedulePlan(baseSchedule, planned.schedule, scheduledBreakMinutes, planned.excusedIntervals,
-      noScheduleFound, hasScheduleExpectation && !noScheduleFound && !isAttendanceExempt && !planned.leaveStatus && !approvedDuty,
-      planned, Boolean(approvedDuty));
+    const plannedSnapshot = this.snapshotSchedulePlan(
+      baseSchedule,
+      planned.schedule,
+      scheduledBreakMinutes,
+      planned.excusedIntervals,
+      noScheduleFound,
+      hasScheduleExpectation &&
+        !noScheduleFound &&
+        !isAttendanceExempt &&
+        !planned.leaveStatus &&
+        !approvedDuty,
+      planned,
+      Boolean(approvedDuty),
+    );
     if (this.transactionManager) {
-      await this.saveDailyPlan(this.transactionManager, companyId, employeeId, normalizedAttendanceDate, plannedSnapshot);
+      await this.saveDailyPlan(
+        this.transactionManager,
+        companyId,
+        employeeId,
+        normalizedAttendanceDate,
+        plannedSnapshot,
+      );
     }
-    const [processedEvents, mobilePunches, activeAdjustment] = await Promise.all([
-      this.findProcessedEventsForSchedule(companyId, employeeId, normalizedAttendanceDate, baseSchedule),
-      this.findMobilePunchesForSchedule(companyId, employeeId, normalizedAttendanceDate, baseSchedule),
-      this.findActiveAdjustment(companyId, employeeId, normalizedAttendanceDate),
-    ]);
+    const [processedEvents, mobilePunches, activeAdjustment] =
+      await Promise.all([
+        this.findProcessedEventsForSchedule(
+          companyId,
+          employeeId,
+          normalizedAttendanceDate,
+          baseSchedule,
+        ),
+        this.findMobilePunchesForSchedule(
+          companyId,
+          employeeId,
+          normalizedAttendanceDate,
+          baseSchedule,
+        ),
+        this.findActiveAdjustment(
+          companyId,
+          employeeId,
+          normalizedAttendanceDate,
+        ),
+      ]);
 
     const events = [
       ...processedEvents.map((event) => ({
@@ -551,30 +604,63 @@ export class AttendanceDailySummaryService {
     ].sort(
       (left, right) => left.eventTime.getTime() - right.eventTime.getTime(),
     );
-    const requiredIntervals = plannedSnapshot.attendanceObligation.intervals?.map(({ startsAt, endsAt }) => ({
-      startAt: new Date(startsAt), endAt: new Date(endsAt),
-    })) ?? [];
-    const punchAnalysis = (baseSchedule.shiftSessions?.length ?? 0) > 1
-      ? this.prepareIndependentShiftPunches(events, baseSchedule, requiredIntervals)
-      : this.preparePunches(events, baseSchedule);
-    const arrival = activeAdjustment?.checkInAtOverride ?? punchAnalysis.checkInAt;
-    const obligation = arrival && planned.schedule.flexibleStartFrom
-      ? await this.resolvePlanObligation(companyId, employeeId, normalizedAttendanceDate, baseSchedule,
-          approvedLeave, approvedDuty, scheduledBreakMinutes, arrival)
-      : planned;
-    const { leaveStatus, expectedBreakMinutes, authorizedMinutes, partialDutyMinutes, excusedIntervals } = obligation;
+    const requiredIntervals =
+      plannedSnapshot.attendanceObligation.intervals?.map(
+        ({ startsAt, endsAt }) => ({
+          startAt: new Date(startsAt),
+          endAt: new Date(endsAt),
+        }),
+      ) ?? [];
+    const punchAnalysis =
+      (baseSchedule.shiftSessions?.length ?? 0) > 1
+        ? this.prepareIndependentShiftPunches(
+            events,
+            baseSchedule,
+            requiredIntervals,
+          )
+        : this.preparePunches(events, baseSchedule);
+    const arrival =
+      activeAdjustment?.checkInAtOverride ?? punchAnalysis.checkInAt;
+    const obligation =
+      arrival && planned.schedule.flexibleStartFrom
+        ? await this.resolvePlanObligation(
+            companyId,
+            employeeId,
+            normalizedAttendanceDate,
+            baseSchedule,
+            approvedLeave,
+            approvedDuty,
+            scheduledBreakMinutes,
+            arrival,
+          )
+        : planned;
+    const {
+      leaveStatus,
+      expectedBreakMinutes,
+      authorizedMinutes,
+      partialDutyMinutes,
+      excusedIntervals,
+    } = obligation;
     const partial = approvedLeave.partial;
     const schedule = obligation.schedule;
     let effectiveBreakMinutes =
       punchAnalysis.breakMinutes > 0
         ? punchAnalysis.breakMinutes
         : expectedBreakMinutes;
-    if (schedule.workingIntervals?.length && punchAnalysis.checkInAt && punchAnalysis.checkOutAt) {
-      effectiveBreakMinutes = coveredIntervalMinutes(
-        [...attendanceIntervalGaps(schedule.workingIntervals), ...(punchAnalysis.breakIntervals ?? [])],
-        punchAnalysis.checkInAt,
-        punchAnalysis.checkOutAt,
-      ) + (punchAnalysis.breakMinutes > 0 ? 0 : expectedBreakMinutes);
+    if (
+      schedule.workingIntervals?.length &&
+      punchAnalysis.checkInAt &&
+      punchAnalysis.checkOutAt
+    ) {
+      effectiveBreakMinutes =
+        coveredIntervalMinutes(
+          [
+            ...attendanceIntervalGaps(schedule.workingIntervals),
+            ...(punchAnalysis.breakIntervals ?? []),
+          ],
+          punchAnalysis.checkInAt,
+          punchAnalysis.checkOutAt,
+        ) + (punchAnalysis.breakMinutes > 0 ? 0 : expectedBreakMinutes);
     }
     const now = new Date();
     const processingClosesAt = this.attendanceProcessingClosesAt(schedule);
@@ -629,20 +715,54 @@ export class AttendanceDailySummaryService {
       },
       activeAdjustment,
     );
-    const attendanceMinutes = Number(summaryValues.flags.actualWorkedMinutes ?? summaryValues.workMinutes);
+    const attendanceMinutes = Number(
+      summaryValues.flags.actualWorkedMinutes ?? summaryValues.workMinutes,
+    );
     const nightIntervals = schedule.shiftSessions
-      ? schedule.shiftSessions.filter((session) => session.night).flatMap((session) => session.workingIntervals)
-      : schedule.isNightShift && schedule.scheduleStartAt && schedule.scheduleEndAt
-        ? schedule.workingIntervals ?? [{ startAt: schedule.scheduleStartAt, endAt: schedule.scheduleEndAt }]
+      ? schedule.shiftSessions
+          .filter((session) => session.night)
+          .flatMap((session) => session.workingIntervals)
+      : schedule.isNightShift &&
+          schedule.scheduleStartAt &&
+          schedule.scheduleEndAt
+        ? (schedule.workingIntervals ?? [
+            {
+              startAt: schedule.scheduleStartAt,
+              endAt: schedule.scheduleEndAt,
+            },
+          ])
         : [];
-    const nightWorkMinutes = summaryValues.checkInAt && summaryValues.checkOutAt && nightIntervals.length
-      ? Math.max(0, Math.min(attendanceMinutes, coveredIntervalMinutes(
-          subtractAttendanceIntervals(nightIntervals, punchAnalysis.breakIntervals ?? []),
-          summaryValues.checkInAt, summaryValues.checkOutAt,
-        ) - (punchAnalysis.breakMinutes > 0 ? 0 : schedule.shiftSessions
-          ? schedule.shiftSessions.reduce((minutes, session) => minutes + (session.night ? (session.unpaidBreakMinutes ?? 0) : 0), 0)
-          : expectedBreakMinutes)))
-      : 0;
+    const nightWorkMinutes =
+      summaryValues.checkInAt &&
+      summaryValues.checkOutAt &&
+      nightIntervals.length
+        ? Math.max(
+            0,
+            Math.min(
+              attendanceMinutes,
+              coveredIntervalMinutes(
+                subtractAttendanceIntervals(
+                  nightIntervals,
+                  punchAnalysis.breakIntervals ?? [],
+                ),
+                summaryValues.checkInAt,
+                summaryValues.checkOutAt,
+              ) -
+                (punchAnalysis.breakMinutes > 0
+                  ? 0
+                  : schedule.shiftSessions
+                    ? schedule.shiftSessions.reduce(
+                        (minutes, session) =>
+                          minutes +
+                          (session.night
+                            ? (session.unpaidBreakMinutes ?? 0)
+                            : 0),
+                        0,
+                      )
+                    : expectedBreakMinutes),
+            ),
+          )
+        : 0;
     summaryValues.flags = {
       ...summaryValues.flags,
       nightWorkMinutes,
@@ -650,14 +770,19 @@ export class AttendanceDailySummaryService {
       worksOnRestDay: schedule.worksOnRestDay === true,
       policyId: schedule.policyId ?? null,
       attendanceProcessingClosesAt: processingClosesAt,
-      processingLifecycle: cutoffPassed || !hasScheduleExpectation || noScheduleFound ||
-          isAttendanceExempt || leaveStatus !== null || summaryValues.flags.coveredByDuty === true
-        ? 'FINALIZED'
-        : schedule.scheduleStartAt && now < schedule.scheduleStartAt
-          ? 'SCHEDULED'
-          : schedule.scheduleEndAt && now >= schedule.scheduleEndAt
-            ? 'AWAITING_FINALIZATION'
-            : 'IN_PROGRESS',
+      processingLifecycle:
+        cutoffPassed ||
+        !hasScheduleExpectation ||
+        noScheduleFound ||
+        isAttendanceExempt ||
+        leaveStatus !== null ||
+        summaryValues.flags.coveredByDuty === true
+          ? 'FINALIZED'
+          : schedule.scheduleStartAt && now < schedule.scheduleStartAt
+            ? 'SCHEDULED'
+            : schedule.scheduleEndAt && now >= schedule.scheduleEndAt
+              ? 'AWAITING_FINALIZATION'
+              : 'IN_PROGRESS',
       scheduledBreakMinutes: expectedBreakMinutes,
       observedBreakMinutes: punchAnalysis.breakMinutes,
       approvedOfficialDutyMinutes: partialDutyMinutes || null,
@@ -682,9 +807,18 @@ export class AttendanceDailySummaryService {
     };
 
     const scheduleSnapshot = this.snapshotSchedulePlan(
-      baseSchedule, schedule, scheduledBreakMinutes, excusedIntervals, noScheduleFound,
-      hasScheduleExpectation && !noScheduleFound && !isAttendanceExempt && !leaveStatus && !summaryValues.flags.coveredByDuty,
-      obligation, Boolean(approvedDuty),
+      baseSchedule,
+      schedule,
+      scheduledBreakMinutes,
+      excusedIntervals,
+      noScheduleFound,
+      hasScheduleExpectation &&
+        !noScheduleFound &&
+        !isAttendanceExempt &&
+        !leaveStatus &&
+        !summaryValues.flags.coveredByDuty,
+      obligation,
+      Boolean(approvedDuty),
     );
 
     const monthlyOvertimeLimit = schedule.maxOvertimeMinutesPerMonth;
@@ -2078,13 +2212,16 @@ export class AttendanceDailySummaryService {
     return this.employeeRepository
       .createQueryBuilder('employee')
       .where('employee.company_id = :companyId', { companyId })
-      .andWhere(`EXISTS (
+      .andWhere(
+        `EXISTS (
         SELECT 1 FROM generate_series(CAST(:startDate AS date),CAST(:endDate AS date),'1 day') work(day)
         CROSS JOIN LATERAL workforce_employment_on(employee.company_id,employee.id,work.day::date) employment
         WHERE (employment.employment_status = :active OR employment.exit_date >= work.day::date)
           AND (employment.hire_date IS NULL OR employment.hire_date <= work.day::date)
           AND (employment.exit_date IS NULL OR employment.exit_date >= work.day::date)
-      )`, { startDate, endDate, active: EmploymentStatusEnum.ACTIVE });
+      )`,
+        { startDate, endDate, active: EmploymentStatusEnum.ACTIVE },
+      );
   }
 
   private async filterExistingEmployeeIds(
@@ -2324,7 +2461,8 @@ export class AttendanceDailySummaryService {
     schedule: ResolvedAttendanceSchedule,
     attendanceDate: string,
   ): Promise<number> {
-    if (schedule.unpaidBreakMinutes !== undefined) return schedule.unpaidBreakMinutes;
+    if (schedule.unpaidBreakMinutes !== undefined)
+      return schedule.unpaidBreakMinutes;
     if (schedule.shiftId) {
       const breaks = await this.shiftBreakRepository.find({
         where: { shiftId: schedule.shiftId },
@@ -2357,45 +2495,82 @@ export class AttendanceDailySummaryService {
     required: AttendanceInterval[],
   ): PreparedPunchAnalysis {
     const sessions = schedule.shiftSessions!;
-    const boundaries = sessions.slice(1).map((session, index) =>
-      (sessions[index].endAt.getTime() + session.startAt.getTime()) / 2,
-    );
+    const boundaries = sessions
+      .slice(1)
+      .map(
+        (session, index) =>
+          (sessions[index].endAt.getTime() + session.startAt.getTime()) / 2,
+      );
     const analyses = sessions.map((session, index) => {
       const segmentEvents = events.filter(({ eventTime, direction }) => {
         const time = eventTime.getTime();
         const incoming = direction === AttendanceProcessedEventDirectionEnum.IN;
         const previous = boundaries[index - 1] ?? -Infinity;
         const next = boundaries[index] ?? Infinity;
-        return (time > previous || (time === previous && incoming)) && (time < next || (time === next && !incoming));
+        return (
+          (time > previous || (time === previous && incoming)) &&
+          (time < next || (time === next && !incoming))
+        );
       });
       return this.preparePunches(segmentEvents, {
-        ...schedule, shiftSessions: undefined, scheduleStartAt: session.startAt, scheduleEndAt: session.endAt,
-        workingIntervals: session.workingIntervals, punchWindows: session.punchWindows,
+        ...schedule,
+        shiftSessions: undefined,
+        scheduleStartAt: session.startAt,
+        scheduleEndAt: session.endAt,
+        workingIntervals: session.workingIntervals,
+        punchWindows: session.punchWindows,
       });
     });
     const validTime = analyses.flatMap(({ checkInAt, checkOutAt }) =>
-      checkInAt && checkOutAt && checkInAt < checkOutAt ? [{ startAt: checkInAt, endAt: checkOutAt }] : [],
+      checkInAt && checkOutAt && checkInAt < checkOutAt
+        ? [{ startAt: checkInAt, endAt: checkOutAt }]
+        : [],
     );
-    const checkInAt = analyses.find((item) => item.checkInAt)?.checkInAt ?? null;
-    const checkOutAt = analyses.findLast((item) => item.checkOutAt)?.checkOutAt ?? null;
+    const checkInAt =
+      analyses.find((item) => item.checkInAt)?.checkInAt ?? null;
+    const checkOutAt =
+      analyses.findLast((item) => item.checkOutAt)?.checkOutAt ?? null;
     const breaks = analyses.flatMap((item) => item.breakIntervals ?? []);
     if (checkInAt && checkOutAt && checkInAt < checkOutAt) {
-      breaks.push(...subtractAttendanceIntervals([{ startAt: checkInAt, endAt: checkOutAt }], validTime));
+      breaks.push(
+        ...subtractAttendanceIntervals(
+          [{ startAt: checkInAt, endAt: checkOutAt }],
+          validTime,
+        ),
+      );
     }
-    const incompleteShiftSessions = events.length ? analyses.filter((item, index) =>
-      (!item.checkInAt || (!item.checkOutAt && schedule.requiresCheckout)) && required.some((interval) =>
-        interval.startAt < sessions[index].endAt && sessions[index].startAt < interval.endAt,
-      ),
-    ).length : 0;
+    const incompleteShiftSessions = events.length
+      ? analyses.filter(
+          (item, index) =>
+            (!item.checkInAt ||
+              (!item.checkOutAt && schedule.requiresCheckout)) &&
+            required.some(
+              (interval) =>
+                interval.startAt < sessions[index].endAt &&
+                sessions[index].startAt < interval.endAt,
+            ),
+        ).length
+      : 0;
     return {
       effectivePunches: analyses.flatMap((item) => item.effectivePunches),
       duplicatePunches: analyses.flatMap((item) => item.duplicatePunches),
       invalidPunches: analyses.flatMap((item) => item.invalidPunches),
-      checkInAt, checkOutAt, breakIntervals: breaks,
-      breakMinutes: analyses.reduce((minutes, item) => minutes + item.breakMinutes, 0),
-      hasSameTimeCheckInOut: analyses.some((item) => item.hasSameTimeCheckInOut),
-      usedDirectionAwarePairing: analyses.some((item) => item.usedDirectionAwarePairing),
-      missingPunchCount: analyses.reduce((count, item) => count + item.missingPunchCount, 0) + incompleteShiftSessions,
+      checkInAt,
+      checkOutAt,
+      breakIntervals: breaks,
+      breakMinutes: analyses.reduce(
+        (minutes, item) => minutes + item.breakMinutes,
+        0,
+      ),
+      hasSameTimeCheckInOut: analyses.some(
+        (item) => item.hasSameTimeCheckInOut,
+      ),
+      usedDirectionAwarePairing: analyses.some(
+        (item) => item.usedDirectionAwarePairing,
+      ),
+      missingPunchCount:
+        analyses.reduce((count, item) => count + item.missingPunchCount, 0) +
+        incompleteShiftSessions,
       incompleteShiftSessions,
     };
   }
@@ -2574,7 +2749,10 @@ export class AttendanceDailySummaryService {
         continue;
       }
 
-      breakIntervals.push({ startAt: breakStart.eventTime, endAt: breakEnd.eventTime });
+      breakIntervals.push({
+        startAt: breakStart.eventTime,
+        endAt: breakEnd.eventTime,
+      });
     }
 
     if (internalPunches.length % 2 === 1) {
@@ -2633,7 +2811,10 @@ export class AttendanceDailySummaryService {
         endsBreak &&
         punch.eventTime.getTime() > breakStart.eventTime.getTime()
       ) {
-        intervals.push({ startAt: breakStart.eventTime, endAt: punch.eventTime });
+        intervals.push({
+          startAt: breakStart.eventTime,
+          endAt: punch.eventTime,
+        });
         breakStart = null;
       }
     }
@@ -2642,7 +2823,12 @@ export class AttendanceDailySummaryService {
   }
 
   private sumBreakMinutes(intervals: AttendanceInterval[]): number {
-    return intervals.reduce((total, item) => total + Math.floor((item.endAt.getTime() - item.startAt.getTime()) / 60_000), 0);
+    return intervals.reduce(
+      (total, item) =>
+        total +
+        Math.floor((item.endAt.getTime() - item.startAt.getTime()) / 60_000),
+      0,
+    );
   }
 
   private mapMobilePunchDirection(
@@ -3330,11 +3516,19 @@ export class AttendanceDailySummaryService {
    *   - anything else                          → LEAVE
    */
   private async loadPlanningEvidence(
-    companyId: number, employeeId: number, date: string, schedule: ResolvedAttendanceSchedule,
+    companyId: number,
+    employeeId: number,
+    date: string,
+    schedule: ResolvedAttendanceSchedule,
   ) {
     return Promise.all([
       this.resolveApprovedLeave(companyId, employeeId, date),
-      findApprovedFullDayDuty(this.officialDutyRepository, companyId, employeeId, date),
+      findApprovedFullDayDuty(
+        this.officialDutyRepository,
+        companyId,
+        employeeId,
+        date,
+      ),
       this.resolveScheduledBreakMinutes(schedule, date),
     ] as const);
   }
@@ -3344,7 +3538,9 @@ export class AttendanceDailySummaryService {
     employeeId: number,
     normalizedAttendanceDate: string,
     schedule: ResolvedAttendanceSchedule,
-    approvedLeave: Awaited<ReturnType<AttendanceDailySummaryService['resolveApprovedLeave']>>,
+    approvedLeave: Awaited<
+      ReturnType<AttendanceDailySummaryService['resolveApprovedLeave']>
+    >,
     approvedDuty: Awaited<ReturnType<typeof findApprovedFullDayDuty>>,
     scheduledBreakMinutes: number,
     arrival?: Date | null,
@@ -3383,7 +3579,11 @@ export class AttendanceDailySummaryService {
           partial.duration_type === LeaveDurationTypeEnum.HALF_DAY
             ? Math.floor(net / 2)
             : schedule.workingIntervals?.length
-              ? coveredIntervalMinutes(schedule.workingIntervals, new Date(from), new Date(to))
+              ? coveredIntervalMinutes(
+                  schedule.workingIntervals,
+                  new Date(from),
+                  new Date(to),
+                )
               : Math.floor((to - from) / 60_000),
         );
         if (net > 0 && authorizedMinutes >= net) {
@@ -3431,10 +3631,12 @@ export class AttendanceDailySummaryService {
         ...schedule,
         scheduleStartAt: new Date(start),
         scheduleEndAt: new Date(schedule.scheduleEndAt.getTime() + delta),
-        workingIntervals: schedule.workingIntervals?.map(({ startAt, endAt }) => ({
-          startAt: new Date(startAt.getTime() + delta),
-          endAt: new Date(endAt.getTime() + delta),
-        })),
+        workingIntervals: schedule.workingIntervals?.map(
+          ({ startAt, endAt }) => ({
+            startAt: new Date(startAt.getTime() + delta),
+            endAt: new Date(endAt.getTime() + delta),
+          }),
+        ),
       };
     }
     let partialDutyMinutes = 0;
@@ -3456,7 +3658,9 @@ export class AttendanceDailySummaryService {
           "LOWER(duty.status) = 'approved' AND duty.startDate <= :date AND duty.endDate >= :date",
           { date: normalizedAttendanceDate },
         )
-        .andWhere("duty.activity_type <> 'FIELD_VISIT' AND duty.field_start_at IS NOT NULL AND duty.field_end_at IS NOT NULL")
+        .andWhere(
+          "duty.activity_type <> 'FIELD_VISIT' AND duty.field_start_at IS NOT NULL AND duty.field_end_at IS NOT NULL",
+        )
         .getMany();
       const start = schedule.scheduleStartAt.getTime();
       const end = schedule.scheduleEndAt.getTime();
@@ -3487,11 +3691,27 @@ export class AttendanceDailySummaryService {
         const net =
           schedule.expectedWorkMinutes ??
           Math.max(0, (end - start) / 60_000 - expectedBreakMinutes);
-        const dutyIntervals = merged.map(([from, to]) => ({ startAt: new Date(from), endAt: new Date(to) }));
+        const dutyIntervals = merged.map(([from, to]) => ({
+          startAt: new Date(from),
+          endAt: new Date(to),
+        }));
         excusedIntervals.push(...dutyIntervals);
         const elapsedDuty = schedule.workingIntervals?.length
-          ? dutyIntervals.reduce((sum, item) => sum + coveredIntervalMinutes(schedule.workingIntervals!, item.startAt, item.endAt), 0)
-          : coveredIntervalMinutes(dutyIntervals, new Date(start), new Date(end));
+          ? dutyIntervals.reduce(
+              (sum, item) =>
+                sum +
+                coveredIntervalMinutes(
+                  schedule.workingIntervals!,
+                  item.startAt,
+                  item.endAt,
+                ),
+              0,
+            )
+          : coveredIntervalMinutes(
+              dutyIntervals,
+              new Date(start),
+              new Date(end),
+            );
         partialDutyMinutes = Math.min(net, elapsedDuty);
         const first = merged[0];
         const last = merged.at(-1)!;
@@ -3513,13 +3733,33 @@ export class AttendanceDailySummaryService {
         };
       }
     }
-    return { schedule, leaveStatus, expectedBreakMinutes, authorizedMinutes, partialDutyMinutes, excusedIntervals, leaveInterval };
+    return {
+      schedule,
+      leaveStatus,
+      expectedBreakMinutes,
+      authorizedMinutes,
+      partialDutyMinutes,
+      excusedIntervals,
+      leaveInterval,
+    };
   }
 
   private snapshotSchedulePlan(
-    baseSchedule: ResolvedAttendanceSchedule, schedule: ResolvedAttendanceSchedule, scheduledBreakMinutes: number,
-    excusedIntervals: AttendanceInterval[], noScheduleFound: boolean, requiresAttendance: boolean,
-    plan: Pick<Awaited<ReturnType<AttendanceDailySummaryService['resolvePlanObligation']>>, 'leaveStatus' | 'authorizedMinutes' | 'partialDutyMinutes' | 'leaveInterval'>,
+    baseSchedule: ResolvedAttendanceSchedule,
+    schedule: ResolvedAttendanceSchedule,
+    scheduledBreakMinutes: number,
+    excusedIntervals: AttendanceInterval[],
+    noScheduleFound: boolean,
+    requiresAttendance: boolean,
+    plan: Pick<
+      Awaited<
+        ReturnType<AttendanceDailySummaryService['resolvePlanObligation']>
+      >,
+      | 'leaveStatus'
+      | 'authorizedMinutes'
+      | 'partialDutyMinutes'
+      | 'leaveInterval'
+    >,
     fullDayDuty: boolean,
   ): EmployeeDailySchedule {
     const scheduledMinutes =
@@ -3534,16 +3774,37 @@ export class AttendanceDailySummaryService {
             ) - scheduledBreakMinutes,
           )
         : 0);
-    const plannedIntervals = schedule.workingIntervals ?? (schedule.scheduleStartAt && schedule.scheduleEndAt
-      ? [{ startAt: schedule.scheduleStartAt, endAt: schedule.scheduleEndAt }]
-      : []);
-    const obligationIntervals = requiresAttendance ? subtractAttendanceIntervals(plannedIntervals, excusedIntervals) : [];
-    const baseIntervals = baseSchedule.workingIntervals ?? (baseSchedule.scheduleStartAt && baseSchedule.scheduleEndAt
-      ? [{ startAt: baseSchedule.scheduleStartAt, endAt: baseSchedule.scheduleEndAt }]
-      : []);
+    const plannedIntervals =
+      schedule.workingIntervals ??
+      (schedule.scheduleStartAt && schedule.scheduleEndAt
+        ? [{ startAt: schedule.scheduleStartAt, endAt: schedule.scheduleEndAt }]
+        : []);
+    const obligationIntervals = requiresAttendance
+      ? subtractAttendanceIntervals(plannedIntervals, excusedIntervals)
+      : [];
+    const baseIntervals =
+      baseSchedule.workingIntervals ??
+      (baseSchedule.scheduleStartAt && baseSchedule.scheduleEndAt
+        ? [
+            {
+              startAt: baseSchedule.scheduleStartAt,
+              endAt: baseSchedule.scheduleEndAt,
+            },
+          ]
+        : []);
     const leave = plan.leaveInterval;
-    const workIntervals = noScheduleFound || plan.leaveStatus || baseSchedule.isOffDay || (baseSchedule.isHoliday && baseSchedule.source !== 'MULTIPLE_SHIFTS')
-      ? [] : subtractAttendanceIntervals(baseIntervals, leave ? [{ startAt: new Date(leave[0]), endAt: new Date(leave[1]) }] : []);
+    const workIntervals =
+      noScheduleFound ||
+      plan.leaveStatus ||
+      baseSchedule.isOffDay ||
+      (baseSchedule.isHoliday && baseSchedule.source !== 'MULTIPLE_SHIFTS')
+        ? []
+        : subtractAttendanceIntervals(
+            baseIntervals,
+            leave
+              ? [{ startAt: new Date(leave[0]), endAt: new Date(leave[1]) }]
+              : [],
+          );
     return {
       classification: noScheduleFound
         ? 'NO_SCHEDULE'
@@ -3574,21 +3835,31 @@ export class AttendanceDailySummaryService {
       allowOvertime: baseSchedule.allowOvertime,
       nightShift: baseSchedule.isNightShift,
       worksOnRestDay: baseSchedule.worksOnRestDay,
-      shiftSessions: baseSchedule.shiftSessions?.map(({ startAt, endAt, workingIntervals, ...session }) => ({
-        ...session, startsAt: startAt.toISOString(), endsAt: endAt.toISOString(),
-        intervals: workingIntervals.map((interval) => ({
-          startsAt: interval.startAt.toISOString(), endsAt: interval.endAt.toISOString(),
-        })),
-      })),
-      availability: baseSchedule.availability?.map(({ kind, startAt, endAt }) => ({
-        kind, startsAt: startAt.toISOString(), endsAt: endAt.toISOString(),
-      })),
+      shiftSessions: baseSchedule.shiftSessions?.map(
+        ({ startAt, endAt, workingIntervals, ...session }) => ({
+          ...session,
+          startsAt: startAt.toISOString(),
+          endsAt: endAt.toISOString(),
+          intervals: workingIntervals.map((interval) => ({
+            startsAt: interval.startAt.toISOString(),
+            endsAt: interval.endAt.toISOString(),
+          })),
+        }),
+      ),
+      availability: baseSchedule.availability?.map(
+        ({ kind, startAt, endAt }) => ({
+          kind,
+          startsAt: startAt.toISOString(),
+          endsAt: endAt.toISOString(),
+        }),
+      ),
       scheduled: {
         startsAt: baseSchedule.scheduleStartAt?.toISOString() ?? null,
         endsAt: baseSchedule.scheduleEndAt?.toISOString() ?? null,
         workingMinutes: scheduledMinutes,
         intervals: baseSchedule.workingIntervals?.map(({ startAt, endAt }) => ({
-          startsAt: startAt.toISOString(), endsAt: endAt.toISOString(),
+          startsAt: startAt.toISOString(),
+          endsAt: endAt.toISOString(),
         })),
       },
       attendanceObligation: {
@@ -3601,22 +3872,37 @@ export class AttendanceDailySummaryService {
         workingMinutes: requiresAttendance
           ? (schedule.expectedWorkMinutes ?? scheduledMinutes)
           : 0,
-        intervals: obligationIntervals.map(({ startAt, endAt }) => ({ startsAt: startAt.toISOString(), endsAt: endAt.toISOString() })),
+        intervals: obligationIntervals.map(({ startAt, endAt }) => ({
+          startsAt: startAt.toISOString(),
+          endsAt: endAt.toISOString(),
+        })),
       },
       plannedWork: {
         startsAt: workIntervals[0]?.startAt.toISOString() ?? null,
         endsAt: workIntervals.at(-1)?.endAt.toISOString() ?? null,
-        workingMinutes: workIntervals.length ? Math.max(0, scheduledMinutes - plan.authorizedMinutes) : 0,
-        intervals: workIntervals.map(({ startAt, endAt }) => ({ startsAt: startAt.toISOString(), endsAt: endAt.toISOString() })),
+        workingMinutes: workIntervals.length
+          ? Math.max(0, scheduledMinutes - plan.authorizedMinutes)
+          : 0,
+        intervals: workIntervals.map(({ startAt, endAt }) => ({
+          startsAt: startAt.toISOString(),
+          endsAt: endAt.toISOString(),
+        })),
       },
-      approvedLeaveMinutes: plan.leaveStatus ? scheduledMinutes : plan.authorizedMinutes,
-      officialDutyMinutes: fullDayDuty ? scheduledMinutes : plan.partialDutyMinutes,
+      approvedLeaveMinutes: plan.leaveStatus
+        ? scheduledMinutes
+        : plan.authorizedMinutes,
+      officialDutyMinutes: fullDayDuty
+        ? scheduledMinutes
+        : plan.partialDutyMinutes,
     };
-
   }
 
   private async saveDailyPlan(
-    manager: EntityManager, companyId: number, employeeId: number, date: string, snapshot: EmployeeDailySchedule,
+    manager: EntityManager,
+    companyId: number,
+    employeeId: number,
+    date: string,
+    snapshot: EmployeeDailySchedule,
   ) {
     await manager.query(
       `INSERT INTO workforce_daily_plans (company_id,employee_id,attendance_date,schedule_snapshot)
@@ -3624,16 +3910,18 @@ export class AttendanceDailySummaryService {
        ON CONFLICT (company_id,employee_id,attendance_date) DO UPDATE
          SET schedule_snapshot=EXCLUDED.schedule_snapshot,stale=false,generated_at=clock_timestamp()
        WHERE workforce_daily_plans.stale OR workforce_daily_plans.schedule_snapshot IS DISTINCT FROM EXCLUDED.schedule_snapshot`,
-      [companyId,employeeId,date,snapshot],
+      [companyId, employeeId, date, snapshot],
     );
   }
 
   async generateUpcomingDailyPlans(limit = 120) {
-    const candidates = await this.dailySummaryRepository.manager.query<{
-      company_id: number;
-      employee_id: number;
-      date: string;
-    }[]>(
+    const candidates = await this.dailySummaryRepository.manager.query<
+      {
+        company_id: number;
+        employee_id: number;
+        date: string;
+      }[]
+    >(
       `WITH company_dates AS MATERIALIZED (
          SELECT c.id, workforce_company_today(c.id) AS today FROM companies c WHERE c.status='active'
        )
@@ -3649,39 +3937,98 @@ export class AttendanceDailySummaryService {
          AND (employment.exit_date IS NULL OR employment.exit_date>=work.date::date)
          AND NOT EXISTS (SELECT 1 FROM attendance_periods p WHERE p.company_id=c.id AND p.status='LOCKED'
            AND work.date::date BETWEEN p.start_date AND p.end_date)
-       ORDER BY work.date,c.id,e.id LIMIT $1`, [limit],
+       ORDER BY work.date,c.id,e.id LIMIT $1`,
+      [limit],
     );
     let generated = 0;
-    for (const { company_id: companyId, employee_id: employeeId, date } of candidates) {
-      const saved = await this.dailySummaryRepository.manager.transaction(async (manager) => {
-        const [employee] = await manager.query<{ attendance_exempt_from: string | null }[]>(
-          `SELECT e.attendance_exempt_from::text FROM employees e
+    for (const {
+      company_id: companyId,
+      employee_id: employeeId,
+      date,
+    } of candidates) {
+      const saved = await this.dailySummaryRepository.manager.transaction(
+        async (manager) => {
+          const [employee] = await manager.query<
+            { attendance_exempt_from: string | null }[]
+          >(
+            `SELECT e.attendance_exempt_from::text FROM employees e
            CROSS JOIN LATERAL workforce_employment_on(e.company_id,e.id,$3::date) employment
            WHERE e.company_id=$1 AND e.id=$2
              AND (employment.employment_status='active' OR employment.exit_date>=$3)
              AND (employment.hire_date IS NULL OR employment.hire_date<=$3)
              AND (employment.exit_date IS NULL OR employment.exit_date>=$3)
-           FOR UPDATE OF e`, [companyId, employeeId, date],
-        );
-        if (!employee) return false;
-        await manager.query('SELECT pg_advisory_xact_lock_shared(41951,$1), pg_advisory_xact_lock_shared(41957,$1)', [companyId]);
-        const [period] = await manager.query<{ locked: boolean }[]>(`SELECT EXISTS (
+           FOR UPDATE OF e`,
+            [companyId, employeeId, date],
+          );
+          if (!employee) return false;
+          await manager.query(
+            'SELECT pg_advisory_xact_lock_shared(41951,$1), pg_advisory_xact_lock_shared(41957,$1)',
+            [companyId],
+          );
+          const [period] = await manager.query<{ locked: boolean }[]>(
+            `SELECT EXISTS (
           SELECT 1 FROM attendance_periods WHERE company_id=$1 AND status='LOCKED' AND $2::date BETWEEN start_date AND end_date
-        ) locked`, [companyId, date]);
-        if (period.locked) return false;
-        const scoped = this.inTransaction(manager);
-        const timezone = await scoped.resolvePreferredTimezone(companyId, employeeId, date);
-        const base = await this.scheduleResolver.resolveForDate(companyId, employeeId, date, timezone);
-        const [leave, duty, breaks] = await scoped.loadPlanningEvidence(companyId, employeeId, date, base);
-        const planned = await scoped.resolvePlanObligation(companyId, employeeId, date, base, leave, duty, breaks);
-        const working = !base.isHoliday && !base.isOffDay;
-        const missing = base.source === 'NONE' || (working && (!base.scheduleStartAt || !base.scheduleEndAt));
-        const required = working && !missing && !planned.leaveStatus && !duty &&
-          (!employee.attendance_exempt_from || date < employee.attendance_exempt_from);
-        await scoped.saveDailyPlan(manager, companyId, employeeId, date,
-          scoped.snapshotSchedulePlan(base, planned.schedule, breaks, planned.excusedIntervals, missing, required, planned, Boolean(duty)));
-        return true;
-      });
+        ) locked`,
+            [companyId, date],
+          );
+          if (period.locked) return false;
+          const scoped = this.inTransaction(manager);
+          const timezone = await scoped.resolvePreferredTimezone(
+            companyId,
+            employeeId,
+            date,
+          );
+          const base = await this.scheduleResolver.resolveForDate(
+            companyId,
+            employeeId,
+            date,
+            timezone,
+          );
+          const [leave, duty, breaks] = await scoped.loadPlanningEvidence(
+            companyId,
+            employeeId,
+            date,
+            base,
+          );
+          const planned = await scoped.resolvePlanObligation(
+            companyId,
+            employeeId,
+            date,
+            base,
+            leave,
+            duty,
+            breaks,
+          );
+          const working = !base.isHoliday && !base.isOffDay;
+          const missing =
+            base.source === 'NONE' ||
+            (working && (!base.scheduleStartAt || !base.scheduleEndAt));
+          const required =
+            working &&
+            !missing &&
+            !planned.leaveStatus &&
+            !duty &&
+            (!employee.attendance_exempt_from ||
+              date < employee.attendance_exempt_from);
+          await scoped.saveDailyPlan(
+            manager,
+            companyId,
+            employeeId,
+            date,
+            scoped.snapshotSchedulePlan(
+              base,
+              planned.schedule,
+              breaks,
+              planned.excusedIntervals,
+              missing,
+              required,
+              planned,
+              Boolean(duty),
+            ),
+          );
+          return true;
+        },
+      );
       if (saved) generated++;
     }
     return generated;

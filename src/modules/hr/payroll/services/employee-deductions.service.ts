@@ -509,17 +509,18 @@ export class EmployeeDeductionsService {
     const documentIds = [row.evidence_id, row.consent_id].filter(
       (item): item is number => Boolean(item),
     );
-    const [allocations, events, refunds, documents, repayments, schedule] = await Promise.all([
-      this.dataSource.query<
-        Array<{
-          run_id: number | null;
-          settlement_id: number | null;
-          period: string;
-          amount: string;
-          collected: boolean;
-        }>
-      >(
-        `SELECT a.run_id, null::int AS settlement_id, p.name AS period, a.amount::text, a.collected
+    const [allocations, events, refunds, documents, repayments, schedule] =
+      await Promise.all([
+        this.dataSource.query<
+          Array<{
+            run_id: number | null;
+            settlement_id: number | null;
+            period: string;
+            amount: string;
+            collected: boolean;
+          }>
+        >(
+          `SELECT a.run_id, null::int AS settlement_id, p.name AS period, a.amount::text, a.collected
            FROM payroll_deduction_allocations a
            JOIN payroll_runs r ON r.id = a.run_id AND r.company_id = a.company_id
            JOIN payroll_periods p ON p.id = r.period_id AND p.company_id = r.company_id
@@ -528,35 +529,38 @@ export class EmployeeDeductionsService {
          SELECT null, a.settlement_id, s.reference, a.amount::text, a.collected
            FROM payroll_exit_office_allocations a JOIN payroll_exit_settlements s ON s.company_id = a.company_id AND s.id = a.settlement_id
           WHERE a.company_id = $1 AND a.deduction_id = $2`,
-        [company, id],
-      ),
-      this.dataSource.getRepository(PayrollAuditLog).find({
-        where: {
-          companyId: company,
-          entityType: 'EMPLOYEE_DEDUCTION',
-          entityId: String(id),
-        },
-        order: { createdAt: 'DESC', id: 'DESC' },
-        select: { id: true, action: true, createdAt: true, summary: true },
-        take: 200,
-      }),
-      this.dataSource.query<Refund[]>(
-        `SELECT r.*, r.paid_on::text FROM payroll_deduction_refunds r WHERE r.company_id = $1 AND r.deduction_id = $2 ORDER BY r.id DESC`,
-        [company, id],
-      ),
-      documentIds.length
-        ? this.dataSource.getRepository(Document).findBy({
-            company_id: company,
-            id: In(documentIds),
-          })
-        : Promise.resolve<Document[]>([]),
-      this.dataSource.query<DirectRepayment[]>(`
+          [company, id],
+        ),
+        this.dataSource.getRepository(PayrollAuditLog).find({
+          where: {
+            companyId: company,
+            entityType: 'EMPLOYEE_DEDUCTION',
+            entityId: String(id),
+          },
+          order: { createdAt: 'DESC', id: 'DESC' },
+          select: { id: true, action: true, createdAt: true, summary: true },
+          take: 200,
+        }),
+        this.dataSource.query<Refund[]>(
+          `SELECT r.*, r.paid_on::text FROM payroll_deduction_refunds r WHERE r.company_id = $1 AND r.deduction_id = $2 ORDER BY r.id DESC`,
+          [company, id],
+        ),
+        documentIds.length
+          ? this.dataSource.getRepository(Document).findBy({
+              company_id: company,
+              id: In(documentIds),
+            })
+          : Promise.resolve<Document[]>([]),
+        this.dataSource.query<DirectRepayment[]>(
+          `
         SELECT id, amount::text, reference, paid_on::text, reverses_id
         FROM payroll_recovery_repayments WHERE company_id = $1 AND deduction_id = $2
         ORDER BY id DESC
-      `, [company, id]),
-      this.schedule(this.dataSource.manager, company, id),
-    ]);
+      `,
+          [company, id],
+        ),
+        this.schedule(this.dataSource.manager, company, id),
+      ]);
     return {
       reason: row.reason,
       evidence_id: row.evidence_id,
@@ -642,114 +646,233 @@ export class EmployeeDeductionsService {
     });
   }
 
-  async recordRepayment(actor: AuthenticatedUser, id: number, dto: RecordRecoveryRepaymentDto) {
+  async recordRepayment(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: RecordRecoveryRepaymentDto,
+  ) {
     const company = this.access.ensureActorCompanyId(actor);
     const member = this.access.ensureActorMembershipId(actor);
     const ref = dto.reference.trim().toUpperCase();
     const evidence = dto.evidence.trim();
-    if (Boolean(dto.reverses_id) === Boolean(dto.amount) || dto.paid_on > payrollBusinessDate())
-      throw new BadRequestException('Enter a past or current payment date and either a repayment amount or a reversal.');
+    if (
+      Boolean(dto.reverses_id) === Boolean(dto.amount) ||
+      dto.paid_on > payrollBusinessDate()
+    )
+      throw new BadRequestException(
+        'Enter a past or current payment date and either a repayment amount or a reversal.',
+      );
     return this.dataSource.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, company);
       const row = await this.deduction(manager, company, id);
-      await this.employeeScope(actor, company, row.employee_id, 'payroll:deductions-adjust', manager);
-      const [existing] = await manager.query<DirectRepayment[]>(`
+      await this.employeeScope(
+        actor,
+        company,
+        row.employee_id,
+        'payroll:deductions-adjust',
+        manager,
+      );
+      const [existing] = await manager.query<DirectRepayment[]>(
+        `
         SELECT *, paid_on::text FROM payroll_recovery_repayments WHERE company_id = $1 AND reference = $2
-      `, [company, ref]);
+      `,
+        [company, ref],
+      );
       if (existing) {
-        if (existing.deduction_id !== id || existing.reverses_id !== (dto.reverses_id ?? null) ||
-            existing.paid_on !== dto.paid_on || existing.evidence !== evidence ||
-            (dto.amount && Money.toCents(existing.amount) !== Money.toCents(dto.amount)))
-          throw new ConflictException('This repayment reference is already in use.');
+        if (
+          existing.deduction_id !== id ||
+          existing.reverses_id !== (dto.reverses_id ?? null) ||
+          existing.paid_on !== dto.paid_on ||
+          existing.evidence !== evidence ||
+          (dto.amount &&
+            Money.toCents(existing.amount) !== Money.toCents(dto.amount))
+        )
+          throw new ConflictException(
+            'This repayment reference is already in use.',
+          );
         return existing;
       }
       let amount = Money.toCents(dto.amount);
       if (dto.reverses_id) {
-        const [original] = await manager.query<DirectRepayment[]>(`
+        const [original] = await manager.query<DirectRepayment[]>(
+          `
           SELECT r.*, r.paid_on::text FROM payroll_recovery_repayments r
           WHERE r.company_id = $1 AND r.deduction_id = $2 AND r.id = $3 AND r.reverses_id IS NULL
             AND NOT EXISTS (SELECT 1 FROM payroll_recovery_repayments x
               WHERE x.company_id = r.company_id AND x.reverses_id = r.id)
-        `, [company, id, dto.reverses_id]);
+        `,
+          [company, id, dto.reverses_id],
+        );
         if (!original || dto.paid_on < original.paid_on)
-          throw new ConflictException('Choose an unreversed repayment and a valid reversal date.');
+          throw new ConflictException(
+            'Choose an unreversed repayment and a valid reversal date.',
+          );
         amount = Money.toCents(original.amount);
       } else {
-        const [balance] = await manager.query<{ allocated: string }[]>(`
+        const [balance] = await manager.query<{ allocated: string }[]>(
+          `
           SELECT allocated FROM payroll_recovery_balances WHERE company_id = $1 AND deduction_id = $2
-        `, [company, id]);
-        if (row.status !== 'APPROVED' || amount <= 0n ||
-            amount > Money.toCents(row.amount) - Money.toCents(balance?.allocated))
-          throw new ConflictException('Repayments require an approved recovery and cannot exceed its unallocated balance.');
+        `,
+          [company, id],
+        );
+        if (
+          row.status !== 'APPROVED' ||
+          amount <= 0n ||
+          amount > Money.toCents(row.amount) - Money.toCents(balance?.allocated)
+        )
+          throw new ConflictException(
+            'Repayments require an approved recovery and cannot exceed its unallocated balance.',
+          );
       }
-      const [saved] = await manager.query<DirectRepayment[]>(`
+      const [saved] = await manager.query<DirectRepayment[]>(
+        `
         INSERT INTO payroll_recovery_repayments
           (company_id, deduction_id, reference, amount, paid_on, evidence, recorded_by, reverses_id)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *, paid_on::text
-      `, [company, id, ref, Money.fromCents(amount), dto.paid_on, evidence, member, dto.reverses_id ?? null]);
-      await this.audit.log({
-        actor, entityType: 'EMPLOYEE_DEDUCTION', entityId: id,
-        action: dto.reverses_id ? 'employee_deduction.repayment_reversed' : 'employee_deduction.repayment_recorded',
-        summary: { repaymentId: saved.id, amount: saved.amount, reference: ref },
-      }, manager);
+      `,
+        [
+          company,
+          id,
+          ref,
+          Money.fromCents(amount),
+          dto.paid_on,
+          evidence,
+          member,
+          dto.reverses_id ?? null,
+        ],
+      );
+      await this.audit.log(
+        {
+          actor,
+          entityType: 'EMPLOYEE_DEDUCTION',
+          entityId: id,
+          action: dto.reverses_id
+            ? 'employee_deduction.repayment_reversed'
+            : 'employee_deduction.repayment_recorded',
+          summary: {
+            repaymentId: saved.id,
+            amount: saved.amount,
+            reference: ref,
+          },
+        },
+        manager,
+      );
       return saved;
     });
   }
 
-  async reviseSchedule(actor: AuthenticatedUser, id: number, dto: ReviseRecoveryScheduleDto) {
+  async reviseSchedule(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: ReviseRecoveryScheduleDto,
+  ) {
     const company = this.access.ensureActorCompanyId(actor);
     const member = this.access.ensureActorMembershipId(actor);
     const ids = new Set(dto.installments.map(({ period_id }) => period_id));
-    if (!ids.size || ids.size !== dto.installments.length ||
-        dto.installments.some(({ amount }) => Money.toCents(amount) <= 0n))
-      throw new BadRequestException('Each payroll period requires one positive installment.');
+    if (
+      !ids.size ||
+      ids.size !== dto.installments.length ||
+      dto.installments.some(({ amount }) => Money.toCents(amount) <= 0n)
+    )
+      throw new BadRequestException(
+        'Each payroll period requires one positive installment.',
+      );
     return this.dataSource.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, company);
       const row = await this.deduction(manager, company, id);
-      await this.employeeScope(actor, company, row.employee_id, 'payroll:deductions-adjust', manager);
+      await this.employeeScope(
+        actor,
+        company,
+        row.employee_id,
+        'payroll:deductions-adjust',
+        manager,
+      );
       if (member === row.prepared_by)
-        throw new ForbiddenException('A different payroll member must authorize the new schedule.');
-      if (row.version !== dto.expected_version || !['APPROVED', 'SUSPENDED'].includes(row.status))
-        throw new ConflictException('Only the current version of an approved or suspended recovery can be rescheduled.');
-      const [amounts] = await manager.query<{ available: string }[]>(`
+        throw new ForbiddenException(
+          'A different payroll member must authorize the new schedule.',
+        );
+      if (
+        row.version !== dto.expected_version ||
+        !['APPROVED', 'SUSPENDED'].includes(row.status)
+      )
+        throw new ConflictException(
+          'Only the current version of an approved or suspended recovery can be rescheduled.',
+        );
+      const [amounts] = await manager.query<{ available: string }[]>(
+        `
         SELECT (d.amount - COALESCE(a.allocated,0))::text AS available
           FROM payroll_employee_deductions d LEFT JOIN payroll_recovery_balances a
           ON (a.company_id,a.deduction_id) = (d.company_id,d.id)
           WHERE d.company_id = $1 AND d.id = $2
-      `, [company, id]);
-      if (Money.toCents(Money.add(...dto.installments.map(({ amount }) => amount))) > Money.toCents(amounts.available))
-        throw new BadRequestException('Scheduled installments exceed the unallocated recovery balance.');
-      const dates = await manager.query<{ id: number }[]>(`
+      `,
+        [company, id],
+      );
+      if (
+        Money.toCents(
+          Money.add(...dto.installments.map(({ amount }) => amount)),
+        ) > Money.toCents(amounts.available)
+      )
+        throw new BadRequestException(
+          'Scheduled installments exceed the unallocated recovery balance.',
+        );
+      const dates = await manager.query<{ id: number }[]>(
+        `
         SELECT p.id FROM payroll_periods p JOIN payroll_periods initial ON initial.company_id = p.company_id
           AND initial.calendar_id = p.calendar_id AND initial.id = $2
         WHERE p.company_id = $1 AND p.id = ANY($3::int[]) AND p.sequence >= initial.sequence
           AND p.status IN ('SCHEDULED','OPEN','PROCESSING')
-      `, [company, row.initial_period_id, [...ids]]);
+      `,
+        [company, row.initial_period_id, [...ids]],
+      );
       if (dates.length !== ids.size)
-        throw new BadRequestException('Choose future or open periods on the recovery calendar.');
-      const [schedule] = await manager.query<{ id: number }[]>(`
+        throw new BadRequestException(
+          'Choose future or open periods on the recovery calendar.',
+        );
+      const [schedule] = await manager.query<{ id: number }[]>(
+        `
         INSERT INTO payroll_recovery_schedules (company_id,deduction_id,created_by,reason)
         VALUES ($1,$2,$3,$4) RETURNING id
-      `, [company, id, member, dto.reason.trim()]);
-      await manager.query(`
+      `,
+        [company, id, member, dto.reason.trim()],
+      );
+      await manager.query(
+        `
         INSERT INTO payroll_recovery_schedule_items (company_id,schedule_id,period_id,amount)
         SELECT $1,$2,item.period_id,item.amount
         FROM jsonb_to_recordset($3::jsonb) AS item(period_id integer, amount numeric)
-      `, [company, schedule.id, JSON.stringify(dto.installments)]);
+      `,
+        [company, schedule.id, JSON.stringify(dto.installments)],
+      );
       await manager.query(
         'UPDATE payroll_employee_deductions SET version = version + 1 WHERE company_id = $1 AND id = $2',
         [company, id],
       );
-      await this.audit.log({
-        actor, entityType: 'EMPLOYEE_DEDUCTION', entityId: id, action: 'employee_deduction.rescheduled',
-        summary: { scheduleId: schedule.id, reason: dto.reason.trim(), installments: dto.installments },
-      }, manager);
+      await this.audit.log(
+        {
+          actor,
+          entityType: 'EMPLOYEE_DEDUCTION',
+          entityId: id,
+          action: 'employee_deduction.rescheduled',
+          summary: {
+            scheduleId: schedule.id,
+            reason: dto.reason.trim(),
+            installments: dto.installments,
+          },
+        },
+        manager,
+      );
       return this.schedule(manager, company, id);
     });
   }
 
   private async schedule(manager: EntityManager, company: number, id: number) {
-    const [schedule] = await manager.query<{ id: number; items: { period_id: number; period: string; amount: string }[] }[]>(`
+    const [schedule] = await manager.query<
+      {
+        id: number;
+        items: { period_id: number; period: string; amount: string }[];
+      }[]
+    >(
+      `
       SELECT s.id, COALESCE(jsonb_agg(jsonb_build_object('period_id', i.period_id, 'period', p.name, 'amount', i.amount::text)
         ORDER BY p.start_date) FILTER (WHERE i.period_id IS NOT NULL),'[]'::jsonb) AS items
       FROM payroll_recovery_schedules s
@@ -757,21 +880,31 @@ export class EmployeeDeductionsService {
       LEFT JOIN payroll_periods p ON (p.company_id,p.id) = (i.company_id,i.period_id)
       WHERE s.company_id = $1 AND s.deduction_id = $2
       GROUP BY s.id ORDER BY s.id DESC LIMIT 1
-    `, [company, id]);
+    `,
+      [company, id],
+    );
     return schedule ?? null;
   }
 
   async scheduleOptions(actor: AuthenticatedUser, id: number) {
     const company = this.access.ensureActorCompanyId(actor);
     const row = await this.deduction(this.dataSource.manager, company, id);
-    await this.employeeScope(actor, company, row.employee_id, 'payroll:deductions-adjust');
-    return this.dataSource.query<{ id: number; label: string }[]>(`
+    await this.employeeScope(
+      actor,
+      company,
+      row.employee_id,
+      'payroll:deductions-adjust',
+    );
+    return this.dataSource.query<{ id: number; label: string }[]>(
+      `
       SELECT p.id, p.name AS label
       FROM payroll_periods p JOIN payroll_periods initial
         ON (initial.company_id,initial.calendar_id) = (p.company_id,p.calendar_id) AND initial.id = $2
       WHERE p.company_id = $1 AND p.sequence >= initial.sequence AND p.status IN ('SCHEDULED','OPEN','PROCESSING')
         ORDER BY p.sequence LIMIT 120
-    `, [company, row.initial_period_id]);
+    `,
+      [company, row.initial_period_id],
+    );
   }
 
   async decideRefund(
@@ -982,7 +1115,8 @@ export class EmployeeDeductionsService {
     const basis = dto.legal_basis ?? 'WRITTEN_AUTHORITY';
     if (
       (basis === 'WRITTEN_DEBT' && !dto.requires_consent) ||
-      (dto.component_code === 'OVERPAYMENT' && (basis !== 'WRITTEN_DEBT' || !dto.requires_document)) ||
+      (dto.component_code === 'OVERPAYMENT' &&
+        (basis !== 'WRITTEN_DEBT' || !dto.requires_document)) ||
       (basis === 'LOSS_DAMAGE' &&
         (!dto.requires_document ||
           !dto.requires_consent ||
@@ -994,7 +1128,8 @@ export class EmployeeDeductionsService {
         'The selected authority requires written consent or the statutory loss and damage controls.',
       );
     }
-    if (basis === 'LOSS_DAMAGE') await this.requireMainlandLossRules(this.dataSource.manager, company);
+    if (basis === 'LOSS_DAMAGE')
+      await this.requireMainlandLossRules(this.dataSource.manager, company);
     if (dto.effective_to && dto.effective_to < dto.effective_from) {
       throw new BadRequestException(
         'The policy end date precedes the start date.',
@@ -1190,57 +1325,139 @@ export class EmployeeDeductionsService {
   }
 
   async proposeSalaryOverpayment(
-    manager: EntityManager, actor: AuthenticatedUser, period: PayrollPeriod,
-    sourcePeriodId: number, employeeId: number, categoryId: number, amount: string, currency: string,
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    period: PayrollPeriod,
+    sourcePeriodId: number,
+    employeeId: number,
+    categoryId: number,
+    amount: string,
+    currency: string,
   ) {
     const company = period.companyId;
-    await this.employeeScope(actor, company, employeeId, 'payroll:deductions-prepare', manager);
+    await this.employeeScope(
+      actor,
+      company,
+      employeeId,
+      'payroll:deductions-prepare',
+      manager,
+    );
     const category = await this.category(manager, company, categoryId);
-    if (category.status !== 'APPROVED' || category.component_code !== 'OVERPAYMENT' ||
-        category.legal_basis !== 'WRITTEN_DEBT' || !category.requires_consent ||
-        category.effective_from > period.endDate || (category.effective_to && category.effective_to < period.endDate))
-      throw new ConflictException('Choose an effective overpayment recovery policy requiring written employee consent.');
-    const [proposal] = await manager.query<Deduction[]>(`
+    if (
+      category.status !== 'APPROVED' ||
+      category.component_code !== 'OVERPAYMENT' ||
+      category.legal_basis !== 'WRITTEN_DEBT' ||
+      !category.requires_consent ||
+      category.effective_from > period.endDate ||
+      (category.effective_to && category.effective_to < period.endDate)
+    )
+      throw new ConflictException(
+        'Choose an effective overpayment recovery policy requiring written employee consent.',
+      );
+    const [proposal] = await manager.query<Deduction[]>(
+      `
       INSERT INTO payroll_employee_deductions (
         company_id,employee_id,category_id,initial_period_id,reference,reason,currency,amount,
         prepared_by,source_period_id,source_earning_code,proposed_overpayment
       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'BASIC',$8)
       ON CONFLICT DO NOTHING RETURNING *
-    `, [company, employeeId, categoryId, period.id, `SALARY-OVERPAYMENT-${sourcePeriodId}`,
-      'Proposed gross salary calculation difference. Verify the actual recoverable amount and obtain consent.',
-      currency, amount, this.access.ensureActorMembershipId(actor), sourcePeriodId]);
-    if (proposal) await this.audit.log({
-      actor, entityType: 'EMPLOYEE_DEDUCTION', entityId: proposal.id,
-      action: 'employee_deduction.proposed', summary: { sourcePeriodId, grossDifference: amount },
-    }, manager);
+    `,
+      [
+        company,
+        employeeId,
+        categoryId,
+        period.id,
+        `SALARY-OVERPAYMENT-${sourcePeriodId}`,
+        'Proposed gross salary calculation difference. Verify the actual recoverable amount and obtain consent.',
+        currency,
+        amount,
+        this.access.ensureActorMembershipId(actor),
+        sourcePeriodId,
+      ],
+    );
+    if (proposal)
+      await this.audit.log(
+        {
+          actor,
+          entityType: 'EMPLOYEE_DEDUCTION',
+          entityId: proposal.id,
+          action: 'employee_deduction.proposed',
+          summary: { sourcePeriodId, grossDifference: amount },
+        },
+        manager,
+      );
     return proposal?.id ?? null;
   }
 
-  async authorizeProposal(actor: AuthenticatedUser, id: number, dto: AuthorizeProposedRecoveryDto) {
+  async authorizeProposal(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: AuthorizeProposedRecoveryDto,
+  ) {
     const company = this.access.ensureActorCompanyId(actor);
     const member = this.access.ensureActorMembershipId(actor);
     return this.dataSource.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, company);
       const row = await this.deduction(manager, company, id);
-      await this.employeeScope(actor, company, row.employee_id, 'payroll:deductions-prepare', manager);
-      if (row.prepared_by !== member) throw new ForbiddenException('Only the preparer can complete this proposal.');
-      if (row.status !== 'DRAFT' || !row.proposed_overpayment || row.version !== dto.expected_version)
-        throw new ConflictException('The recovery proposal changed or is no longer a draft.');
+      await this.employeeScope(
+        actor,
+        company,
+        row.employee_id,
+        'payroll:deductions-prepare',
+        manager,
+      );
+      if (row.prepared_by !== member)
+        throw new ForbiddenException(
+          'Only the preparer can complete this proposal.',
+        );
+      if (
+        row.status !== 'DRAFT' ||
+        !row.proposed_overpayment ||
+        row.version !== dto.expected_version
+      )
+        throw new ConflictException(
+          'The recovery proposal changed or is no longer a draft.',
+        );
       const amount = Money.toCents(dto.amount);
       const installment = Money.toCents(dto.installment_amount);
-      if (amount <= 0n || amount > Money.toCents(row.proposed_overpayment) ||
-          (dto.installment_amount && (installment <= 0n || installment > amount)))
-        throw new BadRequestException('Enter the verified recoverable amount within the proposed maximum and a valid installment.');
+      if (
+        amount <= 0n ||
+        amount > Money.toCents(row.proposed_overpayment) ||
+        (dto.installment_amount && (installment <= 0n || installment > amount))
+      )
+        throw new BadRequestException(
+          'Enter the verified recoverable amount within the proposed maximum and a valid installment.',
+        );
       const category = await this.category(manager, company, row.category_id);
       await this.assertEligible(manager, company, category, { ...row, ...dto });
-      await manager.query(`
+      await manager.query(
+        `
         UPDATE payroll_employee_deductions SET amount = $3, evidence_id = $4, consent_id = $5,
           installment_amount = $6, version = version + 1 WHERE company_id = $1 AND id = $2
-      `, [company, id, dto.amount, dto.evidence_id, dto.consent_id, dto.installment_amount ?? null]);
-      await this.audit.log({
-        actor, entityType: 'EMPLOYEE_DEDUCTION', entityId: id, action: 'employee_deduction.proposal_evidenced',
-        summary: { amount: dto.amount, evidenceId: dto.evidence_id, consentId: dto.consent_id },
-      }, manager);
+      `,
+        [
+          company,
+          id,
+          dto.amount,
+          dto.evidence_id,
+          dto.consent_id,
+          dto.installment_amount ?? null,
+        ],
+      );
+      await this.audit.log(
+        {
+          actor,
+          entityType: 'EMPLOYEE_DEDUCTION',
+          entityId: id,
+          action: 'employee_deduction.proposal_evidenced',
+          summary: {
+            amount: dto.amount,
+            evidenceId: dto.evidence_id,
+            consentId: dto.consent_id,
+          },
+        },
+        manager,
+      );
       return this.deduction(manager, company, id);
     });
   }
@@ -1545,32 +1762,52 @@ export class EmployeeDeductionsService {
     const gross = Money.toCents(pay.gross);
     const net = Money.toCents(pay.net);
     const lossRows = rows.filter((row) => row.legal_basis === 'LOSS_DAMAGE');
-    if (lossRows.length) await this.requireMainlandLossRules(manager, period.companyId);
-    const available = rows.reduce((limit, row) =>
-      minimum(limit, net - Money.toCents(row.protected_net)), net);
+    if (lossRows.length)
+      await this.requireMainlandLossRules(manager, period.companyId);
+    const available = rows.reduce(
+      (limit, row) => minimum(limit, net - Money.toCents(row.protected_net)),
+      net,
+    );
     // The statutory quarter applies only to deductions under the loss/damage provision.
-    const aggregate = rows.filter((row) => row.legal_basis !== 'LOSS_DAMAGE')
-      .reduce((limit, row) => minimum(limit, percentageFloor(gross, row.aggregate_percent)), available);
-    const lossLimit = lossRows.reduce((limit, row) =>
-      minimum(limit, percentageFloor(gross, row.aggregate_percent)), gross / 4n);
+    const aggregate = rows
+      .filter((row) => row.legal_basis !== 'LOSS_DAMAGE')
+      .reduce(
+        (limit, row) =>
+          minimum(limit, percentageFloor(gross, row.aggregate_percent)),
+        available,
+      );
+    const lossLimit = lossRows.reduce(
+      (limit, row) =>
+        minimum(limit, percentageFloor(gross, row.aggregate_percent)),
+      gross / 4n,
+    );
     const perCategory = new Map<string, bigint>();
     const components = new Map<string, SalaryComponent>();
     const result: PayrollDeductionApplication[] = [];
     let total = 0n;
     let lossTotal = 0n;
-    const priorIds = pay.lockedApplications?.filter((item) => !item.lossDamage).map((item) => item.deductionId) ?? [];
-    const priorLoss = priorIds.length && lossRows.length
-      ? await manager.query<{ id: number }[]>(`
+    const priorIds =
+      pay.lockedApplications
+        ?.filter((item) => !item.lossDamage)
+        .map((item) => item.deductionId) ?? [];
+    const priorLoss =
+      priorIds.length && lossRows.length
+        ? await manager.query<{ id: number }[]>(
+            `
         SELECT d.id FROM payroll_employee_deductions d JOIN payroll_deduction_categories c
           ON (c.company_id,c.id) = (d.company_id,d.category_id)
         WHERE d.company_id = $1 AND d.employee_id = $2 AND d.id = ANY($3::int[])
           AND c.legal_basis = 'LOSS_DAMAGE'
-      `, [period.companyId, employeeId, priorIds]) : [];
+      `,
+            [period.companyId, employeeId, priorIds],
+          )
+        : [];
     const priorLossIds = new Set(priorLoss.map(({ id }) => id));
     for (const item of pay.lockedApplications ?? []) {
       const amount = Money.toCents(item.amount);
       total += amount;
-      if (item.lossDamage || priorLossIds.has(item.deductionId)) lossTotal += amount;
+      if (item.lossDamage || priorLossIds.has(item.deductionId))
+        lossTotal += amount;
       perCategory.set(
         item.categoryCode,
         (perCategory.get(item.categoryCode) ?? 0n) + amount,
@@ -1579,7 +1816,9 @@ export class EmployeeDeductionsService {
     for (const row of rows) {
       if (available <= total) break;
       const loss = row.legal_basis === 'LOSS_DAMAGE';
-      const categoryAggregate = loss ? lossLimit - lossTotal : aggregate - (total - lossTotal);
+      const categoryAggregate = loss
+        ? lossLimit - lossTotal
+        : aggregate - (total - lossTotal);
       if (categoryAggregate <= 0n) continue;
       if (pay.componentCodes.includes(row.component_code)) {
         throw new ConflictException(
@@ -1602,7 +1841,8 @@ export class EmployeeDeductionsService {
           : Money.toCents(row.period_maximum);
       const outstanding = Money.toCents(row.remaining);
       const amount = minimum(
-        available - total, categoryAggregate,
+        available - total,
+        categoryAggregate,
         minimum(maximum, Money.toCents(row.period_maximum)) - used,
         outstanding,
         row.installment_amount
@@ -1705,7 +1945,8 @@ export class EmployeeDeductionsService {
     dto: DraftEmployeeDeductionDto,
     verified = false,
   ) {
-    if (category.legal_basis === 'LOSS_DAMAGE') await this.requireMainlandLossRules(manager, company);
+    if (category.legal_basis === 'LOSS_DAMAGE')
+      await this.requireMainlandLossRules(manager, company);
     const period = await manager
       .getRepository(PayrollPeriod)
       .findOneBy({ companyId: company, id: dto.initial_period_id });
@@ -1721,7 +1962,9 @@ export class EmployeeDeductionsService {
       );
     }
     if (
-      ((category.requires_document || ('source_period_id' in dto && dto.source_period_id)) && !dto.evidence_id) ||
+      ((category.requires_document ||
+        ('source_period_id' in dto && dto.source_period_id)) &&
+        !dto.evidence_id) ||
       (category.requires_consent && !dto.consent_id)
     ) {
       throw new BadRequestException(
@@ -1754,10 +1997,17 @@ export class EmployeeDeductionsService {
     await this.requireComponent(manager, company, category.component_code);
   }
 
-  private async requireMainlandLossRules(manager: EntityManager, company: number) {
-    const settings = await manager.getRepository(PayrollSettings).findOneBy({ companyId: company });
+  private async requireMainlandLossRules(
+    manager: EntityManager,
+    company: number,
+  ) {
+    const settings = await manager
+      .getRepository(PayrollSettings)
+      .findOneBy({ companyId: company });
     if (settings?.jurisdictionCode !== 'TZ_MAINLAND')
-      throw new ConflictException('Configure the applicable jurisdiction’s loss or damage rules before processing this recovery.');
+      throw new ConflictException(
+        'Configure the applicable jurisdiction’s loss or damage rules before processing this recovery.',
+      );
   }
 
   private async requireComponent(
@@ -1846,5 +2096,7 @@ function minimum(first: bigint, ...values: bigint[]) {
 }
 
 function percentageFloor(cents: bigint, percent: string) {
-  return BigInt(new Decimal(cents.toString()).times(percent).div(100).floor().toFixed());
+  return BigInt(
+    new Decimal(cents.toString()).times(percent).div(100).floor().toFixed(),
+  );
 }

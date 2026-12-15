@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, ObjectLiteral, Repository } from 'typeorm';
 import { AttendanceHoliday } from '../holidays/entities/holiday.entity';
@@ -59,40 +63,75 @@ export class WorkforceConfigurationVersionsService {
     effectiveDate: string,
   ) {
     const effectiveOn = normalizeDateInput(effectiveDate, 'effective_on');
-    if (targetId === sourceId) throw new BadRequestException('Choose a separate configuration to copy.');
+    if (targetId === sourceId)
+      throw new BadRequestException('Choose a separate configuration to copy.');
     return this.dataSource.transaction(async (manager) => {
       const [date] = await manager.query<{ today: string }[]>(
-        'SELECT workforce_company_today($1)::text AS today', [companyId],
+        'SELECT workforce_company_today($1)::text AS today',
+        [companyId],
       );
       if (!date?.today || effectiveOn <= date.today) {
-        throw new BadRequestException('Choose an effective date after today in the company timezone.');
+        throw new BadRequestException(
+          'Choose an effective date after today in the company timezone.',
+        );
       }
-      for (const id of [targetId, sourceId].sort((left, right) => left - right)) {
-        await manager.query('SELECT pg_advisory_xact_lock(hashtextextended($1,41955))', [`${kind}:${id}`]);
+      for (const id of [targetId, sourceId].sort(
+        (left, right) => left - right,
+      )) {
+        await manager.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1,41955))',
+          [`${kind}:${id}`],
+        );
       }
       const lookup = async (id: number, day: string) => {
         const [row] = await manager.query<WorkforceConfigurationVersion[]>(
           `SELECT id::text,configuration FROM workforce_configuration_versions
            WHERE company_id=$1 AND kind=$2 AND configuration_id=$3 AND effective_on<=$4
-           ORDER BY effective_on DESC,id DESC LIMIT 1`, [companyId, kind, id, day],
+           ORDER BY effective_on DESC,id DESC LIMIT 1`,
+          [companyId, kind, id, day],
         );
         return row;
       };
       const target = await lookup(targetId, effectiveOn);
       const source = await lookup(sourceId, date.today);
       if (!target?.configuration || !source?.configuration) {
-        throw new NotFoundException('Choose configurations from the active company.');
+        throw new NotFoundException(
+          'Choose configurations from the active company.',
+        );
       }
-      const configuration = { ...source.configuration, master: { ...source.configuration.master } };
-      for (const key of ['id','company_id','name','code','status','is_active','is_default','branch_id','department_id','created_at']) {
-        if (key in target.configuration.master) configuration.master[key] = target.configuration.master[key];
+      const configuration = {
+        ...source.configuration,
+        master: { ...source.configuration.master },
+      };
+      for (const key of [
+        'id',
+        'company_id',
+        'name',
+        'code',
+        'status',
+        'is_active',
+        'is_default',
+        'branch_id',
+        'department_id',
+        'created_at',
+      ]) {
+        if (key in target.configuration.master)
+          configuration.master[key] = target.configuration.master[key];
       }
       const [scheduled] = await manager.query(
         `INSERT INTO workforce_configuration_versions
           (company_id,kind,configuration_id,effective_on,configuration,scheduled_from_version_id,scheduled_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7)
          RETURNING id::text,configuration_id,effective_on::text`,
-        [companyId, kind, targetId, effectiveOn, configuration, source.id, actorId],
+        [
+          companyId,
+          kind,
+          targetId,
+          effectiveOn,
+          configuration,
+          source.id,
+          actorId,
+        ],
       );
       return scheduled;
     });
@@ -105,7 +144,9 @@ export class WorkforceConfigurationVersionsService {
     workDate: string,
     holidayId?: number,
   ) {
-    const [row] = await this.dataSource.query<{ configuration: Record<string,unknown> }[]>(
+    const [row] = await this.dataSource.query<
+      { configuration: Record<string, unknown> }[]
+    >(
       `WITH applicable AS (
          SELECT DISTINCT ON (holiday_id) holiday_id,configuration FROM workforce_holiday_versions
          WHERE company_id=$1 AND effective_on<=$3::date AND ($4::int IS NULL OR holiday_id=$4)

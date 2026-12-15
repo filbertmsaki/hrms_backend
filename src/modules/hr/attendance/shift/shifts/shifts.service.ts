@@ -1,7 +1,10 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { normalizeShiftWorkingIntervals, shiftClockTime } from './shift-working-intervals';
+import {
+  normalizeShiftWorkingIntervals,
+  shiftClockTime,
+} from './shift-working-intervals';
 import { SortDirection } from '../../../../../common/dto/pagination.dto';
 import { buildPaginationMeta } from '../../../shared/hr.utils';
 import { Branch } from '../../../branches/entities/branch.entity';
@@ -128,7 +131,9 @@ export class ShiftsService {
       status: dto.status,
       createdBy,
     });
-    created.workingIntervals = normalizeShiftWorkingIntervals(dto.working_intervals ?? null);
+    created.workingIntervals = normalizeShiftWorkingIntervals(
+      dto.working_intervals ?? null,
+    );
     this.applyWorkingHours(created);
 
     return this.shiftRepository.save(created);
@@ -296,7 +301,9 @@ export class ShiftsService {
     if (dto.status !== undefined) item.status = dto.status;
 
     if (dto.working_intervals !== undefined) {
-      item.workingIntervals = normalizeShiftWorkingIntervals(dto.working_intervals);
+      item.workingIntervals = normalizeShiftWorkingIntervals(
+        dto.working_intervals,
+      );
     }
     this.applyWorkingHours(item);
 
@@ -317,6 +324,9 @@ export class ShiftsService {
     shift.startTime = shiftClockTime(first.startMinute);
     shift.endTime = shiftClockTime(last.endMinute);
     shift.crossesMidnight = last.endMinute >= 1440;
-    shift.expectedWorkMinutes = intervals.reduce((total, interval) => total + interval.endMinute - interval.startMinute, 0);
+    shift.expectedWorkMinutes = intervals.reduce(
+      (total, interval) => total + interval.endMinute - interval.startMinute,
+      0,
+    );
   }
 }

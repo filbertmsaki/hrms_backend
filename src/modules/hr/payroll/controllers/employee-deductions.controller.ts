@@ -266,19 +266,31 @@ export class EmployeeDeductionsController {
 
   @Post('employee-deductions/:id/repayments')
   @Permissions('payroll:deductions-adjust')
-  recordRepayment(@Req() req: Authed, @Param('id', ParseIntPipe) id: number, @Body() dto: RecordRecoveryRepaymentDto) {
+  recordRepayment(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RecordRecoveryRepaymentDto,
+  ) {
     return this.deductions.recordRepayment(req.user, id, dto);
   }
 
   @Post('employee-deductions/:id/proposal-evidence')
   @Permissions('payroll:deductions-prepare')
-  authorizeProposal(@Req() req: Authed, @Param('id', ParseIntPipe) id: number, @Body() dto: AuthorizeProposedRecoveryDto) {
+  authorizeProposal(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: AuthorizeProposedRecoveryDto,
+  ) {
     return this.deductions.authorizeProposal(req.user, id, dto);
   }
 
   @Post('employee-deductions/:id/schedule')
   @Permissions('payroll:deductions-adjust')
-  reviseSchedule(@Req() req: Authed, @Param('id', ParseIntPipe) id: number, @Body() dto: ReviseRecoveryScheduleDto) {
+  reviseSchedule(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReviseRecoveryScheduleDto,
+  ) {
     return this.deductions.reviseSchedule(req.user, id, dto);
   }
 
