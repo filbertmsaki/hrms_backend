@@ -1,0 +1,50 @@
+name: Validate UAT backend lockfile
+
+on:
+  push:
+    branches: [codex/uat-npm-lock-check-20261215]
+
+permissions:
+  contents: write
+
+jobs:
+  repair:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Regenerate and verify clean dependency install
+        run: |
+          node --version
+          npm --version
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --no-audit --no-fund
+      - name: Fix lint in files changed by the release
+        id: lint
+        continue-on-error: true
+        run: |
+          mapfile -d '' -t changed < <(git diff --name-only -z --diff-filter=ACMR HEAD~2 HEAD~1 -- '*.ts')
+          if (( ${#changed[@]} )); then
+            ./node_modules/.bin/eslint --fix -- "${changed[@]}"
+          fi
+      - name: Save the verified lockfile on the isolated branch
+        run: |
+          git add -- package-lock.json
+          git add -u -- src test
+          if git diff --cached --quiet; then
+            echo 'The working tree needed no changes.'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Repair backend dependency lock and lint for UAT'
+          git push origin HEAD:refs/heads/codex/uat-npm-lock-check-20261215
+      - name: Report remaining lint diagnostics
+        if: steps.lint.outcome == 'failure'
+        run: exit 1
