@@ -30,28 +30,50 @@ type ActorRequest = Request & { user: AuthenticatedUser };
 export class AttendanceRotationController {
   constructor(private readonly rotations: AttendanceRotationService) {}
 
-  @Get('saturday-rotations')
+  @Get('rest-day-rotations')
   @Permissions('shift_schedules:read')
   list(@Req() req: ActorRequest) {
     return this.rotations.list(req.user);
   }
 
-  @Get('saturday-rotations/departments')
+  @Get('rest-day-rotations/proposals')
   @Permissions('shift_schedules:read')
-  departments(@Req() req: ActorRequest) {
-    return this.rotations.departments(req.user);
+  proposals(@Req() req: ActorRequest) {
+    return this.rotations.proposals(req.user);
   }
 
-  @Post('saturday-rotations/preview')
+  @Get('rest-day-rotations/scopes')
+  @Permissions('shift_schedules:read')
+  scopes(@Req() req: ActorRequest) {
+    return this.rotations.scopes(req.user);
+  }
+
+  @Post('rest-day-rotations/preview')
   @Permissions('shift_schedules:read')
   preview(@Req() req: ActorRequest, @Body() dto: SaturdayRotationQueryDto) {
     return this.rotations.preview(req.user, dto);
   }
 
-  @Post('saturday-rotations')
+  @Post('rest-day-rotations/proposals')
   @Permissions('shift_schedules:update')
-  publish(@Req() req: ActorRequest, @Body() dto: PublishSaturdayRotationDto) {
-    return this.rotations.publish(req.user, dto);
+  propose(@Req() req: ActorRequest, @Body() dto: PublishSaturdayRotationDto) {
+    return this.rotations.propose(req.user, dto);
+  }
+
+  @Patch('rest-day-rotations/proposals/:id/decision')
+  @Permissions('rest_day_rotations:approve')
+  decide(
+    @Req() req: ActorRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReviewAttendanceScheduleChangeDto,
+  ) {
+    return this.rotations.decideProposal(req.user, id, dto);
+  }
+
+  @Post('rest-day-rotations/proposals/:id/publish')
+  @Permissions('shift_schedules:update')
+  publish(@Req() req: ActorRequest, @Param('id', ParseIntPipe) id: number) {
+    return this.rotations.publish(req.user, id);
   }
 
   @Get('my-schedule-change-requests')

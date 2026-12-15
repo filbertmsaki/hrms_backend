@@ -23,7 +23,8 @@ export function findApprovedFullDayDuty(
     })
     .andWhere(
       "COALESCE(duty.metadata->>'training_partial', 'false') != 'true'",
-    );
+    )
+    .andWhere('(duty.field_start_at IS NULL OR duty.field_end_at IS NULL)');
 
   if (activityType) {
     query.andWhere('duty.activity_type = :activityType', { activityType });

@@ -125,6 +125,8 @@ export class AttendancePeriodsService {
             `SELECT s.id, e.employee_no, concat_ws(' ', e.first_name, e.last_name) AS employee_name, s.attendance_date::text AS attendance_date
          FROM attendance_daily_summaries s JOIN employees e ON e.id = s.employee_id
          WHERE s.company_id = $1 AND s.attendance_date BETWEEN $2 AND $3 AND s.attendance_status = 'ABSENT'
+           AND COALESCE(s.punch_status, '') <> 'IN_PROGRESS'
+           AND COALESCE(s.primary_status, 'ABSENT') = 'ABSENT'
            AND NOT EXISTS (SELECT 1 FROM attendance_period_actions a WHERE a.period_id = $4 AND a.summary_id = s.id
              AND a.summary_updated_at = s.updated_at AND a.action = 'confirm_absence')
          ORDER BY s.attendance_date, s.employee_id LIMIT 100`,
@@ -173,6 +175,8 @@ export class AttendancePeriodsService {
          FROM attendance_daily_summaries
          WHERE id = $4 AND company_id = $5 AND attendance_date BETWEEN $6 AND $7
            AND attendance_status = 'ABSENT' AND COALESCE(is_provisional, false) = false
+           AND COALESCE(punch_status, '') <> 'IN_PROGRESS'
+           AND COALESCE(primary_status, 'ABSENT') = 'ABSENT'
          RETURNING id`,
         [
           id,
@@ -343,16 +347,50 @@ export class AttendancePeriodsService {
            SELECT $1, $2, s.employee_id, s.attendance_date, to_jsonb(s) || jsonb_build_object(
              'employee_no', e.employee_no,
              'employee_name', concat_ws(' ', e.first_name, e.middle_name, e.last_name),
-             'department_id', e.primary_department_id,
+             'department_id', CASE WHEN org.branch_id IS NOT NULL OR org.department_id IS NOT NULL
+               THEN org.department_id ELSE e.primary_department_id END,
              'approved_overtime_minutes', COALESCE(overtime.approved_minutes, 0),
              'overtime_request_id', overtime.request_id,
-             'confirmed_absence', EXISTS (
+             'processing_lifecycle', 'APPROVED',
+             'confirmed_absence', closing_evidence.confirmed_absence,
+             'payroll_metrics', jsonb_build_object(
+               'scheduled_working_minutes', schedule_minutes.minutes,
+               'scheduled_working_day', schedule_minutes.minutes > 0 AND NOT COALESCE((s.flags->>'isOffDay')::boolean, false)
+                 AND NOT COALESCE((s.flags->>'isHoliday')::boolean, false),
+               'actual_worked_minutes', COALESCE((s.flags->>'actualWorkedMinutes')::integer, s.work_minutes),
+               'credited_worked_minutes', s.work_minutes,
+               'attendance_status', COALESCE(s.primary_status, s.attendance_status),
+               'confirmed_absence', closing_evidence.confirmed_absence,
+               'paid_leave_minutes', CASE WHEN s.attendance_status IN ('LEAVE','SICK_LEAVE','ANNUAL_LEAVE') THEN schedule_minutes.minutes
+                 ELSE GREATEST(0, COALESCE((s.flags->>'approvedTimeOffMinutes')::integer, 0) - COALESCE((s.flags->>'unpaidTimeOffMinutes')::integer, 0)) END,
+               'unpaid_leave_minutes', CASE WHEN s.attendance_status = 'UNPAID_LEAVE' THEN schedule_minutes.minutes
+                 ELSE COALESCE((s.flags->>'unpaidTimeOffMinutes')::integer, 0) END,
+               'official_duty_minutes', CASE WHEN COALESCE((s.flags->>'coveredByDuty')::boolean, false) THEN schedule_minutes.minutes
+                 ELSE COALESCE((s.flags->>'approvedOfficialDutyMinutes')::integer, 0) END,
+               'holiday_work_minutes', CASE WHEN COALESCE((s.flags->>'isHoliday')::boolean, false)
+                 THEN COALESCE((s.flags->>'actualWorkedMinutes')::integer, s.work_minutes) ELSE 0 END,
+               'rest_day_work_minutes', CASE WHEN COALESCE((s.flags->>'isOffDay')::boolean, false)
+                 OR COALESCE((s.flags->>'worksOnRestDay')::boolean, false)
+                 THEN COALESCE((s.flags->>'actualWorkedMinutes')::integer, s.work_minutes) ELSE 0 END,
+               'night_work_minutes', COALESCE((s.flags->>'nightWorkMinutes')::integer,0),
+               'qualifying_shift_work', COALESCE((s.flags->>'qualifyingShiftWork')::boolean,false),
+               'approved_overtime_minutes', COALESCE(overtime.approved_minutes, 0),
+               'late_minutes', s.late_minutes,
+               'early_departure_minutes', s.early_departure_minutes,
+               'adjustment', s.flags->'manualAdjustment'
+             )
+           )
+           FROM attendance_daily_summaries s JOIN employees e ON e.id = s.employee_id AND e.company_id = s.company_id
+           LEFT JOIN LATERAL workforce_employee_organization_on(s.company_id, s.employee_id, s.attendance_date) org ON true
+           CROSS JOIN LATERAL (SELECT COALESCE(
+             (s.schedule_snapshot #>> '{scheduled,workingMinutes}')::integer,
+             (s.flags->>'expectedWorkMinutes')::integer, 0
+           ) AS minutes) schedule_minutes
+           CROSS JOIN LATERAL (SELECT EXISTS (
                SELECT 1 FROM attendance_period_actions a
                WHERE a.period_id = $1 AND a.summary_id = s.id AND a.summary_updated_at = s.updated_at
                  AND a.action = 'confirm_absence'
-             )
-           )
-           FROM attendance_daily_summaries s JOIN employees e ON e.id = s.employee_id
+             ) AS confirmed_absence) closing_evidence
            LEFT JOIN LATERAL (
              SELECT LEAST(s.overtime_minutes, COALESCE(SUM(o.requested_minutes), 0)) AS approved_minutes,
                MAX(o.id) AS request_id
@@ -513,7 +551,12 @@ export class AttendancePeriodsService {
     period: Period,
   ): Promise<Blocker[]> {
     return manager.query<Blocker[]>(
-      `WITH summaries AS (
+      `WITH company_clock AS (
+         SELECT COALESCE(
+           (SELECT name FROM pg_timezone_names WHERE name = c.metadata->>'timezone'),
+           'Africa/Dar_es_Salaam'
+         ) AS timezone FROM companies c WHERE c.id = $1
+       ), summaries AS (
          SELECT s.*, EXISTS (
            SELECT 1 FROM attendance_period_actions a WHERE a.period_id = $4 AND a.summary_id = s.id
              AND a.summary_updated_at = s.updated_at AND a.action = 'confirm_absence'
@@ -523,18 +566,23 @@ export class AttendancePeriodsService {
        )
        SELECT * FROM (
          SELECT 'PERIOD_NOT_ENDED' AS reason, count(*)::integer AS count
-           WHERE $3::date >= (now() AT TIME ZONE 'Africa/Dar_es_Salaam')::date
+           FROM company_clock WHERE $3::date >= (now() AT TIME ZONE timezone)::date
          UNION ALL SELECT 'INCOMPLETE_SUMMARY', count(*)::integer FROM employees e
            CROSS JOIN generate_series($2::date, $3::date, '1 day') AS days(work_date)
-           WHERE e.company_id = $1 AND (e.employment_status = 'active' OR e.exit_date >= days.work_date::date)
-             AND (e.hire_date IS NULL OR e.hire_date <= days.work_date::date)
-             AND (e.exit_date IS NULL OR e.exit_date >= days.work_date::date)
+           CROSS JOIN LATERAL workforce_employment_on(e.company_id,e.id,days.work_date::date) employment
+           WHERE e.company_id = $1 AND (employment.employment_status = 'active' OR employment.exit_date >= days.work_date::date)
+             AND (employment.hire_date IS NULL OR employment.hire_date <= days.work_date::date)
+             AND (employment.exit_date IS NULL OR employment.exit_date >= days.work_date::date)
              AND (e.attendance_exempt_from IS NULL OR e.attendance_exempt_from > days.work_date::date)
              AND NOT EXISTS (SELECT 1 FROM summaries s WHERE s.employee_id = e.id AND s.attendance_date = days.work_date::date)
          UNION ALL SELECT 'NO_ATTENDANCE_RECORDS', 1 WHERE NOT EXISTS (SELECT 1 FROM summaries)
          UNION ALL SELECT 'MISSING_SCHEDULE', count(*)::integer FROM summaries WHERE COALESCE(primary_status, attendance_status) = 'NO_SHIFT_SCHEDULE'
+         UNION ALL SELECT 'PROCESSING_WINDOW_OPEN', count(*)::integer FROM summaries
+           WHERE primary_status = 'PENDING'
          UNION ALL SELECT 'ABSENCE_TO_CONFIRM', count(*)::integer FROM summaries
            WHERE attendance_status = 'ABSENT' AND NOT absence_confirmed
+             AND COALESCE(punch_status, '') <> 'IN_PROGRESS'
+             AND COALESCE(primary_status, 'ABSENT') = 'ABSENT'
          UNION ALL SELECT 'INCOMPLETE_PUNCHES', count(*)::integer FROM summaries
            WHERE NOT absence_confirmed AND (is_provisional OR punch_status IN ('MISSING_CHECK_IN', 'MISSING_CHECK_OUT', 'MISSING_BOTH', 'IN_PROGRESS', 'INVALID'))
          UNION ALL SELECT 'OPEN_PROCESSING_EXCEPTION', count(*)::integer FROM attendance_processing_exceptions x
@@ -553,13 +601,19 @@ export class AttendancePeriodsService {
                AND o.employee_id = s.employee_id AND o.work_date = s.attendance_date
                AND o.status IN ('PENDING_MANAGER', 'PENDING_HR', 'APPROVED', 'REJECTED'))
          UNION ALL SELECT 'UNPROCESSED_EVENTS', count(*)::integer FROM hikvision_attendance_logs h
-           WHERE h.company_id = $1 AND (h.event_time AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Dar_es_Salaam')::date BETWEEN $2 AND $3
+           CROSS JOIN company_clock c
+           WHERE h.company_id = $1 AND (h.event_time AT TIME ZONE 'UTC' AT TIME ZONE c.timezone)::date BETWEEN $2 AND $3
              AND h.processing_status IN ('PENDING', 'FAILED')
          UNION ALL SELECT 'MOBILE_PUNCHES_TO_REVIEW', count(*)::integer FROM attendance_mobile_punches m
            WHERE m.company_id = $1 AND m.attendance_date BETWEEN $2 AND $3 AND
              (m.validation_status = 'PENDING_OVERRIDE' OR (m.validation_status IN ('APPROVED','OVERRIDE_APPROVED') AND NOT m.is_processed))
          UNION ALL SELECT 'RECALCULATION_REQUIRED', count(*)::integer FROM attendance_recalculation_jobs
            WHERE company_id = $1 AND date_from <= $3 AND date_to >= $2 AND status IN ('PENDING', 'PROCESSING', 'FAILED')
+         UNION ALL SELECT 'WORKING_TIME_LIMIT', count(*)::integer FROM workforce_working_time_issues($1,$2::date,$3::date)
+           WHERE block_period
+         UNION ALL SELECT 'STALE_DAILY_PLAN', count(*)::integer FROM workforce_daily_plans p
+           JOIN summaries s USING (employee_id,attendance_date)
+           WHERE p.company_id=$1 AND p.attendance_date BETWEEN $2 AND $3 AND p.stale
        ) blockers WHERE count > 0`,
       [period.company_id, period.start_date, period.end_date, period.id],
     );

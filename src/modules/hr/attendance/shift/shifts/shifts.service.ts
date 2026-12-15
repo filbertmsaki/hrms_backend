@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { normalizeShiftWorkingIntervals, shiftClockTime } from './shift-working-intervals';
 import { SortDirection } from '../../../../../common/dto/pagination.dto';
 import { buildPaginationMeta } from '../../../shared/hr.utils';
 import { Branch } from '../../../branches/entities/branch.entity';
@@ -127,6 +128,8 @@ export class ShiftsService {
       status: dto.status,
       createdBy,
     });
+    created.workingIntervals = normalizeShiftWorkingIntervals(dto.working_intervals ?? null);
+    this.applyWorkingHours(created);
 
     return this.shiftRepository.save(created);
   }
@@ -292,6 +295,11 @@ export class ShiftsService {
       item.requireBiometric = dto.require_biometric;
     if (dto.status !== undefined) item.status = dto.status;
 
+    if (dto.working_intervals !== undefined) {
+      item.workingIntervals = normalizeShiftWorkingIntervals(dto.working_intervals);
+    }
+    this.applyWorkingHours(item);
+
     return this.shiftRepository.save(item);
   }
 
@@ -299,5 +307,16 @@ export class ShiftsService {
     const item = await this.findOrFail(companyId, id);
     await this.shiftRepository.softRemove(item);
     return { message: 'Shift deleted successfully' };
+  }
+
+  private applyWorkingHours(shift: Shift) {
+    const intervals = shift.workingIntervals;
+    if (!intervals?.length) return;
+    const first = intervals[0];
+    const last = intervals[intervals.length - 1];
+    shift.startTime = shiftClockTime(first.startMinute);
+    shift.endTime = shiftClockTime(last.endMinute);
+    shift.crossesMidnight = last.endMinute >= 1440;
+    shift.expectedWorkMinutes = intervals.reduce((total, interval) => total + interval.endMinute - interval.startMinute, 0);
   }
 }

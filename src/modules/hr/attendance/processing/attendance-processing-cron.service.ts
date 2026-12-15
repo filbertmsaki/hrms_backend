@@ -2,16 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { Employee } from '../../employees/entities/employee.entity';
+import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
 import { PostgresAdvisoryLockService } from '../../../../common/database/postgres-advisory-lock.service';
 import { HikvisionAttendanceLog } from '../../../hikvision/entities/hikvision-attendance-log.entity';
 import { AttendanceMobilePunch } from '../mobile-punches/entities/attendance-mobile-punch.entity';
-import { ShiftAssignment } from '../shift/shift-assignments/entities/shift-assignment.entity';
-import { ShiftAssignmentStatusEnum } from '../shift/shift-assignments/enums/shift-assignment-status.enum';
-import { ShiftSchedule } from '../shift/shift-schedules/entities/shift-schedule.entity';
-import { EmployeeTimetable } from '../timetable/employee-timetables/entities/employee-timetable.entity';
-import { EmployeeTimetableStatusEnum } from '../timetable/employee-timetables/enums/employee-timetable-status.enum';
-import { Timetable } from '../timetable/timetables/entities/timetable.entity';
-import { TimetableStatusEnum } from '../timetable/timetables/enums/timetable-status.enum';
 import { AttendanceProcessingService } from './attendance-processing.service';
 import { AttendanceRecalculationService } from './attendance-recalculation.service';
 import { AttendanceAuxiliaryCleanupService } from './attendance-auxiliary-cleanup.service';
@@ -35,14 +30,8 @@ export class AttendanceProcessingCronService {
     private readonly rawLogRepository: Repository<HikvisionAttendanceLog>,
     @InjectRepository(AttendanceMobilePunch)
     private readonly mobilePunchRepository: Repository<AttendanceMobilePunch>,
-    @InjectRepository(EmployeeTimetable)
-    private readonly employeeTimetableRepository: Repository<EmployeeTimetable>,
-    @InjectRepository(ShiftAssignment)
-    private readonly shiftAssignmentRepository: Repository<ShiftAssignment>,
-    @InjectRepository(ShiftSchedule)
-    private readonly shiftScheduleRepository: Repository<ShiftSchedule>,
-    @InjectRepository(Timetable)
-    private readonly timetableRepository: Repository<Timetable>,
+    @InjectRepository(Employee)
+    private readonly employeeRepository: Repository<Employee>,
     @InjectRepository(AttendancePolicy)
     private readonly attendancePolicyRepository: Repository<AttendancePolicy>,
     private readonly processingService: AttendanceProcessingService,
@@ -99,6 +88,14 @@ export class AttendanceProcessingCronService {
   async cleanUpRecalculationJobs() {
     await this.runCompanyCleanup('recalculationJobs', (companyId) =>
       this.recalculationService.deletePreviousDaySuccessfulJobs(companyId),
+    );
+  }
+
+  @Cron('*/15 * * * *')
+  async generateUpcomingAttendancePlans() {
+    if (!this.isEnabled()) return;
+    await this.advisoryLockService.runWithLock('attendance:daily-plans', () =>
+      this.dailySummaryService.generateUpcomingDailyPlans(),
     );
   }
 
@@ -313,6 +310,15 @@ export class AttendanceProcessingCronService {
         new Date(),
         true,
       );
+      const dueCompanies = new Set(dueCompanyIds);
+      for (const companyId of automaticCompanyIds) {
+        if (!dueCompanies.has(companyId)) {
+          await this.dailySummaryService.buildMissingSummariesForDate(
+            companyId,
+            today,
+          );
+        }
+      }
       await this.dailySummaryService.refreshExpiredArrivalGrace(
         automaticCompanyIds,
       );
@@ -334,84 +340,23 @@ export class AttendanceProcessingCronService {
   private async findCompaniesForScheduledReconciliation(
     attendanceDate: string,
   ): Promise<Set<number>> {
-    const { start, endExclusive } = this.buildDateRangeBounds(
-      attendanceDate,
-      attendanceDate,
-    );
-    const rawLogRows = await this.rawLogRepository
-      .createQueryBuilder('log')
-      .select('DISTINCT log.company_id', 'companyId')
-      .where('log.event_time >= :start', { start })
-      .andWhere('log.event_time < :endExclusive', { endExclusive })
-      .getRawMany<{ companyId: string }>();
-
-    const timetableRows = await this.employeeTimetableRepository
-      .createQueryBuilder('assignment')
-      .select('DISTINCT assignment.company_id', 'companyId')
-      .where('assignment.status = :status', {
-        status: EmployeeTimetableStatusEnum.ACTIVE,
-      })
-      .andWhere('assignment.effective_from <= :attendanceDate', {
-        attendanceDate,
-      })
-      .andWhere(
-        '(assignment.effective_to IS NULL OR assignment.effective_to >= :attendanceDate)',
-        {
-          attendanceDate,
-        },
+    const employees = await this.employeeRepository
+      .createQueryBuilder('employee')
+      .select('DISTINCT employee.company_id', 'companyId')
+      .where(
+        `((employee.hire_date IS NULL OR employee.hire_date <= :attendanceDate)
+           AND (employee.exit_date IS NULL OR employee.exit_date >= :attendanceDate)
+           AND (employee.employment_status = :active OR employee.exit_date >= :attendanceDate))
+        OR EXISTS (
+          SELECT 1 FROM attendance_daily_summaries summary
+          WHERE summary.company_id = employee.company_id
+            AND summary.employee_id = employee.id AND summary.finalized_at IS NULL
+            AND (summary.punch_status = 'IN_PROGRESS' OR summary.primary_status IN ('PENDING', 'NOT_YET_CHECKED_IN'))
+        )`,
+        { attendanceDate, active: EmploymentStatusEnum.ACTIVE },
       )
       .getRawMany<{ companyId: string }>();
-
-    const shiftAssignmentRows = await this.shiftAssignmentRepository
-      .createQueryBuilder('assignment')
-      .select('DISTINCT assignment.company_id', 'companyId')
-      .where('assignment.status = :status', {
-        status: ShiftAssignmentStatusEnum.ACTIVE,
-      })
-      .andWhere('assignment.effective_from <= :attendanceDate', {
-        attendanceDate,
-      })
-      .andWhere(
-        '(assignment.effective_to IS NULL OR assignment.effective_to >= :attendanceDate)',
-        {
-          attendanceDate,
-        },
-      )
-      .getRawMany<{ companyId: string }>();
-
-    const shiftScheduleRows = await this.shiftScheduleRepository
-      .createQueryBuilder('schedule')
-      .select('DISTINCT schedule.company_id', 'companyId')
-      .where('schedule.effective_from <= :attendanceDate', {
-        attendanceDate,
-      })
-      .andWhere(
-        '(schedule.effective_to IS NULL OR schedule.effective_to >= :attendanceDate)',
-        { attendanceDate },
-      )
-      .getRawMany<{ companyId: string }>();
-
-    const defaultTimetableRows = await this.timetableRepository
-      .createQueryBuilder('timetable')
-      .select('DISTINCT timetable.company_id', 'companyId')
-      .where('timetable.is_default = :isDefault', { isDefault: true })
-      .andWhere('timetable.status = :status', {
-        status: TimetableStatusEnum.ACTIVE,
-      })
-      .getRawMany<{ companyId: string }>();
-
-    const companyIds = new Set<number>();
-    for (const companyId of this.normalizeCompanyIdRows([
-      ...rawLogRows,
-      ...timetableRows,
-      ...shiftAssignmentRows,
-      ...shiftScheduleRows,
-      ...defaultTimetableRows,
-    ])) {
-      companyIds.add(companyId);
-    }
-
-    return companyIds;
+    return new Set(this.normalizeCompanyIdRows(employees));
   }
 
   private normalizeCompanyIdRows(rows: Array<{ companyId: string }>): number[] {

@@ -30,12 +30,12 @@ const base = (
 });
 
 describe('classifyAttendanceStatuses — spec matrix', () => {
-  it('uses the end of the scheduled arrival grace period as the cutoff', () => {
+  it('keeps the last minute of arrival grace inclusive', () => {
     expect(hasArrivalGracePassed(at('08:15')!, 30, at('08:44')!)).toBe(false);
     expect(hasArrivalGracePassed(at('08:15')!, 30, at('08:45')!)).toBe(false);
     expect(hasArrivalGracePassed(at('08:15')!, 30, at('08:46')!)).toBe(true);
   });
-  it('marks an employee absent after arrival grace without closing the punch window', () => {
+  it('shows overdue arrival as pending while the processing window is open', () => {
     const result = classifyAttendanceStatuses(
       base({
         legacyStatus: L.ABSENT,
@@ -43,9 +43,9 @@ describe('classifyAttendanceStatuses — spec matrix', () => {
         arrivalCutoffPassed: true,
       }),
     );
-    expect(result.primaryStatus).toBe('ABSENT');
+    expect(result.primaryStatus).toBe('PENDING');
     expect(result.punchStatus).toBe('IN_PROGRESS');
-    expect(result.arrivalStatus).toBe('UNKNOWN');
+    expect(result.arrivalStatus).toBe('OVERDUE_CHECK_IN');
   });
 
   it('keeps an employee not yet checked in during arrival grace', () => {
@@ -56,7 +56,8 @@ describe('classifyAttendanceStatuses — spec matrix', () => {
         arrivalCutoffPassed: false,
       }),
     );
-    expect(result.primaryStatus).toBe('NOT_YET_CHECKED_IN');
+    expect(result.primaryStatus).toBe('PENDING');
+    expect(result.arrivalStatus).toBe('NOT_YET_CHECKED_IN');
   });
   const cases: Array<
     [
@@ -193,7 +194,7 @@ describe('classifyAttendanceStatuses — edge rules', () => {
     const r = classifyAttendanceStatuses(
       base({ legacyStatus: L.ABSENT, cutoffPassed: false }),
     );
-    expect(r.primaryStatus).toBe('NOT_YET_CHECKED_IN');
+    expect(r.primaryStatus).toBe('PENDING');
     expect(r.arrivalStatus).toBe('NOT_YET_CHECKED_IN');
     expect(r.punchStatus).toBe('IN_PROGRESS');
   });

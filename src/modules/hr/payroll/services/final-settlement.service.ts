@@ -845,6 +845,7 @@ export class FinalSettlementService {
         lines,
         priorResult: previous,
         priorCashPaid: priorPayroll?.cash_paid,
+        includeScheduledArrears: dto.route === 'REGULAR',
       });
     const baseline = await calc([]);
     const monthlyBasic = baseline.proration?.monthlyBasicSalary;

@@ -44,6 +44,11 @@ import { AttendanceProcessingController } from './attendance-processing.controll
 import { AttendanceEmployeeResolverService } from './attendance-employee-resolver.service';
 import { AttendanceProcessingExceptionsService } from './attendance-processing-exceptions.service';
 import { AttendanceScheduleResolverService } from './attendance-schedule-resolver.service';
+import { WorkforceConfigurationVersionsService } from './workforce-configuration-versions.service';
+import { WorkforceConfigurationVersionsController } from './workforce-configuration-versions.controller';
+import { WorkforceWorkingTimeController } from './workforce-working-time.controller';
+import { WorkforceOverridesService } from './workforce-overrides.service';
+import { WorkforceOrganizationService } from './workforce-organization.service';
 import { AttendanceDailySummaryService } from './attendance-daily-summary.service';
 import { AttendanceProcessingService } from './attendance-processing.service';
 import { AttendanceRecalculationService } from './attendance-recalculation.service';
@@ -126,6 +131,8 @@ import { AttendanceScopeAssignmentsController } from './attendance-scope-assignm
     AttendanceRetentionGovernanceController,
     AttendancePeriodsController,
     AttendanceScopeAssignmentsController,
+    WorkforceConfigurationVersionsController,
+    WorkforceWorkingTimeController,
   ],
   providers: [
     AttendanceBusinessTripsService,
@@ -134,6 +141,9 @@ import { AttendanceScopeAssignmentsController } from './attendance-scope-assignm
     AttendanceEmployeeResolverService,
     AttendanceProcessingExceptionsService,
     AttendanceScheduleResolverService,
+    WorkforceConfigurationVersionsService,
+    WorkforceOverridesService,
+    WorkforceOrganizationService,
     AttendanceDailySummaryService,
     TimetableScheduleGenerationService,
     AttendanceProcessingService,

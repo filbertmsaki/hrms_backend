@@ -134,6 +134,9 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     if (db?.isInitialized && companyId) {
       // The test creates one isolated company. Tables without a company FK
       // need explicit cleanup before removing it.
+      await db.query(`DELETE FROM attendance_payroll_inputs i USING attendance_periods p
+        WHERE i.attendance_period_id=p.id AND p.company_id=$1`, [companyId]);
+      await db.query('DELETE FROM attendance_periods WHERE company_id=$1', [companyId]);
       for (const table of [
         'engagement_reward_recoveries',
         'engagement_cases',
@@ -1154,7 +1157,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     expect(movementResponse.body).toMatchObject([
       { employeeId, componentCode: 'AUTHORIZED_DUE', reference: 'AUTH-781' },
     ]);
-    await db.getRepository(PayrollOvertimeRequest).save({
+    const overtime = await db.getRepository(PayrollOvertimeRequest).save({
       companyId,
       employeeId,
       workDate: `${year}-01-17`,
@@ -1162,6 +1165,31 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       reason: 'Approved weekend work',
       status: 'APPROVED',
     });
+    // Attendance closing is exercised separately. Payroll requires its locked transfer.
+    const overtimeWorkday = ![0, 6].includes(new Date(`${overtime.workDate}T00:00:00Z`).getUTCDay());
+    await db.getRepository(AttendanceDailySummary).save([employeeId, employees[9].id].map((employee) => ({
+      companyId,
+      employeeId: employee,
+      attendanceDate: overtime.workDate,
+      scheduleSource: 'PUBLISHED',
+      attendanceStatus: overtimeWorkday ? AttendanceStatus.PRESENT : AttendanceStatus.OFF_DAY,
+      primaryStatus: overtimeWorkday ? AttendanceStatus.PRESENT : AttendanceStatus.OFF_DAY,
+      workMinutes: overtimeWorkday ? 480 : 0,
+      finalizedAt: new Date(),
+    })));
+    await db.query(
+      `WITH locked AS (
+         INSERT INTO attendance_periods (company_id,start_date,end_date,status,snapshot_version,approved_by,approved_at,locked_at)
+         VALUES ($1,$2,$2,'LOCKED',1,$5,clock_timestamp(),clock_timestamp()) RETURNING id
+       ), saved AS (
+         INSERT INTO attendance_period_snapshots (period_id,version,employee_id,attendance_date,result)
+         SELECT id,1,$3,$2,jsonb_build_object('approved_overtime_minutes',120,'overtime_request_id',$6::integer) FROM locked
+         RETURNING period_id,version,employee_id,attendance_date,result
+       ) INSERT INTO attendance_payroll_inputs
+         (attendance_period_id,snapshot_version,payroll_period_id,employee_id,attendance_date,reference_data,imported_by)
+       SELECT period_id,version,$4,employee_id,attendance_date,result,$5 FROM saved`,
+      [companyId,overtime.workDate,employeeId,periods[0].id,maker.companyUserId,overtime.id],
+    );
     const configureRun = async (stages: ('Review' | 'Approval')[]) =>
       call()
         .put('/api/payroll/setup/approval-workflows/PAYROLL_RUN')
@@ -1640,6 +1668,8 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       'Deduction PAYE',
       'Deduction STAFF_LOAN',
       'Deduction WELFARE',
+      'Recovery Summary',
+      'Recovery Details',
       'Employee Rewards',
     ]);
     expect(workbook.getWorksheet('Employee Rewards')?.rowCount).toBe(2);
@@ -2720,7 +2750,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       (date) => ![0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay()),
     );
     await db.getRepository(AttendanceDailySummary).save(
-      rosterDates.map((date) => {
+      rosterDates.filter((date) => date !== overtime.workDate).map((date) => {
         const workday = workingDates.includes(date);
         return {
           companyId,
@@ -3336,7 +3366,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .update(hire.id, { date_of_birth: `${year - 60}-01-31` });
     const priorWorkDates = buildDateOnlyRange(hireDate, priorExitDate);
     await db.getRepository(AttendanceDailySummary).save(
-      priorWorkDates.map((date) => {
+      priorWorkDates.filter((date) => date !== overtime.workDate).map((date) => {
         const workday = ![0, 6].includes(
           new Date(`${date}T00:00:00Z`).getUTCDay(),
         );

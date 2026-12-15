@@ -43,6 +43,7 @@ import { DefaultAvatar } from '../../default-avatars/entities/default-avatar.ent
 // work correctly with TypeORM. New entities should follow the camelCase pattern.
 @Entity('employees')
 @Index('IDX_employee_company', ['company_id'])
+@Index('workforce_employee_company_identity', ['company_id', 'id'], { unique: true })
 @Index('IDX_employee_employee_no', ['employee_no'])
 @Index('UQ_employee_external_payroll_number', { synchronize: false })
 @Index('IDX_employee_employment_status', ['employment_status'])

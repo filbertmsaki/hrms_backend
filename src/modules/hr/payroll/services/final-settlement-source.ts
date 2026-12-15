@@ -35,6 +35,7 @@ export type FinalSettlementPreviewInput = {
   lines: FinalSettlementSupplement[];
   priorResult?: PayrollRunResult;
   priorCashPaid?: string;
+  includeScheduledArrears?: boolean;
 };
 
 export type PriorPayrollCorrection = {
@@ -144,6 +145,9 @@ export function financialFingerprint(result: PayrollRunResult) {
           line.amount,
         ]),
         finance: result.recoveries.map((line) => [line.accountId, line.amount]),
+        ...(result.arrears?.length && {
+          arrears: result.arrears.map(({ arrearsId, policyId, amount }) => [arrearsId, policyId, amount]),
+        }),
         office:
           result.employeeDeductions?.map((line) => [
             line.deductionId,

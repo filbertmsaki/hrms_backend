@@ -1,6 +1,9 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsEnum,
   IsInt,
@@ -10,9 +13,23 @@ import {
   MaxLength,
   Max,
   Min,
+  ValidateIf,
+  ValidateNested,
 } from 'class-validator';
 import { ShiftStatusEnum } from '../enums/shift-status.enum';
 import { ShiftTypeEnum } from '../enums/shift-type.enum';
+
+class ShiftWorkingIntervalDto {
+  @IsInt()
+  @Min(0)
+  @Max(2878)
+  startMinute: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(2879)
+  endMinute: number;
+}
 
 export class CreateShiftDto {
   @Type(() => Number)
@@ -42,14 +59,26 @@ export class CreateShiftDto {
   @IsEnum(ShiftTypeEnum)
   shift_type: ShiftTypeEnum;
 
+  @ApiPropertyOptional({ type: [ShiftWorkingIntervalDto], nullable: true })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(12)
+  @ValidateNested({ each: true })
+  @Type(() => ShiftWorkingIntervalDto)
+  working_intervals?: ShiftWorkingIntervalDto[] | null;
+
+  @ValidateIf((dto: CreateShiftDto) => !dto.working_intervals)
   @IsString()
   @MaxLength(8)
   start_time: string;
 
+  @ValidateIf((dto: CreateShiftDto) => !dto.working_intervals)
   @IsString()
   @MaxLength(8)
   end_time: string;
 
+  @ValidateIf((dto: CreateShiftDto) => !dto.working_intervals)
   @Type(() => Number)
   @IsInt()
   @Min(0)

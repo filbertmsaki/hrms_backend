@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   DeleteDateColumn,
@@ -8,6 +9,7 @@ import {
   ManyToOne,
   OneToMany,
   PrimaryGeneratedColumn,
+  Unique,
   UpdateDateColumn,
 } from 'typeorm';
 import { Company } from '../../../../../companies/entities/company.entity';
@@ -20,8 +22,11 @@ import { ShiftBreak } from '../../shift-breaks/entities/shift-break.entity';
 import { ShiftAssignment } from '../../shift-assignments/entities/shift-assignment.entity';
 import { ShiftRotationRule } from '../../shift-rotation-rules/entities/shift-rotation-rule.entity';
 import { ShiftSchedule } from '../../shift-schedules/entities/shift-schedule.entity';
+import { ShiftWorkingInterval } from '../shift-working-intervals';
 
 @Entity('shifts')
+@Check('valid_shift_working_interval_configuration', 'valid_shift_working_intervals(working_intervals)')
+@Unique('shift_company_identity', ['companyId', 'id'])
 @Index('IDX_shifts_company_id', ['companyId'])
 @Index('IDX_shifts_branch_id', ['branchId'])
 @Index('IDX_shifts_department_id', ['departmentId'])
@@ -64,6 +69,9 @@ export class Shift {
 
   @Column({ name: 'end_time', type: 'time' })
   endTime: string;
+
+  @Column({ name: 'working_intervals', type: 'jsonb', nullable: true })
+  workingIntervals: ShiftWorkingInterval[] | null;
 
   @Column({ name: 'expected_work_minutes', type: 'int', default: 0 })
   expectedWorkMinutes: number;

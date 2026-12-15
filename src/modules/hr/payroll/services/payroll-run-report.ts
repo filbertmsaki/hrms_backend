@@ -7,6 +7,7 @@ import type {
   PayrollRunResult,
 } from '../entities/payroll-run.entity';
 import { PayrollMoney } from './payroll-money.util';
+import { wagesPayable } from './payroll-wage-adjustments.service';
 import {
   createPayrollReportSheet,
   payrollReportFont as font,
@@ -77,6 +78,15 @@ function registerSheet(
     employer: new Map(),
   };
   const employees = new Set<number>();
+  const detailedArrears = results.some((result) => result.arrears?.length);
+  const recoveryCodes = new Set(results.flatMap((result) =>
+    [
+      ...(result.employeeDeductions ?? []).map(({ componentCode }) => componentCode),
+      ...result.lines.filter((line) => ['LOAN', 'SALARY_ADVANCE'].includes(line.category) ||
+        ['LOAN', 'ADVANCE'].includes(result.report?.components[line.code]?.group ?? ''))
+        .map(({ code }) => code),
+    ],
+  ));
   const rows = results
     .map((result) => {
       if (employees.has(result.employeeId))
@@ -94,7 +104,8 @@ function registerSheet(
           groups[group].set(key, {
             key,
             code: line.code,
-            title: line.label.trim() || line.code,
+            title: result.arrears?.find(({ componentCode }) => componentCode === line.code)?.componentName ??
+              (line.label.trim() || line.code),
             order: metadata?.order ?? 100,
             reportingGroup: metadata?.group,
           });
@@ -123,10 +134,14 @@ function registerSheet(
   const earnings = allEarnings.filter(
     (item) => !arrears.includes(item) && !acting.includes(item),
   );
+  const alphabetical = (items: Component[]) => items.sort((a, b) =>
+    order.compare(a.title, b.title) || order.compare(a.code, b.code));
+  const authorizedDeductions = [...sorted('deductions'), ...sorted('repayments')];
+  const recoveries = alphabetical(authorizedDeductions.filter(({ code }) => recoveryCodes.has(code)));
   const deductions = [
-    ...sorted('statutory'),
-    ...sorted('deductions'),
-    ...sorted('repayments'),
+    ...alphabetical(sorted('statutory')),
+    ...alphabetical(authorizedDeductions.filter(({ code }) => !recoveryCodes.has(code))),
+    ...recoveries,
   ];
   const nonCash = sorted('nonCash');
   const employerColumns = sorted('employer').filter(
@@ -138,13 +153,14 @@ function registerSheet(
     'Period',
     'Employee Number',
     'Employee Full Name',
-    'Salary Arrears',
+    detailedArrears ? 'Total Arrears' : 'Salary Arrears',
     'Acting Allowance',
     'Basic Salary',
   ];
   const reserved = [
     ...fixed,
     'Gross Pay',
+    'Total Recovery',
     'Total Deduction',
     'Net Pay',
     'Total Net Pay',
@@ -163,8 +179,10 @@ function registerSheet(
   const headings = [
     ...fixed,
     ...earnings.map((item) => headerFor(item)),
+    ...(detailedArrears ? alphabetical(arrears).map((item) => headerFor(item)) : []),
     'Gross Pay',
     ...deductions.map((item) => headerFor(item)),
+    ...(recoveries.length ? ['Total Recovery'] : []),
     'Total Deduction',
     'Net Pay',
     'Total Net Pay',
@@ -240,8 +258,10 @@ function registerSheet(
       sum(valuesOf(acting)),
       basic,
       ...valuesOf(earnings),
+      ...(detailedArrears ? valuesOf(arrears) : []),
       gross,
       ...valuesOf(deductions),
+      ...(recoveries.length ? [sum(valuesOf(recoveries))] : []),
       deducted,
       net,
       net,
@@ -321,6 +341,101 @@ function registerSheet(
   return references;
 }
 
+function adjustmentSheets(
+  workbook: ExcelJS.Workbook,
+  period: ReportPeriod,
+  results: PayrollRunResult[],
+  details: RenderDetails,
+) {
+  const definitions = [
+    {
+      name: 'Arrears', itemHeaders: ['Original period', 'Source', 'Reference', 'Component'],
+      items: (result: PayrollRunResult) => (result.arrears ?? []).map((line) => ({
+        values: [line.sourcePeriod, line.sourceModule, line.reference, line.componentName],
+        amount: line.amount, remaining: line.outstandingAfter,
+      })),
+    },
+    {
+      name: 'Recovery', itemHeaders: ['Case number', 'Category', 'Component'],
+      items: (result: PayrollRunResult) => (result.employeeDeductions ?? []).map((line) => ({
+        values: [String(line.deductionId), line.categoryCode, line.name],
+        amount: line.amount, remaining: line.outstandingAfter,
+      })),
+    },
+  ];
+  for (const definition of definitions) {
+    const employees = results.map((result) => ({ result, items: definition.items(result) }))
+      .filter(({ items }) => items.length);
+    if (!employees.length) continue;
+    for (const summary of [true, false]) {
+      const title = `${definition.name} ${summary ? 'Summary' : 'Details'}`;
+      const sheet = createPayrollReportSheet(workbook, title);
+      const headers = [
+        'Employee Number', 'Employee Full Name', 'Currency',
+        ...(summary ? [] : definition.itemHeaders),
+        'Payroll amount', 'Outstanding after allocation',
+        definition.name === 'Arrears' ? 'Paid' : 'Collected',
+      ];
+      sheet.getCell('A1').value = 'Printed By';
+      sheet.getCell('B1').value = details.printedBy;
+      sheet.getCell('A2').value = 'Printed Date & Time';
+      sheet.getCell('B2').value = `${details.printedAt.toLocaleString('en-GB', {
+        timeZone: 'Africa/Dar_es_Salaam',
+      })} EAT`;
+      sheet.getCell('A3').value = 'Payroll Period';
+      sheet.getCell('B3').value = period.name;
+      headers.forEach((heading, index) => {
+        sheet.getColumn(index + 1).width = index === 1 ? 32 : Math.max(16, heading.length + 2);
+      });
+      stylePayrollReportTitles(sheet, 3, headers.length, [title, '', details.runStatus]);
+      sheet.getRow(headerRow).values = headers;
+      const totals = new Map<string, [bigint, bigint, bigint]>();
+      for (const { result, items } of employees) {
+        const { number, name } = employeeIdentity(result, details);
+        const values = summary ? [{
+          values: [],
+          amount: PayrollMoney.add(...items.map(({ amount }) => amount)),
+          remaining: PayrollMoney.add(...items.map(({ remaining }) => remaining)),
+        }] : items;
+        const confirmed = details.runStatus === 'Locked' && (
+          details.payslips.some((slip) => slip.employeeId === result.employeeId && slip.paymentStatus === 'PAID') ||
+          (definition.name === 'Arrears'
+            ? !result.wageAdjustment && cents(result.netSalary) === 0n
+            : cents(wagesPayable(result)) === 0n)
+        );
+        const currencyTotal = totals.get(result.currency) ?? [0n, 0n, 0n];
+        totals.set(result.currency, currencyTotal);
+        for (const item of values) {
+          const amount = cents(item.amount);
+          const remaining = cents(item.remaining);
+          currencyTotal[0] += amount;
+          currencyTotal[1] += remaining;
+          const confirmedAmount = confirmed ? amount : 0n;
+          currencyTotal[2] += confirmedAmount;
+          const row = sheet.addRow([
+            number, name, result.currency, ...item.values,
+            excelPayrollAmount(amount), excelPayrollAmount(remaining), excelPayrollAmount(confirmedAmount),
+          ]);
+          row.getCell(headers.length - 2).numFmt = money;
+          row.getCell(headers.length - 1).numFmt = money;
+          row.getCell(headers.length).numFmt = money;
+        }
+      }
+      for (const [currency, [amount, remaining, confirmedAmount]] of totals) {
+        const row = sheet.addRow(['Grand Total', null, currency]);
+        row.getCell(headers.length - 2).value = excelPayrollAmount(amount);
+        row.getCell(headers.length - 1).value = excelPayrollAmount(remaining);
+        row.getCell(headers.length).value = excelPayrollAmount(confirmedAmount);
+        row.getCell(headers.length - 2).numFmt = money;
+        row.getCell(headers.length - 1).numFmt = money;
+        row.getCell(headers.length).numFmt = money;
+        stylePayrollReportGrandTotal(row, headers.length);
+      }
+      stylePayrollReportTable(sheet, headerRow);
+    }
+  }
+}
+
 export async function buildPayrollRunReport(
   period: ReportPeriod,
   run: ReportRun,
@@ -340,6 +455,7 @@ export async function buildPayrollRunReport(
   };
   const references = registerSheet(workbook, period, run.results, details);
   addPayrollReportSchedules(workbook, period, run.results, details, references);
+  adjustmentSheets(workbook, period, run.results, details);
   const allocated = run.results.filter(
     (row) => row.organizationalAllocations?.length,
   );

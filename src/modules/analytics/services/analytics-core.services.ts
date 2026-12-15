@@ -165,6 +165,7 @@ type AttendanceSummaryRow = {
   attendance_date: SqlDateValue;
   branch_id: number | null;
   attendance_status: string | null;
+  punch_status: string | null;
   work_minutes: number | null;
   late_minutes: number | null;
   check_in_at: SqlDateValue | null;
@@ -1646,8 +1647,9 @@ export class AnalyticsSnapshotService {
         status: row.attendance_status ?? 'UNKNOWN',
         workMinutes: row.work_minutes ?? 0,
         lateMinutes: row.late_minutes ?? 0,
-        missingPunchCount:
-          (row.check_in_at ? 0 : 1) + (row.check_out_at ? 0 : 1),
+        missingPunchCount: row.punch_status === 'MISSING_BOTH' ? 2
+          : row.punch_status === 'MISSING_CHECK_IN' || row.punch_status === 'MISSING_CHECK_OUT' ? 1
+            : row.punch_status ? 0 : (row.check_in_at ? 0 : 1) + (row.check_out_at ? 0 : 1),
         finalizedAt: sqlDateOrNull(row.finalized_at),
         sourceSnapshotHash: hash(row),
         snapshotRunId: run.id,
@@ -2166,7 +2168,8 @@ export class AnalyticsDashboardService {
       `SELECT COUNT(summary.id) AS today_total_records,
         COUNT(*) FILTER (
           WHERE punched.employee_id IS NOT NULL
-            OR lower(summary.attendance_status::text) IN (
+            OR summary.primary_status IN ('PRESENT','HALF_DAY')
+            OR (summary.primary_status IS NULL AND lower(summary.attendance_status::text) IN (
               'present',
               'late',
               'early_departure',
@@ -2175,11 +2178,11 @@ export class AnalyticsDashboardService {
               'half_day',
               'off_day_present',
               'manual_correction'
-            )
+            ))
         ) AS today_present,
         COUNT(*) FILTER (
           WHERE punched.employee_id IS NULL
-            AND lower(summary.attendance_status::text) = 'absent'
+            AND COALESCE(summary.primary_status,summary.attendance_status::text) = 'ABSENT'
         ) AS today_absent
        FROM employees employee
        LEFT JOIN attendance_daily_summaries summary
@@ -2220,16 +2223,18 @@ export class AnalyticsDashboardService {
       this.dataSource,
       `SELECT COUNT(*) AS days,
         COALESCE(SUM(summary.work_minutes), 0) AS work_minutes,
-        COUNT(*) FILTER (WHERE COALESCE(summary.late_minutes, 0) > 0) AS late_days,
+        COUNT(*) FILTER (WHERE summary.arrival_status='LATE'
+          OR (summary.arrival_status IS NULL AND COALESCE(summary.late_minutes, 0) > 0)) AS late_days,
         COUNT(*) FILTER (
-          WHERE lower(summary.attendance_status::text) IN (
+          WHERE summary.punch_status IN ('MISSING_CHECK_IN','MISSING_CHECK_OUT','MISSING_BOTH')
+          OR (summary.punch_status IS NULL AND lower(summary.attendance_status::text) IN (
             'present',
             'late',
             'early_departure',
             'late_and_early_departure',
             'off_day_present'
           )
-          AND (summary.check_in_at IS NULL OR summary.check_out_at IS NULL)
+          AND (summary.check_in_at IS NULL OR summary.check_out_at IS NULL))
         ) AS missing_punch_days
        FROM attendance_daily_summaries summary
        WHERE summary.company_id = $1

@@ -7,6 +7,7 @@
  * is kept unchanged for payroll and leave consumers.
  */
 export enum AttendanceStatus {
+  PENDING = 'PENDING',
   PRESENT = 'PRESENT',
   ABSENT = 'ABSENT',
   HALF_DAY = 'HALF_DAY',
@@ -44,11 +45,13 @@ export enum AttendanceArrivalStatus {
   EARLY_ARRIVAL = 'EARLY_ARRIVAL',
   LATE = 'LATE',
   NOT_YET_CHECKED_IN = 'NOT_YET_CHECKED_IN',
+  OVERDUE_CHECK_IN = 'OVERDUE_CHECK_IN',
   UNKNOWN = 'UNKNOWN',
   NOT_APPLICABLE = 'NOT_APPLICABLE',
 }
 
 export const ATTENDANCE_STATUS_LABELS: Record<AttendanceStatus, string> = {
+  PENDING: 'Pending',
   PRESENT: 'Present',
   ABSENT: 'Absent',
   HALF_DAY: 'Half Day',
@@ -83,6 +86,7 @@ export const ATTENDANCE_ARRIVAL_STATUS_LABELS: Record<
   EARLY_ARRIVAL: 'Early Arrival',
   LATE: 'Late Arrival',
   NOT_YET_CHECKED_IN: 'Not Yet Checked In',
+  OVERDUE_CHECK_IN: 'Overdue Check-In',
   UNKNOWN: 'Unknown',
   NOT_APPLICABLE: 'Not Applicable',
 };

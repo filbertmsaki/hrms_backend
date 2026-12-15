@@ -1744,6 +1744,11 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     description: 'Allow updating shift schedules',
   },
   {
+    name: 'rest_day_rotations:approve',
+    displayName: 'Approve rest-day rotation proposals',
+    description: 'Review and approve or reject rest-day rotation proposals submitted by another user',
+  },
+  {
     name: 'shift_schedules:delete',
     displayName: 'Delete shift schedules',
     description: 'Allow deleting shift schedules',
@@ -2837,6 +2842,26 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     displayName: 'Manage final settlement policies',
     description:
       'Prepare and independently approve effective-dated final settlement policy versions',
+  },
+  {
+    name: 'payroll:arrears-read',
+    displayName: 'View payroll arrears',
+    description: 'View scoped arrears and settlement history',
+  },
+  {
+    name: 'payroll:arrears-prepare',
+    displayName: 'Prepare payroll arrears',
+    description: 'Raise and submit scoped employee arrears',
+  },
+  {
+    name: 'payroll:arrears-approve',
+    displayName: 'Approve payroll arrears',
+    description: 'Independently approve and schedule scoped employee arrears',
+  },
+  {
+    name: 'payroll:arrears-generate',
+    displayName: 'Generate payroll arrears',
+    description: 'Compare approved employee compensation with historical payroll',
   },
   {
     name: 'payroll:deductions-read',

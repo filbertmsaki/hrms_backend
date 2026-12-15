@@ -85,6 +85,24 @@ export class HttpExceptionFilter implements ExceptionFilter {
         code?: string;
         constraint?: string;
       };
+      if (driver.code === '23P01' && driver.constraint === 'workforce_override_dates_exclusive') {
+        return {
+          status: HttpStatus.CONFLICT,
+          message: 'A published override already covers this employee and date range.',
+          code: 'WORKFORCE_OVERRIDE_CONFLICT',
+        };
+      }
+      if (driver.code === '23P01' && [
+        'workforce_assignment_dates_exclusive',
+        'workforce_assignment_schedule_dates_exclusive',
+        'workforce_assignment_policy_dates_exclusive',
+      ].includes(driver.constraint ?? '')) {
+        return {
+          status: HttpStatus.CONFLICT,
+          message: 'An assignment of this kind already covers part of the dates for this scope.',
+          code: 'WORKFORCE_ASSIGNMENT_CONFLICT',
+        };
+      }
       if (
         driver.code === '23514' &&
         driver.constraint === 'ck_department_staffing_limit'

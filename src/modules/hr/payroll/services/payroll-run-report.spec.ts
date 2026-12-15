@@ -170,6 +170,7 @@ describe('payroll run Excel report', () => {
     expect(report.getCell('C6').value).toBe('Example Payroll Employee');
     expect(cell(report, 6, 'Transport Allowance').value).toBe(100000);
     expect(cell(report, 6, 'Staff Loan').value).toBe(60000.2);
+    expect(cell(report, 6, 'Total Recovery').value).toBe(72500.7);
     expect(cell(report, 6, 'Acting Allowance').value).toBe(20000);
     expect(cell(report, 6, 'Medical Benefit (Non-cash)').value).toBe(50000);
     expect(cell(report, 6, 'National Social Security Fund').value).toBe(135000);

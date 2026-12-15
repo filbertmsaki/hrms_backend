@@ -109,17 +109,19 @@ function mapPrimary(
   }
   if (legacy === AttendanceDailyStatusEnum.HALF_DAY)
     return AttendanceStatus.HALF_DAY;
+  if (legacy === AttendanceDailyStatusEnum.PENDING) {
+    return input.cutoffPassed
+      ? AttendanceStatus.UNDETERMINED
+      : AttendanceStatus.PENDING;
+  }
   if (PRESENT_STATUSES.has(legacy)) {
     return hasAnyPunch || legacy !== AttendanceDailyStatusEnum.MANUAL_CORRECTION
       ? AttendanceStatus.PRESENT
       : AttendanceStatus.UNDETERMINED;
   }
   if (legacy === AttendanceDailyStatusEnum.ABSENT) {
-    // Absent-by-extreme-lateness keeps a real check-in: honour the policy.
+    if (!input.cutoffPassed) return AttendanceStatus.PENDING;
     if (hasAnyPunch) return AttendanceStatus.ABSENT;
-    // No punches yet: absence is only decided after the cutoff.
-    if (!(input.arrivalCutoffPassed ?? input.cutoffPassed))
-      return AttendanceStatus.NOT_YET_CHECKED_IN;
     return input.autoAbsentIfNoCheckin
       ? AttendanceStatus.ABSENT
       : AttendanceStatus.UNDETERMINED;
@@ -169,9 +171,11 @@ function classifyArrival(
     return AttendanceArrivalStatus.NOT_APPLICABLE;
   }
   if (!checkInAt) {
-    return !checkOutAt && !(input.arrivalCutoffPassed ?? input.cutoffPassed)
-      ? AttendanceArrivalStatus.NOT_YET_CHECKED_IN
-      : AttendanceArrivalStatus.UNKNOWN;
+    if (checkOutAt || input.cutoffPassed)
+      return AttendanceArrivalStatus.UNKNOWN;
+    return input.arrivalCutoffPassed
+      ? AttendanceArrivalStatus.OVERDUE_CHECK_IN
+      : AttendanceArrivalStatus.NOT_YET_CHECKED_IN;
   }
   if (!scheduleStartAt) return AttendanceArrivalStatus.NOT_APPLICABLE;
 

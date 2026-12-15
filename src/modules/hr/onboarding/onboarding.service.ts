@@ -1,3 +1,4 @@
+import { writeWorkforceAssignment } from '../attendance/shared/write-workforce-assignment';
 import { ReopenOnboardingRequestDto } from './dtos/reopen-onboarding-request.dto';
 import { recordEmployeeReconciliation } from '../../access-control/service/record-employee-reconciliation';
 import {
@@ -47,11 +48,6 @@ import {
   type OnboardingRoleScopeDto,
 } from './dtos/onboarding-provisioning.dto';
 import { Role } from '../../roles/entities/role.entity';
-import { ShiftSchedule } from '../attendance/shift/shift-schedules/entities/shift-schedule.entity';
-import { ShiftSchedulesService } from '../attendance/shift/shift-schedules/shift-schedules.service';
-import { EmployeeTimetableStatusEnum } from '../attendance/timetable/employee-timetables/enums/employee-timetable-status.enum';
-import { EmployeeTimetablesService } from '../attendance/timetable/employee-timetables/employee-timetables.service';
-import { EmployeeTimetable } from '../attendance/timetable/employee-timetables/entities/employee-timetable.entity';
 import { AttendancePolicy } from '../attendance/policies/entities/attendance-policy.entity';
 import { Branch } from '../branches/entities/branch.entity';
 import { CompanyUserBranchAccess } from '../branches/entities/company-user-branch-access.entity';
@@ -293,18 +289,12 @@ export class OnboardingService {
     private readonly branchAccessRepository: Repository<CompanyUserBranchAccess>,
     @InjectRepository(Role)
     private readonly roleRepository: Repository<Role>,
-    @InjectRepository(ShiftSchedule)
-    private readonly shiftScheduleRepository: Repository<ShiftSchedule>,
-    @InjectRepository(EmployeeTimetable)
-    private readonly employeeTimetableRepository: Repository<EmployeeTimetable>,
     @InjectRepository(EmployeeDeviceAssignment)
     private readonly employeeDeviceAssignmentRepository: Repository<EmployeeDeviceAssignment>,
     private readonly hrAccessService: HrAccessService,
     private readonly onboardingAuditService: OnboardingAuditService,
     private readonly onboardingWorkflowService: OnboardingWorkflowService,
     private readonly leaveBalanceService: LeaveBalanceService,
-    private readonly shiftSchedulesService: ShiftSchedulesService,
-    private readonly employeeTimetablesService: EmployeeTimetablesService,
     private readonly employeeDeviceAssignmentsService: EmployeeDeviceAssignmentsService,
     private readonly eventEmitter: EventEmitter2,
     private readonly configService: ConfigService,
@@ -395,23 +385,6 @@ export class OnboardingService {
     return (
       manager?.getRepository(CompanyUserBranchAccess) ??
       this.branchAccessRepository
-    );
-  }
-
-  private getShiftScheduleRepository(
-    manager?: EntityManager,
-  ): Repository<ShiftSchedule> {
-    return (
-      manager?.getRepository(ShiftSchedule) ?? this.shiftScheduleRepository
-    );
-  }
-
-  private getEmployeeTimetableRepository(
-    manager?: EntityManager,
-  ): Repository<EmployeeTimetable> {
-    return (
-      manager?.getRepository(EmployeeTimetable) ??
-      this.employeeTimetableRepository
     );
   }
 
@@ -1141,7 +1114,7 @@ export class OnboardingService {
     }
   }
 
-  private async assignProvisioningShift(
+  private async assignProvisioningSchedule(
     companyId: number,
     request: Pick<OnboardingRequest, 'planned_start_date'>,
     employee: Employee,
@@ -1149,102 +1122,24 @@ export class OnboardingService {
     actor: AuthenticatedUser,
     manager: EntityManager,
   ): Promise<void> {
-    if (!provisioning.shift_assignment) {
-      return;
-    }
+    const shift = provisioning.attendance_mode === OnboardingAttendanceModeEnum.SHIFT
+      ? provisioning.shift_assignment
+      : undefined;
+    const timetable = provisioning.attendance_mode === OnboardingAttendanceModeEnum.TIMETABLE
+      ? provisioning.timetable_assignment
+      : undefined;
+    const assignment = shift ?? timetable;
+    if (!assignment) return;
 
-    const effectiveFrom = this.resolveProvisioningEffectiveFrom(
-      request,
-      employee,
-      provisioning.shift_assignment.effective_from,
-    );
-    const effectiveTo = provisioning.shift_assignment.effective_to ?? null;
-
-    const existingQuery = this.getShiftScheduleRepository(manager)
-      .createQueryBuilder('schedule')
-      .where('schedule.company_id = :companyId', { companyId })
-      .andWhere('schedule.employee_id = :employeeId', {
-        employeeId: employee.id,
-      })
-      .andWhere('schedule.shift_id = :shiftId', {
-        shiftId: provisioning.shift_assignment.shift_id,
-      })
-      .andWhere('schedule.effective_from = :effectiveFrom', { effectiveFrom });
-
-    if (effectiveTo) {
-      existingQuery.andWhere('schedule.effective_to = :effectiveTo', {
-        effectiveTo,
-      });
-    } else {
-      existingQuery.andWhere('schedule.effective_to IS NULL');
-    }
-
-    const existing = await existingQuery.getOne();
-
-    if (existing) {
-      return;
-    }
-
-    await this.shiftSchedulesService.create(
-      companyId,
-      {
-        employee_id: employee.id,
-        shift_id: provisioning.shift_assignment.shift_id,
-        effective_from: effectiveFrom,
-        effective_to: effectiveTo,
-        assigned_by: actor.companyMembershipId ?? null,
-        remarks:
-          'Provisioned from onboarding workflow as centralized shift override',
-      },
-      manager,
-    );
-  }
-
-  private async assignProvisioningTimetable(
-    companyId: number,
-    request: Pick<OnboardingRequest, 'planned_start_date'>,
-    employee: Employee,
-    provisioning: OnboardingProvisioningPayload,
-    actor: AuthenticatedUser,
-    manager: EntityManager,
-  ): Promise<void> {
-    if (!provisioning.timetable_assignment) {
-      return;
-    }
-
-    const effectiveFrom = this.resolveProvisioningEffectiveFrom(
-      request,
-      employee,
-      provisioning.timetable_assignment.effective_from,
-    );
-
-    const existing = await this.getEmployeeTimetableRepository(manager).findOne(
-      {
-        where: {
-          companyId,
-          employeeId: employee.id,
-          timetableId: provisioning.timetable_assignment.timetable_id,
-          effectiveFrom,
-        },
-      },
-    );
-
-    if (existing) {
-      return;
-    }
-
-    await this.employeeTimetablesService.create(
-      companyId,
-      {
-        employee_id: employee.id,
-        timetable_id: provisioning.timetable_assignment.timetable_id,
-        effective_from: effectiveFrom,
-        effective_to: provisioning.timetable_assignment.effective_to ?? null,
-        status: EmployeeTimetableStatusEnum.ACTIVE,
-        assigned_by: actor.companyMembershipId ?? null,
-      },
-      manager,
-    );
+    await writeWorkforceAssignment(manager, companyId, actor.companyMembershipId ?? null, {
+      scope_type: 'EMPLOYEE',
+      scope_id: employee.id,
+      shift_id: shift?.shift_id,
+      timetable_id: timetable?.timetable_id,
+      effective_from: this.resolveProvisioningEffectiveFrom(request, employee, assignment.effective_from),
+      effective_to: assignment.effective_to ?? undefined,
+      reason: 'Provisioned during onboarding',
+    }, 'onboarding');
   }
 
   private async assignProvisioningDevices(
@@ -1367,29 +1262,7 @@ export class OnboardingService {
       manager,
     );
 
-    if (provisioning.attendance_mode === OnboardingAttendanceModeEnum.SHIFT) {
-      await this.assignProvisioningShift(
-        companyId,
-        request,
-        employee,
-        provisioning,
-        actor,
-        manager,
-      );
-    }
-
-    if (
-      provisioning.attendance_mode === OnboardingAttendanceModeEnum.TIMETABLE
-    ) {
-      await this.assignProvisioningTimetable(
-        companyId,
-        request,
-        employee,
-        provisioning,
-        actor,
-        manager,
-      );
-    }
+    await this.assignProvisioningSchedule(companyId, request, employee, provisioning, actor, manager);
 
     if (provisioning.device_assignment?.device_ids.length) {
       const operations = manager.getRepository(OnboardingProvisioningOperation);

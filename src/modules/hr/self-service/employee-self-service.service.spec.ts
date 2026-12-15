@@ -73,6 +73,7 @@ describe('EmployeeSelfServiceService', () => {
   };
   let attendanceScheduleResolverService: {
     resolveForDate: jest.Mock;
+    resolveForDateRange: jest.Mock;
   };
   let employeesService: {
     findMyProfile: jest.Mock;
@@ -153,6 +154,7 @@ describe('EmployeeSelfServiceService', () => {
     };
     attendanceScheduleResolverService = {
       resolveForDate: jest.fn(),
+      resolveForDateRange: jest.fn(),
     };
     employeesService = {
       findMyProfile: jest.fn(),
@@ -216,7 +218,9 @@ describe('EmployeeSelfServiceService', () => {
       attendanceDailySummaryService as unknown as AttendanceDailySummaryService,
       attendanceMobilePunchesService as unknown as AttendanceMobilePunchesService,
       attendanceScheduleResolverService as unknown as AttendanceScheduleResolverService,
-      {} as Repository<AttendanceDailySummary>,
+      {
+        find: jest.fn().mockResolvedValue([]),
+      } as unknown as Repository<AttendanceDailySummary>,
       attendanceMobilePunchRepository as unknown as Repository<AttendanceMobilePunch>,
       leaveRequestRepository as unknown as Repository<LeaveRequest>,
       shiftScheduleRepository as unknown as Repository<ShiftSchedule>,
@@ -454,17 +458,21 @@ describe('EmployeeSelfServiceService', () => {
         },
       },
     ]);
-    attendanceScheduleResolverService.resolveForDate.mockResolvedValue({
-      shiftId: 25,
-      timetableId: null,
-      scheduleStartAt: new Date('2026-06-22T08:00:00+03:00'),
-      scheduleEndAt: new Date('2026-06-22T17:00:00+03:00'),
-      timezone: 'Africa/Dar_es_Salaam',
-      isOffDay: true,
-      holidayId: 91,
-      requiresCheckout: true,
-      allowOvertime: true,
-    });
+    attendanceScheduleResolverService.resolveForDateRange.mockResolvedValue([
+      {
+        scheduleDate: '2026-06-22',
+        source: 'SHIFT_ASSIGNMENT',
+        shiftId: 25,
+        timetableId: null,
+        scheduleStartAt: new Date('2026-06-22T08:00:00+03:00'),
+        scheduleEndAt: new Date('2026-06-22T17:00:00+03:00'),
+        timezone: 'Africa/Dar_es_Salaam',
+        isOffDay: true,
+        holidayId: 91,
+        requiresCheckout: true,
+        allowOvertime: true,
+      },
+    ]);
     shiftRepository.findOne.mockResolvedValue({
       id: 25,
       name: 'Resolved Shift',
@@ -483,8 +491,8 @@ describe('EmployeeSelfServiceService', () => {
     });
 
     expect(
-      attendanceScheduleResolverService.resolveForDate,
-    ).toHaveBeenCalledWith(7, 15, '2026-06-22');
+      attendanceScheduleResolverService.resolveForDateRange,
+    ).toHaveBeenCalledWith(7, 15, ['2026-06-22']);
     expect(result.days[0]).toEqual(
       expect.objectContaining({
         source: 'shift_assignment',

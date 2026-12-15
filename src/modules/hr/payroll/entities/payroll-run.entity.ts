@@ -15,6 +15,7 @@ import type { PayrollRunStage } from '../payroll.enums';
 import type { StatutoryLine } from '../services/statutory-calculator';
 import type { PayrollDeductionApplication } from '../services/employee-deductions.service';
 import type { WageAdjustmentSnapshot } from '../services/payroll-wage-adjustments.service';
+import type { PayrollArrearsAllocation } from '../services/payroll-arrears.service';
 
 export const payrollMovementTypes = [
   'Transfer',
@@ -89,6 +90,7 @@ export type PayrollRunResult = {
   totalDeductions: string;
   netSalary: string;
   wageAdjustment?: WageAdjustmentSnapshot;
+  arrears?: PayrollArrearsAllocation[];
   employerContributions: string;
   lines: FinanceSalaryLine[];
   journal: {
@@ -212,6 +214,14 @@ export class PayrollPeriodInput {
 
   @Column({ type: 'decimal', precision: 18, scale: 2 })
   amount: string;
+
+  /** Days paid, for components paid per day (per diem). */
+  @Column({ type: 'decimal', precision: 6, scale: 2, nullable: true })
+  quantity: string | null;
+
+  /** Daily rate the amount was calculated from. */
+  @Column({ type: 'decimal', precision: 18, scale: 2, nullable: true })
+  rate: string | null;
 
   @Column({ type: 'text' })
   reason: string;

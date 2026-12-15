@@ -44,7 +44,7 @@ import { RequestAttendanceMobileDeviceDto } from './dtos/request-attendance-mobi
 import { AttendanceEventIngestionService } from '../processing/attendance-event-ingestion.service';
 import { AttendanceScheduleResolverService } from '../processing/attendance-schedule-resolver.service';
 import { ResolvedAttendanceSchedule } from '../processing/entities/resolved-attendance-schedule.type';
-import { isAttendancePunchInWindow } from '../processing/attendance-punch-window';
+import { attendanceSessionWindow, isAttendancePunchInWindow } from '../processing/attendance-punch-window';
 import { AttendanceProcessedEventDirectionEnum } from '../processing/enums/attendance-processed-event-direction.enum';
 import { HikvisionAttendanceLog } from '../../../hikvision/entities/hikvision-attendance-log.entity';
 import { AttendanceCompanyConfigService } from '../shared/attendance-company-config.service';
@@ -155,7 +155,7 @@ export class AttendanceMobilePunchesService {
       companyId,
       employee,
       attendanceDate: context.attendanceDate,
-      window: context.window,
+      window: attendanceSessionWindow(context.schedule, at, context.window),
     });
     return { ...state, attendanceDate: context.attendanceDate };
   }
@@ -179,6 +179,7 @@ export class AttendanceMobilePunchesService {
     const policy = await this.resolvePolicy(
       companyId,
       context?.schedule.policyId ?? null,
+      context?.schedule.policyVersionId ? context.attendanceDate : undefined,
     );
     return {
       allow_web_punches: this.policyAllowsPunchChannel(policy, 'WEB'),
@@ -274,6 +275,7 @@ export class AttendanceMobilePunchesService {
     const policy = await this.resolvePolicy(
       params.companyId,
       params.policySetId ?? context.schedule.policyId ?? null,
+      !params.policySetId && context.schedule.policyVersionId ? context.attendanceDate : undefined,
     );
 
     const channel = params.channel ?? 'MOBILE';
@@ -377,6 +379,7 @@ export class AttendanceMobilePunchesService {
       employee,
       punchType: params.punchType,
       context,
+      punchTime,
     });
     const attendanceDate = punchAvailability.attendanceDate;
     const direction =
@@ -1976,6 +1979,7 @@ export class AttendanceMobilePunchesService {
     companyId: number;
     employee: Employee;
     punchType: AttendancePunchTypeEnum;
+    punchTime: Date;
     context: Awaited<
       ReturnType<
         AttendanceMobilePunchesService['resolvePunchAttendanceContext']
@@ -1994,7 +1998,7 @@ export class AttendanceMobilePunchesService {
       companyId: params.companyId,
       employee: params.employee,
       attendanceDate: context.attendanceDate,
-      window: context.window,
+      window: attendanceSessionWindow(context.schedule, params.punchTime, context.window),
     });
 
     if (params.punchType === AttendancePunchTypeEnum.CHECK_IN) {
@@ -2280,6 +2284,7 @@ export class AttendanceMobilePunchesService {
         this.inferRawLogDirection(log) ===
         AttendanceProcessedEventDirectionEnum.OUT,
     );
+    const isInWindow = (timestamp: Date | null | undefined) => !!timestamp && timestamp >= params.window.start && timestamp <= params.window.end;
 
     return {
       hasCheckIn:
@@ -2287,13 +2292,13 @@ export class AttendanceMobilePunchesService {
         hasPendingOfflineCheckIn ||
         hasProcessedCheckIn ||
         hasRawCheckIn ||
-        Boolean(dailySummary?.checkInAt),
+        isInWindow(dailySummary?.checkInAt),
       hasCheckOut:
         hasMobileCheckOut ||
         hasPendingOfflineCheckOut ||
         hasProcessedCheckOut ||
         hasRawCheckOut ||
-        Boolean(dailySummary?.checkOutAt),
+        isInWindow(dailySummary?.checkOutAt),
     };
   }
 
@@ -2349,7 +2354,10 @@ export class AttendanceMobilePunchesService {
     }
   }
 
-  private async resolvePolicy(companyId: number, policySetId: number | null) {
+  private async resolvePolicy(companyId: number, policySetId: number | null, workDate?: string) {
+    if (workDate && policySetId) {
+      return (await this.attendanceCompanyConfigService.resolveForWorkDate(companyId, undefined, workDate, policySetId)).policy;
+    }
     return this.attendanceCompanyConfigService.resolvePolicyForCompany(
       companyId,
       policySetId,

@@ -7,6 +7,7 @@ import {
   ManyToOne,
   OneToMany,
   PrimaryGeneratedColumn,
+  Unique,
   UpdateDateColumn,
 } from 'typeorm';
 import { Company } from '../../../../companies/entities/company.entity';
@@ -15,6 +16,7 @@ import { AttendanceHolidayPolicyModeEnum } from '../enums/attendance-holiday-pol
 import { AttendanceRoundingModeEnum } from '../enums/attendance-rounding-mode.enum';
 
 @Entity('attendance_policies')
+@Unique('attendance_policy_company_identity', ['company_id', 'id'])
 @Index('IDX_attendance_policy_company', ['company_id'])
 @Index('IDX_attendance_policy_company_active', ['company_id', 'is_active'])
 @Index('UQ_attendance_policy_company_name', ['company_id', 'name'], {

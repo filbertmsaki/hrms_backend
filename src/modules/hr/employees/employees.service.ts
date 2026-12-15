@@ -1,3 +1,4 @@
+import { writeWorkforceAssignment } from '../attendance/shared/write-workforce-assignment';
 import { departmentSeatUsage } from '../shared/department-staffing';
 import {
   BadRequestException,
@@ -16,8 +17,6 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Raw, Repository } from 'typeorm';
 import { Timetable } from '../attendance/timetable/timetables/entities/timetable.entity';
 import { TimetableStatusEnum } from '../attendance/timetable/timetables/enums/timetable-status.enum';
-import { EmployeeTimetable } from '../attendance/timetable/employee-timetables/entities/employee-timetable.entity';
-import { EmployeeTimetableStatusEnum } from '../attendance/timetable/employee-timetables/enums/employee-timetable-status.enum';
 import { SortDirection } from '../../../common/dto/pagination.dto';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { resolveAuditContext } from '../../../common/request-context/request-context';
@@ -3583,29 +3582,21 @@ export class EmployeesService {
       return 'No default timetable is set up, so no shift was assigned. Assign a timetable from attendance.';
     }
 
-    const repository = em.getRepository(EmployeeTimetable);
-    const existing = await repository.findOne({
-      where: {
-        companyId,
-        employeeId: employee.id,
-        status: EmployeeTimetableStatusEnum.ACTIVE,
+    const assign = (transaction: EntityManager) => writeWorkforceAssignment(
+      transaction,
+      companyId,
+      actor.companyMembershipId ?? null,
+      {
+        scope_type: 'EMPLOYEE',
+        scope_id: employee.id,
+        timetable_id: timetable.id,
+        effective_from: employee.hire_date ?? new Date().toISOString().slice(0, 10),
+        reason: 'Default work schedule assigned during employee creation',
       },
-    });
-    if (existing) return null;
-
-    const effectiveFrom =
-      employee.hire_date ?? new Date().toISOString().slice(0, 10);
-    await repository.save(
-      repository.create({
-        companyId,
-        employeeId: employee.id,
-        timetableId: timetable.id,
-        effectiveFrom,
-        effectiveTo: null,
-        status: EmployeeTimetableStatusEnum.ACTIVE,
-        assignedBy: actor.companyMembershipId ?? null,
-      }),
+      'default',
     );
+    if (manager) await assign(manager);
+    else await this.dataSource.transaction(assign);
     return null;
   }
 

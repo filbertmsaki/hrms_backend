@@ -120,9 +120,21 @@ export class PayrollPeriodInputDto {
   @Matches(/^[A-Z0-9_][A-Z0-9_.-]{0,79}$/)
   component_code: string;
 
+  /** Required unless the component is paid per day. */
+  @IsOptional()
   @IsString()
   @Matches(/^\d{1,16}(\.\d{1,2})?$/)
-  amount: string;
+  amount?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{1,3}(\.\d{1,2})?$/)
+  days?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  daily_rate?: string;
 
   @IsString()
   @MinLength(1)

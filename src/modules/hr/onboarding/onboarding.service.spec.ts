@@ -53,11 +53,7 @@ import { OnboardingRequestStatusEnum } from './enums/onboarding-request-status.e
 import { OnboardingTaskStatusEnum } from './enums/onboarding-task-status.enum';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { CompanyUserBranchAccess } from '../branches/entities/company-user-branch-access.entity';
-import { ShiftSchedule } from '../attendance/shift/shift-schedules/entities/shift-schedule.entity';
-import { EmployeeTimetable } from '../attendance/timetable/employee-timetables/entities/employee-timetable.entity';
 import { EmployeeDeviceAssignment } from '../../access-control/employee-device-assignments/entity/employee-device-assignment.entity';
-import { ShiftSchedulesService } from '../attendance/shift/shift-schedules/shift-schedules.service';
-import { EmployeeTimetablesService } from '../attendance/timetable/employee-timetables/employee-timetables.service';
 import { EmployeeDeviceAssignmentsService } from '../../access-control/employee-device-assignments/service/employee-device-assignments.service';
 import { OnboardingAttendanceModeEnum } from './enums/onboarding-attendance-mode.enum';
 import { OnboardingStepTypeEnum } from './enums/onboarding-step-type.enum';
@@ -106,8 +102,6 @@ describe('OnboardingService', () => {
     initializeApprovalsForRequest: jest.Mock;
   };
   let filesService: { savePrivateBase64File: jest.Mock };
-  let shiftSchedulesService: { create: jest.Mock };
-  let employeeTimetablesService: { create: jest.Mock };
   let employeeDeviceAssignmentsService: { assignDevices: jest.Mock };
   let probationService: { ensureCaseForEmployee: jest.Mock };
   let actor: AuthenticatedUser;
@@ -130,9 +124,6 @@ describe('OnboardingService', () => {
     const branchAccessRepository =
       createRepositoryMock<CompanyUserBranchAccess>();
     const roleRepository = createRepositoryMock<Role>();
-    const shiftScheduleRepository = createRepositoryMock<ShiftSchedule>();
-    const employeeTimetableRepository =
-      createRepositoryMock<EmployeeTimetable>();
     const employeeDeviceAssignmentRepository =
       createRepositoryMock<EmployeeDeviceAssignment>();
 
@@ -162,12 +153,6 @@ describe('OnboardingService', () => {
     };
     filesService = {
       savePrivateBase64File: jest.fn(),
-    };
-    shiftSchedulesService = {
-      create: jest.fn(),
-    };
-    employeeTimetablesService = {
-      create: jest.fn(),
     };
     employeeDeviceAssignmentsService = {
       assignDevices: jest.fn(),
@@ -203,15 +188,11 @@ describe('OnboardingService', () => {
       companyUserRoleRepository as unknown as Repository<CompanyUserRole>,
       branchAccessRepository as unknown as Repository<CompanyUserBranchAccess>,
       roleRepository as unknown as Repository<Role>,
-      shiftScheduleRepository as unknown as Repository<ShiftSchedule>,
-      employeeTimetableRepository as unknown as Repository<EmployeeTimetable>,
       employeeDeviceAssignmentRepository as unknown as Repository<EmployeeDeviceAssignment>,
       hrAccessService as unknown as HrAccessService,
       onboardingAuditService as unknown as OnboardingAuditService,
       onboardingWorkflowService as unknown as OnboardingWorkflowService,
       leaveBalanceService as unknown as LeaveBalanceService,
-      shiftSchedulesService as unknown as ShiftSchedulesService,
-      employeeTimetablesService as unknown as EmployeeTimetablesService,
       employeeDeviceAssignmentsService as unknown as EmployeeDeviceAssignmentsService,
       { emit: jest.fn() } as unknown as EventEmitter2,
       { get: jest.fn().mockReturnValue(undefined) } as unknown as ConfigService,

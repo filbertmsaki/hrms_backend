@@ -6,10 +6,6 @@ import { Company } from '../../companies/entities/company.entity';
 import { CompanyUserBranchAccess } from '../branches/entities/company-user-branch-access.entity';
 import { CompanyUserRole } from '../../companies/entities/company-user-role.entity';
 import { Role } from '../../roles/entities/role.entity';
-import { ShiftEngineModule } from '../attendance/shift/shift-engine.module';
-import { ShiftSchedule } from '../attendance/shift/shift-schedules/entities/shift-schedule.entity';
-import { TimetableEngineModule } from '../attendance/timetable/timetable-engine.module';
-import { EmployeeTimetable } from '../attendance/timetable/employee-timetables/entities/employee-timetable.entity';
 import { AttendancePolicy } from '../attendance/policies/entities/attendance-policy.entity';
 import { Branch } from '../branches/entities/branch.entity';
 import { Document } from '../documents/entities/document.entity';
@@ -74,8 +70,6 @@ import { RecruitmentCandidate } from '../recruitment/entities/recruitment-candid
       CompanyUserRole,
       CompanyUserBranchAccess,
       Role,
-      ShiftSchedule,
-      EmployeeTimetable,
       EmployeeDeviceAssignment,
     ]),
     FilesModule,
@@ -83,8 +77,6 @@ import { RecruitmentCandidate } from '../recruitment/entities/recruitment-candid
     FamilyContactsModule,
     LeaveModule,
     CompaniesModule,
-    ShiftEngineModule,
-    TimetableEngineModule,
     EmployeeDeviceAssignmentsModule,
     forwardRef(() => ProbationModule),
   ],

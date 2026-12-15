@@ -380,8 +380,8 @@ describe('Performance and development HTTP workflows', () => {
       [companyId],
     );
     await id(
-      `INSERT INTO shift_schedules (company_id,employee_id,shift_id,schedule_date,effective_from,effective_to)
-      VALUES ($1,$2,$3,$4,$4,$4) RETURNING id`,
+      `INSERT INTO workforce_schedule_entries (entry_kind,company_id,employee_id,shift_id,schedule_date,effective_from,effective_to)
+      VALUES ('SHIFT_SCHEDULE',$1,$2,$3,$4,$4,$4) RETURNING id`,
       [companyId, accounts.learner.employeeId, shiftId, `${year}-02-08`],
     );
     await post('learner', `${training}/sessions/${first.id}/request`).expect(
@@ -669,10 +669,16 @@ describe('Performance and development HTTP workflows', () => {
       VALUES ($1,'Dar office shift','DAR-TRAIN','FIXED','08:00','17:00',480,420) RETURNING id`,
       [companyId],
     );
+    // The shift must already have been effective on the historical session date.
+    await db.query(
+      `UPDATE workforce_configuration_versions SET effective_on=$3::date
+       WHERE company_id=$1 AND kind='SHIFT' AND configuration_id=$2`,
+      [companyId, shiftId, trainingDate],
+    );
     for (const date of [activeDate, trainingDate]) {
       await id(
-        `INSERT INTO shift_schedules (company_id,employee_id,shift_id,schedule_date,effective_from,effective_to)
-        VALUES ($1,$2,$3,$4,$4,$4) RETURNING id`,
+        `INSERT INTO workforce_schedule_entries (entry_kind,company_id,employee_id,shift_id,schedule_date,effective_from,effective_to)
+        VALUES ('SHIFT_SCHEDULE',$1,$2,$3,$4,$4,$4) RETURNING id`,
         [companyId, employeeId, shiftId, date],
       );
     }

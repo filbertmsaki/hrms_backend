@@ -8,6 +8,7 @@ import {
   ManyToOne,
   OneToMany,
   PrimaryGeneratedColumn,
+  Unique,
   UpdateDateColumn,
 } from 'typeorm';
 import { Company } from '../../../../../companies/entities/company.entity';
@@ -21,6 +22,7 @@ import { TimetableRotation } from '../../timetable-rotations/entities/timetable-
 import { TimetableHolidayRule } from '../../timetable-holiday-rules/entities/timetable-holiday-rule.entity';
 
 @Entity('timetables')
+@Unique('timetable_company_identity', ['companyId', 'id'])
 @Index('IDX_timetables_company_id', ['companyId'])
 @Index('IDX_timetables_branch_id', ['branchId'])
 @Index('IDX_timetables_status', ['status'])

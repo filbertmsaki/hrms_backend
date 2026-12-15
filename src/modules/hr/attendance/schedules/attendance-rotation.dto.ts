@@ -1,6 +1,8 @@
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsIn,
   IsInt,
@@ -14,10 +16,21 @@ import {
 } from 'class-validator';
 
 export class SaturdayRotationQueryDto {
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  department_id: number;
+  department_id?: number;
+
+  @IsOptional()
+  @IsIn(['COMPANY', 'BRANCH', 'DEPARTMENT', 'GROUP'])
+  scope_type?: 'COMPANY' | 'BRANCH' | 'DEPARTMENT' | 'GROUP';
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  scope_id?: number;
 
   @Matches(/^\d{4}-(0[1-9]|1[0-2])$/)
   month: string;
@@ -27,6 +40,28 @@ export class SaturdayRotationQueryDto {
   @Min(0)
   @Max(500)
   minimum_staff: number;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(7)
+  @ArrayUnique()
+  @IsInt({ each: true })
+  @Min(0, { each: true })
+  @Max(6, { each: true })
+  weekdays?: number[];
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(12)
+  rest_days_per_employee?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(4)
+  week_interval?: number;
 }
 
 export class SaturdayRotationRowDto {
@@ -40,7 +75,7 @@ export class SaturdayRotationRowDto {
 
 export class PublishSaturdayRotationDto extends SaturdayRotationQueryDto {
   @IsArray()
-  @ArrayMaxSize(500)
+  @ArrayMaxSize(6000)
   @ValidateNested({ each: true })
   @Type(() => SaturdayRotationRowDto)
   assignments: SaturdayRotationRowDto[];

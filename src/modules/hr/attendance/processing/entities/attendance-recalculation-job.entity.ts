@@ -52,6 +52,9 @@ export class AttendanceRecalculationJob {
   @Column({ name: 'attempts', type: 'int', default: 0 })
   attempts: number;
 
+  @Column({ name: 'lock_managed', type: 'boolean', default: false })
+  lockManaged: boolean;
+
   @Column({ name: 'last_error', type: 'text', nullable: true })
   lastError: string | null;
 

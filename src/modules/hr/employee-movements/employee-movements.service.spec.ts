@@ -1266,6 +1266,7 @@ describe('EmployeeMovementsService', () => {
           ) as (manager: unknown) => Promise<unknown>;
 
           return cb({
+            query: jest.fn().mockResolvedValue([]),
             getRepository: jest.fn((entity: unknown) => {
               if (entity === EmployeeMovement) return movementRepo;
               if (entity === Employee) return employeeRepo;

@@ -54,7 +54,6 @@ export class AttendanceProcessingService {
     }
 
     const batchSize = dto.batch_size ?? 500;
-    const forceRebuild = dto.force_rebuild_summaries ?? false;
     const rebuildSummaries = dto.rebuild_summaries ?? true;
 
     const counters = {
@@ -130,7 +129,6 @@ export class AttendanceProcessingService {
         endDate,
         employeeId: dto.employee_id,
         deviceId: dto.device_id,
-        forceRebuild,
       });
       counters.summariesUpserted = summaryResult.summariesUpserted;
     }

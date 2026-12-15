@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import {
   addDaysToDateOnly,
+  attendanceWallTime,
   formatDateInTimeZone,
   zonedDayBounds,
   buildDateOnlyRange,
@@ -90,6 +91,29 @@ describe('formatDateInTimeZone (attendance day ends 23:59 local)', () => {
 });
 
 describe('zonedDayBounds', () => {
+  it.each([
+    ['2026-03-08', '2026-03-08T05:00:00.000Z', 23],
+    ['2026-11-01', '2026-11-01T04:00:00.000Z', 25],
+  ])(
+    'bounds a New York date spanning a clock change',
+    (date, expectedStart, hours) => {
+      const { start, end } = zonedDayBounds(date, 'America/New_York');
+      expect(start.toISOString()).toBe(expectedStart);
+      expect(end.getTime() - start.getTime() + 1).toBe(hours * 3_600_000);
+    },
+  );
+
+  it.each([
+    ['2026-03-08', '01:30', '2026-03-08T06:30:00.000Z'],
+    ['2026-03-08', '02:30', '2026-03-08T07:30:00.000Z'],
+    ['2026-11-01', '01:30', '2026-11-01T05:30:00.000Z'],
+    ['2026-11-01', '02:30', '2026-11-01T07:30:00.000Z'],
+  ])('resolves New York wall time %s %s', (date, time, expected) => {
+    expect(
+      attendanceWallTime(date, time, 'America/New_York').toISOString(),
+    ).toBe(expected);
+  });
+
   it('spans 00:00 to 23:59:59.999 local time in EAT', () => {
     const { start, end } = zonedDayBounds('2026-11-25', 'Africa/Dar_es_Salaam');
     expect(start.toISOString()).toBe('2026-11-24T21:00:00.000Z');

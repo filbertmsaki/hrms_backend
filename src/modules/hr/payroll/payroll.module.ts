@@ -76,6 +76,7 @@ import { EmployeeDeductionsService } from './services/employee-deductions.servic
 import { EnrollmentReadinessService } from './services/enrollment-readiness.service';
 import { MyFinanceOverviewService } from './services/my-finance-overview.service';
 import { FilesModule } from '../../files/files.module';
+import { HrDocumentsModule } from '../documents/hr-documents.module';
 import { MyPayslipPdfService } from './services/my-payslip-pdf.service';
 import { PayrollAccountingService } from './services/payroll-accounting.service';
 import { PayrollActivationService } from './services/payroll-activation.service';
@@ -84,6 +85,8 @@ import { PayrollOvertimeRequestService } from './services/payroll-overtime-reque
 import { PayrollRunService } from './services/payroll-run.service';
 import { PayrollSettlementService } from './services/payroll-settlement.service';
 import { PayrollWageAdjustmentsService } from './services/payroll-wage-adjustments.service';
+import { PayrollArrearsService } from './services/payroll-arrears.service';
+import { PayrollArrearsController } from './controllers/payroll-arrears.controller';
 import { FinalSettlementPostingService } from './services/final-settlement-posting.service';
 import { FinalSettlementService } from './services/final-settlement.service';
 import { FinalSettlementReportService } from './services/final-settlement-report.service';
@@ -150,6 +153,7 @@ export const PAYROLL_ENTITIES = [
     LeaveModule,
     OffboardingModule,
     FilesModule,
+    HrDocumentsModule,
   ],
   controllers: [
     PayrollSetupController,
@@ -157,6 +161,7 @@ export const PAYROLL_ENTITIES = [
     EmployeePayrollController,
     EmployeePayrollComponentsController,
     EmployeeDeductionsController,
+    PayrollArrearsController,
     FinalSettlementController,
     PayrollOvertimeRequestsController,
     EmployeePayrollEnrollmentsController,
@@ -182,6 +187,7 @@ export const PAYROLL_ENTITIES = [
     EmployeePayrollEnrollmentService,
     EmployeePayrollComponentsService,
     EmployeeDeductionsService,
+    PayrollArrearsService,
     EnrollmentReadinessService,
     PayrollActivationService,
     MyFinanceOverviewService,

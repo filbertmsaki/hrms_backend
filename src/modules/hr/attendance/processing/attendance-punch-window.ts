@@ -42,9 +42,70 @@ export function isAttendancePunchInWindow(
   at: Date,
 ) {
   const time = at.getTime();
+  if (schedule.shiftSessions?.length) {
+    return schedule.shiftSessions.some((session) => isAttendancePunchInWindow({
+      ...schedule,
+      shiftSessions: undefined,
+      scheduleStartAt: session.startAt,
+      scheduleEndAt: session.endAt,
+      workingIntervals: session.workingIntervals,
+      punchWindows: session.punchWindows,
+    }, direction, at));
+  }
+  if ((schedule.workingIntervals?.length ?? 0) > 1) {
+    const before =
+      direction === 'IN'
+        ? schedule.punchWindows?.inBefore
+        : schedule.punchWindows?.outBefore;
+    const after =
+      direction === 'IN'
+        ? schedule.punchWindows?.inAfter
+        : schedule.punchWindows?.outAfter;
+    return schedule.workingIntervals!.some((interval) => {
+      const anchor = (
+        direction === 'IN' ? interval.startAt : interval.endAt
+      ).getTime();
+      return (
+        (before == null || time >= anchor - before * 60_000) &&
+        (after == null || time <= anchor + after * 60_000)
+      );
+    });
+  }
   const { opensAt, closesAt } = attendancePunchWindow(schedule, direction);
   return (
     (opensAt === undefined || time >= opensAt) &&
     (closesAt === undefined || time <= closesAt)
   );
+}
+
+export function attendanceSessionWindow(
+  schedule: ResolvedAttendanceSchedule,
+  at: Date,
+  dayWindow: { start: Date; end: Date },
+): { start: Date; end: Date } {
+  const intervals = schedule.workingIntervals;
+  if (!intervals || intervals.length < 2) return dayWindow;
+  const boundaries = intervals
+    .slice(1)
+    .map((interval, index) =>
+      Math.floor(
+        (interval.startAt.getTime() + intervals[index].endAt.getTime()) / 2,
+      ),
+    );
+  const nextIndex = boundaries.findIndex(
+    (boundary) => at.getTime() <= boundary,
+  );
+  const index = nextIndex === -1 ? intervals.length - 1 : nextIndex;
+  return {
+    start:
+      index > 0
+        ? new Date(
+            Math.max(dayWindow.start.getTime(), boundaries[index - 1] + 1),
+          )
+        : dayWindow.start,
+    end:
+      nextIndex === -1
+        ? dayWindow.end
+        : new Date(Math.min(dayWindow.end.getTime(), boundaries[index])),
+  };
 }

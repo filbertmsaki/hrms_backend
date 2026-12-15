@@ -131,8 +131,12 @@ describe('Employee and onboarding creation HTTP contract', () => {
     ]);
     const manager = {
       getRepository: (entity) => repositories.get(entity),
-      // Advisory locks taken during user creation.
-      query: jest.fn(async () => []),
+      query: jest.fn(async (statement: string) => {
+        if (statement.startsWith('SELECT id FROM employees WHERE company_id')) return [{ id: 123 }];
+        if (statement.includes('AS shift,')) return [{ shift: true, policy: true, timetable: true }];
+        if (statement.includes('INSERT INTO workforce_assignments')) return [{ id: 1 }];
+        return [];
+      }),
     } as unknown as EntityManager;
     const dataSource = {
       transaction: jest.fn(async (callback) => {

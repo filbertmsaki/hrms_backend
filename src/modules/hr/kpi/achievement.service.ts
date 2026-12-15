@@ -316,7 +316,10 @@ export class AchievementService {
         SELECT DISTINCT ON (snapshot.attendance_date)
           CONCAT(period.id, ':', snapshot.version, ':', snapshot.attendance_date::text) AS id,
           snapshot.attendance_date::text AS "trainingDate",
-          CASE WHEN snapshot.result->>'is_provisional' = 'false' THEN (snapshot.result->>'work_minutes')::int END AS minutes
+          CASE WHEN snapshot.result->>'is_provisional' = 'false' THEN COALESCE(
+            (snapshot.result#>>'{payroll_metrics,credited_worked_minutes}')::int,
+            (snapshot.result->>'work_minutes')::int
+          ) END AS minutes
         FROM attendance_period_snapshots snapshot JOIN attendance_periods period
           ON period.id = snapshot.period_id AND period.snapshot_version = snapshot.version
         WHERE period.company_id = $1 AND period.status = 'LOCKED' AND snapshot.employee_id = $2

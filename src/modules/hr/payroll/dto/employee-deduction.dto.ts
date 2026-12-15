@@ -1,4 +1,8 @@
+import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsDateString,
   IsIn,
@@ -8,7 +12,9 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
+import { Base64FileDto } from '../../../files/dtos/base64-file.dto';
 
 export class DraftDeductionCategoryDto {
   @IsOptional()
@@ -125,6 +131,23 @@ export class DraftEmployeeDeductionDto {
   consent_id?: number;
 }
 
+export class UploadDeductionDocumentDto {
+  @IsInt()
+  @Min(1)
+  employee_id: number;
+
+  @IsIn(['EVIDENCE', 'CONSENT'])
+  kind: 'EVIDENCE' | 'CONSENT';
+
+  @Matches(/\S/)
+  @MaxLength(255)
+  title: string;
+
+  @ValidateNested()
+  @Type(() => Base64FileDto)
+  file: Base64FileDto;
+}
+
 export class DecideEmployeeDeductionDto {
   @IsInt()
   @Min(1)
@@ -184,4 +207,74 @@ export class EmployeeDeductionResponseDto {
   @Matches(/\S/)
   @MaxLength(2000)
   reason?: string;
+}
+
+export class RecordRecoveryRepaymentDto {
+  @IsOptional()
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  amount?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  reverses_id?: number;
+
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  paid_on: string;
+
+  @Matches(/\S/)
+  @MaxLength(100)
+  reference: string;
+
+  @Matches(/\S/)
+  @MaxLength(500)
+  evidence: string;
+}
+
+export class AuthorizeProposedRecoveryDto {
+  @IsInt()
+  @Min(1)
+  expected_version: number;
+
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  amount: string;
+
+  @IsInt()
+  @Min(1)
+  evidence_id: number;
+
+  @IsInt()
+  @Min(1)
+  consent_id: number;
+
+  @IsOptional()
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  installment_amount?: string;
+}
+
+export class RecoveryInstallmentDto {
+  @IsInt()
+  @Min(1)
+  period_id: number;
+
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  amount: string;
+}
+
+export class ReviseRecoveryScheduleDto {
+  @IsInt()
+  @Min(1)
+  expected_version: number;
+
+  @Matches(/\S/)
+  @MaxLength(1000)
+  reason: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(120)
+  @Type(() => RecoveryInstallmentDto)
+  @ValidateNested({ each: true })
+  installments: RecoveryInstallmentDto[];
 }

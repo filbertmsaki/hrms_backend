@@ -93,11 +93,18 @@ import {
   fitSalaryOverridesToStructure,
   type StructureLineWithComponent,
 } from './salary-breakdown';
-import { SalaryStructureResolver } from './salary-structures.service';
+import { SalaryStructureResolver, type ResolvedSalaryStructure } from './salary-structures.service';
 import { statutorySkipReason } from './statutory-calculator';
 import { StatutoryConfigurationService } from './statutory-configuration.service';
 
 const Status = EmployeePayrollEnrollmentStatusEnum;
+const attendancePremiumMetrics = {
+  NIGHT_SHIFT_PREMIUM: 'night_work_minutes',
+  SHIFT_ALLOWANCE: 'qualifying_shift_work',
+  HOLIDAY_WORK_PREMIUM: 'holiday_work_minutes',
+  REST_DAY_WORK_PREMIUM: 'rest_day_work_minutes',
+} as const;
+type AttendancePremiumCode = keyof typeof attendancePremiumMetrics;
 const approved = [
   EmployeeCompensationVersionStatusEnum.ACTIVE,
   EmployeeCompensationVersionStatusEnum.SCHEDULED,
@@ -185,6 +192,7 @@ export class EnrollmentReadinessService {
       earnedPayrollWindow?: boolean;
       periodSalary?: EmployeeCompensationVersion[];
       settlementInputs?: { componentCode: string; amount: string }[];
+      arrearsInputs?: { componentCode: string; amount: string }[];
       lockedFinanceDeductions?: {
         code: string;
         label: string;
@@ -367,6 +375,7 @@ export class EnrollmentReadinessService {
       approvedPeriodInputs.map((item) => item.componentCode),
     );
     const settlementInputs = options?.settlementInputs ?? [];
+    const arrearsInputs = options?.arrearsInputs ?? [];
     if (
       settlementInputs.some((item) => ordinaryCodes.has(item.componentCode))
     ) {
@@ -374,7 +383,10 @@ export class EnrollmentReadinessService {
         'A final settlement component is already present in ordinary payroll inputs.',
       );
     }
-    const periodInputs = [...approvedPeriodInputs, ...settlementInputs];
+    if (arrearsInputs.some(({ componentCode }) =>
+      ordinaryCodes.has(componentCode) || settlementInputs.some((item) => item.componentCode === componentCode),
+    )) throw new ConflictException('An arrears component is already present in another payroll input.');
+    const periodInputs = [...approvedPeriodInputs, ...settlementInputs, ...arrearsInputs];
     const inputComponents = periodInputs.length
       ? await manager.getRepository(SalaryComponent).findBy({
           companyId,
@@ -414,6 +426,12 @@ export class EnrollmentReadinessService {
               : undefined),
         )
       : null;
+    const premiums = firstPeriod && baseLines.some(({ component }) => component.code in attendancePremiumMetrics)
+      ? await this.attendancePremiums(
+          manager, firstPeriod, row, options?.periodSalary ?? (compensation ? [compensation] : []),
+          baseLines, resolved, options?.periodCalculation?.snapshot,
+        )
+      : { inputs: [], problems: [], evidence: [] };
     const individual = await resolveEmployeePayrollComponents(
       manager,
       companyId,
@@ -450,10 +468,18 @@ export class EnrollmentReadinessService {
             ![
               SalaryComponentCalculationEnum.VARIABLE,
               SalaryComponentCalculationEnum.CALCULATED,
+              SalaryComponentCalculationEnum.DAILY_RATE,
               SalaryComponentCalculationEnum.POLICY_BASED,
             ].includes(line.calculationMethod),
         ),
     );
+    for (const { component } of premiums.inputs) {
+      if (periodComponents.some((item) => item.component.code === component.code) ||
+        assignedLines.some((item) => item.component.code === component.code) ||
+        adjustments.lines.some((item) => item.code === component.code)) {
+        premiums.problems.push(`${component.code} already has a payroll input for this period.`);
+      }
+    }
     const unpaidComponent = unpaidAttendance?.input?.component;
     const duplicateUnpaid =
       unpaidComponent &&
@@ -545,6 +571,7 @@ export class EnrollmentReadinessService {
       periodComponents: [
         ...periodComponents,
         ...(overtime?.input ? [overtime.input] : []),
+        ...premiums.inputs,
         ...(unpaidAttendance?.input && !duplicateUnpaid
           ? [unpaidAttendance.input]
           : []),
@@ -918,6 +945,8 @@ export class EnrollmentReadinessService {
     );
     if (overtime?.problem)
       add('OVERTIME_CONFIGURATION', false, overtime.problem);
+    if (premiums.problems.length)
+      add('ATTENDANCE_PREMIUM_CONFIGURATION', false, [...new Set(premiums.problems)].join(' '));
     const positiveBasic = PayrollMoney.toCents(compensation?.baseSalary) > 0n;
     add(
       'SALARY_SIMULATION',
@@ -1001,6 +1030,7 @@ export class EnrollmentReadinessService {
         ? { employeeComponents: individual.revisions }
         : {}),
       ...(overtime?.input ? { overtime: overtime.ids } : {}),
+      ...(premiums.evidence.length ? { attendancePremiums: premiums.evidence } : {}),
       preview: validation.preview,
     };
     const fingerprint = enrollmentFingerprint(fingerprintInputs);
@@ -1042,11 +1072,15 @@ export class EnrollmentReadinessService {
     calculation: PayrollPeriodCalculation,
   ) {
     const rows = await manager.query<
-      { date: string; status: string; unpaid: number; expected: number }[]
+      { date: string; status: string; unpaid: number; scheduled: number }[]
     >(
       `SELECT attendance_date::text AS date, reference_data->>'attendance_status' AS status,
          COALESCE((reference_data #>> '{flags,unpaidTimeOffMinutes}')::integer, 0) AS unpaid,
-         COALESCE((reference_data #>> '{flags,expectedWorkMinutes}')::integer, 0) AS expected
+         COALESCE(
+           (reference_data #>> '{schedule_snapshot,scheduled,workingMinutes}')::integer,
+           COALESCE((reference_data #>> '{flags,expectedWorkMinutes}')::integer, 0)
+             + COALESCE((reference_data #>> '{flags,unpaidTimeOffMinutes}')::integer, 0)
+         ) AS scheduled
        FROM attendance_payroll_inputs WHERE payroll_period_id = $1 AND employee_id = $2
          AND attendance_date BETWEEN $3 AND $4
          AND (reference_data->>'attendance_status' = 'UNPAID_LEAVE'
@@ -1072,7 +1106,7 @@ export class EnrollmentReadinessService {
       const share =
         row.status === 'UNPAID_LEAVE'
           ? 1
-          : row.unpaid / (row.unpaid + row.expected);
+          : row.scheduled > 0 ? Math.min(1, row.unpaid / row.scheduled) : 0;
       return total.plus(
         new Decimal(calculation.basicForDates(row.date, row.date)).times(share),
       );
@@ -1115,7 +1149,7 @@ export class EnrollmentReadinessService {
     const start = proration?.payableFrom ?? period.startDate;
     const end = proration?.payableTo ?? period.endDate;
     const rows = await manager.query<
-      Pick<PayrollOvertimeRequest, 'id' | 'workDate' | 'requestedMinutes'>[]
+      (Pick<PayrollOvertimeRequest, 'id' | 'workDate' | 'requestedMinutes'> & { awaitingHandoff: boolean })[]
     >(
       `WITH snapshot AS (
          SELECT attendance_date, (reference_data->>'approved_overtime_minutes')::integer AS minutes,
@@ -1123,12 +1157,12 @@ export class EnrollmentReadinessService {
          FROM attendance_payroll_inputs
          WHERE payroll_period_id = $3 AND employee_id = $2 AND attendance_date BETWEEN $4 AND $5
        )
-       SELECT o.id, o.work_date::text AS "workDate", o.requested_minutes AS "requestedMinutes"
+       SELECT o.id, o.work_date::text AS "workDate", o.requested_minutes AS "requestedMinutes", true AS "awaitingHandoff"
        FROM payroll_overtime_requests o
        WHERE o.company_id = $1 AND o.employee_id = $2 AND o.work_date BETWEEN $4 AND $5
          AND o.status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM snapshot s WHERE s.attendance_date = o.work_date)
        UNION ALL
-       SELECT COALESCE(request_id, 0), attendance_date::text, minutes FROM snapshot WHERE minutes > 0
+       SELECT COALESCE(request_id, 0), attendance_date::text, minutes, false FROM snapshot WHERE minutes > 0
        ORDER BY "workDate", id`,
       [companyId, employeeId, period.id, start, end],
     );
@@ -1149,6 +1183,12 @@ export class EnrollmentReadinessService {
         ),
     );
     if (!payable.length) return null;
+    if (payable.some((row) => row.awaitingHandoff)) {
+      return {
+        problem: 'Lock and transfer attendance for the approved overtime dates before preparing payroll.',
+        input: null,
+      };
+    }
     const line = lines.find((item) => item.component.code === 'OVERTIME');
     const component =
       line?.component ??
@@ -1214,6 +1254,103 @@ export class EnrollmentReadinessService {
           ids,
         }
       : null;
+  }
+
+  private async attendancePremiums(
+    manager: EntityManager,
+    period: PayrollPeriod,
+    enrollment: EmployeePayrollEnrollment,
+    salary: EmployeeCompensationVersion[],
+    configured: StructureLineWithComponent[],
+    currentStructure: ResolvedSalaryStructure | null,
+    proration?: Pick<PayrollProration, 'payableFrom' | 'payableTo'>,
+  ) {
+    const from = proration?.payableFrom ?? period.startDate;
+    const through = proration?.payableTo ?? period.endDate;
+    const rows = await manager.query<{
+      date: string;
+      period_id: number;
+      version: number;
+      metrics: Partial<Record<(typeof attendancePremiumMetrics)[AttendancePremiumCode], number | boolean>> | null;
+    }[]>(
+      `SELECT i.attendance_date::text AS date,i.attendance_period_id AS period_id,i.snapshot_version AS version,
+         i.reference_data->'payroll_metrics' AS metrics
+       FROM attendance_payroll_inputs i JOIN attendance_periods p ON p.id=i.attendance_period_id
+       WHERE p.company_id=$1 AND p.status='LOCKED' AND i.employee_id=$2 AND i.payroll_period_id=$3
+         AND i.attendance_date BETWEEN $4 AND $5 ORDER BY i.attendance_date`,
+      [enrollment.companyId,enrollment.employeeId,period.id,from,through],
+    );
+    const amounts = new Map<string, { component: SalaryComponent; amount: Decimal }>();
+    const evidence: (string | number)[][] = [];
+    const problems: string[] = [];
+    if (proration) {
+      const codes = configured.map(({ component }) => component.code);
+      const [missing] = await manager.query<{ present: boolean }[]>(
+        `SELECT EXISTS (
+           SELECT 1 FROM attendance_daily_summaries s WHERE s.company_id=$1 AND s.employee_id=$2
+             AND s.attendance_date BETWEEN $3 AND $4 AND NOT EXISTS (
+               SELECT 1 FROM attendance_payroll_inputs i JOIN attendance_periods p ON p.id=i.attendance_period_id
+               WHERE p.company_id=s.company_id AND p.status='LOCKED' AND i.payroll_period_id=$5
+                 AND i.employee_id=s.employee_id AND i.attendance_date=s.attendance_date
+             ) AND (
+               ('NIGHT_SHIFT_PREMIUM'=ANY($6) AND COALESCE((s.flags->>'nightWorkMinutes')::int,0)>0)
+               OR ('SHIFT_ALLOWANCE'=ANY($6) AND COALESCE((s.flags->>'qualifyingShiftWork')::boolean,false))
+               OR (COALESCE((s.flags->>'actualWorkedMinutes')::int,s.work_minutes)>0 AND (
+                 ('HOLIDAY_WORK_PREMIUM'=ANY($6) AND COALESCE((s.flags->>'isHoliday')::boolean,false))
+                 OR ('REST_DAY_WORK_PREMIUM'=ANY($6) AND (COALESCE((s.flags->>'isOffDay')::boolean,false)
+                   OR COALESCE((s.flags->>'worksOnRestDay')::boolean,false)))
+               ))
+             )
+         ) AS present`, [enrollment.companyId,enrollment.employeeId,from,through,period.id,codes],
+      );
+      if (missing?.present) problems.push('Lock and transfer attendance for the dates that qualify for a payroll premium.');
+    }
+    const structures = currentStructure ? [currentStructure] : [];
+    for (const row of rows) {
+      const entries = (Object.entries(attendancePremiumMetrics) as [AttendancePremiumCode, (typeof attendancePremiumMetrics)[AttendancePremiumCode]][])
+        .map(([code, metric]) => ({ code, quantity: Number(row.metrics?.[metric] ?? 0) }))
+        .filter(({ quantity }) => quantity > 0);
+      if (!entries.length || !coversDate(enrollment.effectiveFrom, enrollment.effectiveTo, row.date)) continue;
+      const compensation = salary.find((version) => coversDate(version.effectiveFrom, version.effectiveTo, row.date)) ??
+        await manager.getRepository(EmployeeCompensationVersion).createQueryBuilder('salary')
+          .where({ companyId: enrollment.companyId, employeeId: enrollment.employeeId, status: In(approved) })
+          .andWhere('salary.effectiveFrom <= :date AND (salary.effectiveTo IS NULL OR salary.effectiveTo >= :date)', { date: row.date })
+          .orderBy('salary.effectiveFrom', 'DESC').addOrderBy('salary.id', 'DESC').getOne();
+      if (!compensation) {
+        problems.push('Attendance premiums require an approved salary effective on each work date.');
+        continue;
+      }
+      const structureCode = compensation.salaryStructureCode ?? enrollment.salaryStructureCode;
+      let structure = structures.find(({ structure: item }) => item.code===structureCode && coversDate(item.effectiveFrom,item.effectiveTo,row.date));
+      if (!structure) {
+        structure = await this.resolver.resolve(enrollment.companyId, structureCode, row.date, manager) ?? undefined;
+        if (structure) structures.push(structure);
+      }
+      for (const { code, quantity } of entries) {
+        const line = structure?.lines.find((entry) => entry.component.code === code);
+        if (!line || compensation.componentOverrides?.[code]?.excluded) continue;
+        const { component, calculationMethod } = line;
+        const config = component.calculationConfig;
+        const dailyRate = Number(line.amount ?? component.defaultAmount);
+        const multiplier = Number(config?.hourly_multiplier);
+        const divisor = Number(config?.monthly_hours_divisor);
+        const daily = code === 'SHIFT_ALLOWANCE';
+        const validRate = daily
+          ? calculationMethod === SalaryComponentCalculationEnum.DAILY_RATE && Number.isFinite(dailyRate) && dailyRate > 0
+          : calculationMethod === SalaryComponentCalculationEnum.HOURLY_FORMULA &&
+            Number.isFinite(multiplier) && multiplier > 0 && Number.isFinite(divisor) && divisor > 0;
+        if (!validRate || component.status !== PayrollRecordStatusEnum.ACTIVE ||
+          component.category !== SalaryComponentCategoryEnum.EARNING || !component.includeInGross) {
+          problems.push(`${code} requires an active earning and a configured ${daily ? 'daily amount' : 'hourly multiplier and divisor'}.`);
+          continue;
+        }
+        const amount = daily ? new Decimal(dailyRate) : new Decimal(compensation.baseSalary).times(multiplier).times(quantity).div(divisor).div(60);
+        const prior = amounts.get(code);
+        amounts.set(code, { component, amount: prior ? prior.amount.plus(amount) : amount });
+        evidence.push([code,row.date,row.period_id,row.version,quantity,compensation.id,component.id]);
+      }
+    }
+    return { inputs: [...amounts.values()].map(({ component, amount }) => ({ component, amount: amount.toFixed(2, Decimal.ROUND_HALF_UP) })), problems, evidence };
   }
 
   /** Calculate due amounts using existing schedules. The preview never posts recoveries. */

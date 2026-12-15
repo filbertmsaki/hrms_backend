@@ -59,3 +59,22 @@ export class CreateAttendanceScopeAssignmentDto {
   @IsBoolean()
   supersede_open_assignment?: boolean;
 }
+
+export enum WorkforceAssignmentOrigin {
+  SCOPED = 'SCOPED',
+  SHIFT_ASSIGNMENT = 'SHIFT_ASSIGNMENT',
+  EMPLOYEE_TIMETABLE = 'EMPLOYEE_TIMETABLE',
+}
+
+export class ReconcileWorkforceAssignmentDto {
+  @IsIn(['END', 'DEACTIVATE'])
+  action: 'END' | 'DEACTIVATE';
+
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  effective_to?: string;
+
+  @IsString()
+  @MaxLength(1000)
+  reason: string;
+}

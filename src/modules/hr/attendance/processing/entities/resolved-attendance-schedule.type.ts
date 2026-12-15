@@ -1,5 +1,18 @@
 import { AttendanceHolidayPolicyModeEnum } from '../../policies/enums/attendance-holiday-policy-mode.enum';
 import { AttendanceRoundingModeEnum } from '../../policies/enums/attendance-rounding-mode.enum';
+import { AttendanceInterval } from '../../shift/shifts/shift-working-intervals';
+
+export type WorkingShiftSession = AttendanceInterval & {
+  shiftId: number | null;
+  shiftVersionId?: string;
+  workingIntervals: AttendanceInterval[];
+  expectedMinutes: number;
+  unpaidBreakMinutes?: number;
+  night: boolean;
+  punchWindows?: ResolvedAttendanceSchedule['punchWindows'];
+};
+
+export type WorkforceAvailability = AttendanceInterval & { kind: 'ON_CALL' | 'STANDBY' };
 
 export type ResolvedAttendanceSchedule = {
   employeeId: number;
@@ -10,6 +23,20 @@ export type ResolvedAttendanceSchedule = {
   timetableId: number | null;
   branchId: number | null;
   policyId?: number;
+  policyVersionId?: string;
+  shiftVersionId?: string;
+  workScheduleVersionId?: string;
+  overrideId?: string;
+  unpaidBreakMinutes?: number;
+  workingIntervals?: AttendanceInterval[];
+  shiftSessions?: WorkingShiftSession[];
+  availability?: WorkforceAvailability[];
+  isNightShift?: boolean;
+  worksOnRestDay?: boolean;
+  remarks?: string | null;
+  effectiveFrom?: string;
+  effectiveTo?: string | null;
+  holidayName?: string | null;
   isOffDay: boolean;
   isHoliday: boolean;
   allowRemoteAttendance: boolean;

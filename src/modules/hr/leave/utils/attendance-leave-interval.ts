@@ -1,4 +1,4 @@
-import { zonedDayBounds } from '../../shared/hr.utils';
+import { attendanceWallTime } from '../../shared/hr.utils';
 import { LeaveDurationTypeEnum } from '../enums/leave-duration-type.enum';
 import { LeaveHalfDaySessionEnum } from '../enums/leave-half-day-session.enum';
 import type { LeaveRequest } from '../entities/leave-request.entity';
@@ -29,14 +29,15 @@ export function attendanceLeaveInterval(
     leave.start_time &&
     leave.end_time
   ) {
-    const midnight = zonedDayBounds(date, timezone).start.getTime();
-    const at = (time: string) => {
-      const [hours, minutes] = time.split(':').map(Number);
-      return midnight + (hours * 60 + minutes) * 60_000;
-    };
     return [
-      Math.max(start, at(leave.start_time)),
-      Math.min(end, at(leave.end_time)),
+      Math.max(
+        start,
+        attendanceWallTime(date, leave.start_time, timezone).getTime(),
+      ),
+      Math.min(
+        end,
+        attendanceWallTime(date, leave.end_time, timezone).getTime(),
+      ),
     ];
   }
   return [start, end];

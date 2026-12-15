@@ -18,16 +18,21 @@ import {
   Permissions,
   PermissionsAny,
 } from '../../../../common/decorators/permissions.decorator';
+import { createDownloadStream } from '../../../files/file-download.util';
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import {
+  AuthorizeProposedRecoveryDto,
   DecideEmployeeDeductionDto,
   DraftDeductionCategoryDto,
   DraftEmployeeDeductionDto,
   EmployeeDeductionResponseDto,
   PayDeductionRefundDto,
+  RecordRecoveryRepaymentDto,
+  ReviseRecoveryScheduleDto,
   SubmitDeductionRefundDto,
+  UploadDeductionDocumentDto,
 } from '../dto/employee-deduction.dto';
 import {
   EmployeeDeductionsService,
@@ -129,6 +134,8 @@ export class EmployeeDeductionsController {
         'Refunded',
         'Outstanding',
         'Installment',
+        'Collected through payroll',
+        'Direct repayments',
       ].map((header) => ({ header, width: 18, style: { numFmt: '#,##0.00' } })),
     ];
     const registers = [
@@ -162,9 +169,8 @@ export class EmployeeDeductionsController {
       ],
     ] as const;
     for (const [name, records] of registers) {
-      const sheet = workbook.addWorksheet(name, {
-        views: [{ state: 'frozen', ySplit: 1 }],
-      });
+      if (!records.length && name !== 'Employee deductions') continue;
+      const sheet = workbook.addWorksheet(name);
       sheet.columns = columns;
       sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
       sheet.getRow(1).fill = {
@@ -172,7 +178,6 @@ export class EmployeeDeductionsController {
         pattern: 'solid',
         fgColor: { argb: 'FF183C60' },
       };
-      sheet.autoFilter = 'A1:M1';
       for (const row of records)
         sheet.addRow([
           row.employee_no,
@@ -180,7 +185,7 @@ export class EmployeeDeductionsController {
           row.category_name,
           row.reference,
           row.period_name,
-          row.status,
+          row.settlement_status,
           row.currency,
           ...[
             row.amount,
@@ -192,6 +197,8 @@ export class EmployeeDeductionsController {
           row.installment_amount
             ? excelPayrollAmount(PayrollMoney.toCents(row.installment_amount))
             : null,
+          excelPayrollAmount(PayrollMoney.toCents(row.payroll_collected)),
+          excelPayrollAmount(PayrollMoney.toCents(row.direct)),
         ]);
     }
     res.setHeader(
@@ -217,14 +224,68 @@ export class EmployeeDeductionsController {
   options(
     @Req() req: Authed,
     @Query('search', new DefaultValuePipe('')) search: string,
+    @Query('employee_id', new ParseIntPipe({ optional: true }))
+    employeeId?: number,
   ) {
-    return this.deductions.options(req.user, search);
+    return this.deductions.options(req.user, search, employeeId);
+  }
+
+  @Post('employee-deductions/documents')
+  @Permissions('payroll:deductions-prepare')
+  uploadDocument(@Req() req: Authed, @Body() dto: UploadDeductionDocumentDto) {
+    return this.deductions.uploadDocument(req.user, dto);
+  }
+
+  @Get('employee-deductions/:id/documents/:documentId')
+  @Permissions('payroll:deductions-read')
+  async downloadDocument(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('documentId', ParseIntPipe) documentId: number,
+  ) {
+    return createDownloadStream(
+      await this.deductions.downloadDocument(req.user, id, documentId),
+    );
+  }
+
+  @Post('employee-deductions/:id/documents/:documentId/verify')
+  @Permissions('payroll:deductions-approve')
+  verifyDocument(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('documentId', ParseIntPipe) documentId: number,
+  ) {
+    return this.deductions.verifyDocument(req.user, id, documentId);
   }
 
   @Get('employee-deductions/:id/history')
   @Permissions('payroll:deductions-read')
   history(@Req() req: Authed, @Param('id', ParseIntPipe) id: number) {
     return this.deductions.history(req.user, id);
+  }
+
+  @Post('employee-deductions/:id/repayments')
+  @Permissions('payroll:deductions-adjust')
+  recordRepayment(@Req() req: Authed, @Param('id', ParseIntPipe) id: number, @Body() dto: RecordRecoveryRepaymentDto) {
+    return this.deductions.recordRepayment(req.user, id, dto);
+  }
+
+  @Post('employee-deductions/:id/proposal-evidence')
+  @Permissions('payroll:deductions-prepare')
+  authorizeProposal(@Req() req: Authed, @Param('id', ParseIntPipe) id: number, @Body() dto: AuthorizeProposedRecoveryDto) {
+    return this.deductions.authorizeProposal(req.user, id, dto);
+  }
+
+  @Post('employee-deductions/:id/schedule')
+  @Permissions('payroll:deductions-adjust')
+  reviseSchedule(@Req() req: Authed, @Param('id', ParseIntPipe) id: number, @Body() dto: ReviseRecoveryScheduleDto) {
+    return this.deductions.reviseSchedule(req.user, id, dto);
+  }
+
+  @Get('employee-deductions/:id/schedule-options')
+  @Permissions('payroll:deductions-adjust')
+  scheduleOptions(@Req() req: Authed, @Param('id', ParseIntPipe) id: number) {
+    return this.deductions.scheduleOptions(req.user, id);
   }
 
   @Post('employee-deductions/:id/refunds')

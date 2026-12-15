@@ -1,4 +1,6 @@
 export enum AttendanceDailyStatusEnum {
+  PENDING = 'PENDING',
+
   PRESENT = 'PRESENT',
 
   LATE = 'LATE',

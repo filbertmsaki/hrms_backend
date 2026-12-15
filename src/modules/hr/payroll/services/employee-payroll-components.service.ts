@@ -5,6 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import Decimal from 'decimal.js';
 import { DataSource, EntityManager, In, LessThanOrEqual } from 'typeorm';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
@@ -63,12 +64,35 @@ function manualComponent(component: SalaryComponent) {
   );
 }
 
+/** Paid as days × a daily rate, e.g. per diem for an authorized trip. */
+export function takesDailyInput(component: SalaryComponent) {
+  return (
+    component.calculationMethod === Method.DAILY_RATE &&
+    component.category === Category.EARNING &&
+    component.includeInGross &&
+    // Attendance calculates the shift allowance from qualifying shifts.
+    component.code !== 'SHIFT_ALLOWANCE'
+  );
+}
+
+/** A policy earning paid at intervals, e.g. the annual leave allowance. */
+function takesPolicyInput(component: SalaryComponent) {
+  return (
+    component.calculationMethod === Method.POLICY_BASED &&
+    component.category === Category.EARNING &&
+    component.includeInGross &&
+    component.frequency !== Frequency.MONTHLY
+  );
+}
+
 export function acceptsPeriodInput(component: SalaryComponent) {
   return (
     manualComponent(component) &&
-    ((component.code === 'ARREARS' &&
-      component.category === Category.EARNING &&
-      component.includeInGross) ||
+    (takesDailyInput(component) ||
+      takesPolicyInput(component) ||
+      (component.code === 'ARREARS' &&
+        component.category === Category.EARNING &&
+        component.includeInGross) ||
       (component.code !== 'ARREARS' &&
         (component.calculationMethod === Method.VARIABLE ||
           (component.frequency === Frequency.ONE_OFF &&
@@ -76,6 +100,50 @@ export function acceptsPeriodInput(component: SalaryComponent) {
         (component.category !== Category.EMPLOYER_CONTRIBUTION ||
           component.allowEmployeeOverride)))
   );
+}
+
+/** The payable amount of a period input, from days × rate where that applies. */
+export function periodInputAmount(
+  component: SalaryComponent,
+  input: { amount?: string; days?: string; daily_rate?: string },
+): { amount: string; quantity: string | null; rate: string | null } {
+  if (!takesDailyInput(component)) {
+    if (input.days || input.daily_rate)
+      throw new BadRequestException(
+        'Days and a daily rate only apply to components paid per day.',
+      );
+    if (!input.amount || PayrollMoney.toCents(input.amount) <= 0n)
+      throw new BadRequestException('Enter a positive amount.');
+    return {
+      amount: PayrollMoney.add(input.amount),
+      quantity: null,
+      rate: null,
+    };
+  }
+  const configured = component.calculationConfig?.daily_rate || null;
+  const rate = input.daily_rate || configured;
+  if (!input.days || Number(input.days) <= 0 || !rate || Number(rate) <= 0)
+    throw new BadRequestException(
+      'Enter the number of days and the daily rate.',
+    );
+  if (
+    configured &&
+    !component.allowEmployeeOverride &&
+    !new Decimal(rate).equals(configured)
+  )
+    throw new BadRequestException(
+      `${component.name} is paid at the configured daily rate of ${configured}.`,
+    );
+  const amount = new Decimal(input.days)
+    .times(rate)
+    .toFixed(2, Decimal.ROUND_HALF_UP);
+  if (input.amount && !new Decimal(input.amount).equals(amount))
+    throw new BadRequestException(
+      'The amount does not match the days and daily rate.',
+    );
+  if (PayrollMoney.toCents(amount) <= 0n)
+    throw new BadRequestException('Enter a positive amount.');
+  return { amount, quantity: input.days, rate: PayrollMoney.add(rate) };
 }
 
 export function componentSections(
