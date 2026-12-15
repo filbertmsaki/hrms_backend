@@ -288,11 +288,13 @@ export class WorkforceWorkingTimeController {
         return assignment;
       });
     } catch (error) {
+      const driverError: unknown =
+        error instanceof QueryFailedError ? error.driverError : undefined;
       if (
-        error instanceof QueryFailedError &&
-        'code' in error.driverError &&
-        (error.driverError.code === '23505' ||
-          error.driverError.code === '23P01')
+        typeof driverError === 'object' &&
+        driverError !== null &&
+        'code' in driverError &&
+        (driverError.code === '23505' || driverError.code === '23P01')
       ) {
         throw new ConflictException(
           'This assignment duplicates or overlaps an existing assignment.',
