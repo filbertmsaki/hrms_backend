@@ -3887,14 +3887,9 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     expect(options.body.periods).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: periods[1].id })]),
     );
-    const employeeViewer = await member(
-      'exit-ess',
-      ['payroll:payslips-self', 'data_scope:self'],
-      encoded,
-    );
     await db
       .getRepository(Employee)
-      .update(employeeId, { company_user_id: employeeViewer.companyUserId });
+      .update(employeeId, { company_user_id: payslipViewer.companyUserId });
     const statementPath = `/api/payroll/my-final-settlements/${approved.id}/statement.pdf`;
     await call()
       .get(statementPath)
@@ -3902,7 +3897,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .expect(404);
     await call()
       .get(statementPath)
-      .set('Authorization', employeeViewer.authorization)
+      .set('Authorization', payslipViewer.authorization)
       .expect(200)
       .expect('Content-Type', /application\/pdf/);
     await call()
