@@ -1145,7 +1145,10 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       .get(api('/calendars'))
       .set('Authorization', maker)
       .expect(200);
-    const target_date = (calendars.body[0] as { startDate: string }).startDate;
+    const defaultCalendar = (
+      calendars.body as Array<{ isDefault: boolean; startDate: string }>
+    ).find(({ isDefault }) => isDefault)!;
+    const target_date = defaultCalendar.startDate;
     const level = {
       approver_type: 'USER',
       company_user_id: membershipIds.get('checker'),
@@ -1178,6 +1181,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     });
     await workflow([{ ...level, name: 'Final approval' }]);
     const ready = await status();
+    expect(step(ready.body, 'policies')).toMatchObject({ complete: true });
     expect(ready.body.complete).toBe(true);
     expect(ready.body.completed_steps).toBe(8);
   });

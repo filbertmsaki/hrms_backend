@@ -19,7 +19,6 @@ import {
   PayrollCalendar,
   PayrollPeriod,
 } from '../entities/payroll-calendar.entities';
-import { PayrollPolicy } from '../entities/payroll-policy.entity';
 import { PayrollSettings } from '../entities/payroll-settings.entity';
 import { SalaryComponent } from '../entities/salary-component.entity';
 import {
@@ -33,6 +32,10 @@ import {
 } from './statutory-calculator';
 import { resolveEarningRules } from './payroll-earning-rules';
 import { gradeOn, loadGradeCatalog } from './payroll-grade-timeline';
+import {
+  loadPayrollPolicyTimeline,
+  payrollPolicyOn,
+} from './payroll-policy-timeline';
 import {
   SalaryStructure,
   SalaryStructureLine,
@@ -158,7 +161,12 @@ export class PayrollSetupStatusService {
         .then((rows) => resolveEarningRules(manager, rows, targetDate)),
       loadGradeCatalog(manager, companyId),
       repo(SalaryStructure).find({ where: { companyId } }),
-      repo(PayrollPolicy).find({ where: { companyId } }),
+      loadPayrollPolicyTimeline(
+        manager,
+        companyId,
+        PAYROLL_POLICY_KEYS,
+        targetDate,
+      ),
       repo(PayrollAccountingMapping).find({ where: { companyId } }),
       repo(PayrollGlAccount).find({ where: { companyId } }),
       repo(PayrollApprovalWorkflow).findOneBy({
@@ -537,12 +545,9 @@ export class PayrollSetupStatusService {
     );
 
     // 7. Policies
-    const configured = new Set(
-      policies
-        .filter((item) => item.isActive && item.effectiveFrom <= targetDate)
-        .map((item) => item.policyKey),
+    const missing = PAYROLL_POLICY_KEYS.filter(
+      (key) => !payrollPolicyOn(policies, key, targetDate),
     );
-    const missing = PAYROLL_POLICY_KEYS.filter((key) => !configured.has(key));
     steps.push(
       step('policies', 'Payroll policies', {
         issues: missing.length
@@ -551,7 +556,7 @@ export class PayrollSetupStatusService {
             ]
           : [],
         summary: {
-          configured: configured.size,
+          configured: PAYROLL_POLICY_KEYS.length - missing.length,
           total: PAYROLL_POLICY_KEYS.length,
         },
       }),

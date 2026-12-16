@@ -65,6 +65,7 @@ function harness(
       }),
     };
     const manager = {
+      query: jest.fn().mockResolvedValue([{ found: false }]),
       getRepository: (entity: unknown) =>
         entity === Department
           ? {

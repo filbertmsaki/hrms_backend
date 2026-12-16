@@ -191,6 +191,7 @@ export type StatutoryEmployeeContext = {
   memberships: string[];
   pensionMemberships?: readonly PensionMembershipEvidence[];
   pensionJurisdiction?: string;
+  pensionMembershipDate?: string;
   loanBeneficiary: boolean;
   loanSchemeCodes?: string[];
   studentLoanLimits?: Record<string, { id: number; remaining: string }>;
@@ -469,17 +470,22 @@ export function selectPensionScheme(
         problem: `Multiple ${scheme.schemeCode} membership records are effective on the calculation date. Review the membership dates.`,
       };
     const record = records[0];
+    const membershipDate = context.pensionMembershipDate;
     if (
       !record?.membershipNumber?.trim() &&
       (scheme.membershipNumberRequired ||
         pensionFundJurisdiction(scheme.schemeCode))
     )
       return {
-        problem: `The effective ${scheme.schemeCode} membership needs a membership number.`,
+        problem: membershipDate
+          ? `The ${scheme.schemeCode} membership effective on ${membershipDate} has no membership number.`
+          : `The effective ${scheme.schemeCode} membership needs a membership number.`,
       };
     if (!record?.verifiedAt || !record.verificationReference?.trim())
       return {
-        problem: `Verify the effective ${scheme.schemeCode} membership before calculating pension.`,
+        problem: membershipDate
+          ? `The ${scheme.schemeCode} membership effective on ${membershipDate} still needs verification.`
+          : `Verify the effective ${scheme.schemeCode} membership before calculating pension.`,
       };
   }
   return { scheme };

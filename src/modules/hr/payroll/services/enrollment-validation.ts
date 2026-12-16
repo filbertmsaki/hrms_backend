@@ -215,6 +215,7 @@ export function enrollmentStatutoryContext(
   return {
     memberships: codes,
     pensionJurisdiction: input.pensionJurisdiction,
+    pensionMembershipDate: input.effectiveFrom,
     pensionMemberships: input.pensionJurisdiction
       ? memberships.map((item) => ({
           schemeCode: item.schemeCode,

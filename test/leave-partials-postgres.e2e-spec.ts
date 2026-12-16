@@ -289,7 +289,10 @@ describe('Leave partials closure (real Postgres, real services)', () => {
     await leave.recordLeaveEncashmentPayrollHandoff(
       companyId,
       approvedEncashmentId,
-      { payroll_period_code: 'P-NEXT' },
+      {
+        payroll_period_code: 'P-NEXT',
+        reference: `LEAVE-ENCASHMENT-${approvedEncashmentId}`,
+      },
       hr,
     );
     [row] = await ds.query(
