@@ -179,6 +179,11 @@ export class SavePayrollSettingsDto extends ExpectedVersionDto {
   automatic_employee_enrollment: boolean;
 
   @IsOptional()
+  @IsInt()
+  @Min(1)
+  automatic_enrollment_preparer_id?: number | null;
+
+  @IsOptional()
   @IsBoolean()
   allow_self_approval?: boolean;
 }
@@ -237,7 +242,7 @@ export class CreatePayrollCalendarDto {
   @IsOptional()
   @IsInt()
   @Min(1)
-  @Max(24)
+  @Max(104)
   number_of_periods?: number;
 
   @IsInt()
@@ -336,6 +341,11 @@ export class UpdatePayrollPeriodDatesDto extends ExpectedVersionDto {
   @IsOptional()
   @IsBoolean()
   reset?: boolean;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  processing_date?: string | null;
 
   @ValidateIf((dto: UpdatePayrollPeriodDatesDto) => !dto.reset)
   @IsDateString({ strict: true })

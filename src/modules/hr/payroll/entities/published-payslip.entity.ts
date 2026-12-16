@@ -3,6 +3,7 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  ForeignKey,
   Index,
   JoinColumn,
   ManyToOne,
@@ -14,6 +15,7 @@ import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import type { PayrollProration } from '../services/payroll-proration';
 import type { WageAdjustmentSnapshot } from '../services/payroll-wage-adjustments.service';
+import { PayrollRun } from './payroll-run.entity';
 
 export const PublishedPayslipLineCategory = {
   BASIC: 'BASIC',
@@ -65,6 +67,15 @@ export type FinanceSalaryLine = {
 ])
 @Index('IDX_published_payslip_employee', ['employeeId'])
 @Index('IDX_published_payslip_run', ['companyId', 'payrollRunId'])
+@ForeignKey(
+  () => PayrollRun,
+  ['companyId', 'payrollRunId'],
+  ['companyId', 'id'],
+  {
+    name: 'FK_published_payslip_run',
+    onDelete: 'CASCADE',
+  },
+)
 @Check(
   'CHK_published_payslip_period',
   `"period" ~ '^[1-9][0-9]{3}-(0[1-9]|1[0-2])$'`,

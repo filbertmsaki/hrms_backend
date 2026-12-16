@@ -65,6 +65,7 @@ import {
   fitSalaryOverridesToStructure,
   normalizeSalaryOverrideInputs,
 } from './salary-breakdown';
+import { earningsRounding } from './payroll-period-settings';
 import {
   ResolvedSalaryStructure,
   SalaryStructureResolver,
@@ -1276,6 +1277,7 @@ export class EmployeeSalaryService {
     });
     const addedCodes = new Set(additions.map((line) => line.component.code));
     const breakdown = buildSalaryBreakdown({
+      earningRounding: earningsRounding(settings),
       lines: [
         ...resolved.lines.filter(
           (line) =>

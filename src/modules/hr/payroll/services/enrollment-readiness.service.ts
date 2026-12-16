@@ -53,6 +53,7 @@ import {
 } from '../entities/payroll-calendar.entities';
 import { PayrollEnrollmentInputs } from '../entities/payroll-enrollment-inputs.entity';
 import { PayrollSettings } from '../entities/payroll-settings.entity';
+import { Branch } from '../../branches/entities/branch.entity';
 import { SalaryComponent } from '../entities/salary-component.entity';
 import { SalaryGrade } from '../entities/salary-grade.entity';
 import { employeeStatutoryReadiness } from './employee-statutory-readiness';
@@ -94,6 +95,7 @@ import {
   fitSalaryOverridesToStructure,
   type StructureLineWithComponent,
 } from './salary-breakdown';
+import { earningsRounding } from './payroll-period-settings';
 import {
   SalaryStructureResolver,
   type ResolvedSalaryStructure,
@@ -314,9 +316,15 @@ export class EnrollmentReadinessService {
       throw new NotFoundException('Employee not found.');
     const employeeHref = `/dashboard/employees/profile/${encodeURIComponent(employee.employee_no)}`;
     const inputs = staged?.payload;
-    const [source, assignment] = await Promise.all([
+    const [source, assignment, branch] = await Promise.all([
       resolveEmployeePayrollData(manager, employee, date),
       resolveEmployeePayrollAssignment(manager, employee, date),
+      employee.primary_branch_id
+        ? manager.getRepository(Branch).findOne({
+            where: { id: employee.primary_branch_id, company_id: companyId },
+            select: { id: true, statutory_jurisdiction_code: true },
+          })
+        : null,
     ]);
     const { taxId, tax } = source;
     const onDate = source.memberships.map((item) => ({
@@ -609,9 +617,7 @@ export class EnrollmentReadinessService {
       periodCalculation: options?.periodCalculation,
       earnedPayrollWindow: options?.earnedPayrollWindow,
       negativeNetSalaryPolicy: settings?.negativeNetSalaryPolicy ?? null,
-      earningRounding: settings?.roundingMode
-        ? { precision: settings.decimalPrecision, mode: settings.roundingMode }
-        : undefined,
+      earningRounding: earningsRounding(settings),
       additionalLines: adjustments.lines.map(
         ({ code, name, amount, category }) => ({
           code,
@@ -677,6 +683,18 @@ export class EnrollmentReadinessService {
       const check = checks.find((item) => item.code === code);
       if (check) check.severity = 'ERROR';
     };
+    if (
+      settings &&
+      branch?.statutory_jurisdiction_code &&
+      branch.statutory_jurisdiction_code.replace('-', '_') !==
+        settings.jurisdictionCode
+    )
+      add(
+        'PAYROLL_JURISDICTION',
+        false,
+        'This employee’s branch jurisdiction differs from Payroll General Settings. Resolve the jurisdiction before calculating wages.',
+        setupHref('general'),
+      );
     requireExistingCheck('EMPLOYEE_STATUS');
     requireExistingCheck('GRADE_BAND');
     if (!options?.allowHold) requireExistingCheck('PAYROLL_HOLD');

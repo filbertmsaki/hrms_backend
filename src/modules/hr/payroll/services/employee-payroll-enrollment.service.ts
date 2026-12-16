@@ -107,6 +107,7 @@ import {
   buildSalaryBreakdown,
   fitSalaryOverridesToStructure,
 } from './salary-breakdown';
+import { earningsRounding } from './payroll-period-settings';
 import { SalaryStructureResolver } from './salary-structures.service';
 import { StatutoryConfigurationService } from './statutory-configuration.service';
 import { payrollSelfApprovalAllowed } from './payroll-self-approval';
@@ -587,6 +588,16 @@ export class EmployeePayrollEnrollmentService {
     await this.assertEmployeeInScope(actor, dto.employee_id);
     const saved = await this.createOne(actor, companyId, dto);
     return this.buildDetail(actor, saved.id);
+  }
+
+  async createAutomaticDraft(actor: AuthenticatedUser, dto: SaveEnrollmentDto) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    if (!dto.employee_id || !dto.effective_from)
+      throw new BadRequestException(
+        'Automatic enrollment needs an employee and an effective date.',
+      );
+    await this.assertEmployeeInScope(actor, dto.employee_id);
+    return this.createOne(actor, companyId, dto, true);
   }
 
   /** Creates DRAFT enrollments with defaults; skips employees that can't be enrolled. */
@@ -1370,9 +1381,25 @@ export class EmployeePayrollEnrollmentService {
     actor: AuthenticatedUser,
     companyId: number,
     dto: SaveEnrollmentDto,
+    automatic = false,
   ) {
     try {
       return await this.dataSource.transaction(async (manager) => {
+        if (automatic) {
+          const settings = await manager
+            .getRepository(PayrollSettings)
+            .findOne({
+              where: { companyId },
+              lock: { mode: 'pessimistic_read' },
+            });
+          if (
+            !settings?.automaticEmployeeEnrollment ||
+            settings.automaticEnrollmentPreparerId !== actor.companyMembershipId
+          )
+            throw new ConflictException(
+              'Automatic payroll enrollment is inactive.',
+            );
+        }
         const employee = await manager.getRepository(Employee).findOne({
           where: { id: dto.employee_id!, company_id: companyId },
           lock: { mode: 'pessimistic_write' },
@@ -1383,6 +1410,13 @@ export class EmployeePayrollEnrollmentService {
             `Only active or onboarding employees can be enrolled (${fullName(employee)} is ${employee.employment_status}).`,
           );
         const repository = manager.getRepository(EmployeePayrollEnrollment);
+        if (
+          automatic &&
+          (await repository.existsBy({ companyId, employeeId: employee.id }))
+        )
+          throw new ConflictException(
+            'Automatic enrollment only prepares first-time payroll enrollment.',
+          );
         const open = await repository.findOne({
           where: {
             companyId,
@@ -1419,7 +1453,10 @@ export class EmployeePayrollEnrollmentService {
           saved,
           dto,
         );
-        await this.audit(manager, actor, saved, 'created', null, related);
+        await this.audit(manager, actor, saved, 'created', null, {
+          ...related,
+          ...(automatic && { automatic: true }),
+        });
         return saved;
       });
     } catch (error) {
@@ -2116,7 +2153,12 @@ export class EmployeePayrollEnrollmentService {
       this.statutoryService.effectiveSchemeInputs(companyId, onDate),
       this.dataSource.getRepository(PayrollSettings).findOne({
         where: { companyId },
-        select: { id: true, employerSector: true },
+        select: {
+          id: true,
+          employerSector: true,
+          decimalPrecision: true,
+          roundingMode: true,
+        },
       }),
       countPayrollEmployerHeadcount(this.dataSource.manager, companyId, onDate),
     ]);
@@ -2130,6 +2172,7 @@ export class EmployeePayrollEnrollmentService {
       basic_salary: compensation.baseSalary,
       as_of: onDate,
       ...buildSalaryBreakdown({
+        earningRounding: earningsRounding(settings),
         lines: resolved.lines,
         baseSalary: compensation.baseSalary,
         overrides: fitSalaryOverridesToStructure(

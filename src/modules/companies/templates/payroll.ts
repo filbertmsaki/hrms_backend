@@ -122,6 +122,7 @@ export async function provisionPayroll(
         endDate: `${year}-12-31`,
         paymentDay: DEFAULT_PAYROLL_SETTINGS.paymentDay,
         cutoffDay: DEFAULT_PAYROLL_SETTINGS.cutoffDay,
+        inheritCompanyDays: true,
         nonWorkingDayRule: 'PREVIOUS_WORKING_DAY',
         monthRules: [],
         status: active

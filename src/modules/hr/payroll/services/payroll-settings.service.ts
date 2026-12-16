@@ -50,6 +50,7 @@ import {
 import { loadPayrollHolidayLookup } from './payroll-non-working-days';
 import {
   describeDate,
+  generateFixedDayPeriods,
   generateMonthlyPeriods,
   monthlyCalendarProblems,
   monthRuleProblems,
@@ -59,6 +60,7 @@ import {
   PayrollMonthRule,
   PayrollNonWorkingDayRule,
   scheduleMonthDates,
+  schedulePayCycleDates,
 } from './payroll-period-generator';
 import {
   assertExpectedVersion,
@@ -86,9 +88,10 @@ export const DEFAULT_PAYROLL_SETTINGS = {
   roundingMode: 'HALF_UP' as const,
   paymentMethod: PayrollPaymentMethodEnum.BANK_TRANSFER,
   negativeNetSalaryPolicy: NegativeNetSalaryPolicyEnum.BLOCK_PAYROLL,
-  payrollApprovalRequired: true,
+  payrollApprovalRequired: false,
   salaryStructureApprovalRequired: true,
   automaticEmployeeEnrollment: false,
+  automaticEnrollmentPreparerId: null,
   allowSelfApproval: false,
 };
 
@@ -131,7 +134,8 @@ export class PayrollSettingsService {
         negative_net_salary_policies: Object.values(
           NegativeNetSalaryPolicyEnum,
         ),
-        frequencies: Object.values(PayrollFrequencyEnum),
+        frequencies: [PayrollFrequencyEnum.MONTHLY],
+        calendar_frequencies: Object.values(PayrollFrequencyEnum),
       },
       taxYear: payrollYear(payrollBusinessDate(), 1),
     };
@@ -139,6 +143,10 @@ export class PayrollSettingsService {
 
   async saveSettings(actor: AuthenticatedUser, dto: SavePayrollSettingsDto) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    if (dto.payroll_frequency !== PayrollFrequencyEnum.MONTHLY)
+      throw new BadRequestException(
+        'Weekly and fortnightly calendars can be drafted in Calendars. Their payroll calculation is not available yet.',
+      );
     if (!JURISDICTIONS.includes(dto.jurisdiction_code))
       throw new BadRequestException(
         `Jurisdiction must be one of ${JURISDICTIONS.join(', ')}.`,
@@ -183,10 +191,22 @@ export class PayrollSettingsService {
         throw new ConflictException(
           'The opening period is fixed once the company has opened payroll.',
         );
-      if (dto.automatic_preparer_id != null) {
+      const enrollmentPreparer =
+        dto.automatic_enrollment_preparer_id === undefined
+          ? (existing?.automaticEnrollmentPreparerId ?? null)
+          : dto.automatic_enrollment_preparer_id;
+      if (dto.automatic_employee_enrollment && enrollmentPreparer === null)
+        throw new BadRequestException(
+          'Select a preparer for automatic enrollment drafts.',
+        );
+      for (const preparerId of [
+        dto.automatic_preparer_id,
+        dto.automatic_enrollment_preparer_id,
+      ]) {
+        if (preparerId == null) continue;
         const [preparer] = await manager.query<{ id: number }[]>(
           `SELECT id FROM company_users WHERE id = $1 AND company_id = $2 AND status = 'active'`,
-          [dto.automatic_preparer_id, companyId],
+          [preparerId, companyId],
         );
         if (!preparer)
           throw new BadRequestException(
@@ -230,6 +250,7 @@ export class PayrollSettingsService {
         payrollApprovalRequired: dto.payroll_approval_required,
         salaryStructureApprovalRequired: dto.salary_structure_approval_required,
         automaticEmployeeEnrollment: dto.automatic_employee_enrollment,
+        automaticEnrollmentPreparerId: enrollmentPreparer,
         allowSelfApproval:
           dto.allow_self_approval ?? settings.allowSelfApproval ?? false,
         updatedByCompanyUserId: actor.companyMembershipId ?? null,
@@ -362,6 +383,13 @@ export class PayrollSettingsService {
     const nonWorkingDayRule =
       dto.non_working_day_rule ?? 'PREVIOUS_WORKING_DAY';
     const monthRules = this.cleanMonthRules(dto.month_rules);
+    if (
+      dto.frequency !== PayrollFrequencyEnum.MONTHLY &&
+      (dto.inherit_company_days || monthRules.length)
+    )
+      throw new BadRequestException(
+        'Use pay-cycle days for a weekly or fortnightly calendar.',
+      );
     return this.dataSource.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, companyId);
       const defaults =
@@ -440,6 +468,13 @@ export class PayrollSettingsService {
       const before = { ...calendar };
       const inheritCompanyDays =
         dto.inherit_company_days ?? calendar.inheritCompanyDays;
+      if (
+        calendar.frequency !== PayrollFrequencyEnum.MONTHLY &&
+        (inheritCompanyDays || dto.month_rules?.length)
+      )
+        throw new BadRequestException(
+          'Use pay-cycle days for a weekly or fortnightly calendar.',
+        );
       const defaults = inheritCompanyDays
         ? ((await this.findSettings(companyId, manager)) ??
           DEFAULT_PAYROLL_SETTINGS)
@@ -465,6 +500,11 @@ export class PayrollSettingsService {
       const daysChanged =
         next.paymentDay !== calendar.paymentDay ||
         next.cutoffDay !== calendar.cutoffDay;
+      this.validateCalendarDays(
+        calendar.frequency,
+        next.paymentDay,
+        next.cutoffDay,
+      );
       const rulesChanged =
         nextRules.nonWorkingDayRule !== calendar.nonWorkingDayRule ||
         !sameMonthRules(nextRules.monthRules, calendar.monthRules);
@@ -494,6 +534,7 @@ export class PayrollSettingsService {
           {
             start_date: next.startDate,
             end_date: next.endDate,
+            frequency: calendar.frequency,
             payment_day: next.paymentDay,
             cutoff_day: next.cutoffDay,
           },
@@ -551,6 +592,10 @@ export class PayrollSettingsService {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     return this.dataSource.transaction(async (manager) => {
       const calendar = await this.findCalendar(companyId, id, manager, true);
+      if (calendar.frequency !== PayrollFrequencyEnum.MONTHLY)
+        throw new ConflictException(
+          'This calendar is for planning. Weekly and fortnightly payroll calculation needs a verified withholding policy.',
+        );
       if (calendar.status !== PayrollCalendarStatusEnum.DRAFT)
         throw new BadRequestException(
           'Only a draft calendar can be activated.',
@@ -618,6 +663,7 @@ export class PayrollSettingsService {
         {
           start_date: isoDay(start),
           end_date: dto.end_date,
+          frequency: calendar.frequency,
           payment_day,
           cutoff_day,
         },
@@ -723,13 +769,32 @@ export class PayrollSettingsService {
       end_date: string;
       payment_day: number;
       cutoff_day: number;
+      frequency: PayrollFrequencyEnum;
     },
     rules: PayrollDateRules,
   ) {
-    if (input.cutoff_day > input.payment_day)
-      throw new BadRequestException(
-        'The cut-off day must be on or before the payment day.',
-      );
+    this.validateCalendarDays(
+      input.frequency,
+      input.payment_day,
+      input.cutoff_day,
+    );
+    if (input.frequency !== PayrollFrequencyEnum.MONTHLY) {
+      const days = input.frequency === PayrollFrequencyEnum.WEEKLY ? 7 : 14;
+      try {
+        return generateFixedDayPeriods({
+          startDate: input.start_date,
+          endDate: input.end_date,
+          paymentDay: input.payment_day,
+          cutoffDay: input.cutoff_day,
+          days,
+          ...rules,
+        });
+      } catch (error) {
+        if (error instanceof Error)
+          throw new BadRequestException(error.message);
+        throw error;
+      }
+    }
     const problems = monthlyCalendarProblems(input.start_date, input.end_date);
     if (problems.length) throw new BadRequestException(problems.join(' '));
     return generateMonthlyPeriods({
@@ -739,6 +804,23 @@ export class PayrollSettingsService {
       cutoffDay: input.cutoff_day,
       ...rules,
     });
+  }
+
+  private validateCalendarDays(
+    frequency: PayrollFrequencyEnum,
+    payment: number,
+    cutoff: number,
+  ) {
+    const limit =
+      frequency === PayrollFrequencyEnum.WEEKLY
+        ? 7
+        : frequency === PayrollFrequencyEnum.FORTNIGHTLY
+          ? 14
+          : 31;
+    if (cutoff < 1 || cutoff > payment || payment > limit)
+      throw new BadRequestException(
+        `Set the cut-off and payment days from 1 to ${limit}, with cut-off on or before payment.`,
+      );
   }
 
   /** Re-applies the calendar's rules and current holidays to its periods. */
@@ -781,6 +863,7 @@ export class PayrollSettingsService {
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
       const calendar = await this.findCalendar(
         companyId,
         calendarId,
@@ -810,10 +893,13 @@ export class PayrollSettingsService {
       const reset =
         dto.reset ||
         (dto.payment_date === planned.paymentDate &&
-          dto.cutoff_date === planned.cutoffDate);
+          dto.cutoff_date === planned.cutoffDate &&
+          !dto.processing_date &&
+          (dto.processing_date === null || !period.processingDateOverride));
       if (reset) {
         Object.assign(period, planned, {
           datesOverridden: false,
+          processingDateOverride: null,
           overrideReason: null,
           overriddenByCompanyUserId: null,
           overriddenAt: null,
@@ -821,6 +907,10 @@ export class PayrollSettingsService {
       } else {
         const payment = dto.payment_date!;
         const cutoff = dto.cutoff_date!;
+        const processing =
+          dto.processing_date === undefined
+            ? period.processingDateOverride
+            : dto.processing_date;
         const latestPayment = isoDay(
           new Date(Date.parse(`${period.endDate}T00:00:00.000Z`) + 15 * 864e5),
         );
@@ -831,6 +921,10 @@ export class PayrollSettingsService {
         if (payment < cutoff)
           throw new BadRequestException(
             'The payment date must be on or after the cut-off date.',
+          );
+        if (processing && (processing < cutoff || processing > payment))
+          throw new BadRequestException(
+            'Set processing on or after cutoff and on or before payment.',
           );
         if (payment > latestPayment)
           throw new BadRequestException(
@@ -863,6 +957,7 @@ export class PayrollSettingsService {
         Object.assign(period, {
           paymentDate: payment,
           cutoffDate: cutoff,
+          processingDateOverride: processing ?? null,
           dateAdjustments: [
             ...manual('PAYMENT', planned.paymentDate, payment),
             ...manual('CUTOFF', planned.cutoffDate, cutoff),
@@ -886,11 +981,13 @@ export class PayrollSettingsService {
           beforeValues: {
             paymentDate: before.paymentDate,
             cutoffDate: before.cutoffDate,
+            processingDateOverride: before.processingDateOverride,
             datesOverridden: before.datesOverridden,
           },
           afterValues: {
             paymentDate: saved.paymentDate,
             cutoffDate: saved.cutoffDate,
+            processingDateOverride: saved.processingDateOverride,
             datesOverridden: saved.datesOverridden,
             overrideReason: saved.overrideReason,
           },
@@ -947,6 +1044,18 @@ export class PayrollSettingsService {
     calendar: PayrollCalendar,
     lookup: PayrollDateRules['isNonWorkingDay'],
   ) {
+    if (calendar.frequency !== PayrollFrequencyEnum.MONTHLY) {
+      return schedulePayCycleDates({
+        startDate: period.startDate,
+        endDate: period.endDate,
+        paymentDay: period.nominalPaymentDay ?? calendar.paymentDay,
+        cutoffDay: period.nominalCutoffDay ?? calendar.cutoffDay,
+        rules: {
+          nonWorkingDayRule: calendar.nonWorkingDayRule,
+          isNonWorkingDay: lookup,
+        },
+      });
+    }
     const [year, month] = period.startDate.split('-').map(Number);
     return scheduleMonthDates({
       year,

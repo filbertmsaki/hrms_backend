@@ -317,6 +317,104 @@ export function generateMonthlyPeriods(
   return periods;
 }
 
+export function schedulePayCycleDates(args: {
+  startDate: string;
+  endDate: string;
+  paymentDay: number;
+  cutoffDay: number;
+  rules: PayrollDateRules;
+}) {
+  const rule = args.rules.nonWorkingDayRule ?? 'NO_ADJUSTMENT';
+  const adjustments: PayrollDateAdjustment[] = [];
+  const shift = (
+    field: 'PAYMENT' | 'CUTOFF',
+    nominal: string,
+    latest: string,
+  ) => {
+    const bounded = nominal <= latest ? nominal : latest;
+    const date = shiftToWorkingDay(
+      bounded,
+      rule,
+      args.startDate,
+      args.rules.isNonWorkingDay,
+      latest,
+    );
+    if (date !== nominal) {
+      const reason = nominal !== bounded ? 'BEFORE_PAYMENT' : 'NON_WORKING_DAY';
+      adjustments.push({
+        field,
+        reason,
+        from: nominal,
+        to: date,
+        detail:
+          reason === 'BEFORE_PAYMENT'
+            ? 'Cut-off kept on or before payment'
+            : 'Moved to a working day',
+      });
+    }
+    return date;
+  };
+  const paymentDate = shift(
+    'PAYMENT',
+    addDays(args.startDate, args.paymentDay - 1),
+    args.endDate,
+  );
+  const cutoffDate = shift(
+    'CUTOFF',
+    addDays(args.startDate, args.cutoffDay - 1),
+    paymentDate,
+  );
+  return { paymentDate, cutoffDate, dateAdjustments: adjustments };
+}
+
+export function generateFixedDayPeriods(
+  args: {
+    startDate: string;
+    endDate: string;
+    paymentDay: number;
+    cutoffDay: number;
+    days: 7 | 14;
+  } & PayrollDateRules,
+): GeneratedPayrollPeriod[] {
+  const count =
+    (Date.parse(args.endDate) - Date.parse(args.startDate) + 86_400_000) /
+    (args.days * 86_400_000);
+  if (
+    !Number.isInteger(count) ||
+    count < 1 ||
+    count > (args.days === 7 ? 104 : 52)
+  )
+    throw new Error(
+      `Choose a range of complete ${args.days}-day pay periods, up to two years.`,
+    );
+  if (
+    args.cutoffDay < 1 ||
+    args.paymentDay > args.days ||
+    args.cutoffDay > args.paymentDay
+  )
+    throw new Error(
+      `Set cutoff and payment to days 1 through ${args.days}, in that order.`,
+    );
+  return Array.from({ length: count }, (_, index) => {
+    const startDate = addDays(args.startDate, index * args.days);
+    const endDate = addDays(startDate, args.days - 1);
+    return {
+      sequence: index + 1,
+      code: startDate,
+      name: `${startDate} – ${endDate}`,
+      startDate,
+      endDate,
+      ...schedulePayCycleDates({
+        startDate,
+        endDate,
+        paymentDay: args.paymentDay,
+        cutoffDay: args.cutoffDay,
+        rules: args,
+      }),
+    };
+  });
+}
+
 /** Problems with a calendar's month rules (unique months, cut-off ≤ payment). */
 export function monthRuleProblems(
   rules: PayrollMonthRule[] | null | undefined,

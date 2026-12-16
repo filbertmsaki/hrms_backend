@@ -33,6 +33,12 @@ describe('company payroll period settings', () => {
       from: '2023-03-01',
       to: '2024-02-29',
     });
+    expect(
+      periodSettings(
+        { ...period, processingDateOverride: '2027-06-22' },
+        settings,
+      ).processingDate,
+    ).toBe('2027-06-22');
   });
 
   it('requires a unique run token and preserves the current format as the default', () => {

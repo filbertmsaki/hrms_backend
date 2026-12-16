@@ -5,6 +5,8 @@
 
 export enum PayrollFrequencyEnum {
   MONTHLY = 'MONTHLY',
+  WEEKLY = 'WEEKLY',
+  FORTNIGHTLY = 'FORTNIGHTLY',
 }
 
 export enum PayrollProrationMethodEnum {

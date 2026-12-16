@@ -57,9 +57,11 @@ export function payrollYear(date: string, startMonth: number) {
 }
 
 export function payrollProcessingDate(
-  period: Pick<PayrollPeriod, 'paymentDate' | 'cutoffDate'>,
+  period: Pick<PayrollPeriod, 'paymentDate' | 'cutoffDate'> &
+    Partial<Pick<PayrollPeriod, 'processingDateOverride'>>,
   daysBeforePayment = 0,
 ) {
+  if (period.processingDateOverride) return period.processingDateOverride;
   const payment = Date.parse(`${period.paymentDate}T00:00:00Z`);
   const target = new Date(payment - daysBeforePayment * dayMillis)
     .toISOString()
@@ -68,12 +70,29 @@ export function payrollProcessingDate(
 }
 
 export function periodSettings(
-  period: Pick<PayrollPeriod, 'startDate' | 'cutoffDate' | 'paymentDate'>,
+  period: Pick<PayrollPeriod, 'startDate' | 'cutoffDate' | 'paymentDate'> &
+    Partial<
+      Pick<
+        PayrollPeriod,
+        'processingDateOverride' | 'status' | 'readinessSnapshot'
+      >
+    >,
   settings: Pick<
     PayrollSettings,
     'financialYearStartMonth' | 'openingPeriodStart' | 'processingLeadDays'
   > | null,
 ) {
+  if (period.status === 'LOCKED' || period.status === 'CLOSED') {
+    const snapshot = period.readinessSnapshot?.payrollSchedule as
+      | {
+          processingDate: string;
+          financialYear: ReturnType<typeof payrollYear>;
+          taxYear: ReturnType<typeof payrollYear>;
+        }
+      | undefined;
+    if (snapshot) return { ...snapshot, beforeOpeningPeriod: false };
+    settings = null;
+  }
   return {
     processingDate: payrollProcessingDate(period, settings?.processingLeadDays),
     financialYear: payrollYear(

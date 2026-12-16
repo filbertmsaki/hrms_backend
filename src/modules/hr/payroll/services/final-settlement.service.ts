@@ -270,7 +270,7 @@ export class FinalSettlementService {
         >(
           `SELECT p.id, concat_ws(' · ', c.name, p.name) AS label, p.payment_date::text
            FROM payroll_periods p JOIN payroll_calendars c ON c.id = p.calendar_id AND c.company_id = p.company_id
-          WHERE p.company_id = $1 AND $2::date BETWEEN p.start_date AND p.end_date
+          WHERE p.company_id = $1 AND $2::date BETWEEN p.start_date AND p.end_date AND c.frequency = 'MONTHLY'
           ORDER BY c.name, p.id`,
           [companyId, request.last_working_date],
         ),

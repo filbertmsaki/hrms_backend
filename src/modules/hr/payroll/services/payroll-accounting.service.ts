@@ -512,31 +512,40 @@ export class PayrollAccountingService {
   /** Company roles and active users that can be chosen as approvers. */
   async approverOptions(actor: AuthenticatedUser) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
-    const [roles, members, reviewers, approvers, preparers] = await Promise.all(
-      [
-        this.dataSource.getRepository(Role).find({
-          where: { company_id: companyId },
-          relations: { permissions: true },
-          order: { name: 'ASC' },
-        }),
-        this.dataSource.getRepository(CompanyUser).find({
-          where: { company_id: companyId, status: 'active' },
-          relations: { user: true },
-        }),
-        this.companies.listActiveMembershipsWithPermission(
-          companyId,
-          'payroll:runs-review',
-        ),
-        this.companies.listActiveMembershipsWithPermission(
-          companyId,
-          'payroll:runs-approve',
-        ),
-        this.companies.listActiveMembershipsWithPermission(
-          companyId,
-          'payroll:runs-process',
-        ),
-      ],
-    );
+    const [
+      roles,
+      members,
+      reviewers,
+      approvers,
+      preparers,
+      enrollmentPreparers,
+    ] = await Promise.all([
+      this.dataSource.getRepository(Role).find({
+        where: { company_id: companyId },
+        relations: { permissions: true },
+        order: { name: 'ASC' },
+      }),
+      this.dataSource.getRepository(CompanyUser).find({
+        where: { company_id: companyId, status: 'active' },
+        relations: { user: true },
+      }),
+      this.companies.listActiveMembershipsWithPermission(
+        companyId,
+        'payroll:runs-review',
+      ),
+      this.companies.listActiveMembershipsWithPermission(
+        companyId,
+        'payroll:runs-approve',
+      ),
+      this.companies.listActiveMembershipsWithPermission(
+        companyId,
+        'payroll:runs-process',
+      ),
+      this.companies.listActiveMembershipsWithPermission(
+        companyId,
+        'payroll:profiles',
+      ),
+    ]);
     return {
       roles: roles.map((role) => ({
         id: role.id,
@@ -565,6 +574,9 @@ export class PayrollAccountingService {
             ({ membershipId }) => membershipId === member.id,
           ),
           can_prepare_run: preparers.some(
+            ({ membershipId }) => membershipId === member.id,
+          ),
+          can_prepare_enrollment: enrollmentPreparers.some(
             ({ membershipId }) => membershipId === member.id,
           ),
         }))

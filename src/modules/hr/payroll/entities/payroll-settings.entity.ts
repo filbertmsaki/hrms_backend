@@ -154,7 +154,7 @@ export class PayrollSettings {
   })
   negativeNetSalaryPolicy: NegativeNetSalaryPolicyEnum;
 
-  @Column({ name: 'payroll_approval_required', default: true })
+  @Column({ name: 'payroll_approval_required', default: false })
   payrollApprovalRequired: boolean;
 
   @Column({ name: 'salary_structure_approval_required', default: true })
@@ -162,6 +162,13 @@ export class PayrollSettings {
 
   @Column({ name: 'automatic_employee_enrollment', default: false })
   automaticEmployeeEnrollment: boolean;
+
+  @Column({
+    name: 'automatic_enrollment_preparer_id',
+    type: 'int',
+    nullable: true,
+  })
+  automaticEnrollmentPreparerId: number | null;
 
   /**
    * The preparer or submitter of a payroll record may approve it themselves

@@ -34,6 +34,7 @@ import {
 } from '../payroll.enums';
 import { PayrollAuditService } from './payroll-audit.service';
 import { buildSalaryBreakdown } from './salary-breakdown';
+import { earningsRounding } from './payroll-period-settings';
 import {
   assertExpectedVersion,
   cleanText,
@@ -248,6 +249,11 @@ export class SalaryStructuresService {
       ...buildSalaryBreakdown({
         lines: resolved.lines,
         baseSalary,
+        earningRounding: earningsRounding(
+          await this.dataSource
+            .getRepository(PayrollSettings)
+            .findOneBy({ companyId }),
+        ),
         overrides: null,
         statutorySchemes: await this.statutoryService.effectiveSchemeInputs(
           companyId,

@@ -70,6 +70,7 @@ export type PayrollReportContext = {
     'processingDate' | 'financialYear' | 'taxYear'
   > & {
     referenceFormat: string;
+    approvalRequired?: boolean;
   };
   movements: PayrollMovement[];
   excluded: {

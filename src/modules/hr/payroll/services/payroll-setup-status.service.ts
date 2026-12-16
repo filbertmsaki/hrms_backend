@@ -155,6 +155,16 @@ export class PayrollSetupStatusService {
           order: { levelOrder: 'ASC' },
         })
       : [];
+    const runWorkflow = settings?.payrollApprovalRequired
+      ? await repo(PayrollApprovalWorkflow).findOne({
+          where: {
+            companyId,
+            workflowType: PayrollApprovalWorkflowTypeEnum.PAYROLL_RUN,
+            isActive: true,
+          },
+          relations: { levels: true },
+        })
+      : null;
 
     const steps: PayrollSetupStep[] = [];
 
@@ -485,6 +495,10 @@ export class PayrollSetupStatusService {
               ]
             : []),
           ...(!netMapped ? ['The net salary payment is not mapped.'] : []),
+          ...(settings?.payrollApprovalRequired &&
+          !runWorkflow?.levels.some(({ name }) => name === 'Approval')
+            ? ['Assign a payroll approver, as required by General Settings.']
+            : []),
         ],
         warnings: workflowIssues,
         summary: {

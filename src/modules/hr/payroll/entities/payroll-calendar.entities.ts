@@ -127,6 +127,10 @@ export class PayrollCalendar {
   'endDate',
 ])
 @Check('CHK_payroll_period_dates', '"end_date" >= "start_date"')
+@Check(
+  'CHK_payroll_period_processing_override',
+  '"processing_date_override" BETWEEN "cutoff_date" AND "payment_date"',
+)
 export class PayrollPeriod {
   @Column({ name: 'report_movements', type: 'jsonb', default: () => "'[]'" })
   reportMovements: import('./payroll-run.entity').PayrollMovement[];
@@ -162,6 +166,9 @@ export class PayrollPeriod {
 
   @Column({ name: 'payment_date', type: 'date' })
   paymentDate: string;
+
+  @Column({ name: 'processing_date_override', type: 'date', nullable: true })
+  processingDateOverride: string | null;
 
   /** Starting days for the batch that generated this period. */
   @Column({ name: 'nominal_payment_day', type: 'smallint', nullable: true })

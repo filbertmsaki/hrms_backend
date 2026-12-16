@@ -82,10 +82,12 @@ import {
   EmployeePayrollEnrollmentStatusEnum,
   NegativeNetSalaryPolicyEnum,
   PayrollApprovalWorkflowTypeEnum,
+  PayrollFrequencyEnum,
   PayrollPeriodStatusEnum,
   PayrollProrationMethodEnum,
   PayrollRecordStatusEnum,
   SalaryComponentCategoryEnum,
+  StatutorySchemeTypeEnum,
   SalaryComponentFrequencyEnum,
   type PayrollRunStage,
 } from '../payroll.enums';
@@ -640,6 +642,13 @@ export class PayrollRunService {
               }),
             )
           : undefined) ?? (await this.configuredLevels(manager, companyId));
+      if (
+        settings.payrollApprovalRequired &&
+        !approvalLevels.some(({ name }) => name === 'Approval')
+      )
+        throw new ConflictException(
+          'Configure a payroll approver in Accounting & approvals. Cancel any existing calculation before applying a new workflow.',
+        );
       const { results, fingerprint, reportContext } =
         await this.calculateResults(manager, actor, period);
       const run = await repository.save(
@@ -827,6 +836,13 @@ export class PayrollRunService {
           throw new ConflictException(
             'Complete the assigned payroll stages before locking.',
           );
+        if (
+          run.reportContext?.settings?.approvalRequired &&
+          !levels.some(({ name, decision }) => name === 'Approval' && decision)
+        )
+          throw new ConflictException(
+            'A payroll approval is required before locking.',
+          );
         if (!this.canLock(actor, run))
           throw new ForbiddenException(
             'Payroll workflow management or independent approved-run lock permission is required.',
@@ -912,6 +928,14 @@ export class PayrollRunService {
         run.approvalLevels = levels;
         run.lockedBy = memberId;
         period.status = PayrollPeriodStatusEnum.LOCKED;
+        if (run.reportContext?.settings) {
+          const { processingDate, financialYear, taxYear } =
+            run.reportContext.settings;
+          period.readinessSnapshot = {
+            ...period.readinessSnapshot,
+            payrollSchedule: { processingDate, financialYear, taxYear },
+          };
+        }
         await this.employeeDeductions.reserve(manager, run);
         await this.finalSettlementPosting.linkRun(
           manager,
@@ -1429,6 +1453,13 @@ export class PayrollRunService {
     preview?: FinalSettlementPreviewInput,
   ) {
     const companyId = period.companyId;
+    const calendar = await manager
+      .getRepository(PayrollCalendar)
+      .findOneByOrFail({ companyId, id: period.calendarId });
+    if (calendar.frequency !== PayrollFrequencyEnum.MONTHLY)
+      throw new ConflictException(
+        'Live calculation requires a supported payroll frequency.',
+      );
     const rows = await manager
       .getRepository(EmployeePayrollEnrollment)
       .createQueryBuilder('enrollment')
@@ -1769,8 +1800,15 @@ export class PayrollRunService {
         throw new ConflictException(
           `Employee #${row.employeeId} is not ready for payroll. ${failedErrors(validation).join(' ')}`,
         );
+      const statutoryTypes = new Map(
+        validation.statutoryDetails?.flatMap((line) =>
+          line.employee_component_code
+            ? [[line.employee_component_code, line.scheme_type] as const]
+            : [],
+        ) ?? [],
+      );
       const lines = validation.preview.lines.map((item) => {
-        const line = toPayslipLine(item);
+        const line = toPayslipLine(item, statutoryTypes.get(item.code));
         if (!arrearsAmounts.has(line.code)) return line;
         const original = [
           ...new Set(
@@ -1986,11 +2024,8 @@ export class PayrollRunService {
       throw new ConflictException(
         'No enrollment has payable days or approved wage releases for this period.',
       );
-    const [company, calendar, previous] = await Promise.all([
+    const [company, previous] = await Promise.all([
       manager.getRepository(Company).findOneByOrFail({ id: companyId }),
-      manager
-        .getRepository(PayrollCalendar)
-        .findOneByOrFail({ companyId, id: period.calendarId }),
       manager
         .getRepository(PayrollPeriod)
         .createQueryBuilder('period')
@@ -2032,6 +2067,7 @@ export class PayrollRunService {
         taxYear,
         referenceFormat:
           settings.runReferenceFormat ?? DEFAULT_PAYROLL_REFERENCE_FORMAT,
+        approvalRequired: settings.payrollApprovalRequired,
       },
       movements: period.reportMovements,
       excluded: [
@@ -2468,13 +2504,16 @@ function reportIdentity(
   };
 }
 
-function toPayslipLine(item: {
-  code: string;
-  name: string;
-  amount: string;
-  category: string;
-  nonCash?: true;
-}): FinanceSalaryLine {
+function toPayslipLine(
+  item: {
+    code: string;
+    name: string;
+    amount: string;
+    category: string;
+    nonCash?: true;
+  },
+  statutoryType?: StatutorySchemeTypeEnum,
+): FinanceSalaryLine {
   const categories: Record<string, FinanceSalaryLine['category']> = {
     BASIC: Line.BASIC,
     PAYE: Line.PAYE,
@@ -2488,12 +2527,23 @@ function toPayslipLine(item: {
     PSSSF_EE: Line.PENSION,
     NHIF_EE: Line.HEALTH_INSURANCE,
   };
+  const statutoryCategory =
+    statutoryType === StatutorySchemeTypeEnum.INCOME_TAX
+      ? Line.PAYE
+      : statutoryType === StatutorySchemeTypeEnum.PENSION
+        ? Line.PENSION
+        : statutoryType === StatutorySchemeTypeEnum.HEALTH_INSURANCE
+          ? Line.HEALTH_INSURANCE
+          : statutoryType
+            ? Line.OTHER_STATUTORY
+            : undefined;
   return {
     category: item.nonCash
       ? Line.NON_CASH_BENEFIT
       : item.category === 'EMPLOYER_CONTRIBUTION'
         ? Line.EMPLOYER_CONTRIBUTION
-        : (categories[item.code] ??
+        : (statutoryCategory ??
+          categories[item.code] ??
           (item.category === 'DEDUCTION'
             ? Line.OTHER_DEDUCTION
             : Line.OTHER_EARNING)),

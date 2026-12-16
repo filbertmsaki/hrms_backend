@@ -1,9 +1,45 @@
 import {
+  generateFixedDayPeriods,
   generateMonthlyPeriods,
   monthlyCalendarProblems,
   monthRuleProblems,
   scheduleMonthDates,
 } from './payroll-period-generator';
+
+describe('fixed-day planning calendars', () => {
+  it('generates weekly and fortnightly cycles across a month boundary', () => {
+    const input = {
+      startDate: '2028-01-28',
+      endDate: '2028-02-10',
+      cutoffDay: 6,
+      paymentDay: 7,
+      nonWorkingDayRule: 'NO_ADJUSTMENT' as const,
+    };
+    expect(generateFixedDayPeriods({ ...input, days: 7 })).toMatchObject([
+      {
+        code: '2028-01-28',
+        startDate: '2028-01-28',
+        endDate: '2028-02-03',
+        cutoffDate: '2028-02-02',
+        paymentDate: '2028-02-03',
+      },
+      { code: '2028-02-04', startDate: '2028-02-04', endDate: '2028-02-10' },
+    ]);
+    expect(
+      generateFixedDayPeriods({
+        ...input,
+        days: 14,
+        cutoffDay: 11,
+        paymentDay: 14,
+      }),
+    ).toMatchObject([
+      { code: '2028-01-28', endDate: '2028-02-10', paymentDate: '2028-02-10' },
+    ]);
+    expect(() =>
+      generateFixedDayPeriods({ ...input, days: 7, endDate: '2028-02-11' }),
+    ).toThrow('complete 7-day pay periods');
+  });
+});
 
 describe('generateMonthlyPeriods', () => {
   it('generates twelve monthly periods for a calendar year', () => {
