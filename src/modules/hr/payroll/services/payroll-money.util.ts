@@ -89,7 +89,13 @@ export class PayrollMoney {
     return this.fromCents(leftCents < rightCents ? leftCents : rightCents);
   }
 
-  static round(value: string, precision: number, mode: PayrollRoundingMode): string {
-    return this.decimalOf(value).toDecimalPlaces(precision, roundingModes[mode]).toFixed(2);
+  static round(
+    value: string,
+    precision: number,
+    mode: PayrollRoundingMode,
+  ): string {
+    return this.decimalOf(value)
+      .toDecimalPlaces(precision, roundingModes[mode])
+      .toFixed(2);
   }
 }

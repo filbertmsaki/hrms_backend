@@ -64,6 +64,7 @@ export type FinanceSalaryLine = {
   'period',
 ])
 @Index('IDX_published_payslip_employee', ['employeeId'])
+@Index('IDX_published_payslip_run', ['companyId', 'payrollRunId'])
 @Check(
   'CHK_published_payslip_period',
   `"period" ~ '^[1-9][0-9]{3}-(0[1-9]|1[0-2])$'`,
@@ -85,6 +86,9 @@ export class PublishedPayslip {
 
   @Column({ name: 'employee_id' })
   employeeId: number;
+
+  @Column({ name: 'payroll_run_id', type: 'int', nullable: true })
+  payrollRunId: number | null;
 
   @Column({ type: 'varchar', length: 80 })
   reference: string;

@@ -1363,9 +1363,15 @@ export class PayrollArrearsService {
     const [payment] = await manager.query<{ paid: boolean }[]>(
       `
       SELECT (payment_status = 'PAID' OR (net_salary = 0 AND wage_adjustment IS NULL)) AS paid
-      FROM published_payslips WHERE company_id = $1 AND employee_id = $2 AND reference = $3
+      FROM published_payslips WHERE company_id = $1 AND employee_id = $2
+        AND (id = $3 OR ($3::integer IS NULL AND reference = $4))
     `,
-      [target.companyId, employeeId, `RUN-${run.id}-${employeeId}`],
+      [
+        target.companyId,
+        employeeId,
+        result.publishedPayslipId ?? null,
+        `RUN-${run.id}-${employeeId}`,
+      ],
     );
     return {
       result,

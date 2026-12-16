@@ -38,6 +38,7 @@ export type { FinanceSalaryLine } from '../entities/published-payslip.entity';
 
 export type FinancePayslip = {
   id: number;
+  payrollRunId?: number;
   reference: string;
   period: string;
   currency: string;
@@ -104,6 +105,7 @@ export class PublishedPayslipService {
     transaction?: EntityManager,
     proration?: PayrollProration,
     wageAdjustment?: NonNullable<PublishedPayslip['wageAdjustment']>,
+    payrollRunId?: number,
   ): Promise<FinancePayslip> {
     const companyId = this.hrAccess.ensureActorCompanyId(actor);
     const publishedByCompanyUserId =
@@ -124,6 +126,7 @@ export class PublishedPayslipService {
           ...values,
           companyId,
           employeeId,
+          payrollRunId: payrollRunId ?? null,
           publishedByCompanyUserId,
         })
         .orIgnore()
@@ -147,7 +150,10 @@ export class PublishedPayslipService {
           },
           manager,
         );
-      } else if (finalizedSignature(row) !== finalizedSignature(values)) {
+      } else if (
+        (payrollRunId ?? null) !== row.payrollRunId ||
+        finalizedSignature(row) !== finalizedSignature(values)
+      ) {
         throw new ConflictException(
           'This employee already has a different published payslip for this month.',
         );
@@ -177,7 +183,9 @@ export class PublishedPayslipService {
       const hrOnly =
         hasPermission(actor.permissions, 'payroll:workflow-manage') &&
         !hasPermission(actor.permissions, 'payroll:payments-confirm');
-      const runId = /^RUN-(\d+)-\d+$/.exec(row.reference)?.[1];
+      const legacyRunId = /^RUN-(\d+)-\d+$/.exec(row.reference)?.[1];
+      const runId =
+        row.payrollRunId ?? (legacyRunId ? Number(legacyRunId) : null);
       const run = runId
         ? await manager.getRepository(PayrollRun).findOneBy({
             id: Number(runId),
@@ -272,15 +280,22 @@ export class PublishedPayslipService {
     date: string,
     reference: string,
   ) {
+    if (result.publishedPayslipId == null)
+      throw new ConflictException(
+        'The payroll result has no published payslip.',
+      );
     const row = await manager.getRepository(PublishedPayslip).findOneOrFail({
       where: {
         companyId: run.companyId,
         employeeId: result.employeeId,
         id: result.publishedPayslipId,
-        reference: `RUN-${run.id}-${result.employeeId}`,
       },
       lock: { mode: 'pessimistic_write' },
     });
+    if (row.payrollRunId !== null && row.payrollRunId !== run.id)
+      throw new ConflictException(
+        'The payslip belongs to a different payroll run.',
+      );
     if (
       status === PublishedPayslipPaymentStatus.PAID &&
       row.paymentStatus !== status
@@ -601,6 +616,7 @@ function paymentAuditValues(row: PublishedPayslip) {
 function financePayslip(row: PublishedPayslip): FinancePayslip {
   return {
     id: row.id,
+    ...(row.payrollRunId != null && { payrollRunId: row.payrollRunId }),
     reference: row.reference,
     period: row.period,
     currency: row.currency,

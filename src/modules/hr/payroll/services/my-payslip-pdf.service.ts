@@ -564,9 +564,14 @@ export class MyPayslipPdfService {
     payslip: FinancePayslip,
   ): Promise<PayslipAdjustment[]> {
     const reference = /^RUN-(\d+)-(\d+)$/.exec(payslip.reference);
-    if (!reference || Number(reference[2]) !== employeeId) return [];
+    const runId =
+      payslip.payrollRunId ??
+      (reference && Number(reference[2]) === employeeId
+        ? Number(reference[1])
+        : null);
+    if (runId === null) return [];
     const run = await this.dataSource.getRepository(PayrollRun).findOne({
-      where: { companyId, id: Number(reference[1]), status: 'LOCKED' },
+      where: { companyId, id: runId, status: 'LOCKED' },
       select: { id: true, results: true },
     });
     const result = run?.results.find(

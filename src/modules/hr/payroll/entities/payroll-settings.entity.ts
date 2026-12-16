@@ -32,8 +32,14 @@ export type PayrollEmployerSector = (typeof PAYROLL_EMPLOYER_SECTORS)[number];
   '"payment_day" BETWEEN 1 AND 31 AND "cutoff_day" BETWEEN 1 AND 31',
 )
 @Check('CHK_payroll_settings_precision', '"decimal_precision" BETWEEN 0 AND 2')
-@Check('CHK_payroll_settings_processing_lead', '"processing_lead_days" BETWEEN 0 AND 31')
-@Check('CHK_payroll_settings_rounding_mode', `"rounding_mode" IN ('HALF_UP', 'HALF_EVEN', 'DOWN')`)
+@Check(
+  'CHK_payroll_settings_processing_lead',
+  '"processing_lead_days" BETWEEN 0 AND 31',
+)
+@Check(
+  'CHK_payroll_settings_rounding_mode',
+  `"rounding_mode" IN ('HALF_UP', 'HALF_EVEN', 'DOWN')`,
+)
 @Check(
   'CHK_payroll_settings_fy_month',
   '"financial_year_start_month" BETWEEN 1 AND 12',
@@ -85,7 +91,12 @@ export class PayrollSettings {
   @Column({ name: 'automatic_preparer_id', type: 'int', nullable: true })
   automaticPreparerId: number | null;
 
-  @Column({ name: 'run_reference_format', type: 'varchar', length: 60, default: 'RUN-{run}' })
+  @Column({
+    name: 'run_reference_format',
+    type: 'varchar',
+    length: 60,
+    default: 'RUN-{run}',
+  })
   runReferenceFormat: string;
 
   /** Day of month salaries are paid; clamped to the month's last day. */
@@ -119,7 +130,12 @@ export class PayrollSettings {
   @Column({ name: 'decimal_precision', type: 'smallint', default: 2 })
   decimalPrecision: number;
 
-  @Column({ name: 'rounding_mode', type: 'varchar', length: 15, default: 'HALF_UP' })
+  @Column({
+    name: 'rounding_mode',
+    type: 'varchar',
+    length: 15,
+    default: 'HALF_UP',
+  })
   roundingMode: PayrollRoundingMode;
 
   @Column({

@@ -147,7 +147,10 @@ export class PayrollSettingsService {
       throw new BadRequestException(
         'The payroll cut-off day must be on or before the salary payment day.',
       );
-    if (dto.run_reference_format && !isPayrollReferenceFormat(dto.run_reference_format))
+    if (
+      dto.run_reference_format != null &&
+      !isPayrollReferenceFormat(dto.run_reference_format)
+    )
       throw new BadRequestException(
         'Use letters, digits, hyphens or underscores, and include {run}. Other tokens are {company} and {period}.',
       );
@@ -166,18 +169,31 @@ export class PayrollSettingsService {
           'Payroll settings',
         );
       const before = existing ? { ...existing } : null;
-      const openingStart = dto.opening_period_start === undefined
-        ? existing?.openingPeriodStart ?? null
-        : dto.opening_period_start;
-      if (openingStart !== (existing?.openingPeriodStart ?? null) &&
-        await manager.getRepository(PayrollPeriod).existsBy({ companyId, status: Not(PayrollPeriodStatusEnum.SCHEDULED) }))
-        throw new ConflictException('The opening period is fixed once the company has opened payroll.');
+      const openingStart =
+        dto.opening_period_start === undefined
+          ? (existing?.openingPeriodStart ?? null)
+          : dto.opening_period_start;
+      if (
+        openingStart !== (existing?.openingPeriodStart ?? null) &&
+        (await manager
+          .getRepository(PayrollPeriod)
+          .existsBy({
+            companyId,
+            status: Not(PayrollPeriodStatusEnum.SCHEDULED),
+          }))
+      )
+        throw new ConflictException(
+          'The opening period is fixed once the company has opened payroll.',
+        );
       if (dto.automatic_preparer_id != null) {
         const [preparer] = await manager.query(
           `SELECT id FROM company_users WHERE id = $1 AND company_id = $2 AND status = 'active'`,
           [dto.automatic_preparer_id, companyId],
         );
-        if (!preparer) throw new BadRequestException('Select an active payroll preparer in this company.');
+        if (!preparer)
+          throw new BadRequestException(
+            'Select an active payroll preparer in this company.',
+          );
       }
       const settings =
         existing ??
@@ -192,9 +208,16 @@ export class PayrollSettingsService {
         payrollFrequency: dto.payroll_frequency,
         financialYearStartMonth: dto.financial_year_start_month,
         openingPeriodStart: openingStart,
-        processingLeadDays: dto.processing_lead_days ?? settings.processingLeadDays ?? 0,
-        automaticPreparerId: dto.automatic_preparer_id === undefined ? settings.automaticPreparerId ?? null : dto.automatic_preparer_id,
-        runReferenceFormat: dto.run_reference_format ?? settings.runReferenceFormat ?? DEFAULT_PAYROLL_REFERENCE_FORMAT,
+        processingLeadDays:
+          dto.processing_lead_days ?? settings.processingLeadDays ?? 0,
+        automaticPreparerId:
+          dto.automatic_preparer_id === undefined
+            ? (settings.automaticPreparerId ?? null)
+            : dto.automatic_preparer_id,
+        runReferenceFormat:
+          dto.run_reference_format ??
+          settings.runReferenceFormat ??
+          DEFAULT_PAYROLL_REFERENCE_FORMAT,
         paymentDay: dto.payment_day,
         cutoffDay: dto.cutoff_day,
         prorationMethod: dto.proration_method,
@@ -214,10 +237,17 @@ export class PayrollSettingsService {
         updatedByCompanyUserId: actor.companyMembershipId ?? null,
       });
       const saved = await repository.save(settings);
-      if (before?.paymentDay !== saved.paymentDay || before?.cutoffDay !== saved.cutoffDay) {
+      if (
+        before?.paymentDay !== saved.paymentDay ||
+        before?.cutoffDay !== saved.cutoffDay
+      ) {
         const calendars = manager.getRepository(PayrollCalendar);
         const inherited = await calendars.find({
-          where: { companyId, inheritCompanyDays: true, status: Not(PayrollCalendarStatusEnum.CLOSED) },
+          where: {
+            companyId,
+            inheritCompanyDays: true,
+            status: Not(PayrollCalendarStatusEnum.CLOSED),
+          },
           order: { id: 'ASC' },
           lock: { mode: 'pessimistic_write' },
         });
@@ -314,10 +344,16 @@ export class PayrollSettingsService {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     await this.findCalendar(companyId, calendarId);
     const [periods, settings] = await Promise.all([
-      this.periodRepository.find({ where: { companyId, calendarId }, order: { sequence: 'ASC' } }),
+      this.periodRepository.find({
+        where: { companyId, calendarId },
+        order: { sequence: 'ASC' },
+      }),
       this.findSettings(companyId),
     ]);
-    return periods.map((period) => ({ ...period, ...periodSettings(period, settings) }));
+    return periods.map((period) => ({
+      ...period,
+      ...periodSettings(period, settings),
+    }));
   }
 
   async createCalendar(
@@ -330,16 +366,26 @@ export class PayrollSettingsService {
     const monthRules = this.cleanMonthRules(dto.month_rules);
     return this.dataSource.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, companyId);
-      const defaults = await this.findSettings(companyId, manager) ?? DEFAULT_PAYROLL_SETTINGS;
+      const defaults =
+        (await this.findSettings(companyId, manager)) ??
+        DEFAULT_PAYROLL_SETTINGS;
       const dayInputs = dto.inherit_company_days
         ? { payment_day: defaults.paymentDay, cutoff_day: defaults.cutoffDay }
         : { payment_day: dto.payment_day, cutoff_day: dto.cutoff_day };
       const periods = this.planPeriods(
         { ...dto, ...dayInputs },
-        await this.dateRules(manager, companyId, { nonWorkingDayRule, monthRules }),
+        await this.dateRules(manager, companyId, {
+          nonWorkingDayRule,
+          monthRules,
+        }),
       );
-      if (dto.number_of_periods !== undefined && dto.number_of_periods !== periods.length)
-        throw new BadRequestException(`The dates produce ${periods.length} periods, not ${dto.number_of_periods}.`);
+      if (
+        dto.number_of_periods !== undefined &&
+        dto.number_of_periods !== periods.length
+      )
+        throw new BadRequestException(
+          `The dates produce ${periods.length} periods, not ${dto.number_of_periods}.`,
+        );
       const repository = manager.getRepository(PayrollCalendar);
       if (await repository.existsBy({ companyId, code: dto.code }))
         throw new ConflictException(
@@ -394,12 +440,17 @@ export class PayrollSettingsService {
       if (calendar.status === PayrollCalendarStatusEnum.CLOSED)
         throw new BadRequestException('A closed calendar cannot be changed.');
       const before = { ...calendar };
-      const inheritCompanyDays = dto.inherit_company_days ?? calendar.inheritCompanyDays;
-      const defaults = inheritCompanyDays ? await this.findSettings(companyId, manager) ?? DEFAULT_PAYROLL_SETTINGS : null;
+      const inheritCompanyDays =
+        dto.inherit_company_days ?? calendar.inheritCompanyDays;
+      const defaults = inheritCompanyDays
+        ? ((await this.findSettings(companyId, manager)) ??
+          DEFAULT_PAYROLL_SETTINGS)
+        : null;
       const next = {
         startDate: dto.start_date ?? calendar.startDate,
         endDate: dto.end_date ?? calendar.endDate,
-        paymentDay: defaults?.paymentDay ?? dto.payment_day ?? calendar.paymentDay,
+        paymentDay:
+          defaults?.paymentDay ?? dto.payment_day ?? calendar.paymentDay,
         cutoffDay: defaults?.cutoffDay ?? dto.cutoff_day ?? calendar.cutoffDay,
       };
       const nextRules = {

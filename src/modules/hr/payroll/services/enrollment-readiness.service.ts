@@ -608,7 +608,9 @@ export class EnrollmentReadinessService {
       periodCalculation: options?.periodCalculation,
       earnedPayrollWindow: options?.earnedPayrollWindow,
       negativeNetSalaryPolicy: settings?.negativeNetSalaryPolicy ?? null,
-      earningRounding: settings?.roundingMode ? { precision: settings.decimalPrecision, mode: settings.roundingMode } : undefined,
+      earningRounding: settings?.roundingMode
+        ? { precision: settings.decimalPrecision, mode: settings.roundingMode }
+        : undefined,
       additionalLines: adjustments.lines.map(
         ({ code, name, amount, category }) => ({
           code,
@@ -619,20 +621,38 @@ export class EnrollmentReadinessService {
       ),
     };
     let validation = validateEnrollment(input);
-    if (settings?.negativeNetSalaryPolicy === 'CARRY_FORWARD' && !options?.lockedFinanceDeductions &&
-      validation.preview && PayrollMoney.toCents(validation.preview.netPay) < 0n) {
+    if (
+      settings?.negativeNetSalaryPolicy === 'CARRY_FORWARD' &&
+      !options?.lockedFinanceDeductions &&
+      validation.preview &&
+      PayrollMoney.toCents(validation.preview.netPay) < 0n
+    ) {
       // Leave unpaid installments in Staff Finance. Only the amounts applied by
       // payroll are posted when payment is confirmed, so the next period sees the remainder.
       let shortfall = -PayrollMoney.toCents(validation.preview.netPay);
       for (const item of [...adjustments.lines].reverse()) {
-        if (shortfall === 0n || item.source !== 'EMPLOYEE_FINANCE' || item.accountId == null) continue;
+        if (
+          shortfall === 0n ||
+          item.source !== 'EMPLOYEE_FINANCE' ||
+          item.accountId == null
+        )
+          continue;
         const requested = PayrollMoney.toCents(item.amount);
         const deferred = requested < shortfall ? requested : shortfall;
         item.amount = PayrollMoney.fromCents(requested - deferred);
         shortfall -= deferred;
       }
-      adjustments.lines = adjustments.lines.filter((item) => PayrollMoney.toCents(item.amount) !== 0n);
-      input.additionalLines = adjustments.lines.map(({ code, name, amount, category }) => ({ code, name, amount, category }));
+      adjustments.lines = adjustments.lines.filter(
+        (item) => PayrollMoney.toCents(item.amount) !== 0n,
+      );
+      input.additionalLines = adjustments.lines.map(
+        ({ code, name, amount, category }) => ({
+          code,
+          name,
+          amount,
+          category,
+        }),
+      );
       validation = validateEnrollment(input);
     }
     const checks: ValidationCheck[] = validation.checks;

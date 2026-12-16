@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
+import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
 import { CompaniesService } from '../../../companies/companies.service';
 import { PayrollPeriod } from '../entities/payroll-calendar.entities';
 import { PayrollPeriodStatusEnum } from '../payroll.enums';
@@ -38,9 +39,17 @@ export class PayrollProcessingScheduleService {
       const attempt = await this.claim(today);
       if (!attempt) return;
       try {
-        const membership = await this.companies.getMembershipContext(attempt.user_id, attempt.company_id);
-        if (membership.membershipId !== attempt.preparer_id || !hasPermission(membership.permissions, 'payroll:runs-process'))
-          throw new ForbiddenException('The scheduled preparer needs permission to calculate payroll.');
+        const membership = await this.companies.getMembershipContext(
+          attempt.user_id,
+          attempt.company_id,
+        );
+        if (
+          membership.membershipId !== attempt.preparer_id ||
+          !hasPermission(membership.permissions, 'payroll:runs-process')
+        )
+          throw new ForbiddenException(
+            'The scheduled preparer needs permission to calculate payroll.',
+          );
         const actor: AuthenticatedUser = {
           id: attempt.user_id,
           email: attempt.email,
@@ -55,26 +64,41 @@ export class PayrollProcessingScheduleService {
           grants: membership.grants,
           companyModules: membership.modules,
         };
-        await this.runs.calculate(actor, attempt.id, 0, true);
+        await this.runs.calculate(
+          narrowActorToPermissions(actor, ['payroll:runs-process']),
+          attempt.id,
+          0,
+          true,
+        );
       } catch (failure) {
-        const error = failure instanceof Error ? failure.name : 'Automatic calculation error';
-        this.logger.warn(`Payroll period ${attempt.id} calculation failed (${error}).`);
-        await this.dataSource.getRepository(PayrollPeriod).update({
-          id: attempt.id,
-          companyId: attempt.company_id,
-          status: PayrollPeriodStatusEnum.OPEN,
-          automaticCalculationAttemptedOn: today,
-        }, {
-          automaticCalculationError: failure instanceof ForbiddenException
-            ? 'The scheduled preparer no longer has company-wide payroll preparation access.'
-            : 'Scheduled calculation failed. Check period readiness and calculate manually, or wait for the next daily attempt.',
-        });
+        const error =
+          failure instanceof Error
+            ? failure.name
+            : 'Automatic calculation error';
+        this.logger.warn(
+          `Payroll period ${attempt.id} calculation failed (${error}).`,
+        );
+        await this.dataSource.getRepository(PayrollPeriod).update(
+          {
+            id: attempt.id,
+            companyId: attempt.company_id,
+            status: PayrollPeriodStatusEnum.OPEN,
+            automaticCalculationAttemptedOn: today,
+          },
+          {
+            automaticCalculationError:
+              failure instanceof ForbiddenException
+                ? 'The scheduled preparer no longer has company-wide payroll preparation access.'
+                : 'Scheduled calculation failed. Check period readiness and calculate manually, or wait for the next daily attempt.',
+          },
+        );
       }
     }
   }
 
   private async claim(today: string): Promise<ScheduledAttempt | null> {
-    const [attempt] = await this.dataSource.query<ScheduledAttempt[]>(`
+    const [attempt] = await this.dataSource.query<ScheduledAttempt[]>(
+      `
       WITH due AS (
         SELECT period.id, period.company_id, member.id AS preparer_id, member.user_id, app_user.email
         FROM payroll_periods period
@@ -92,7 +116,9 @@ export class PayrollProcessingScheduleService {
       UPDATE payroll_periods period SET automatic_calculation_attempted_on = $1::date
       FROM due WHERE period.id = due.id
       RETURNING due.id, due.company_id, due.preparer_id, due.user_id, due.email
-    `, [today]);
+    `,
+      [today],
+    );
     return attempt ?? null;
   }
 }

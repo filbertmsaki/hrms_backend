@@ -63,7 +63,12 @@ export type PayrollReportContext = {
     paymentDate: string;
   };
   previousPeriodId: number | null;
-  settings?: Pick<ReturnType<typeof import('../services/payroll-period-settings').periodSettings>, 'processingDate' | 'financialYear' | 'taxYear'> & {
+  settings?: Pick<
+    ReturnType<
+      typeof import('../services/payroll-period-settings').periodSettings
+    >,
+    'processingDate' | 'financialYear' | 'taxYear'
+  > & {
     referenceFormat: string;
   };
   movements: PayrollMovement[];

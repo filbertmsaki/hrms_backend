@@ -155,7 +155,10 @@ export function buildSalaryBreakdown(args: {
   statutoryContext: StatutoryEmployeeContext;
   periodComponents?: Array<{ component: SalaryComponent; amount: string }>;
   periodCalculation?: PayrollPeriodCalculation;
-  earningRounding?: { precision: number; mode: import('./payroll-period-settings').PayrollRoundingMode };
+  earningRounding?: {
+    precision: number;
+    mode: import('./payroll-period-settings').PayrollRoundingMode;
+  };
 }) {
   const period = args.periodCalculation;
   const monthlyBasic =
@@ -193,9 +196,15 @@ export function buildSalaryBreakdown(args: {
     calculation: string,
     structureLine?: StructureLineWithComponent,
   ) => {
-    const amount = component.category === SalaryComponentCategoryEnum.EARNING && args.earningRounding
-      ? PayrollMoney.round(calculatedAmount, args.earningRounding.precision, args.earningRounding.mode)
-      : calculatedAmount;
+    const amount =
+      component.category === SalaryComponentCategoryEnum.EARNING &&
+      args.earningRounding
+        ? PayrollMoney.round(
+            calculatedAmount,
+            args.earningRounding.precision,
+            args.earningRounding.mode,
+          )
+        : calculatedAmount;
     const row: BreakdownLine = {
       component_code: component.code,
       component_name: component.name,

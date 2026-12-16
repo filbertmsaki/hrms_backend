@@ -213,10 +213,19 @@ export class PayrollPeriod {
   @Column({ name: 'readiness_snapshot', type: 'jsonb', nullable: true })
   readinessSnapshot: Record<string, unknown> | null;
 
-  @Column({ name: 'automatic_calculation_attempted_on', type: 'date', nullable: true })
+  @Column({
+    name: 'automatic_calculation_attempted_on',
+    type: 'date',
+    nullable: true,
+  })
   automaticCalculationAttemptedOn: string | null;
 
-  @Column({ name: 'automatic_calculation_error', type: 'varchar', length: 500, nullable: true })
+  @Column({
+    name: 'automatic_calculation_error',
+    type: 'varchar',
+    length: 500,
+    nullable: true,
+  })
   automaticCalculationError: string | null;
 
   @VersionColumn()

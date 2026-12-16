@@ -512,26 +512,31 @@ export class PayrollAccountingService {
   /** Company roles and active users that can be chosen as approvers. */
   async approverOptions(actor: AuthenticatedUser) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
-    const [roles, members, reviewers, approvers, preparers] = await Promise.all([
-      this.dataSource.getRepository(Role).find({
-        where: { company_id: companyId },
-        relations: { permissions: true },
-        order: { name: 'ASC' },
-      }),
-      this.dataSource.getRepository(CompanyUser).find({
-        where: { company_id: companyId, status: 'active' },
-        relations: { user: true },
-      }),
-      this.companies.listActiveMembershipsWithPermission(
-        companyId,
-        'payroll:runs-review',
-      ),
-      this.companies.listActiveMembershipsWithPermission(
-        companyId,
-        'payroll:runs-approve',
-      ),
-      this.companies.listActiveMembershipsWithPermission(companyId, 'payroll:runs-process'),
-    ]);
+    const [roles, members, reviewers, approvers, preparers] = await Promise.all(
+      [
+        this.dataSource.getRepository(Role).find({
+          where: { company_id: companyId },
+          relations: { permissions: true },
+          order: { name: 'ASC' },
+        }),
+        this.dataSource.getRepository(CompanyUser).find({
+          where: { company_id: companyId, status: 'active' },
+          relations: { user: true },
+        }),
+        this.companies.listActiveMembershipsWithPermission(
+          companyId,
+          'payroll:runs-review',
+        ),
+        this.companies.listActiveMembershipsWithPermission(
+          companyId,
+          'payroll:runs-approve',
+        ),
+        this.companies.listActiveMembershipsWithPermission(
+          companyId,
+          'payroll:runs-process',
+        ),
+      ],
+    );
     return {
       roles: roles.map((role) => ({
         id: role.id,
@@ -559,7 +564,9 @@ export class PayrollAccountingService {
           can_approve_run: approvers.some(
             ({ membershipId }) => membershipId === member.id,
           ),
-          can_prepare_run: preparers.some(({ membershipId }) => membershipId === member.id),
+          can_prepare_run: preparers.some(
+            ({ membershipId }) => membershipId === member.id,
+          ),
         }))
         .sort((a, b) => a.name.localeCompare(b.name)),
     };

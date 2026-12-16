@@ -665,7 +665,10 @@ export class PayrollActivationService {
       }),
       this.dataSource.getRepository(PayrollSettings).findOneBy({ companyId }),
     ]);
-    return periods.map((period) => ({ ...toPeriodSummary(period), ...periodSettings(period, settings) }));
+    return periods.map((period) => ({
+      ...toPeriodSummary(period),
+      ...periodSettings(period, settings),
+    }));
   }
 
   async readiness(actor: AuthenticatedUser, id: number) {
@@ -974,7 +977,8 @@ export class PayrollActivationService {
     const earlierScheduled = calendarPeriods.find(
       (item) =>
         item.sequence < period.sequence &&
-        (!settings?.openingPeriodStart || item.startDate >= settings.openingPeriodStart) &&
+        (!settings?.openingPeriodStart ||
+          item.startDate >= settings.openingPeriodStart) &&
         item.status === PayrollPeriodStatusEnum.SCHEDULED,
     );
     const otherOpen = calendarPeriods.find(
@@ -983,7 +987,9 @@ export class PayrollActivationService {
     );
     const blockingIssues: string[] = [];
     if (schedule.beforeOpeningPeriod)
-      blockingIssues.push(`This period is before the configured first live payroll period (${settings?.openingPeriodStart}).`);
+      blockingIssues.push(
+        `This period is before the configured first live payroll period (${settings?.openingPeriodStart}).`,
+      );
     const incompleteSteps = setup.steps
       .filter((step) => !step.complete)
       .map((step) => step.title);

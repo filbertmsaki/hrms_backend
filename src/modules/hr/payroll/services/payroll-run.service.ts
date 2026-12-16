@@ -103,7 +103,11 @@ import {
 import { PayrollAuditService } from './payroll-audit.service';
 import { PayrollArrearsService } from './payroll-arrears.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
-import { DEFAULT_PAYROLL_REFERENCE_FORMAT, payrollRunReference, periodSettings } from './payroll-period-settings';
+import {
+  DEFAULT_PAYROLL_REFERENCE_FORMAT,
+  payrollRunReference,
+  periodSettings,
+} from './payroll-period-settings';
 import {
   PayrollWageAdjustmentsService,
   wagesPayable,
@@ -186,6 +190,13 @@ export class PayrollRunService {
           ]);
         return {
           period: run.reportContext?.period ?? period,
+          reference: run.reportContext?.settings
+            ? payrollRunReference(
+                run.reportContext.settings.referenceFormat,
+                run,
+                period,
+              )
+            : null,
           run,
           options: {
             printedBy:
@@ -196,11 +207,18 @@ export class PayrollRunService {
             balances,
             payslips,
             adjustments,
+            reference: run.reportContext?.settings
+              ? payrollRunReference(
+                  run.reportContext.settings.referenceFormat,
+                  run,
+                  period,
+                )
+              : undefined,
           },
         };
       },
     );
-    const { period, run, options } = data;
+    const { period, run, options, reference } = data;
     const buffer = await buildPayrollRunReport(period, run, options);
     await this.audit.log({
       actor,
@@ -212,7 +230,9 @@ export class PayrollRunService {
     });
     return {
       buffer,
-      filename: `payroll-${period.startDate}-period-${periodId}.xlsx`,
+      filename: reference
+        ? `${reference}.xlsx`
+        : `payroll-${period.startDate}-period-${periodId}.xlsx`,
     };
   }
 
@@ -468,8 +488,14 @@ export class PayrollRunService {
       }),
     ]);
     const pending = levels.find((level) => !level.decision);
-    const needsNetPayReview = run.results.some((result) => PayrollMoney.toCents(result.netSalary) < 0n);
-    const reference = payrollRunReference(run.reportContext?.settings?.referenceFormat, run, period);
+    const needsNetPayReview = run.results.some(
+      (result) => PayrollMoney.toCents(result.netSalary) < 0n,
+    );
+    const reference = payrollRunReference(
+      run.reportContext?.settings?.referenceFormat,
+      run,
+      period,
+    );
     const canDecide =
       run.status === 'CALCULATED' && pending && !needsNetPayReview
         ? await this.canDecideStage(manager, actor, run, levels, pending)
@@ -507,8 +533,14 @@ export class PayrollRunService {
         this.canLock(actor, run),
     };
     if (run.status === 'CANCELLED')
-      return { ...run, reference, results: [], workflow: { ...workflow, levels: [] } };
-    if (run.status !== 'LOCKED') return { ...run, reference, needsNetPayReview, workflow };
+      return {
+        ...run,
+        reference,
+        results: [],
+        workflow: { ...workflow, levels: [] },
+      };
+    if (run.status !== 'LOCKED')
+      return { ...run, reference, needsNetPayReview, workflow };
     const [payslips, balances] = await Promise.all([
       this.runPayslips(manager, run),
       this.settlements.balances(manager, run),
@@ -554,15 +586,23 @@ export class PayrollRunService {
     return this.dataSource.transaction('REPEATABLE READ', async (manager) => {
       await lockPayrollLifecycle(manager, companyId, false);
       const period = await this.period(manager, companyId, periodId);
-      const settings = await manager.getRepository(PayrollSettings).findOneByOrFail({ companyId });
+      const settings = await manager
+        .getRepository(PayrollSettings)
+        .findOneByOrFail({ companyId });
       const schedule = periodSettings(period, settings);
       if (schedule.beforeOpeningPeriod)
-        throw new ConflictException('This period is before the first live payroll period.');
-      if (automatic && (
-        settings.automaticPreparerId !== preparedBy ||
-        period.status !== PayrollPeriodStatusEnum.OPEN ||
-        schedule.processingDate > payrollBusinessDate()
-      )) throw new ConflictException('This period is no longer due for automatic calculation.');
+        throw new ConflictException(
+          'This period is before the first live payroll period.',
+        );
+      if (
+        automatic &&
+        (settings.automaticPreparerId !== preparedBy ||
+          period.status !== PayrollPeriodStatusEnum.OPEN ||
+          schedule.processingDate > payrollBusinessDate())
+      )
+        throw new ConflictException(
+          'This period is no longer due for automatic calculation.',
+        );
       if (
         ![
           PayrollPeriodStatusEnum.OPEN,
@@ -633,7 +673,13 @@ export class PayrollRunService {
         previous_calculation_version: existing?.version ?? null,
         automatic,
       });
-      await this.syncApprovalActions(manager, run, results.some((result) => PayrollMoney.toCents(result.netSalary) < 0n) ? [] : approvalLevels);
+      await this.syncApprovalActions(
+        manager,
+        run,
+        results.some((result) => PayrollMoney.toCents(result.netSalary) < 0n)
+          ? []
+          : approvalLevels,
+      );
       return run;
     });
   }
@@ -808,7 +854,11 @@ export class PayrollRunService {
           );
         await this.assertUnchanged(manager, actor, period, run);
         this.assertPayable(run);
-        const reference = payrollRunReference(run.reportContext?.settings?.referenceFormat, run, period);
+        const reference = payrollRunReference(
+          run.reportContext?.settings?.referenceFormat,
+          run,
+          period,
+        );
         const administrativeHolds = await manager
           .getRepository(EmployeePayrollProfile)
           .findBy({
@@ -851,6 +901,7 @@ export class PayrollRunService {
             manager,
             result.proration,
             result.wageAdjustment,
+            run.id,
           );
           result.publishedPayslipId = published.id;
           if (
@@ -933,7 +984,11 @@ export class PayrollRunService {
               employeeId: result.employeeId,
               period: period.startDate.slice(0, 7),
               paymentStatus: PublishedPayslipPaymentStatus.PAID,
-              reference: `RUN-${run.id}-${result.employeeId}`,
+              ...(result.publishedPayslipId
+                ? { id: result.publishedPayslipId }
+                : {
+                    reference: `${payrollRunReference(run.reportContext?.settings?.referenceFormat, run, period)}-${result.employeeId}`,
+                  }),
             }))
           )
             throw new ConflictException(
@@ -1715,7 +1770,8 @@ export class PayrollRunService {
         !validation.compensationVersionId ||
         !validation.preview ||
         !validation.ready ||
-        (settings.negativeNetSalaryPolicy !== 'REVIEW' && PayrollMoney.toCents(validation.preview.netPay) < 0n)
+        (settings.negativeNetSalaryPolicy !== 'REVIEW' &&
+          PayrollMoney.toCents(validation.preview.netPay) < 0n)
       )
         throw new ConflictException(
           `Employee #${row.employeeId} is not ready for payroll. ${failedErrors(validation).join(' ')}`,
@@ -1839,7 +1895,9 @@ export class PayrollRunService {
         compensationVersionId: validation.compensationVersionId,
         compensationVersionIds: versions.map((version) => version.id),
         currency: last.currency,
-        basicSalary: lines.find(({ code }) => code === 'BASIC')?.amount ?? calculation.basicSalary,
+        basicSalary:
+          lines.find(({ code }) => code === 'BASIC')?.amount ??
+          calculation.basicSalary,
         proration: calculation.snapshot,
         ...(organizationalAllocations && { organizationalAllocations }),
         grossSalary: validation.preview.grossPay,
@@ -1960,6 +2018,8 @@ export class PayrollRunService {
         .orderBy('period.sequence', 'DESC')
         .getOne(),
     ]);
+    const { beforeOpeningPeriod: _beforeOpening, ...reportSchedule } =
+      periodSettings(period, settings);
     const reportContext: PayrollReportContext = {
       source: 'CALCULATION',
       company: company.name,
@@ -1972,8 +2032,9 @@ export class PayrollRunService {
       },
       previousPeriodId: previous?.id ?? null,
       settings: {
-        ...periodSettings(period, settings),
-        referenceFormat: settings.runReferenceFormat ?? DEFAULT_PAYROLL_REFERENCE_FORMAT,
+        ...reportSchedule,
+        referenceFormat:
+          settings.runReferenceFormat ?? DEFAULT_PAYROLL_REFERENCE_FORMAT,
       },
       movements: period.reportMovements,
       excluded: [
@@ -2010,6 +2071,7 @@ export class PayrollRunService {
         proration: undefined,
       })),
     };
+    const { settings: _newSettings, ...previousReportContext } = reportContext;
     return {
       results,
       reportContext,
@@ -2017,6 +2079,12 @@ export class PayrollRunService {
         ...source,
         results,
         reportContext,
+        fingerprints,
+      }),
+      previousReportFingerprint: enrollmentFingerprint({
+        ...source,
+        results,
+        reportContext: previousReportContext,
         fingerprints,
       }),
       financialFingerprint: enrollmentFingerprint({ ...source, fingerprints }),
@@ -2038,12 +2106,15 @@ export class PayrollRunService {
       results,
       reportContext,
       fingerprint,
+      previousReportFingerprint,
       financialFingerprint,
       priorFingerprint,
       legacyFingerprint,
     } = await this.calculateResults(manager, actor, period);
     if (
       fingerprint !== run.fingerprint &&
+      (run.reportContext?.settings ||
+        run.fingerprint !== previousReportFingerprint) &&
       (run.reportContext?.source === 'CALCULATION' ||
         !(
           run.results.some((result) => result.proration)
@@ -2062,8 +2133,12 @@ export class PayrollRunService {
   }
 
   private assertPayable(run: PayrollRun) {
-    if (run.results.some((result) => PayrollMoney.toCents(result.netSalary) < 0n))
-      throw new ConflictException('Resolve negative net pay and recalculate before approving or locking payroll.');
+    if (
+      run.results.some((result) => PayrollMoney.toCents(result.netSalary) < 0n)
+    )
+      throw new ConflictException(
+        'Resolve negative net pay and recalculate before approving or locking payroll.',
+      );
   }
 
   private async withRun(
