@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, Not, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { HrAccessService } from '../../shared/hr-access.service';
 import {
@@ -40,6 +40,13 @@ import {
   PayrollSettingsStatusEnum,
 } from '../payroll.enums';
 import { PayrollAuditService } from './payroll-audit.service';
+import { lockPayrollLifecycle } from './payroll-change-window';
+import {
+  DEFAULT_PAYROLL_REFERENCE_FORMAT,
+  isPayrollReferenceFormat,
+  periodSettings,
+  payrollYear,
+} from './payroll-period-settings';
 import { loadPayrollHolidayLookup } from './payroll-non-working-days';
 import {
   describeDate,
@@ -57,6 +64,7 @@ import {
   assertExpectedVersion,
   cleanText,
   isoDay,
+  payrollBusinessDate,
 } from './payroll-setup.helpers';
 
 /** Values a company starts from before saving General Settings. */
@@ -66,11 +74,16 @@ export const DEFAULT_PAYROLL_SETTINGS = {
   currency: 'TZS',
   payrollFrequency: PayrollFrequencyEnum.MONTHLY,
   financialYearStartMonth: 1,
+  openingPeriodStart: null,
+  processingLeadDays: 0,
+  automaticPreparerId: null,
+  runReferenceFormat: DEFAULT_PAYROLL_REFERENCE_FORMAT,
   paymentDay: 25,
   cutoffDay: 20,
   prorationMethod: PayrollProrationMethodEnum.CALENDAR_DAYS,
   employerSector: null as PayrollEmployerSector | null,
   decimalPrecision: 2,
+  roundingMode: 'HALF_UP' as const,
   paymentMethod: PayrollPaymentMethodEnum.BANK_TRANSFER,
   negativeNetSalaryPolicy: NegativeNetSalaryPolicyEnum.BLOCK_PAYROLL,
   payrollApprovalRequired: true,
@@ -120,6 +133,7 @@ export class PayrollSettingsService {
         ),
         frequencies: Object.values(PayrollFrequencyEnum),
       },
+      taxYear: payrollYear(payrollBusinessDate(), 1),
     };
   }
 
@@ -133,8 +147,13 @@ export class PayrollSettingsService {
       throw new BadRequestException(
         'The payroll cut-off day must be on or before the salary payment day.',
       );
+    if (dto.run_reference_format && !isPayrollReferenceFormat(dto.run_reference_format))
+      throw new BadRequestException(
+        'Use letters, digits, hyphens or underscores, and include {run}. Other tokens are {company} and {period}.',
+      );
 
     return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
       const repository = manager.getRepository(PayrollSettings);
       const existing = await repository.findOne({
         where: { companyId },
@@ -147,6 +166,19 @@ export class PayrollSettingsService {
           'Payroll settings',
         );
       const before = existing ? { ...existing } : null;
+      const openingStart = dto.opening_period_start === undefined
+        ? existing?.openingPeriodStart ?? null
+        : dto.opening_period_start;
+      if (openingStart !== (existing?.openingPeriodStart ?? null) &&
+        await manager.getRepository(PayrollPeriod).existsBy({ companyId, status: Not(PayrollPeriodStatusEnum.SCHEDULED) }))
+        throw new ConflictException('The opening period is fixed once the company has opened payroll.');
+      if (dto.automatic_preparer_id != null) {
+        const [preparer] = await manager.query(
+          `SELECT id FROM company_users WHERE id = $1 AND company_id = $2 AND status = 'active'`,
+          [dto.automatic_preparer_id, companyId],
+        );
+        if (!preparer) throw new BadRequestException('Select an active payroll preparer in this company.');
+      }
       const settings =
         existing ??
         repository.create({
@@ -159,6 +191,10 @@ export class PayrollSettingsService {
         currency: dto.currency.toUpperCase(),
         payrollFrequency: dto.payroll_frequency,
         financialYearStartMonth: dto.financial_year_start_month,
+        openingPeriodStart: openingStart,
+        processingLeadDays: dto.processing_lead_days ?? settings.processingLeadDays ?? 0,
+        automaticPreparerId: dto.automatic_preparer_id === undefined ? settings.automaticPreparerId ?? null : dto.automatic_preparer_id,
+        runReferenceFormat: dto.run_reference_format ?? settings.runReferenceFormat ?? DEFAULT_PAYROLL_REFERENCE_FORMAT,
         paymentDay: dto.payment_day,
         cutoffDay: dto.cutoff_day,
         prorationMethod: dto.proration_method,
@@ -167,6 +203,7 @@ export class PayrollSettingsService {
             ? (settings.employerSector ?? null)
             : dto.employer_sector,
         decimalPrecision: dto.decimal_precision,
+        roundingMode: dto.rounding_mode ?? settings.roundingMode ?? 'HALF_UP',
         paymentMethod: dto.payment_method,
         negativeNetSalaryPolicy: dto.negative_net_salary_policy,
         payrollApprovalRequired: dto.payroll_approval_required,
@@ -177,6 +214,21 @@ export class PayrollSettingsService {
         updatedByCompanyUserId: actor.companyMembershipId ?? null,
       });
       const saved = await repository.save(settings);
+      if (before?.paymentDay !== saved.paymentDay || before?.cutoffDay !== saved.cutoffDay) {
+        const calendars = manager.getRepository(PayrollCalendar);
+        const inherited = await calendars.find({
+          where: { companyId, inheritCompanyDays: true, status: Not(PayrollCalendarStatusEnum.CLOSED) },
+          order: { id: 'ASC' },
+          lock: { mode: 'pessimistic_write' },
+        });
+        for (const calendar of inherited) {
+          calendar.paymentDay = saved.paymentDay;
+          calendar.cutoffDay = saved.cutoffDay;
+          calendar.updatedByCompanyUserId = saved.updatedByCompanyUserId;
+          await this.recalculateScheduledPeriods(manager, calendar, true);
+          await calendars.save(calendar);
+        }
+      }
       await this.auditService.log(
         {
           actor,
@@ -261,10 +313,11 @@ export class PayrollSettingsService {
   async listPeriods(actor: AuthenticatedUser, calendarId: number) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     await this.findCalendar(companyId, calendarId);
-    return this.periodRepository.find({
-      where: { companyId, calendarId },
-      order: { sequence: 'ASC' },
-    });
+    const [periods, settings] = await Promise.all([
+      this.periodRepository.find({ where: { companyId, calendarId }, order: { sequence: 'ASC' } }),
+      this.findSettings(companyId),
+    ]);
+    return periods.map((period) => ({ ...period, ...periodSettings(period, settings) }));
   }
 
   async createCalendar(
@@ -275,21 +328,18 @@ export class PayrollSettingsService {
     const nonWorkingDayRule =
       dto.non_working_day_rule ?? 'PREVIOUS_WORKING_DAY';
     const monthRules = this.cleanMonthRules(dto.month_rules);
-    const periods = this.planPeriods(
-      dto,
-      await this.dateRules(this.dataSource.manager, companyId, {
-        nonWorkingDayRule,
-        monthRules,
-      }),
-    );
-    if (
-      dto.number_of_periods !== undefined &&
-      dto.number_of_periods !== periods.length
-    )
-      throw new BadRequestException(
-        `The dates produce ${periods.length} periods, not ${dto.number_of_periods}.`,
-      );
     return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const defaults = await this.findSettings(companyId, manager) ?? DEFAULT_PAYROLL_SETTINGS;
+      const dayInputs = dto.inherit_company_days
+        ? { payment_day: defaults.paymentDay, cutoff_day: defaults.cutoffDay }
+        : { payment_day: dto.payment_day, cutoff_day: dto.cutoff_day };
+      const periods = this.planPeriods(
+        { ...dto, ...dayInputs },
+        await this.dateRules(manager, companyId, { nonWorkingDayRule, monthRules }),
+      );
+      if (dto.number_of_periods !== undefined && dto.number_of_periods !== periods.length)
+        throw new BadRequestException(`The dates produce ${periods.length} periods, not ${dto.number_of_periods}.`);
       const repository = manager.getRepository(PayrollCalendar);
       if (await repository.existsBy({ companyId, code: dto.code }))
         throw new ConflictException(
@@ -304,8 +354,9 @@ export class PayrollSettingsService {
           frequency: dto.frequency,
           startDate: dto.start_date,
           endDate: dto.end_date,
-          paymentDay: dto.payment_day,
-          cutoffDay: dto.cutoff_day,
+          paymentDay: dayInputs.payment_day,
+          cutoffDay: dayInputs.cutoff_day,
+          inheritCompanyDays: dto.inherit_company_days ?? false,
           nonWorkingDayRule,
           monthRules,
           status: PayrollCalendarStatusEnum.DRAFT,
@@ -337,16 +388,19 @@ export class PayrollSettingsService {
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
       const calendar = await this.findCalendar(companyId, id, manager, true);
       assertExpectedVersion(calendar, dto.expected_version, 'The calendar');
       if (calendar.status === PayrollCalendarStatusEnum.CLOSED)
         throw new BadRequestException('A closed calendar cannot be changed.');
       const before = { ...calendar };
+      const inheritCompanyDays = dto.inherit_company_days ?? calendar.inheritCompanyDays;
+      const defaults = inheritCompanyDays ? await this.findSettings(companyId, manager) ?? DEFAULT_PAYROLL_SETTINGS : null;
       const next = {
         startDate: dto.start_date ?? calendar.startDate,
         endDate: dto.end_date ?? calendar.endDate,
-        paymentDay: dto.payment_day ?? calendar.paymentDay,
-        cutoffDay: dto.cutoff_day ?? calendar.cutoffDay,
+        paymentDay: defaults?.paymentDay ?? dto.payment_day ?? calendar.paymentDay,
+        cutoffDay: defaults?.cutoffDay ?? dto.cutoff_day ?? calendar.cutoffDay,
       };
       const nextRules = {
         nonWorkingDayRule:
@@ -366,6 +420,7 @@ export class PayrollSettingsService {
         nextRules.nonWorkingDayRule !== calendar.nonWorkingDayRule ||
         !sameMonthRules(nextRules.monthRules, calendar.monthRules);
       Object.assign(calendar, nextRules);
+      calendar.inheritCompanyDays = inheritCompanyDays;
       let recalculated = 0;
       if (rangeChanged) {
         const periodRepository = manager.getRepository(PayrollPeriod);

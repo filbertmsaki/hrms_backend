@@ -35,12 +35,14 @@ import {
   PublishedPayslipLineCategory as LineCategory,
   PublishedPayslipPaymentStatus,
 } from '../entities/published-payslip.entity';
+import { PayrollRun } from '../entities/payroll-run.entity';
 import { StatutoryScheme } from '../entities/statutory.entities';
 import {
   EmployeePayrollEnrollmentStatusEnum,
   StatutorySchemeTypeEnum,
 } from '../payroll.enums';
 import type { FinancePayslip } from './published-payslip.service';
+import { PayrollMoney } from './payroll-money.util';
 
 const DEFAULT_TIMEZONE = 'Africa/Dar_es_Salaam';
 
@@ -91,6 +93,13 @@ const DEDUCTION_CATEGORIES = new Set<string>([
 
 const ROW_H = 16;
 const AMOUNT_W = 84;
+
+type PayslipAdjustment = {
+  kind: 'Arrears' | 'Recovery';
+  label: string;
+  amount: string;
+  remaining: string;
+};
 
 /** "1234567.5" → "1,234,567.50" (exact string arithmetic, no float). */
 export function payslipAmount(amount: string): string {
@@ -281,6 +290,7 @@ export class MyPayslipPdfService {
   async render(
     payslip: FinancePayslip,
     context: PayslipPdfContext,
+    adjustments: PayslipAdjustment[] = [],
   ): Promise<Buffer> {
     const periodLabel = payslipPeriodLabel(payslip.period);
     const { doc, finished } = createHrA4Document({
@@ -459,6 +469,41 @@ export class MyPayslipPdfService {
       );
     }
 
+    for (const kind of ['Arrears', 'Recovery'] as const) {
+      const cases = adjustments.filter(
+        (adjustment) => adjustment.kind === kind,
+      );
+      if (!cases.length) continue;
+      this.amountTable(doc, next(`${kind} Balances (${payslip.currency})`), [
+        {
+          title: 'This payroll allocation',
+          rows: cases.map(({ label, amount }) => ({ label, amount })),
+          total: {
+            label: 'Total allocated across cases',
+            amount: PayrollMoney.add(...cases.map(({ amount }) => amount)),
+          },
+        },
+        {
+          title: 'Remaining after allocation',
+          rows: cases.map(({ label, remaining }) => ({
+            label,
+            amount: remaining,
+          })),
+          total: {
+            label: 'Total remaining across cases',
+            amount: PayrollMoney.add(
+              ...cases.map(({ remaining }) => remaining),
+            ),
+          },
+        },
+      ]);
+    }
+    if (adjustments.length)
+      drawHrNote(
+        doc,
+        'Balances are shown as at payroll posting. See My Finance for current balances and confirmed payments.',
+      );
+
     const employer = payslip.lines.filter(
       (l) =>
         l.category === LineCategory.EMPLOYER_CONTRIBUTION ||
@@ -511,6 +556,44 @@ export class MyPayslipPdfService {
     });
     doc.end();
     return finished;
+  }
+
+  async adjustments(
+    companyId: number,
+    employeeId: number,
+    payslip: FinancePayslip,
+  ): Promise<PayslipAdjustment[]> {
+    const reference = /^RUN-(\d+)-(\d+)$/.exec(payslip.reference);
+    if (!reference || Number(reference[2]) !== employeeId) return [];
+    const run = await this.dataSource.getRepository(PayrollRun).findOne({
+      where: { companyId, id: Number(reference[1]), status: 'LOCKED' },
+      select: { id: true, results: true },
+    });
+    const result = run?.results.find(
+      (row) =>
+        row.employeeId === employeeId && row.publishedPayslipId === payslip.id,
+    );
+    if (!result) return [];
+    return [
+      ...(result.arrears ?? []).map((entry) => ({
+        kind: 'Arrears' as const,
+        label: `#${entry.arrearsId} · ${entry.componentName} · ${entry.sourcePeriod}`,
+        amount: entry.amount,
+        remaining: entry.outstandingAfter,
+      })),
+      ...(result.employeeDeductions ?? []).flatMap((entry) =>
+        entry.outstandingAfter === undefined
+          ? []
+          : [
+              {
+                kind: 'Recovery' as const,
+                label: `#${entry.deductionId} · ${entry.name}`,
+                amount: entry.amount,
+                remaining: entry.outstandingAfter,
+              },
+            ],
+      ),
+    ];
   }
 
   /**

@@ -1,8 +1,20 @@
 # Payroll Arrears & Recovery
 
-Implementation and acceptance report for the HRMS worktrees, 15 December 2026.
+Implementation and acceptance report for the HRMS worktrees, updated 16 December 2026.
 
-## Production readiness
+## 16 December follow-up
+
+- Payroll Setup supports versioned statutory treatment references by original earning and arrears component. The selected component uses the existing statutory calculation and accounting mappings. Zanzibar requires an explicit earning mapping. The loss and damage calculation applies the aggregate one-quarter monetary-pay limit in Mainland Tanzania and Zanzibar. The deduction process retains signed consent, verification and time to challenge. [Mainland Employment and Labour Relations Act, section 29](https://oagmis.oag.go.tz/portal/acts/revised/570/download#page=25), [Zanzibar Employment Act, section 103](https://zanzibar.eregulations.org/media/Employment-act-2005.pdf#page=90)
+- Statutory corrections record employee and employer differences against the locked payroll snapshot or last reconciled correction. Independent approval, filing evidence and an exact reconciliation against the authority statement are separate actions. Staff record filing and reconciliation references after handling the authority process. [Income Tax Act, Cap. 332](https://elibrary.osg.go.tz/items/b58cb587-a493-408d-9ff7-6d17846f37c5), [PSSSF Act, contribution and remittance provisions](https://www.psssf.go.tz/uploads/publication/78Publication2025-07-257572.pdf#page=19), [ZSSF employer guidance](https://www.zssf.or.tz/employer-guidance?lang=en)
+- Payroll staff can queue approved basic salary comparisons in batches and retry failures. Worker processing rechecks the requester's permissions. Approved salary and applied movement records can queue comparisons when an affected closed period, a payable target period and an effective BASIC mapping exist. The configured policy member must retain generation permission. The source workflow still guards opened and finalized payroll dates.
+- Approved arrears support custom period schedules and eligible off-cycle final settlements. Off-cycle reservations reduce the same arrears balance as regular payroll, and confirmed settlement moves them to paid. Unposted payroll calculations can be cancelled and recalculated with a fresh review. Finalized payroll uses linked corrections.
+- Direct recovery receipts post a balanced journal when a direct receipt posting rule is configured in Payroll Setup. Reversals exchange the accounts captured on the original receipt. Existing receipts without a journal remain available for financial reconciliation.
+- Configured arrears and recovery approval levels are captured on submission. The employee can attach a signed consent document to a recovery request. Payroll verifies that document before approval. Upcoming recovery reminders and supported status changes use notification rules and available channels.
+- The payroll workbook adds Outstanding Arrears, Outstanding Recovery, Recovery Schedule and Statutory Adjustments when records exist. It also includes the Direct Recovery Journal for receipts and reversals in the selected period. The arrears workspace has aging and scoped consolidated company balances. Employee PDF payslips show per-case balances from the payroll posting snapshot.
+
+Automatic adapters for historical attendance, overtime, allowance, leave and other source-specific calculations remain open. Company-specific statutory treatment and filing procedures require acceptance with the payroll and finance teams. The existing final settlement calculator still uses Mainland termination and retirement rules. Automated authority submissions, the remaining notification cases and a live UAT payroll-to-bank walkthrough remain open.
+
+## 15 December release and acceptance record
 
 The implementation covers manual arrears, on-demand comparison of approved basic compensation against closed payroll, regular payroll settlement, authorized deduction cases, custom recovery schedules, and direct repayments. The full specification remains open. Production validation requires approved statutory treatment by earning and jurisdiction, completion of the source integrations, and reconciliation of off-cycle and historical statutory adjustments.
 

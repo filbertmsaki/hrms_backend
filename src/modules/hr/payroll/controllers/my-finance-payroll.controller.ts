@@ -72,10 +72,11 @@ export class MyFinancePayrollController {
       employeeId,
       id,
     );
-    const pdf = await this.pdf.render(
-      payslip,
-      await this.pdf.context(companyId, employeeId, payslip.period),
-    );
+    const [context, adjustments] = await Promise.all([
+      this.pdf.context(companyId, employeeId, payslip.period),
+      this.pdf.adjustments(companyId, employeeId, payslip),
+    ]);
+    const pdf = await this.pdf.render(payslip, context, adjustments);
     return new StreamableFile(pdf, {
       type: 'application/pdf',
       disposition: `attachment; filename="payslip-${payslip.period}-${payslip.id}.pdf"`,

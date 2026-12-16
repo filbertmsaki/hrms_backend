@@ -154,6 +154,7 @@ export type EnrollmentValidationInput = {
   employerSector: 'PUBLIC' | 'PRIVATE' | null;
   employerHeadcount: number | null;
   negativeNetSalaryPolicy: string | null;
+  earningRounding?: { precision: number; mode: import('./payroll-period-settings').PayrollRoundingMode };
   /** Authorized period inputs layered over the recurring structure preview. */
   additionalLines?: EnrollmentValidationPreview['lines'];
 };
@@ -218,8 +219,10 @@ export function enrollmentStatutoryContext(
 export function enrollmentSalaryBreakdown(input: EnrollmentValidationInput) {
   if (!input.structure?.lines.length || !input.compensation) return null;
   try {
-    const basicSalary =
-      input.periodCalculation?.basicSalary ?? input.compensation.baseSalary;
+    const grossBasic = input.periodCalculation?.basicSalary ?? input.compensation.baseSalary;
+    const basicSalary = input.earningRounding
+      ? PayrollMoney.round(grossBasic, input.earningRounding.precision, input.earningRounding.mode)
+      : grossBasic;
     return {
       basic_salary: PayrollMoney.add(basicSalary),
       as_of: input.effectiveFrom,
@@ -231,6 +234,7 @@ export function enrollmentSalaryBreakdown(input: EnrollmentValidationInput) {
         statutoryContext: enrollmentStatutoryContext(input),
         periodComponents: input.periodComponents,
         periodCalculation: input.periodCalculation,
+        earningRounding: input.earningRounding,
       }),
     };
   } catch {

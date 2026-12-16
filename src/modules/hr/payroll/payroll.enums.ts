@@ -26,6 +26,8 @@ export enum PayrollPaymentMethodEnum {
 export enum NegativeNetSalaryPolicyEnum {
   /** Payroll cannot be finalized while any employee has a negative net. */
   BLOCK_PAYROLL = 'BLOCK_PAYROLL',
+  /** Calculate a draft for review, and block approval and publication. */
+  REVIEW = 'REVIEW',
   /** Hold the shortfall and recover it in the next period. */
   CARRY_FORWARD = 'CARRY_FORWARD',
 }
@@ -175,11 +177,14 @@ export enum GlAccountTypeEnum {
 export enum PayrollPostingEventEnum {
   COMPONENT = 'COMPONENT',
   NET_SALARY_PAYMENT = 'NET_SALARY_PAYMENT',
+  RECOVERY_RECEIPT = 'RECOVERY_RECEIPT',
 }
 
 export enum PayrollApprovalWorkflowTypeEnum {
   EMPLOYEE_ENROLLMENT = 'EMPLOYEE_ENROLLMENT',
   PAYROLL_RUN = 'PAYROLL_RUN',
+  ARREARS = 'ARREARS',
+  RECOVERY = 'RECOVERY',
 }
 
 export const PAYROLL_RUN_STAGES = ['Review', 'Approval'] as const;

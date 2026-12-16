@@ -36,6 +36,7 @@ export type FinalSettlementPreviewInput = {
   priorResult?: PayrollRunResult;
   priorCashPaid?: string;
   includeScheduledArrears?: boolean;
+  arrearsPaymentDate?: string;
 };
 
 export type PriorPayrollCorrection = {

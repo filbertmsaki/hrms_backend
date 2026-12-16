@@ -75,6 +75,19 @@ export class FinalSettlementPostingService {
       );
     }
     if (settlement.route !== 'REGULAR') {
+      for (const line of settlement.calculation.arrears ?? []) {
+        await manager.query(
+          `INSERT INTO payroll_exit_arrears_allocations (company_id,arrears_id,settlement_id,policy_id,amount)
+           VALUES ($1,$2,$3,$4,$5)`,
+          [
+            settlement.company_id,
+            line.arrearsId,
+            settlement.id,
+            line.policyId,
+            line.amount,
+          ],
+        );
+      }
       for (const line of settlement.calculation.employeeDeductions ?? []) {
         await manager.query(
           `INSERT INTO payroll_exit_office_allocations (company_id, settlement_id, deduction_id, amount)

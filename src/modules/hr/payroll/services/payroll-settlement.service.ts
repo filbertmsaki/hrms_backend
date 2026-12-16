@@ -21,6 +21,7 @@ import type {
 import type { PayrollRun } from '../entities/payroll-run.entity';
 import { PayrollAuditService } from './payroll-audit.service';
 import { PayrollMoney } from './payroll-money.util';
+import { payrollAdjustmentChannels } from './payroll-adjustment-reminders.service';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 import { PublishedPayslipService } from './published-payslip.service';
 import { EmployeeDeductionsService } from './employee-deductions.service';
@@ -633,6 +634,8 @@ export class PayrollSettlementService {
                 ? '/dashboard/me/finance/arrears'
                 : '/dashboard/me/finance/deductions',
               dedupe_key: `payroll:adjustments:settled:${saved.id}`,
+              event_key: 'payroll.adjustment.settled',
+              channels: payrollAdjustmentChannels,
             },
             manager,
           );

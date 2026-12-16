@@ -63,6 +63,9 @@ export type PayrollReportContext = {
     paymentDate: string;
   };
   previousPeriodId: number | null;
+  settings?: Pick<ReturnType<typeof import('../services/payroll-period-settings').periodSettings>, 'processingDate' | 'financialYear' | 'taxYear'> & {
+    referenceFormat: string;
+  };
   movements: PayrollMovement[];
   excluded: {
     employeeId: number;
@@ -144,7 +147,7 @@ export class PayrollRun {
   periodId: number;
 
   @Column({ type: 'varchar', length: 20 })
-  status: 'CALCULATED' | 'APPROVED' | 'LOCKED';
+  status: 'CALCULATED' | 'APPROVED' | 'LOCKED' | 'CANCELLED';
 
   @Column({ type: 'jsonb' })
   results: PayrollRunResult[];

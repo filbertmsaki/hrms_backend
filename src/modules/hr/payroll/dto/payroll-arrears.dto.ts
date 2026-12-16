@@ -1,4 +1,7 @@
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsDateString,
   IsIn,
@@ -8,7 +11,13 @@ import {
   Matches,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
+import { Base64FileDto } from '../../../files/dtos/base64-file.dto';
+import { ReviseRecoveryScheduleDto } from './employee-deduction.dto';
+
+export class ReviseArrearsScheduleDto extends ReviseRecoveryScheduleDto {}
 
 export const earningSources = [
   'SALARY',
@@ -110,6 +119,20 @@ export class CreatePayrollArrearsDto {
   evidence_id: number;
 }
 
+export class UploadArrearsEvidenceDto {
+  @IsInt()
+  @Min(1)
+  employee_id: number;
+
+  @Matches(/\S/)
+  @MaxLength(255)
+  title: string;
+
+  @ValidateNested()
+  @Type(() => Base64FileDto)
+  file: Base64FileDto;
+}
+
 export class GenerateSalaryArrearsDto {
   @IsInt()
   @Min(1)
@@ -128,6 +151,15 @@ export class GenerateSalaryArrearsDto {
   recovery_category_id?: number;
 }
 
+export class QueuePayrollAdjustmentJobsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
+  @Type(() => GenerateSalaryArrearsDto)
+  @ValidateNested({ each: true })
+  jobs: GenerateSalaryArrearsDto[];
+}
+
 export class PayrollArrearsDecisionDto {
   @IsInt()
   @Min(1)
@@ -139,6 +171,18 @@ export class PayrollArrearsDecisionDto {
   @Matches(/\S/)
   @MaxLength(1000)
   reason: string;
+}
+
+class ArrearsComponentTreatmentDto {
+  @Matches(/^[A-Z][A-Z0-9_]{0,79}$/)
+  earning_code: string;
+
+  @Matches(/^[A-Z][A-Z0-9_]{0,79}$/)
+  component_code: string;
+
+  @Matches(/\S/)
+  @MaxLength(300)
+  authority_reference: string;
 }
 
 export class PayrollArrearsPolicyDto {
@@ -156,4 +200,11 @@ export class PayrollArrearsPolicyDto {
   @Matches(/\S/)
   @MaxLength(300)
   treatment_reference: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(120)
+  @Type(() => ArrearsComponentTreatmentDto)
+  @ValidateNested({ each: true })
+  component_treatments?: ArrearsComponentTreatmentDto[];
 }

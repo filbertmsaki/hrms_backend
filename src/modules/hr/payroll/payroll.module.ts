@@ -83,9 +83,14 @@ import { PayrollActivationService } from './services/payroll-activation.service'
 import { PayrollAuditService } from './services/payroll-audit.service';
 import { PayrollOvertimeRequestService } from './services/payroll-overtime-request.service';
 import { PayrollRunService } from './services/payroll-run.service';
+import { PayrollProcessingScheduleService } from './services/payroll-processing-schedule.service';
 import { PayrollSettlementService } from './services/payroll-settlement.service';
 import { PayrollWageAdjustmentsService } from './services/payroll-wage-adjustments.service';
 import { PayrollArrearsService } from './services/payroll-arrears.service';
+import { PayrollAdjustmentJobsService } from './services/payroll-adjustment-jobs.service';
+import { PayrollAdjustmentOverviewService } from './services/payroll-adjustment-overview.service';
+import { PayrollAdjustmentRemindersService } from './services/payroll-adjustment-reminders.service';
+import { PayrollStatutoryCorrectionsService } from './services/payroll-statutory-corrections.service';
 import { PayrollArrearsController } from './controllers/payroll-arrears.controller';
 import { FinalSettlementPostingService } from './services/final-settlement-posting.service';
 import { FinalSettlementService } from './services/final-settlement.service';
@@ -188,12 +193,17 @@ export const PAYROLL_ENTITIES = [
     EmployeePayrollComponentsService,
     EmployeeDeductionsService,
     PayrollArrearsService,
+    PayrollAdjustmentJobsService,
+    PayrollAdjustmentOverviewService,
+    PayrollAdjustmentRemindersService,
+    PayrollStatutoryCorrectionsService,
     EnrollmentReadinessService,
     PayrollActivationService,
     MyFinanceOverviewService,
     MyPayslipPdfService,
     PublishedPayslipService,
     PayrollRunService,
+    PayrollProcessingScheduleService,
     PayrollSettlementService,
     PayrollWageAdjustmentsService,
     FinalSettlementPostingService,
@@ -201,6 +211,7 @@ export const PAYROLL_ENTITIES = [
     FinalSettlementReportService,
   ],
   exports: [
+    PayrollAdjustmentJobsService,
     EmployeePayrollProfileService,
     EmployeeSalaryService,
     SalaryStructureResolver,

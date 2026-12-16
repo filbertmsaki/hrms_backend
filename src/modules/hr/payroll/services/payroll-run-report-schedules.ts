@@ -22,8 +22,10 @@ import {
 } from './payroll-run-report-layout';
 import type { PayrollSettlementService } from './payroll-settlement.service';
 import { wagesPayable } from './payroll-wage-adjustments.service';
+import type { PayrollAdjustmentReport } from './payroll-adjustment-report';
 
 export type PayrollWorkbookDetails = {
+  adjustments?: PayrollAdjustmentReport;
   context: PayrollReportContext | null;
   previous: PayrollRun | null;
   balances: Awaited<ReturnType<PayrollSettlementService['balances']>>;

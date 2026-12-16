@@ -1,4 +1,11 @@
 import Decimal from 'decimal.js';
+import type { PayrollRoundingMode } from './payroll-period-settings';
+
+const roundingModes: Record<PayrollRoundingMode, Decimal.Rounding> = {
+  HALF_UP: Decimal.ROUND_HALF_UP,
+  HALF_EVEN: Decimal.ROUND_HALF_EVEN,
+  DOWN: Decimal.ROUND_DOWN,
+};
 
 export class PayrollMoney {
   private static decimalOf(value: string | number | null | undefined): Decimal {
@@ -80,5 +87,9 @@ export class PayrollMoney {
     const leftCents = this.toCents(left);
     const rightCents = this.toCents(right);
     return this.fromCents(leftCents < rightCents ? leftCents : rightCents);
+  }
+
+  static round(value: string, precision: number, mode: PayrollRoundingMode): string {
+    return this.decimalOf(value).toDecimalPlaces(precision, roundingModes[mode]).toFixed(2);
   }
 }

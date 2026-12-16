@@ -45,6 +45,7 @@ import {
   PayrollCalendar,
   PayrollPeriod,
 } from '../entities/payroll-calendar.entities';
+import { PayrollSettings } from '../entities/payroll-settings.entity';
 import {
   EmployeePayrollEnrollmentStatusEnum as Status,
   PayrollCalendarStatusEnum,
@@ -77,6 +78,7 @@ import {
   payrollBusinessDate,
 } from './payroll-setup.helpers';
 import { PayrollSetupStatusService } from './payroll-setup-status.service';
+import { periodSettings } from './payroll-period-settings';
 
 type EnrollmentRow = EmployeePayrollEnrollment & {
   employee: Employee;
@@ -656,11 +658,14 @@ export class PayrollActivationService {
     if (calendarId && !calendar)
       throw new NotFoundException('Payroll calendar not found.');
     if (!calendar) return [];
-    const periods = await this.dataSource.getRepository(PayrollPeriod).find({
-      where: { companyId, calendarId: calendar.id },
-      order: { sequence: 'ASC' },
-    });
-    return periods.map(toPeriodSummary);
+    const [periods, settings] = await Promise.all([
+      this.dataSource.getRepository(PayrollPeriod).find({
+        where: { companyId, calendarId: calendar.id },
+        order: { sequence: 'ASC' },
+      }),
+      this.dataSource.getRepository(PayrollSettings).findOneBy({ companyId }),
+    ]);
+    return periods.map((period) => ({ ...toPeriodSummary(period), ...periodSettings(period, settings) }));
   }
 
   async readiness(actor: AuthenticatedUser, id: number) {
@@ -892,7 +897,7 @@ export class PayrollActivationService {
     period: PayrollPeriod,
     manager: EntityManager,
   ) {
-    const [setup, calendar, calendarPeriods] = await Promise.all([
+    const [setup, calendar, calendarPeriods, settings] = await Promise.all([
       this.setupStatus.statusForCompany(
         companyId,
         period.startDate,
@@ -906,7 +911,9 @@ export class PayrollActivationService {
         where: { companyId, calendarId: period.calendarId },
         order: { sequence: 'ASC' },
       }),
+      manager.getRepository(PayrollSettings).findOneBy({ companyId }),
     ]);
+    const schedule = periodSettings(period, settings);
     const rows = (await this.rowsQuery(manager, companyId)
       .andWhere('enrollment.calendarId = :calendarId', {
         calendarId: period.calendarId,
@@ -967,6 +974,7 @@ export class PayrollActivationService {
     const earlierScheduled = calendarPeriods.find(
       (item) =>
         item.sequence < period.sequence &&
+        (!settings?.openingPeriodStart || item.startDate >= settings.openingPeriodStart) &&
         item.status === PayrollPeriodStatusEnum.SCHEDULED,
     );
     const otherOpen = calendarPeriods.find(
@@ -974,6 +982,8 @@ export class PayrollActivationService {
         item.id !== period.id && item.status === PayrollPeriodStatusEnum.OPEN,
     );
     const blockingIssues: string[] = [];
+    if (schedule.beforeOpeningPeriod)
+      blockingIssues.push(`This period is before the configured first live payroll period (${settings?.openingPeriodStart}).`);
     const incompleteSteps = setup.steps
       .filter((step) => !step.complete)
       .map((step) => step.title);
@@ -1020,6 +1030,7 @@ export class PayrollActivationService {
 
     const readiness = {
       ...toPeriodSummary(period),
+      ...schedule,
       ready: blockingIssues.length === 0,
       blockingIssues,
       setup: {
@@ -1269,6 +1280,7 @@ function toPeriodSummary(period: PayrollPeriod) {
     status: period.status,
     version: period.version,
     openedAt: iso(period.openedAt),
+    automaticCalculationError: period.automaticCalculationError ?? null,
   };
 }
 

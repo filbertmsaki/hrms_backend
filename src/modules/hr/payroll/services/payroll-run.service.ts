@@ -103,6 +103,7 @@ import {
 import { PayrollAuditService } from './payroll-audit.service';
 import { PayrollArrearsService } from './payroll-arrears.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
+import { DEFAULT_PAYROLL_REFERENCE_FORMAT, payrollRunReference, periodSettings } from './payroll-period-settings';
 import {
   PayrollWageAdjustmentsService,
   wagesPayable,
@@ -114,6 +115,7 @@ import {
   periodPayableDates,
 } from './payroll-proration';
 import { buildPayrollRunReport } from './payroll-run-report';
+import { loadPayrollAdjustmentReport } from './payroll-adjustment-report';
 import {
   allocatePayrollOrganization,
   loadPayrollOrganizationHistory,
@@ -159,27 +161,29 @@ export class PayrollRunService {
         const run = await manager
           .getRepository(PayrollRun)
           .findOneBy({ companyId, periodId });
-        if (!run)
+        if (!run || run.status === 'CANCELLED')
           throw new NotFoundException(
             'Calculate payroll for this period before downloading the report.',
           );
-        const [user, previous, balances, payslips] = await Promise.all([
-          manager.getRepository(User).findOneOrFail({
-            where: { id: actor.id },
-            select: { first_name: true, last_name: true },
-          }),
-          run.reportContext?.previousPeriodId
-            ? manager.getRepository(PayrollRun).findOneBy({
-                companyId,
-                periodId: run.reportContext.previousPeriodId,
-                status: 'LOCKED',
-              })
-            : null,
-          run.status === 'LOCKED'
-            ? this.settlements.balances(manager, run)
-            : [],
-          this.runPayslips(manager, run),
-        ]);
+        const [user, previous, balances, payslips, adjustments] =
+          await Promise.all([
+            manager.getRepository(User).findOneOrFail({
+              where: { id: actor.id },
+              select: { first_name: true, last_name: true },
+            }),
+            run.reportContext?.previousPeriodId
+              ? manager.getRepository(PayrollRun).findOneBy({
+                  companyId,
+                  periodId: run.reportContext.previousPeriodId,
+                  status: 'LOCKED',
+                })
+              : null,
+            run.status === 'LOCKED'
+              ? this.settlements.balances(manager, run)
+              : [],
+            this.runPayslips(manager, run),
+            loadPayrollAdjustmentReport(manager, period, printedAt),
+          ]);
         return {
           period: run.reportContext?.period ?? period,
           run,
@@ -191,6 +195,7 @@ export class PayrollRunService {
             previous,
             balances,
             payslips,
+            adjustments,
           },
         };
       },
@@ -463,9 +468,12 @@ export class PayrollRunService {
       }),
     ]);
     const pending = levels.find((level) => !level.decision);
-    const canDecide = pending
-      ? await this.canDecideStage(manager, actor, run, levels, pending)
-      : false;
+    const needsNetPayReview = run.results.some((result) => PayrollMoney.toCents(result.netSalary) < 0n);
+    const reference = payrollRunReference(run.reportContext?.settings?.referenceFormat, run, period);
+    const canDecide =
+      run.status === 'CALCULATED' && pending && !needsNetPayReview
+        ? await this.canDecideStage(manager, actor, run, levels, pending)
+        : false;
     const workflow = {
       levels,
       overrides: overrideEvents.flatMap((event) => {
@@ -487,15 +495,20 @@ export class PayrollRunService {
       canReview: canDecide && pending?.name === 'Review',
       canApprove: canDecide && pending?.name === 'Approval',
       canOverride: Boolean(
+        run.status === 'CALCULATED' &&
+        !needsNetPayReview &&
         pending &&
         hasPermission(actor.permissions, 'payroll:workflow-override'),
       ),
       canLock:
         period.status === PayrollPeriodStatusEnum.PROCESSING &&
+        !needsNetPayReview &&
         !pending &&
         this.canLock(actor, run),
     };
-    if (run.status !== 'LOCKED') return { ...run, workflow };
+    if (run.status === 'CANCELLED')
+      return { ...run, reference, results: [], workflow: { ...workflow, levels: [] } };
+    if (run.status !== 'LOCKED') return { ...run, reference, needsNetPayReview, workflow };
     const [payslips, balances] = await Promise.all([
       this.runPayslips(manager, run),
       this.settlements.balances(manager, run),
@@ -508,6 +521,7 @@ export class PayrollRunService {
     const payments = new Map(payslips.map((payslip) => [payslip.id, payslip]));
     return {
       ...run,
+      reference,
       workflow,
       results: run.results.map((result) => {
         const payment = result.publishedPayslipId
@@ -533,12 +547,22 @@ export class PayrollRunService {
     actor: AuthenticatedUser,
     periodId: number,
     expectedVersion: number,
+    automatic = false,
   ) {
     const companyId = await this.companyRunScope(actor);
     const preparedBy = this.access.ensureActorMembershipId(actor);
     return this.dataSource.transaction('REPEATABLE READ', async (manager) => {
       await lockPayrollLifecycle(manager, companyId, false);
       const period = await this.period(manager, companyId, periodId);
+      const settings = await manager.getRepository(PayrollSettings).findOneByOrFail({ companyId });
+      const schedule = periodSettings(period, settings);
+      if (schedule.beforeOpeningPeriod)
+        throw new ConflictException('This period is before the first live payroll period.');
+      if (automatic && (
+        settings.automaticPreparerId !== preparedBy ||
+        period.status !== PayrollPeriodStatusEnum.OPEN ||
+        schedule.processingDate > payrollBusinessDate()
+      )) throw new ConflictException('This period is no longer due for automatic calculation.');
       if (
         ![
           PayrollPeriodStatusEnum.OPEN,
@@ -564,20 +588,26 @@ export class PayrollRunService {
         );
       const repository = manager.getRepository(PayrollRun);
       const existing = await repository.findOneBy({ companyId, periodId });
+      if (existing?.status === 'LOCKED')
+        throw new ConflictException(
+          'Locked payroll requires a linked correction.',
+        );
       if ((existing?.version ?? 0) !== expectedVersion)
         throw new ConflictException(
           'The payroll run changed. Reload before calculating again.',
         );
       const approvalLevels =
-        existing?.approvalLevels?.map(
-          ({ name, levelOrder, approverType, roleId, companyUserId }) => ({
-            name,
-            levelOrder,
-            approverType,
-            roleId,
-            companyUserId,
-          }),
-        ) ?? (await this.configuredLevels(manager, companyId));
+        (existing?.status !== 'CANCELLED'
+          ? existing?.approvalLevels?.map(
+              ({ name, levelOrder, approverType, roleId, companyUserId }) => ({
+                name,
+                levelOrder,
+                approverType,
+                roleId,
+                companyUserId,
+              }),
+            )
+          : undefined) ?? (await this.configuredLevels(manager, companyId));
       const { results, fingerprint, reportContext } =
         await this.calculateResults(manager, actor, period);
       const run = await repository.save(
@@ -596,14 +626,70 @@ export class PayrollRunService {
         }),
       );
       period.status = PayrollPeriodStatusEnum.PROCESSING;
+      period.automaticCalculationError = null;
       await manager.getRepository(PayrollPeriod).save(period);
       await this.auditRun(manager, actor, run, 'calculated', {
         approval_levels: approvalLevels,
         previous_calculation_version: existing?.version ?? null,
+        automatic,
       });
-      await this.syncApprovalActions(manager, run, approvalLevels);
+      await this.syncApprovalActions(manager, run, results.some((result) => PayrollMoney.toCents(result.netSalary) < 0n) ? [] : approvalLevels);
       return run;
     });
+  }
+
+  async cancelCalculation(
+    actor: AuthenticatedUser,
+    periodId: number,
+    version: number,
+    reason: string,
+  ) {
+    return this.withRun(
+      actor,
+      periodId,
+      version,
+      async (manager, period, run) => {
+        if (
+          period.status !== PayrollPeriodStatusEnum.PROCESSING ||
+          !['CALCULATED', 'APPROVED'].includes(run.status)
+        )
+          throw new ConflictException(
+            'Only an unposted payroll calculation can be cancelled.',
+          );
+        if (
+          run.status === 'APPROVED' &&
+          !hasPermission(actor.permissions, 'payroll:runs-approve') &&
+          !hasPermission(actor.permissions, 'payroll:workflow-manage')
+        )
+          throw new ForbiddenException(
+            'Approval or workflow management permission is required to cancel an approved calculation.',
+          );
+        const [posted] = await manager.query<{ exists: boolean }[]>(
+          `
+        SELECT EXISTS (SELECT 1 FROM payroll_arrears_allocations WHERE (company_id,run_id) = ($1,$2))
+          OR EXISTS (SELECT 1 FROM payroll_deduction_allocations WHERE (company_id,run_id) = ($1,$2)) AS exists`,
+          [run.companyId, run.id],
+        );
+        if (
+          posted.exists ||
+          run.results.some(({ publishedPayslipId }) => publishedPayslipId)
+        )
+          throw new ConflictException(
+            'Posted payroll requires a linked correction.',
+          );
+        const previousStatus = run.status;
+        run.status = 'CANCELLED';
+        period.status = PayrollPeriodStatusEnum.OPEN;
+        const saved = await manager.getRepository(PayrollRun).save(run);
+        await manager.getRepository(PayrollPeriod).save(period);
+        await this.syncApprovalActions(manager, saved, []);
+        await this.auditRun(manager, actor, saved, 'calculation_cancelled', {
+          previousStatus,
+          reason: reason.trim(),
+        });
+        return { ...saved, results: [] };
+      },
+    );
   }
 
   async decideApproval(
@@ -652,6 +738,7 @@ export class PayrollRunService {
             'This stage needs its assigned reviewer or approver, independent of preparation and earlier decisions.',
           );
         await this.assertUnchanged(manager, actor, period, run);
+        this.assertPayable(run);
         const previousVersion = run.version;
         pending.decision = {
           companyUserId: memberId,
@@ -720,6 +807,8 @@ export class PayrollRunService {
             'This payroll period has not reached its cutoff date.',
           );
         await this.assertUnchanged(manager, actor, period, run);
+        this.assertPayable(run);
+        const reference = payrollRunReference(run.reportContext?.settings?.referenceFormat, run, period);
         const administrativeHolds = await manager
           .getRepository(EmployeePayrollProfile)
           .findBy({
@@ -746,7 +835,7 @@ export class PayrollRunService {
             actor,
             {
               employee_id: result.employeeId,
-              reference: `RUN-${run.id}-${result.employeeId}`,
+              reference: `${reference}-${result.employeeId}`,
               approval_reference: `INTERNAL-RUN-${run.id}-V${run.version}`,
               confirmed_approved: true,
               period: period.startDate.slice(0, 7),
@@ -1589,9 +1678,14 @@ export class PayrollRunService {
               period,
               row.employeeId,
               last.currency,
+              preview?.arrearsPaymentDate,
             );
+      const cumulativeArrears = [
+        ...(preview?.priorResult?.arrears ?? []),
+        ...arrears,
+      ];
       const arrearsAmounts = new Map<string, string>();
-      for (const { componentCode, amount } of arrears)
+      for (const { componentCode, amount } of cumulativeArrears)
         arrearsAmounts.set(
           componentCode,
           PayrollMoney.add(arrearsAmounts.get(componentCode), amount),
@@ -1621,7 +1715,7 @@ export class PayrollRunService {
         !validation.compensationVersionId ||
         !validation.preview ||
         !validation.ready ||
-        PayrollMoney.toCents(validation.preview.netPay) < 0n
+        (settings.negativeNetSalaryPolicy !== 'REVIEW' && PayrollMoney.toCents(validation.preview.netPay) < 0n)
       )
         throw new ConflictException(
           `Employee #${row.employeeId} is not ready for payroll. ${failedErrors(validation).join(' ')}`,
@@ -1631,7 +1725,7 @@ export class PayrollRunService {
         if (!arrearsAmounts.has(line.code)) return line;
         const original = [
           ...new Set(
-            arrears
+            cumulativeArrears
               .filter(({ componentCode }) => componentCode === line.code)
               .map(({ sourcePeriod }) => sourcePeriod.slice(0, 7)),
           ),
@@ -1745,7 +1839,7 @@ export class PayrollRunService {
         compensationVersionId: validation.compensationVersionId,
         compensationVersionIds: versions.map((version) => version.id),
         currency: last.currency,
-        basicSalary: calculation.basicSalary,
+        basicSalary: lines.find(({ code }) => code === 'BASIC')?.amount ?? calculation.basicSalary,
         proration: calculation.snapshot,
         ...(organizationalAllocations && { organizationalAllocations }),
         grossSalary: validation.preview.grossPay,
@@ -1877,6 +1971,10 @@ export class PayrollRunService {
         paymentDate: period.paymentDate,
       },
       previousPeriodId: previous?.id ?? null,
+      settings: {
+        ...periodSettings(period, settings),
+        referenceFormat: settings.runReferenceFormat ?? DEFAULT_PAYROLL_REFERENCE_FORMAT,
+      },
       movements: period.reportMovements,
       excluded: [
         ...new Map(
@@ -1961,6 +2059,11 @@ export class PayrollRunService {
     // The already approved financial amounts are identical.
     run.results = results;
     run.reportContext = reportContext;
+  }
+
+  private assertPayable(run: PayrollRun) {
+    if (run.results.some((result) => PayrollMoney.toCents(result.netSalary) < 0n))
+      throw new ConflictException('Resolve negative net pay and recalculate before approving or locking payroll.');
   }
 
   private async withRun(

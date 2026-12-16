@@ -27,19 +27,29 @@ import type {
   ReviseRecoveryScheduleDto,
   SubmitDeductionRefundDto,
   UploadDeductionDocumentDto,
+  UploadRecoveryConsentDto,
 } from '../dto/employee-deduction.dto';
 import { PayrollPeriod } from '../entities/payroll-calendar.entities';
+import { PayrollAccountingMapping } from '../entities/payroll-accounting.entities';
 import { PayrollAuditLog } from '../entities/payroll-audit-log.entity';
 import type { PayrollRun } from '../entities/payroll-run.entity';
 import { PayrollSettings } from '../entities/payroll-settings.entity';
 import { SalaryComponent } from '../entities/salary-component.entity';
 import {
+  PayrollApprovalWorkflowTypeEnum,
+  PayrollPostingEventEnum,
   PayrollRecordStatusEnum,
   SalaryComponentCategoryEnum,
 } from '../payroll.enums';
 import { lockPayrollLifecycle } from './payroll-change-window';
 import { PayrollAuditService } from './payroll-audit.service';
 import { PayrollMoney as Money } from './payroll-money.util';
+import { payrollAdjustmentChannels } from './payroll-adjustment-reminders.service';
+import {
+  decideAdjustmentApproval,
+  snapshotAdjustmentApproval,
+  type AdjustmentApprovalLevel,
+} from './payroll-adjustment-approval';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 
 type Category = DraftDeductionCategoryDto & {
@@ -68,6 +78,8 @@ type Deduction = DraftEmployeeDeductionDto & {
   source_period_id: number | null;
   source_earning_code: string | null;
   proposed_overpayment: string | null;
+  consent_requested_on: string | null;
+  approval_levels: AdjustmentApprovalLevel[];
 };
 
 export type PayrollDeductionApplication = {
@@ -78,6 +90,11 @@ export type PayrollDeductionApplication = {
   amount: string;
   outstandingAfter?: string;
   lossDamage?: true;
+};
+
+type ReceiptJournalAccounts = {
+  debitAccountId: number;
+  creditAccountId: number;
 };
 
 /** Recovered through Staff Finance schedules, never as a deduction case. */
@@ -326,10 +343,10 @@ export class EmployeeDeductionsService {
   }
 
   /**
-   * Files a case may cite: those added for payroll, or already verified. Other
+   * Files a recovery or arrears case may cite: those added for payroll, or already verified. Other
    * personal files on the employee record are not exposed to payroll.
    */
-  private usableDocument(company: number, employeeId: number, id?: number) {
+  usableDocument(company: number, employeeId: number, id?: number) {
     const employeeFile = {
       ...(id && { id }),
       company_id: company,
@@ -342,7 +359,7 @@ export class EmployeeDeductionsService {
     ];
   }
 
-  private documentSummary(document: Document) {
+  documentSummary(document: Document) {
     return {
       id: document.id,
       title: document.title,
@@ -665,7 +682,7 @@ export class EmployeeDeductionsService {
     return this.dataSource.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, company);
       const row = await this.deduction(manager, company, id);
-      await this.employeeScope(
+      const employee = await this.employeeScope(
         actor,
         company,
         row.employee_id,
@@ -693,6 +710,7 @@ export class EmployeeDeductionsService {
         return existing;
       }
       let amount = Money.toCents(dto.amount);
+      let journal: ReceiptJournalAccounts | undefined;
       if (dto.reverses_id) {
         const [original] = await manager.query<DirectRepayment[]>(
           `
@@ -708,6 +726,11 @@ export class EmployeeDeductionsService {
             'Choose an unreversed repayment and a valid reversal date.',
           );
         amount = Money.toCents(original.amount);
+        [journal] = await manager.query<ReceiptJournalAccounts[]>(
+          `SELECT credit_account_id AS "debitAccountId", debit_account_id AS "creditAccountId"
+           FROM payroll_recovery_receipt_journal WHERE (company_id,receipt_id) = ($1,$2)`,
+          [company, original.id],
+        );
       } else {
         const [balance] = await manager.query<{ allocated: string }[]>(
           `
@@ -723,6 +746,26 @@ export class EmployeeDeductionsService {
           throw new ConflictException(
             'Repayments require an approved recovery and cannot exceed its unallocated balance.',
           );
+        const mapping = await manager
+          .getRepository(PayrollAccountingMapping)
+          .findOne({
+            where: {
+              companyId: company,
+              postingEvent: PayrollPostingEventEnum.RECOVERY_RECEIPT,
+            },
+            relations: { debitAccount: true, creditAccount: true },
+          });
+        if (
+          !mapping ||
+          mapping.debitAccount.companyId !== company ||
+          mapping.creditAccount.companyId !== company ||
+          mapping.debitAccount.status !== PayrollRecordStatusEnum.ACTIVE ||
+          mapping.creditAccount.status !== PayrollRecordStatusEnum.ACTIVE
+        )
+          throw new ConflictException(
+            'Configure the direct recovery receipt posting rule in Payroll Settings.',
+          );
+        journal = mapping;
       }
       const [saved] = await manager.query<DirectRepayment[]>(
         `
@@ -741,6 +784,36 @@ export class EmployeeDeductionsService {
           dto.reverses_id ?? null,
         ],
       );
+      if (journal)
+        await manager.query(
+          `INSERT INTO payroll_recovery_receipt_journal (company_id,deduction_id,receipt_id,debit_account_id,credit_account_id)
+           VALUES ($1,$2,$3,$4,$5)`,
+          [
+            company,
+            id,
+            saved.id,
+            journal.debitAccountId,
+            journal.creditAccountId,
+          ],
+        );
+      if (!dto.reverses_id) {
+        const [balance] = await manager.query<{ confirmed: string }[]>(
+          `
+          SELECT (COALESCE(payroll,0) + COALESCE(direct,0))::text AS confirmed
+          FROM payroll_recovery_balances WHERE (company_id,deduction_id) = ($1,$2)`,
+          [company, id],
+        );
+        if (Money.toCents(balance?.confirmed) === Money.toCents(row.amount))
+          await this.notifyRecovery(
+            manager,
+            company,
+            id,
+            employee.company_user_id,
+            `completed:${saved.id}`,
+            'Recovery completed',
+            'Your recovery balance has been settled. Review your payment history in My Finance.',
+          );
+      }
       await this.audit.log(
         {
           actor,
@@ -1129,7 +1202,7 @@ export class EmployeeDeductionsService {
       );
     }
     if (basis === 'LOSS_DAMAGE')
-      await this.requireMainlandLossRules(this.dataSource.manager, company);
+      await this.requireLossRules(this.dataSource.manager, company);
     if (dto.effective_to && dto.effective_to < dto.effective_from) {
       throw new BadRequestException(
         'The policy end date precedes the start date.',
@@ -1285,7 +1358,7 @@ export class EmployeeDeductionsService {
     return this.dataSource.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, company);
       const category = await this.category(manager, company, dto.category_id);
-      await this.assertEligible(manager, company, category, dto);
+      await this.assertEligible(manager, company, category, dto, false, true);
       const [row] = await manager.query<Deduction[]>(
         `INSERT INTO payroll_employee_deductions
              (company_id, employee_id, category_id, initial_period_id, reference, reason, currency,
@@ -1429,19 +1502,33 @@ export class EmployeeDeductionsService {
           'Enter the verified recoverable amount within the proposed maximum and a valid installment.',
         );
       const category = await this.category(manager, company, row.category_id);
-      await this.assertEligible(manager, company, category, { ...row, ...dto });
+      const unchanged =
+        amount === Money.toCents(row.amount) &&
+        installment === Money.toCents(row.installment_amount) &&
+        dto.evidence_id === row.evidence_id;
+      const consentId = dto.consent_id ?? (unchanged ? row.consent_id : null);
+      await this.assertEligible(
+        manager,
+        company,
+        category,
+        { ...row, ...dto, consent_id: consentId ?? undefined },
+        false,
+        true,
+      );
       await manager.query(
         `
         UPDATE payroll_employee_deductions SET amount = $3, evidence_id = $4, consent_id = $5,
-          installment_amount = $6, version = version + 1 WHERE company_id = $1 AND id = $2
+          installment_amount = $6, consent_requested_on = CASE WHEN $7 THEN consent_requested_on ELSE NULL END,
+          version = version + 1 WHERE company_id = $1 AND id = $2
       `,
         [
           company,
           id,
           dto.amount,
           dto.evidence_id,
-          dto.consent_id,
+          consentId,
           dto.installment_amount ?? null,
+          unchanged,
         ],
       );
       await this.audit.log(
@@ -1453,7 +1540,7 @@ export class EmployeeDeductionsService {
           summary: {
             amount: dto.amount,
             evidenceId: dto.evidence_id,
-            consentId: dto.consent_id,
+            consentId,
           },
         },
         manager,
@@ -1511,8 +1598,32 @@ export class EmployeeDeductionsService {
           'A different member must review this case.',
         );
       }
+      const approval =
+        action === 'approve' || action === 'reject'
+          ? await decideAdjustmentApproval(
+              manager,
+              company,
+              row.approval_levels,
+              member,
+              action === 'approve' ? 'APPROVE' : 'REJECT',
+              dto.reason.trim(),
+            )
+          : null;
+      const levels =
+        action === 'submit'
+          ? await snapshotAdjustmentApproval(
+              manager,
+              company,
+              PayrollApprovalWorkflowTypeEnum.RECOVERY,
+              member,
+              employee.company_user_id,
+            )
+          : (approval?.levels ?? row.approval_levels);
       const target =
-        action === 'resume' && !row.approved_by ? 'SUBMITTED' : operation.to;
+        (action === 'resume' && !row.approved_by) ||
+        (action === 'approve' && approval?.final === false)
+          ? 'SUBMITTED'
+          : operation.to;
       if (
         action === 'approve' ||
         action === 'submit' ||
@@ -1569,16 +1680,18 @@ export class EmployeeDeductionsService {
       await manager.query(
         `UPDATE payroll_employee_deductions
             SET status = $3, approved_by = CASE WHEN $4 THEN $5 ELSE approved_by END,
-              notified_on = CASE WHEN $6 THEN $7::date ELSE notified_on END, version = version + 1
+              notified_on = CASE WHEN $6 THEN $7::date ELSE notified_on END, approval_levels = $8::jsonb,
+              version = version + 1
           WHERE company_id = $1 AND id = $2`,
         [
           company,
           id,
           target,
-          action === 'approve',
+          action === 'approve' && target === 'APPROVED',
           member,
           action === 'submit',
           payrollBusinessDate(),
+          JSON.stringify(levels),
         ],
       );
       if (action === 'submit' && employee.company_user_id) {
@@ -1594,10 +1707,29 @@ export class EmployeeDeductionsService {
             entity_id: String(id),
             action_url: '/dashboard/me/finance/deductions',
             dedupe_key: `employee-deduction:${id}:submitted`,
+            event_key: 'payroll.recovery.submitted',
+            channels: payrollAdjustmentChannels,
           },
           manager,
         );
       }
+      const changes: Record<string, string> = {
+        approve: 'Recovery approved',
+        reject: 'Recovery rejected',
+        suspend: 'Recovery suspended',
+        resume: 'Recovery review updated',
+        waive: 'Recovery waived',
+      };
+      if (changes[action] && !(action === 'approve' && target !== 'APPROVED'))
+        await this.notifyRecovery(
+          manager,
+          company,
+          id,
+          employee.company_user_id,
+          `${action}:${row.version}`,
+          changes[action],
+          'Your recovery record has changed. Open My Finance to review the update.',
+        );
       await this.audit.log(
         {
           actor,
@@ -1608,6 +1740,7 @@ export class EmployeeDeductionsService {
             from: row.status,
             to: target,
             reason: dto.reason.trim(),
+            stage: approval?.stage,
           },
         },
         manager,
@@ -1621,7 +1754,9 @@ export class EmployeeDeductionsService {
     const member = this.access.ensureActorMembershipId(actor);
     return this.dataSource.query<Array<Record<string, unknown>>>(
       `SELECT d.id, d.version, d.reference, d.reason, d.amount::text, d.currency, d.status,
-              d.notified_on::text, d.acknowledged_at, d.dispute_reason, c.name AS category,
+              COALESCE(d.notified_on,d.consent_requested_on)::text AS notified_on,
+              d.consent_requested_on::text, (d.consent_id IS NOT NULL) AS consent_received,
+              d.acknowledged_at, d.dispute_reason, c.name AS category,
               d.installment_amount::text, p.name AS starting_period,
               CASE WHEN d.status = 'APPROVED' AND coalesce(a.payroll,0) + coalesce(a.direct,0) = d.amount
                 THEN 'COMPLETED' ELSE d.status END AS settlement_status,
@@ -1643,10 +1778,158 @@ export class EmployeeDeductionsService {
              WHERE (s.company_id,s.deduction_id) = (d.company_id,d.id) ORDER BY id DESC LIMIT 1)
              AND period.status IN ('SCHEDULED','OPEN','PROCESSING') AND coalesce(a.allocated,0) < d.amount
          ) schedule ON true
-        WHERE d.company_id = $1 AND e.company_user_id = $2 AND d.notified_on IS NOT NULL
+        WHERE d.company_id = $1 AND e.company_user_id = $2 AND (d.notified_on IS NOT NULL OR d.consent_requested_on IS NOT NULL)
         ORDER BY d.id DESC LIMIT 100`,
       [company, member],
     );
+  }
+
+  async requestConsent(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: DecideEmployeeDeductionDto,
+  ) {
+    const company = this.access.ensureActorCompanyId(actor);
+    const member = this.access.ensureActorMembershipId(actor);
+    return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, company);
+      const row = await this.deduction(manager, company, id);
+      const employee = await this.employeeScope(
+        actor,
+        company,
+        row.employee_id,
+        'payroll:deductions-prepare',
+        manager,
+      );
+      if (row.prepared_by !== member)
+        throw new ForbiddenException(
+          'Only the case preparer can request consent.',
+        );
+      const category = await this.category(manager, company, row.category_id);
+      if (
+        row.status !== 'DRAFT' ||
+        row.version !== dto.expected_version ||
+        row.consent_id ||
+        !category.requires_consent
+      )
+        throw new ConflictException(
+          'Only a current draft requiring written consent is eligible.',
+        );
+      if (!employee.company_user_id)
+        throw new ConflictException(
+          'An employee account is required to request consent.',
+        );
+      await this.assertEligible(manager, company, category, row, false, true);
+      if (row.consent_requested_on) return { requested: true };
+      await manager.query(
+        `UPDATE payroll_employee_deductions SET consent_requested_on = $3::date, version = version + 1
+         WHERE (company_id,id) = ($1,$2)`,
+        [company, id, payrollBusinessDate()],
+      );
+      await this.notifications.createAndPush(
+        {
+          company_id: company,
+          receiver_company_user_id: employee.company_user_id,
+          sender_company_user_id: member,
+          title: 'Written consent requested',
+          message:
+            'Review the proposed payroll deduction in My Finance and attach your signed consent if you agree.',
+          related_module: 'PAYROLL',
+          entity_type: 'EMPLOYEE_DEDUCTION',
+          entity_id: String(id),
+          action_url: '/dashboard/me/finance/deductions',
+          dedupe_key: `employee-deduction:${id}:consent:${row.version}`,
+          event_key: 'payroll.recovery.consent_requested',
+          channels: payrollAdjustmentChannels,
+        },
+        manager,
+      );
+      await this.audit.log(
+        {
+          actor,
+          entityType: 'EMPLOYEE_DEDUCTION',
+          entityId: id,
+          action: 'employee_deduction.consent_requested',
+          summary: {
+            amount: row.amount,
+            installment: row.installment_amount,
+            reason: dto.reason.trim(),
+          },
+        },
+        manager,
+      );
+      return { requested: true };
+    });
+  }
+
+  async uploadConsent(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: UploadRecoveryConsentDto,
+  ) {
+    const company = this.access.ensureActorCompanyId(actor);
+    const member = this.access.ensureActorMembershipId(actor);
+    return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, company);
+      const row = await this.deduction(manager, company, id);
+      if (
+        !(await manager.getRepository(Employee).existsBy({
+          company_id: company,
+          id: row.employee_id,
+          company_user_id: member,
+        }))
+      )
+        throw new NotFoundException('Deduction consent request not found.');
+      if (
+        row.status !== 'DRAFT' ||
+        !row.consent_requested_on ||
+        row.consent_id ||
+        row.version !== dto.expected_version
+      )
+        throw new ConflictException(
+          'The consent request has changed or is closed.',
+        );
+      const document = await this.documents.upload(
+        {
+          companyId: company,
+          entityType: DocumentEntityTypeEnum.EMPLOYEE,
+          entityId: row.employee_id,
+          module: DocumentModuleEnum.PAYROLL,
+          documentTypeCode: 'DEDUCTION_CONSENT',
+          title: `Signed recovery consent #${id}`,
+          file: dto.file,
+          uploadedByCompanyUserId: member,
+          directorySegments: [
+            'payroll',
+            String(company),
+            'deductions',
+            String(row.employee_id),
+          ],
+          fileNamePrefix: 'deduction-consent',
+        },
+        manager,
+      );
+      await manager.query(
+        `UPDATE payroll_employee_deductions SET consent_id = $3, version = version + 1
+         WHERE (company_id,id) = ($1,$2)`,
+        [company, id, document.id],
+      );
+      await this.audit.log(
+        {
+          actor,
+          entityType: 'EMPLOYEE_DEDUCTION',
+          entityId: id,
+          action: 'employee_deduction.consent_uploaded',
+          summary: {
+            documentId: document.id,
+            amount: row.amount,
+            installment: row.installment_amount,
+          },
+        },
+        manager,
+      );
+      return { recorded: true };
+    });
   }
 
   async respond(
@@ -1688,6 +1971,17 @@ export class EmployeeDeductionsService {
                 version = version + 1 WHERE company_id = $1 AND id = $2`,
         [company, id, dispute, dto.reason?.trim() ?? null, member],
       );
+      if (dispute)
+        await this.notifyRecovery(
+          manager,
+          company,
+          id,
+          row.prepared_by,
+          `disputed:${row.version}`,
+          'Payroll recovery disputed',
+          'Review the employee response in the recovery register.',
+          '/dashboard/payroll/deductions',
+        );
       await this.audit.log(
         {
           actor,
@@ -1702,6 +1996,40 @@ export class EmployeeDeductionsService {
       );
       return { recorded: true };
     });
+  }
+
+  private async notifyRecovery(
+    manager: EntityManager,
+    company: number,
+    id: number,
+    recipient: number | null,
+    event: string,
+    title: string,
+    message: string,
+    url = '/dashboard/me/finance/deductions',
+  ) {
+    if (!recipient) return;
+    const [active] = await manager.query<{ id: number }[]>(
+      `SELECT id FROM company_users WHERE (company_id,id) = ($1,$2) AND status = 'active'`,
+      [company, recipient],
+    );
+    if (!active) return;
+    await this.notifications.createAndPush(
+      {
+        company_id: company,
+        receiver_company_user_id: recipient,
+        title,
+        message,
+        related_module: 'PAYROLL',
+        entity_type: 'EMPLOYEE_DEDUCTION',
+        entity_id: id,
+        action_url: url,
+        dedupe_key: `employee-deduction:${id}:${event}`,
+        event_key: `payroll.recovery.${event.split(':')[0]}`,
+        channels: payrollAdjustmentChannels,
+      },
+      manager,
+    );
   }
 
   async applications(
@@ -1762,8 +2090,7 @@ export class EmployeeDeductionsService {
     const gross = Money.toCents(pay.gross);
     const net = Money.toCents(pay.net);
     const lossRows = rows.filter((row) => row.legal_basis === 'LOSS_DAMAGE');
-    if (lossRows.length)
-      await this.requireMainlandLossRules(manager, period.companyId);
+    if (lossRows.length) await this.requireLossRules(manager, period.companyId);
     const available = rows.reduce(
       (limit, row) => minimum(limit, net - Money.toCents(row.protected_net)),
       net,
@@ -1776,6 +2103,7 @@ export class EmployeeDeductionsService {
           minimum(limit, percentageFloor(gross, row.aggregate_percent)),
         available,
       );
+    // Mainland ELRA s.29(2) and Zanzibar Employment Act s.103(2) cap this group at a quarter of monetary pay.
     const lossLimit = lossRows.reduce(
       (limit, row) =>
         minimum(limit, percentageFloor(gross, row.aggregate_percent)),
@@ -1944,9 +2272,10 @@ export class EmployeeDeductionsService {
     category: Category,
     dto: DraftEmployeeDeductionDto,
     verified = false,
+    allowMissingConsent = false,
   ) {
     if (category.legal_basis === 'LOSS_DAMAGE')
-      await this.requireMainlandLossRules(manager, company);
+      await this.requireLossRules(manager, company);
     const period = await manager
       .getRepository(PayrollPeriod)
       .findOneBy({ companyId: company, id: dto.initial_period_id });
@@ -1965,7 +2294,7 @@ export class EmployeeDeductionsService {
       ((category.requires_document ||
         ('source_period_id' in dto && dto.source_period_id)) &&
         !dto.evidence_id) ||
-      (category.requires_consent && !dto.consent_id)
+      (category.requires_consent && !dto.consent_id && !allowMissingConsent)
     ) {
       throw new BadRequestException(
         'The policy requires supporting evidence or written consent.',
@@ -1997,14 +2326,14 @@ export class EmployeeDeductionsService {
     await this.requireComponent(manager, company, category.component_code);
   }
 
-  private async requireMainlandLossRules(
-    manager: EntityManager,
-    company: number,
-  ) {
+  private async requireLossRules(manager: EntityManager, company: number) {
     const settings = await manager
       .getRepository(PayrollSettings)
       .findOneBy({ companyId: company });
-    if (settings?.jurisdictionCode !== 'TZ_MAINLAND')
+    if (
+      !settings ||
+      !['TZ_MAINLAND', 'TZ_ZANZIBAR'].includes(settings.jurisdictionCode)
+    )
       throw new ConflictException(
         'Configure the applicable jurisdiction’s loss or damage rules before processing this recovery.',
       );

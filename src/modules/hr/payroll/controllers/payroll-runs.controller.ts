@@ -27,6 +27,7 @@ import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import {
   PayrollPeriodInputDto,
+  CancelPayrollCalculationDto,
   PayrollRunVersionDto,
   PayrollRunOverrideDto,
   PayrollMovementDto,
@@ -133,6 +134,21 @@ export class PayrollRunsController {
     @Body() dto: PayrollRunVersionDto,
   ) {
     return this.runs.calculate(req.user, periodId, dto.expected_version);
+  }
+
+  @Post('periods/:periodId/cancel-calculation')
+  @Permissions('payroll:runs-process')
+  cancelCalculation(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: CancelPayrollCalculationDto,
+  ) {
+    return this.runs.cancelCalculation(
+      req.user,
+      periodId,
+      dto.expected_version,
+      dto.reason,
+    );
   }
 
   @Get('periods/:periodId/movements')

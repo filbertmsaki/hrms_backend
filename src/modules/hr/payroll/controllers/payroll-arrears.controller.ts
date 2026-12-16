@@ -5,6 +5,7 @@ import {
   Get,
   Header,
   Param,
+  ParseBoolPipe,
   ParseEnumPipe,
   ParseIntPipe,
   Post,
@@ -19,6 +20,7 @@ import {
   Permissions,
   PermissionsAny,
 } from '../../../../common/decorators/permissions.decorator';
+import { createDownloadStream } from '../../../files/file-download.util';
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
@@ -28,8 +30,19 @@ import {
   PayrollArrearsDecisionDto,
   PayrollArrearsPolicyDto,
   PayrollArrearsQueryDto,
+  QueuePayrollAdjustmentJobsDto,
+  ReviseArrearsScheduleDto,
+  UploadArrearsEvidenceDto,
 } from '../dto/payroll-arrears.dto';
+import {
+  CreatePayrollStatutoryCorrectionDto,
+  DecidePayrollStatutoryCorrectionDto,
+  PayrollStatutoryCorrectionQueryDto,
+} from '../dto/payroll-statutory-correction.dto';
 import { PayrollArrearsService } from '../services/payroll-arrears.service';
+import { PayrollAdjustmentJobsService } from '../services/payroll-adjustment-jobs.service';
+import { PayrollAdjustmentOverviewService } from '../services/payroll-adjustment-overview.service';
+import { PayrollStatutoryCorrectionsService } from '../services/payroll-statutory-corrections.service';
 import {
   arrearsExportFormats,
   exportArrears,
@@ -40,7 +53,52 @@ type Authed = Request & { user: AuthenticatedUser };
 @Controller('payroll')
 @UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
 export class PayrollArrearsController {
-  constructor(private readonly arrears: PayrollArrearsService) {}
+  constructor(
+    private readonly arrears: PayrollArrearsService,
+    private readonly corrections: PayrollStatutoryCorrectionsService,
+    private readonly jobs: PayrollAdjustmentJobsService,
+    private readonly adjustmentOverview: PayrollAdjustmentOverviewService,
+  ) {}
+
+  @Get('arrears/overview')
+  @Header('Cache-Control', 'private, no-store')
+  @Permissions('payroll:arrears-read')
+  overview(
+    @Req() req: Authed,
+    @Query('assigned_companies', new ParseBoolPipe({ optional: true }))
+    assigned?: boolean,
+  ) {
+    return this.adjustmentOverview.overview(req.user, assigned ?? false);
+  }
+
+  @Get('statutory-corrections')
+  @Header('Cache-Control', 'private, no-store')
+  @Permissions('payroll:arrears-read')
+  statutoryCorrections(
+    @Req() req: Authed,
+    @Query() filters: PayrollStatutoryCorrectionQueryDto,
+  ) {
+    return this.corrections.list(req.user, filters);
+  }
+
+  @Post('statutory-corrections')
+  @Permissions('payroll:arrears-prepare')
+  createStatutoryCorrection(
+    @Req() req: Authed,
+    @Body() dto: CreatePayrollStatutoryCorrectionDto,
+  ) {
+    return this.corrections.create(req.user, dto);
+  }
+
+  @Post('statutory-corrections/:id/decision')
+  @Permissions('payroll:arrears-approve')
+  decideStatutoryCorrection(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DecidePayrollStatutoryCorrectionDto,
+  ) {
+    return this.corrections.decide(req.user, id, dto);
+  }
 
   @Get('arrears')
   @Header('Cache-Control', 'private, no-store')
@@ -72,11 +130,52 @@ export class PayrollArrearsController {
     );
   }
 
+  @Post('arrears/evidence')
+  @Permissions('payroll:arrears-prepare')
+  uploadEvidence(@Req() req: Authed, @Body() dto: UploadArrearsEvidenceDto) {
+    return this.arrears.uploadEvidence(req.user, dto);
+  }
+
+  @Get('arrears/:id/evidence')
+  @Header('Cache-Control', 'private, no-store')
+  @Permissions('payroll:arrears-read')
+  async downloadEvidence(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return createDownloadStream(
+      await this.arrears.downloadEvidence(req.user, id),
+    );
+  }
+
+  @Post('arrears/:id/evidence/verify')
+  @Permissions('payroll:arrears-approve')
+  verifyEvidence(@Req() req: Authed, @Param('id', ParseIntPipe) id: number) {
+    return this.arrears.verifyEvidence(req.user, id);
+  }
+
   @Get('arrears/:id/history')
   @Header('Cache-Control', 'private, no-store')
   @Permissions('payroll:arrears-read')
   history(@Req() req: Authed, @Param('id', ParseIntPipe) id: number) {
     return this.arrears.events(req.user, id);
+  }
+
+  @Get('arrears/:id/schedule-options')
+  @Header('Cache-Control', 'private, no-store')
+  @Permissions('payroll:arrears-approve')
+  scheduleOptions(@Req() req: Authed, @Param('id', ParseIntPipe) id: number) {
+    return this.arrears.scheduleOptions(req.user, id);
+  }
+
+  @Post('arrears/:id/schedule')
+  @Permissions('payroll:arrears-approve')
+  schedule(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReviseArrearsScheduleDto,
+  ) {
+    return this.arrears.reviseSchedule(req.user, id, dto);
   }
 
   @Get('arrears/export/:format')
@@ -117,6 +216,28 @@ export class PayrollArrearsController {
   @Permissions('payroll:arrears-generate')
   generate(@Req() req: Authed, @Body() dto: GenerateSalaryArrearsDto) {
     return this.arrears.generate(req.user, dto);
+  }
+
+  @Get('arrears/jobs')
+  @Header('Cache-Control', 'private, no-store')
+  @Permissions('payroll:arrears-generate')
+  generationJobs(@Req() req: Authed) {
+    return this.jobs.list(req.user);
+  }
+
+  @Post('arrears/jobs')
+  @Permissions('payroll:arrears-generate')
+  queueGeneration(
+    @Req() req: Authed,
+    @Body() dto: QueuePayrollAdjustmentJobsDto,
+  ) {
+    return this.jobs.enqueue(req.user, dto);
+  }
+
+  @Post('arrears/jobs/:id/retry')
+  @Permissions('payroll:arrears-generate')
+  retryGeneration(@Req() req: Authed, @Param('id', ParseIntPipe) id: number) {
+    return this.jobs.retry(req.user, id);
   }
 
   @Post('arrears/:id/decision')

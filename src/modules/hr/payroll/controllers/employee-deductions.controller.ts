@@ -33,6 +33,7 @@ import {
   ReviseRecoveryScheduleDto,
   SubmitDeductionRefundDto,
   UploadDeductionDocumentDto,
+  UploadRecoveryConsentDto,
 } from '../dto/employee-deduction.dto';
 import {
   EmployeeDeductionsService,
@@ -62,6 +63,26 @@ export class EmployeeDeductionsController {
     @Body() dto: EmployeeDeductionResponseDto,
   ) {
     return this.deductions.respond(req.user, id, dto);
+  }
+
+  @Post('my-deductions/:id/consent')
+  @Permissions('payroll:payslips-self')
+  uploadConsent(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UploadRecoveryConsentDto,
+  ) {
+    return this.deductions.uploadConsent(req.user, id, dto);
+  }
+
+  @Post('employee-deductions/:id/consent-request')
+  @Permissions('payroll:deductions-prepare')
+  requestConsent(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DecideEmployeeDeductionDto,
+  ) {
+    return this.deductions.requestConsent(req.user, id, dto);
   }
 
   @Get('deduction-categories')

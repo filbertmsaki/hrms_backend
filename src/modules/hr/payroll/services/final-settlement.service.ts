@@ -845,9 +845,18 @@ export class FinalSettlementService {
         lines,
         priorResult: previous,
         priorCashPaid: priorPayroll?.cash_paid,
-        includeScheduledArrears: dto.route === 'REGULAR',
+        includeScheduledArrears: true,
+        arrearsPaymentDate:
+          dto.route === 'REGULAR' ? period.paymentDate : exitDate,
       });
     const baseline = await calc([]);
+    if (
+      baseline.arrears?.length &&
+      dto.earnings?.some(({ kind }) => kind === 'ARREARS')
+    )
+      throw new ConflictException(
+        'Reconcile manual arrears with the approved arrears register before preparing this settlement.',
+      );
     const monthlyBasic = baseline.proration?.monthlyBasicSalary;
     if (!monthlyBasic || baseline.currency !== 'TZS')
       throw new ConflictException(

@@ -5,6 +5,7 @@ import {
   IsArray,
   IsBoolean,
   IsDateString,
+  IsDefined,
   IsIn,
   IsInt,
   IsOptional,
@@ -209,6 +210,17 @@ export class EmployeeDeductionResponseDto {
   reason?: string;
 }
 
+export class UploadRecoveryConsentDto {
+  @IsInt()
+  @Min(1)
+  expected_version: number;
+
+  @IsDefined()
+  @ValidateNested()
+  @Type(() => Base64FileDto)
+  file: Base64FileDto;
+}
+
 export class RecordRecoveryRepaymentDto {
   @IsOptional()
   @Matches(/^\d{1,16}(\.\d{1,2})?$/)
@@ -244,9 +256,10 @@ export class AuthorizeProposedRecoveryDto {
   @Min(1)
   evidence_id: number;
 
+  @IsOptional()
   @IsInt()
   @Min(1)
-  consent_id: number;
+  consent_id?: number;
 
   @IsOptional()
   @Matches(/^\d{1,16}(\.\d{1,2})?$/)

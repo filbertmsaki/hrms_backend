@@ -158,6 +158,13 @@ export class PayrollRunVersionDto {
   expected_version: number;
 }
 
+export class CancelPayrollCalculationDto extends PayrollRunVersionDto {
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(2000)
+  reason: string;
+}
+
 export class PayrollWorkflowOverrideDto extends PayrollRunVersionDto {
   @IsString()
   @Matches(/\S/, { message: 'Enter a reason for the override.' })

@@ -115,6 +115,27 @@ export class SavePayrollSettingsDto extends ExpectedVersionDto {
   @Max(12)
   financial_year_start_month: number;
 
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-01$/)
+  opening_period_start?: string | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(31)
+  processing_lead_days?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  automatic_preparer_id?: number | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  run_reference_format?: string;
+
   @IsInt()
   @Min(1)
   @Max(31)
@@ -135,8 +156,12 @@ export class SavePayrollSettingsDto extends ExpectedVersionDto {
 
   @IsInt()
   @Min(0)
-  @Max(4)
+  @Max(2)
   decimal_precision: number;
+
+  @IsOptional()
+  @IsIn(['HALF_UP', 'HALF_EVEN', 'DOWN'])
+  rounding_mode?: import('../services/payroll-period-settings').PayrollRoundingMode;
 
   @IsEnum(PayrollPaymentMethodEnum)
   payment_method: PayrollPaymentMethodEnum;
@@ -184,6 +209,10 @@ export class PayrollMonthRuleDto {
 }
 
 export class CreatePayrollCalendarDto {
+  @IsOptional()
+  @IsBoolean()
+  inherit_company_days?: boolean;
+
   @Transform(toCode)
   @IsString()
   @Matches(CODE_PATTERN, { message: CODE_MESSAGE })
@@ -238,6 +267,10 @@ export class CreatePayrollCalendarDto {
 }
 
 export class UpdatePayrollCalendarDto extends ExpectedVersionDto {
+  @IsOptional()
+  @IsBoolean()
+  inherit_company_days?: boolean;
+
   @IsOptional()
   @IsString()
   @MinLength(2)

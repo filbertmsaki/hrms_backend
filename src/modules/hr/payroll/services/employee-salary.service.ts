@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, MoreThan, Repository } from 'typeorm';
@@ -22,6 +23,7 @@ import { NotificationPriorityEnum } from '../../../notifications/enums/notificat
 import { NotificationTypeEnum } from '../../../notifications/enums/notification-type.enum';
 import { NotificationsService } from '../../../notifications/notifications.service';
 import { DefaultAvatarsService } from '../../default-avatars/default-avatars.service';
+import { PayrollAdjustmentJobsService } from './payroll-adjustment-jobs.service';
 import {
   EmployeeCompensationVersion,
   EmployeeCompensationVersionStatusEnum,
@@ -314,6 +316,7 @@ export class EmployeeSalaryService {
     private readonly companies: CompaniesService,
     private readonly notificationsService: NotificationsService,
     private readonly defaultAvatarsService: DefaultAvatarsService,
+    @Optional() private readonly adjustmentJobs?: PayrollAdjustmentJobsService,
   ) {}
 
   async listEligibleApprovers(actor: AuthenticatedUser) {
@@ -983,6 +986,7 @@ export class EmployeeSalaryService {
     const version = await manager
       .getRepository(EmployeeCompensationVersion)
       .save(pending);
+    await this.adjustmentJobs?.enqueueApprovedCompensation(manager, version);
     await this.auditService.log(
       {
         actor,

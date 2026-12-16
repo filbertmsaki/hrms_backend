@@ -67,6 +67,9 @@ export class PayrollCalendar {
   @Column({ name: 'cutoff_day', type: 'smallint' })
   cutoffDay: number;
 
+  @Column({ name: 'inherit_company_days', default: false })
+  inheritCompanyDays: boolean;
+
   /** Moves payment and cut-off dates that fall on a weekend or holiday. */
   @Column({
     name: 'non_working_day_rule',
@@ -209,6 +212,12 @@ export class PayrollPeriod {
   /** Readiness totals and per-employee results captured when it opened. */
   @Column({ name: 'readiness_snapshot', type: 'jsonb', nullable: true })
   readinessSnapshot: Record<string, unknown> | null;
+
+  @Column({ name: 'automatic_calculation_attempted_on', type: 'date', nullable: true })
+  automaticCalculationAttemptedOn: string | null;
+
+  @Column({ name: 'automatic_calculation_error', type: 'varchar', length: 500, nullable: true })
+  automaticCalculationError: string | null;
 
   @VersionColumn()
   version: number;

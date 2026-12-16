@@ -70,6 +70,7 @@ import { UploadDocumentDto } from '../documents/dtos/upload-document.dto';
 import { narrowActorToPermissions } from '../../../common/utils/access-grants.util';
 import { HrAccessService } from '../shared/hr-access.service';
 import { EmployeeSalaryService } from '../payroll/services/employee-salary.service';
+import { PayrollAdjustmentJobsService } from '../payroll/services/payroll-adjustment-jobs.service';
 import {
   assertSalaryChangeWindow,
   lockPayrollLifecycle,
@@ -181,6 +182,7 @@ export class EmployeeMovementsService {
     private readonly hrDocuments: HrDocumentsService,
     private readonly companiesService: CompaniesService,
     @Optional() private readonly leaveBalances?: LeaveBalanceService,
+    @Optional() private readonly adjustmentJobs?: PayrollAdjustmentJobsService,
   ) {}
 
   // ---------------------------------------------------------------------
@@ -3402,6 +3404,7 @@ export class EmployeeMovementsService {
       revision,
     );
     await repository.save(revision);
+    await this.adjustmentJobs?.enqueueApprovedCompensation(manager, revision);
 
     if (
       temporaryEnd &&

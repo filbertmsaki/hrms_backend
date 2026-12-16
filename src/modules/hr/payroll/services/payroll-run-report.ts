@@ -7,6 +7,7 @@ import type {
   PayrollRunResult,
 } from '../entities/payroll-run.entity';
 import { PayrollMoney } from './payroll-money.util';
+import { addPayrollAdjustmentReport } from './payroll-adjustment-report';
 import { wagesPayable } from './payroll-wage-adjustments.service';
 import {
   createPayrollReportSheet,
@@ -514,6 +515,13 @@ export async function buildPayrollRunReport(
   const references = registerSheet(workbook, period, run.results, details);
   addPayrollReportSchedules(workbook, period, run.results, details, references);
   adjustmentSheets(workbook, period, run.results, details);
+  if (details.adjustments)
+    addPayrollAdjustmentReport(
+      workbook,
+      period.name,
+      details,
+      details.adjustments,
+    );
   const allocated = run.results.filter(
     (row) => row.organizationalAllocations?.length,
   );
