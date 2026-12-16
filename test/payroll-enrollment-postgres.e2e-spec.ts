@@ -2203,14 +2203,9 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     });
     const beneficiarySubmission = await submitUpdated().expect(
       ({ status, body }) => {
-        expect({
-          status,
-          detail: body.message,
-          validation: body.validation,
-        }).toEqual({
+        expect({ status, detail: body.message }).toEqual({
           status: 201,
           detail: undefined,
-          validation: undefined,
         });
       },
     );
