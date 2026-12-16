@@ -1,5 +1,6 @@
 import type { PayrollPeriod } from '../entities/payroll-calendar.entities';
 import type { PayrollSettings } from '../entities/payroll-settings.entity';
+import { PayrollPeriodStatusEnum } from '../payroll.enums';
 
 export const DEFAULT_PAYROLL_REFERENCE_FORMAT = 'RUN-{run}';
 export const PAYROLL_ROUNDING_MODES = ['HALF_UP', 'HALF_EVEN', 'DOWN'] as const;
@@ -82,7 +83,10 @@ export function periodSettings(
     'financialYearStartMonth' | 'openingPeriodStart' | 'processingLeadDays'
   > | null,
 ) {
-  if (period.status === 'LOCKED' || period.status === 'CLOSED') {
+  if (
+    period.status === PayrollPeriodStatusEnum.LOCKED ||
+    period.status === PayrollPeriodStatusEnum.CLOSED
+  ) {
     const snapshot = period.readinessSnapshot?.payrollSchedule as
       | {
           processingDate: string;

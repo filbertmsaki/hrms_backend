@@ -2159,7 +2159,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .getRepository(Employee)
       .update(employeeId, { company_user_id: maker.companyUserId });
     const approvalLevels = db.getRepository(PayrollApprovalLevel);
-    await approvalLevels.delete({ companyId });
+    await approvalLevels.delete({ companyId, workflowId: workflow.id });
     const onlyBeneficiary = await approvalLevels.save({
       companyId,
       workflowId: workflow.id,
@@ -2186,11 +2186,9 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     const workflows = db.getRepository(PayrollApprovalWorkflow);
     const settings = db.getRepository(PayrollSettings);
     await workflows.update(workflow.id, { isActive: false });
-    await settings.update({ companyId }, { payrollApprovalRequired: false });
     expect((await submitUpdated().expect(403)).body.message).toContain(
       'A different person must submit your payroll enrollment',
     );
-    await settings.update({ companyId }, { payrollApprovalRequired: true });
     await workflows.update(workflow.id, { isActive: true });
 
     await db.getRepository(CompanyUserRole).save({
@@ -2203,7 +2201,19 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       companyUserId: null,
       roleId: hr.roleId,
     });
-    const beneficiarySubmission = await submitUpdated().expect(201);
+    const beneficiarySubmission = await submitUpdated().expect(
+      ({ status, body }) => {
+        expect({
+          status,
+          detail: body.message,
+          validation: body.validation,
+        }).toEqual({
+          status: 201,
+          detail: undefined,
+          validation: undefined,
+        });
+      },
+    );
     expect(beneficiarySubmission.body).toMatchObject({
       status: 'PENDING_APPROVAL',
       canApprove: false,
