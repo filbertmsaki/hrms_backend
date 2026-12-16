@@ -175,18 +175,16 @@ export class PayrollSettingsService {
           : dto.opening_period_start;
       if (
         openingStart !== (existing?.openingPeriodStart ?? null) &&
-        (await manager
-          .getRepository(PayrollPeriod)
-          .existsBy({
-            companyId,
-            status: Not(PayrollPeriodStatusEnum.SCHEDULED),
-          }))
+        (await manager.getRepository(PayrollPeriod).existsBy({
+          companyId,
+          status: Not(PayrollPeriodStatusEnum.SCHEDULED),
+        }))
       )
         throw new ConflictException(
           'The opening period is fixed once the company has opened payroll.',
         );
       if (dto.automatic_preparer_id != null) {
-        const [preparer] = await manager.query(
+        const [preparer] = await manager.query<{ id: number }[]>(
           `SELECT id FROM company_users WHERE id = $1 AND company_id = $2 AND status = 'active'`,
           [dto.automatic_preparer_id, companyId],
         );

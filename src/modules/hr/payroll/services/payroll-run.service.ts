@@ -80,6 +80,7 @@ import {
 import { SalaryComponent } from '../entities/salary-component.entity';
 import {
   EmployeePayrollEnrollmentStatusEnum,
+  NegativeNetSalaryPolicyEnum,
   PayrollApprovalWorkflowTypeEnum,
   PayrollPeriodStatusEnum,
   PayrollProrationMethodEnum,
@@ -190,13 +191,6 @@ export class PayrollRunService {
           ]);
         return {
           period: run.reportContext?.period ?? period,
-          reference: run.reportContext?.settings
-            ? payrollRunReference(
-                run.reportContext.settings.referenceFormat,
-                run,
-                period,
-              )
-            : null,
           run,
           options: {
             printedBy:
@@ -218,7 +212,7 @@ export class PayrollRunService {
         };
       },
     );
-    const { period, run, options, reference } = data;
+    const { period, run, options } = data;
     const buffer = await buildPayrollRunReport(period, run, options);
     await this.audit.log({
       actor,
@@ -230,9 +224,7 @@ export class PayrollRunService {
     });
     return {
       buffer,
-      filename: reference
-        ? `${reference}.xlsx`
-        : `payroll-${period.startDate}-period-${periodId}.xlsx`,
+      filename: `payroll-${period.startDate}-period-${periodId}.xlsx`,
     };
   }
 
@@ -1770,7 +1762,8 @@ export class PayrollRunService {
         !validation.compensationVersionId ||
         !validation.preview ||
         !validation.ready ||
-        (settings.negativeNetSalaryPolicy !== 'REVIEW' &&
+        (settings.negativeNetSalaryPolicy !==
+          NegativeNetSalaryPolicyEnum.REVIEW &&
           PayrollMoney.toCents(validation.preview.netPay) < 0n)
       )
         throw new ConflictException(
@@ -2018,8 +2011,10 @@ export class PayrollRunService {
         .orderBy('period.sequence', 'DESC')
         .getOne(),
     ]);
-    const { beforeOpeningPeriod: _beforeOpening, ...reportSchedule } =
-      periodSettings(period, settings);
+    const { processingDate, financialYear, taxYear } = periodSettings(
+      period,
+      settings,
+    );
     const reportContext: PayrollReportContext = {
       source: 'CALCULATION',
       company: company.name,
@@ -2032,7 +2027,9 @@ export class PayrollRunService {
       },
       previousPeriodId: previous?.id ?? null,
       settings: {
-        ...reportSchedule,
+        processingDate,
+        financialYear,
+        taxYear,
         referenceFormat:
           settings.runReferenceFormat ?? DEFAULT_PAYROLL_REFERENCE_FORMAT,
       },
@@ -2071,7 +2068,8 @@ export class PayrollRunService {
         proration: undefined,
       })),
     };
-    const { settings: _newSettings, ...previousReportContext } = reportContext;
+    const previousReportContext = { ...reportContext };
+    delete previousReportContext.settings;
     return {
       results,
       reportContext,

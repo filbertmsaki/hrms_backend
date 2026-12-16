@@ -347,10 +347,19 @@ function registerSheet(
     });
   }
   const payDate = details.context?.period.paymentDate;
+  const settings = details.context?.settings;
   stylePayrollReportTitles(sheet, 3, lastVisibleColumn, [
     details.context?.company ?? 'Company name unavailable',
-    '',
-    `${period.startDate} to ${period.endDate}${payDate ? ` • Pay date ${payDate}` : ''}`,
+    settings
+      ? [
+          details.reference,
+          `Tax year ${settings.taxYear.year}`,
+          `Financial year ${settings.financialYear.from} to ${settings.financialYear.to}`,
+        ]
+          .filter(Boolean)
+          .join(' • ')
+      : '',
+    `${period.startDate} to ${period.endDate}${payDate ? ` • Pay date ${payDate}` : ''}${settings ? ` • Processing ${settings.processingDate}` : ''}`,
   ]);
   for (let index = 1; index <= 4; index++) {
     const row = sheet.getRow(index);

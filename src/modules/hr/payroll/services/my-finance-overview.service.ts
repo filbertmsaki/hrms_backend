@@ -17,6 +17,8 @@ import { EmployeePayrollEnrollmentStatusEnum } from '../payroll.enums';
 import { EnrollmentReadinessService } from './enrollment-readiness.service';
 import { PayrollMoney } from './payroll-money.util';
 import { payrollBusinessDate } from './payroll-setup.helpers';
+import { earningsRounding, payrollYear } from './payroll-period-settings';
+import { PayrollSettings } from '../entities/payroll-settings.entity';
 import { PublishedPayslipService } from './published-payslip.service';
 import { buildSalaryBreakdown } from './salary-breakdown';
 import { SalaryStructureResolver } from './salary-structures.service';
@@ -115,11 +117,30 @@ export class MyFinanceOverviewService {
     companyId: number,
     employeeId: number,
     requestedYear?: number | string,
+    basis: 'calendar' | 'financial' = 'calendar',
   ) {
     const today = payrollBusinessDate();
-    const year = Number(requestedYear ?? today.slice(0, 4));
+    const settings =
+      basis === 'financial'
+        ? await this.dataSource
+            .getRepository(PayrollSettings)
+            .findOneBy({ companyId })
+        : null;
+    const month = settings?.financialYearStartMonth ?? 1;
+    const year =
+      requestedYear === undefined
+        ? payrollYear(today, month).year
+        : Number(requestedYear);
+    const window = payrollYear(
+      `${year}-${String(month).padStart(2, '0')}-01`,
+      month,
+    );
     const [statements, compensation] = await Promise.all([
-      this.payslips.historyForEmployee(companyId, employeeId, year),
+      this.payslips.listForEmployee(companyId, employeeId, {
+        from: window.from,
+        to: window.to,
+        limit: 60,
+      }),
       this.dataSource
         .getRepository(EmployeeCompensationVersion)
         .createQueryBuilder('compensation')
@@ -137,8 +158,8 @@ export class MyFinanceOverviewService {
           approvedStatuses,
         })
         .andWhere('compensation.effectiveFrom BETWEEN :first AND :last', {
-          first: `${year}-01-01`,
-          last: `${year}-12-31` < today ? `${year}-12-31` : today,
+          first: window.from,
+          last: window.to < today ? window.to : today,
         })
         .orderBy('compensation.effectiveFrom', 'DESC')
         .addOrderBy('compensation.id', 'DESC')
@@ -146,7 +167,8 @@ export class MyFinanceOverviewService {
     ]);
     return {
       year,
-      statements,
+      statements: statements.items,
+      ...(basis === 'financial' && { from: window.from, to: window.to }),
       adjustments: compensation.map((row) => ({
         effectiveFrom: row.effectiveFrom,
         basicSalary: row.baseSalary,
@@ -261,6 +283,9 @@ export class MyFinanceOverviewService {
       lines: resolved.lines,
       baseSalary: compensation.baseSalary,
       overrides: compensation.componentOverrides,
+      earningRounding: earningsRounding(
+        await manager.getRepository(PayrollSettings).findOneBy({ companyId }),
+      ),
       statutorySchemes: [],
       statutoryContext: { memberships: [], loanBeneficiary: false },
     });

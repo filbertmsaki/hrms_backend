@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { IsOptional, Matches } from 'class-validator';
+import { IsIn, IsOptional, Matches } from 'class-validator';
 import type { Request } from 'express';
 import { Permissions } from '../../../../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
@@ -31,6 +31,10 @@ class MyPayrollHistoryQueryDto {
   @IsOptional()
   @Matches(/^(19|20|21)\d{2}$/, { message: 'year must be from 1900 to 2199' })
   year?: string;
+
+  @IsOptional()
+  @IsIn(['calendar', 'financial'])
+  basis?: 'calendar' | 'financial';
 }
 
 @ApiTags('My Employee Finance')
@@ -95,7 +99,12 @@ export class MyFinancePayrollController {
   @Header('Cache-Control', NO_STORE)
   history(@Req() req: AuthedRequest, @Query() query: MyPayrollHistoryQueryDto) {
     const { companyId, employeeId } = this.employeeContext(req.user);
-    return this.overviewService.history(companyId, employeeId, query.year);
+    return this.overviewService.history(
+      companyId,
+      employeeId,
+      query.year,
+      query.basis,
+    );
   }
 
   private employeeContext(actor: AuthenticatedUser) {

@@ -26,6 +26,7 @@ import type { PayrollAdjustmentReport } from './payroll-adjustment-report';
 
 export type PayrollWorkbookDetails = {
   adjustments?: PayrollAdjustmentReport;
+  reference?: string;
   context: PayrollReportContext | null;
   previous: PayrollRun | null;
   balances: Awaited<ReturnType<PayrollSettlementService['balances']>>;

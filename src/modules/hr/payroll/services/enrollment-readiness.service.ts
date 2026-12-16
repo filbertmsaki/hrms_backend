@@ -58,6 +58,7 @@ import { SalaryGrade } from '../entities/salary-grade.entity';
 import { employeeStatutoryReadiness } from './employee-statutory-readiness';
 import {
   EmployeePayrollEnrollmentStatusEnum,
+  NegativeNetSalaryPolicyEnum,
   PayrollRecordStatusEnum,
   SalaryComponentCalculationEnum,
   SalaryComponentCategoryEnum,
@@ -622,7 +623,8 @@ export class EnrollmentReadinessService {
     };
     let validation = validateEnrollment(input);
     if (
-      settings?.negativeNetSalaryPolicy === 'CARRY_FORWARD' &&
+      settings?.negativeNetSalaryPolicy ===
+        NegativeNetSalaryPolicyEnum.CARRY_FORWARD &&
       !options?.lockedFinanceDeductions &&
       validation.preview &&
       PayrollMoney.toCents(validation.preview.netPay) < 0n
