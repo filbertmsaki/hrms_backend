@@ -203,49 +203,6 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     return date.toISOString().slice(0, 10);
   };
 
-  it('keeps each effective payroll policy, including the cutover to an inactive treatment', async () => {
-    const policies = await http()
-      .get(api('/policies'))
-      .set('Authorization', maker)
-      .expect(200);
-    const original = policies.body.find(
-      (entry: { definition: { key: string } }) =>
-        entry.definition.key === 'OVERTIME',
-    ).policy;
-    const revised = await http()
-      .put(api('/policies/OVERTIME'))
-      .set('Authorization', maker)
-      .send({
-        treatment: 'NOT_PAID',
-        effective_from: '2099-01-01',
-        expected_version: original.version,
-      })
-      .expect(200);
-    await http()
-      .put(api('/policies/OVERTIME'))
-      .set('Authorization', maker)
-      .send({
-        treatment: 'NOT_PAID',
-        effective_from: '2099-06-01',
-        expected_version: revised.body.version,
-        is_active: false,
-      })
-      .expect(200);
-    const history = await loadPayrollPolicyTimeline(
-      dataSource.manager,
-      companyId,
-      ['OVERTIME'],
-      '2099-06-01',
-    );
-    expect(payrollPolicyOn(history, 'OVERTIME', '2098-12-31')?.treatment).toBe(
-      original.treatment,
-    );
-    expect(payrollPolicyOn(history, 'OVERTIME', '2099-05-31')?.treatment).toBe(
-      'NOT_PAID',
-    );
-    expect(payrollPolicyOn(history, 'OVERTIME', '2099-06-01')).toBeNull();
-  });
-
   it('carries two frozen overtime types across calendars once even when Attendance missed the handoff', async () => {
     const runner = dataSource.createQueryRunner();
     await runner.connect();
@@ -259,7 +216,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
         CREATE TEMP TABLE attendance_period_snapshots (period_id int,employee_id int,attendance_date date,version int,result jsonb);
         CREATE TEMP TABLE attendance_payroll_inputs (attendance_period_id int,employee_id int,attendance_date date,payroll_period_id int,reference_data jsonb);
         CREATE TEMP TABLE payroll_overtime_requests (id int,company_id int,employee_id int,work_date date,status text,requested_minutes int,pay_kind text);
-        INSERT INTO payroll_periods VALUES (10,1,4,'CLOSED','2099-01-01','2099-01-31'),(11,1,5,'OPEN','2099-02-01','2099-02-28');
+        INSERT INTO payroll_periods VALUES (10,1,4,'CLOSED','2099-01-16','2099-02-15'),(11,1,5,'OPEN','2099-02-01','2099-02-28');
         INSERT INTO employee_payroll_enrollments VALUES (1,1,4,7,'ENDED','2099-01-01','2099-01-31');
         INSERT INTO attendance_periods VALUES (3,1,'LOCKED',1,now());
         INSERT INTO attendance_period_snapshots VALUES (3,7,'2099-01-20',1,
@@ -273,7 +230,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
         1,
         7,
         11,
-        '2099-02-01',
+        '2099-01-25',
         '2099-02-28',
       );
       expect(first).toEqual([
@@ -1169,21 +1126,26 @@ describe('Payroll setup (e2e, real Postgres)', () => {
         .query({ target_date })
         .set('Authorization', maker)
         .expect(200);
+    const singleApprover = [{ ...level, name: 'Final approval' }];
+    await workflow(singleApprover);
+    const baseline = (await status()).body;
     await workflow([
       { ...level, name: 'HR review' },
       { ...level, name: 'Finance review' },
     ]);
-    expect(step((await status()).body, 'accounting')).toMatchObject({
+    const withConflict = (await status()).body;
+    expect(step(withConflict, 'accounting')).toMatchObject({
       complete: true,
       warnings: expect.arrayContaining([
         'The enrollment approval chain needs a different person for each level.',
       ]),
     });
-    await workflow([{ ...level, name: 'Final approval' }]);
-    const ready = await status();
-    expect(step(ready.body, 'policies')).toMatchObject({ complete: true });
-    expect(ready.body.complete).toBe(true);
-    expect(ready.body.completed_steps).toBe(8);
+    expect(withConflict.complete).toBe(baseline.complete);
+    expect(withConflict.completed_steps).toBe(baseline.completed_steps);
+    expect(step(withConflict, 'policies')).toMatchObject({ complete: true });
+    await workflow(singleApprover);
+    const restored = (await status()).body;
+    expect(restored.steps).toEqual(baseline.steps);
   });
 
   it('deletes unused approved statutory versions and schemes while protecting linked schemes', async () => {
@@ -1371,5 +1333,48 @@ describe('Payroll setup (e2e, real Postgres)', () => {
         },
       }),
     ]);
+  });
+
+  it('keeps each effective payroll policy, including the cutover to an inactive treatment', async () => {
+    const policies = await http()
+      .get(api('/policies'))
+      .set('Authorization', maker)
+      .expect(200);
+    const original = policies.body.find(
+      (entry: { definition: { key: string } }) =>
+        entry.definition.key === 'OVERTIME',
+    ).policy;
+    const revised = await http()
+      .put(api('/policies/OVERTIME'))
+      .set('Authorization', maker)
+      .send({
+        treatment: 'NOT_PAID',
+        effective_from: '2099-01-01',
+        expected_version: original.version,
+      })
+      .expect(200);
+    await http()
+      .put(api('/policies/OVERTIME'))
+      .set('Authorization', maker)
+      .send({
+        treatment: 'NOT_PAID',
+        effective_from: '2099-06-01',
+        expected_version: revised.body.version,
+        is_active: false,
+      })
+      .expect(200);
+    const history = await loadPayrollPolicyTimeline(
+      dataSource.manager,
+      companyId,
+      ['OVERTIME'],
+      '2099-06-01',
+    );
+    expect(payrollPolicyOn(history, 'OVERTIME', '2098-12-31')?.treatment).toBe(
+      original.treatment,
+    );
+    expect(payrollPolicyOn(history, 'OVERTIME', '2099-05-31')?.treatment).toBe(
+      'NOT_PAID',
+    );
+    expect(payrollPolicyOn(history, 'OVERTIME', '2099-06-01')).toBeNull();
   });
 });

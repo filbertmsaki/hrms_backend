@@ -27,14 +27,14 @@ export async function loadPayrollOvertimeSources<Metrics>(
       FROM attendance_payroll_inputs i JOIN payroll_periods p ON p.id=i.payroll_period_id AND p.company_id=$1
       JOIN attendance_periods a ON a.id=i.attendance_period_id AND a.company_id=$1 AND a.status='LOCKED'
       WHERE i.employee_id=$2 AND ((p.id=$3 AND i.attendance_date BETWEEN $4 AND $5)
-        OR (p.status='CLOSED' AND p.end_date<$4 AND i.attendance_date<$4
+        OR (p.status='CLOSED' AND i.attendance_date<$4
           AND (i.reference_data->>'approved_overtime_minutes')::int>0))
     ), older_requests AS (
       SELECT o.id,o.work_date,o.requested_minutes,o.pay_kind,origin.id AS period_id
       FROM payroll_overtime_requests o JOIN LATERAL (
         SELECT p.id FROM payroll_periods p JOIN employee_payroll_enrollments e
           ON e.company_id=p.company_id AND e.calendar_id=p.calendar_id AND e.employee_id=o.employee_id
-        WHERE p.company_id=o.company_id AND p.status='CLOSED' AND p.end_date<$4
+        WHERE p.company_id=o.company_id AND p.status='CLOSED'
           AND o.work_date BETWEEN p.start_date AND p.end_date
           AND o.work_date BETWEEN e.effective_from AND COALESCE(e.effective_to,'infinity'::date)
           AND e.status IN ('ACTIVE','ENDED')
