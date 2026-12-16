@@ -3579,7 +3579,7 @@ export class EmployeesService {
       defaults.find((row) => row.branchId === null) ??
       defaults[0];
     if (!timetable) {
-      return 'No default timetable is set up, so no shift was assigned. Assign a timetable from attendance.';
+      return 'No default work schedule is set up, so no shift was assigned. Assign one in Attendance → Schedules → Assignments.';
     }
 
     const assign = (transaction: EntityManager) =>

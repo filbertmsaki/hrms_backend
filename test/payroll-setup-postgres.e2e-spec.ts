@@ -7,10 +7,36 @@ import { hashPassword } from '../src/common/utils/hash.util';
 import { Company } from '../src/modules/companies/entities/company.entity';
 import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
 import { CompanyUserPermission } from '../src/modules/companies/entities/company-user-permission.entity';
+import { SalaryComponent } from '../src/modules/hr/payroll/entities/salary-component.entity';
+import {
+  resolveEarningRules,
+  splitRecurringEarnings,
+} from '../src/modules/hr/payroll/services/payroll-earning-rules';
+import { calculatePayrollProration } from '../src/modules/hr/payroll/services/payroll-proration';
+import {
+  PayrollProrationMethodEnum,
+  StructureLineApplicabilityEnum,
+} from '../src/modules/hr/payroll/payroll.enums';
+import {
+  EmployeeCompensationVersion,
+  EmployeeCompensationVersionStatusEnum,
+} from '../src/modules/hr/employee-movements/entities/employee-compensation-version.entity';
+import { EmployeeMovement } from '../src/modules/hr/employee-movements/entities/employee-movement.entity';
+import { EmployeeMovementChange } from '../src/modules/hr/employee-movements/entities/employee-movement-change.entity';
+import { EmployeeMovementFieldEnum } from '../src/modules/hr/employee-movements/enums/employee-movement-field.enum';
+import { EmployeeMovementStatusEnum } from '../src/modules/hr/employee-movements/enums/employee-movement-status.enum';
+import { EmployeeMovementTypeEnum } from '../src/modules/hr/employee-movements/enums/employee-movement-type.enum';
+import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { provisionPayroll } from '../src/modules/companies/templates/payroll';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
 import { User } from '../src/modules/users/entities/user.entity';
 import { createE2eApp } from './helpers/create-e2e-app';
+import {
+  gradeOn,
+  loadGradeCatalog,
+} from '../src/modules/hr/payroll/services/payroll-grade-timeline';
+import { Position } from '../src/modules/hr/positions/entities/position.entity';
+import { EmployeeGrade } from '../src/modules/hr/grades/entities/employee-grade.entity';
 
 type Scheme = {
   id: number;
@@ -93,7 +119,11 @@ describe('Payroll setup (e2e, real Postgres)', () => {
         .expect(201);
       return 'Bearer ' + (response.body.access_token as string);
     };
-    maker = await login('maker', ['payroll:config', 'payroll:config-read']);
+    maker = await login('maker', [
+      'payroll:config',
+      'payroll:config-read',
+      'data_scope:company',
+    ]);
     checker = await login('checker', [
       'payroll:config-read',
       'payroll:statutory-approve',
@@ -227,7 +257,155 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       .expect(403);
   });
 
-  it('allows an authorized submitter to approve statutory versions after rate verification', async () => {
+  it('keeps a proposed earning rule out of payroll until independent approval and its effective date', async () => {
+    const component = await dataSource
+      .getRepository(SalaryComponent)
+      .findOneByOrFail({ companyId, code: 'HOUSE' });
+    const proposed = await http()
+      .put(api(`/components/${component.id}`))
+      .set('Authorization', maker)
+      .send({
+        expected_version: component.version,
+        effective_from: '2099-01-01',
+        code: 'HOUSE',
+        name: 'Housing allowance',
+        category: 'EARNING',
+        calculation_method: 'PERCENTAGE',
+        calculation_base: 'BASIC',
+        default_percentage: '25',
+        frequency: 'MONTHLY',
+        include_in_gross: true,
+        include_in_paye: true,
+        include_in_pension: true,
+        include_in_sdl: true,
+        include_in_wcf: true,
+        prorate: true,
+        show_on_payslip: false,
+        allow_employee_override: true,
+      })
+      .expect(200);
+    const pending = proposed.body.pendingRule as { id: number };
+    expect(proposed.body).toMatchObject({
+      showOnPayslip: true,
+      pendingRule: { status: 'PENDING' },
+    });
+    const approve = api(
+      `/components/${component.id}/rules/${pending.id}/approve`,
+    );
+    await http().post(approve).set('Authorization', maker).expect(403);
+    await http().post(approve).set('Authorization', otherPreparer).expect(201);
+    await http()
+      .get(api(`/components/${component.id}/rules`))
+      .set('Authorization', checker)
+      .expect(200);
+    const [before] = await resolveEarningRules(
+      dataSource.manager,
+      [component],
+      '2098-12-31',
+    );
+    const [after] = await resolveEarningRules(
+      dataSource.manager,
+      [component],
+      '2099-01-01',
+    );
+    expect(before.showOnPayslip).toBe(true);
+    expect(after).toMatchObject({
+      earningRuleId: pending.id,
+      defaultPercentage: '25',
+      showOnPayslip: false,
+    });
+  });
+
+  it('reviews a new earning independently and starts recurring pay mid-period', async () => {
+    const created = await http()
+      .post(api('/components'))
+      .set('Authorization', maker)
+      .send({
+        effective_from: '2099-02-15',
+        code: 'SHIFT_SUPPORT',
+        name: 'Shift support',
+        category: 'EARNING',
+        calculation_method: 'FIXED_AMOUNT',
+        default_amount: '28000',
+        frequency: 'MONTHLY',
+        include_in_gross: true,
+        include_in_paye: true,
+        include_in_pension: true,
+        include_in_sdl: true,
+        include_in_wcf: true,
+        allow_employee_override: true,
+        prorate: true,
+        show_on_payslip: true,
+      })
+      .expect(201);
+    expect(created.body).toMatchObject({
+      status: 'INACTIVE',
+      pendingRule: { status: 'PENDING' },
+    });
+    const route = api(
+      `/components/${created.body.id}/rules/${created.body.pendingRule.id}/approve`,
+    );
+    await http().post(route).set('Authorization', maker).expect(403);
+    await http().post(route).set('Authorization', otherPreparer).expect(201);
+    const component = await dataSource
+      .getRepository(SalaryComponent)
+      .findOneByOrFail({ id: created.body.id });
+    const [before] = await resolveEarningRules(
+      dataSource.manager,
+      [component],
+      '2099-02-01',
+    );
+    const [after] = await resolveEarningRules(
+      dataSource.manager,
+      [component],
+      '2099-02-15',
+    );
+    expect(before.status).toBe('INACTIVE');
+    expect(after.status).toBe('ACTIVE');
+    const period = calculatePayrollProration(
+      { startDate: '2099-02-01', endDate: '2099-02-28' },
+      { from: '2099-02-01', to: '2099-02-28' },
+      null,
+      [
+        {
+          effectiveFrom: '2099-02-01',
+          effectiveTo: null,
+          baseSalary: '1000000',
+        } as EmployeeCompensationVersion,
+      ],
+      PayrollProrationMethodEnum.CALENDAR_DAYS,
+    );
+    const lines = await splitRecurringEarnings(
+      dataSource.manager,
+      [
+        {
+          component: before,
+          calculationMethod: component.calculationMethod,
+          amount: null,
+          percentage: null,
+          calculationBase: null,
+          displayOrder: 1,
+          applicability: StructureLineApplicabilityEnum.ALWAYS,
+        },
+      ],
+      period,
+    );
+    expect(lines).toEqual([
+      expect.objectContaining({
+        component: expect.objectContaining({
+          earningRuleId: created.body.pendingRule.id,
+        }),
+        payableDates: {
+          from: '2099-02-15',
+          to: '2099-02-28',
+          days: 14,
+          totalDays: 28,
+        },
+      }),
+    ]);
+  });
+
+  it('requires a separate authorized reviewer to verify and approve statutory versions', async () => {
     const list = async () =>
       (
         await http()
@@ -274,7 +452,6 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     for (const scheme of schemes) {
       if (scheme.code !== 'PAYE') {
         const id = scheme.versions[0].id;
-        const approver = scheme.code === 'NSSF' ? soloHr : checker;
         await http()
           .post(api(`/statutory/versions/${id}/submit`))
           .set('Authorization', scheme.code === 'NSSF' ? soloHr : maker)
@@ -283,12 +460,12 @@ describe('Payroll setup (e2e, real Postgres)', () => {
           await http()
             .post(api(`/statutory/versions/${id}/approve`))
             .set('Authorization', soloHr)
-            .send({ rates_verified: false })
-            .expect(400);
+            .send({ rates_verified: true })
+            .expect(403);
         }
         await http()
           .post(api(`/statutory/versions/${id}/approve`))
-          .set('Authorization', approver)
+          .set('Authorization', checker)
           .send({ rates_verified: true })
           .expect(201);
       }
@@ -326,7 +503,252 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     ).toBe('230000.00');
   });
 
-  it('allows an authorized submitter to approve a salary structure', async () => {
+  it('reviews dated pay scales and both kinds of grade mapping', async () => {
+    const body = {
+      code: 'STEP_E2E',
+      name: 'Step scale',
+      currency: 'TZS',
+      minimum_amount: '1000000',
+      midpoint_amount: '1500000',
+      maximum_amount: '2500000',
+      steps: ['1000000', '1200000'],
+      progression_months: 12,
+    };
+    await http()
+      .post(api('/grades'))
+      .set('Authorization', maker)
+      .send({ ...body, steps: ['1200000', '1000000'] })
+      .expect(400);
+    const grade = (
+      await http()
+        .post(api('/grades'))
+        .set('Authorization', maker)
+        .send(body)
+        .expect(201)
+    ).body;
+    const future = '2099-02-01';
+    const changes = {
+      ...body,
+      steps: ['1100000', '1300000'],
+      effective_from: future,
+    };
+    const impact = await http()
+      .post(api(`/grades/${grade.id}/impact`))
+      .set('Authorization', maker)
+      .send(changes)
+      .expect(201);
+    expect(impact.body).toMatchObject({ affectedCount: 0, structures: [] });
+    const version = (
+      await http()
+        .put(api(`/grades/${grade.id}`))
+        .set('Authorization', soloHr)
+        .send(changes)
+        .expect(200)
+    ).body;
+    await http()
+      .post(api(`/grades/versions/${version.id}/review`))
+      .set('Authorization', soloHr)
+      .send({ approve: true })
+      .expect(403);
+    await http()
+      .post(api(`/grades/versions/${version.id}/review`))
+      .set('Authorization', checker)
+      .send({ approve: true })
+      .expect(201);
+    const catalog = await loadGradeCatalog(dataSource.manager, companyId);
+    expect(gradeOn(catalog, grade.id, '2099-01-31')?.steps).toEqual([
+      '1000000.00',
+      '1200000.00',
+    ]);
+    expect(gradeOn(catalog, grade.id, future)?.steps).toEqual([
+      '1100000.00',
+      '1300000.00',
+    ]);
+    const position = await dataSource
+      .getRepository(Position)
+      .save({ company_id: companyId, name: 'Step position' });
+    const employmentGrade = await dataSource
+      .getRepository(EmployeeGrade)
+      .save({
+        company_id: companyId,
+        name: 'Employment scale',
+        code: 'STEP_HR',
+      });
+    for (const [target, id, extra] of [
+      [
+        'positions',
+        position.id,
+        { expected_updated_at: position.updated_at.toISOString() },
+      ],
+      ['employment-grades', employmentGrade.id, {}],
+    ] as const) {
+      const mapped = (
+        await http()
+          .put(api(`/grades/${target}/${id}`))
+          .set('Authorization', soloHr)
+          .send({ salary_grade_id: grade.id, effective_from: future, ...extra })
+          .expect(200)
+      ).body;
+      expect(mapped).toMatchObject({ state: 'PENDING', gradeId: grade.id });
+      await http()
+        .post(api(`/grades/mappings/${mapped.id}/review`))
+        .set('Authorization', soloHr)
+        .send({ approve: true })
+        .expect(403);
+      await http()
+        .post(api(`/grades/mappings/${mapped.id}/review`))
+        .set('Authorization', checker)
+        .send({ approve: true })
+        .expect(201);
+    }
+    await http()
+      .post(api(`/grades/${grade.id}/deactivate`))
+      .set('Authorization', maker)
+      .expect(409);
+
+    const employeeRepo = dataSource.getRepository(Employee);
+    const compensationRepo = dataSource.getRepository(
+      EmployeeCompensationVersion,
+    );
+    const movementRepo = dataSource.getRepository(EmployeeMovement);
+    const [assigned, futurePosition, futureGrade, unapproved] =
+      await employeeRepo.save(
+        ['ASSIGNED', 'POSITION', 'GRADE', 'DRAFT'].map((label) => ({
+          company_id: companyId,
+          employee_no: `GRADE-${label}`,
+          first_name: 'Grade',
+          last_name: label,
+          primary_position_id: label === 'ASSIGNED' ? position.id : null,
+          gender: 'male',
+          hire_date: future,
+        })),
+      );
+    try {
+      const salaries = await compensationRepo.save(
+        [assigned, futurePosition, futureGrade, unapproved].map((employee) => ({
+          companyId,
+          employeeId: employee.id,
+          baseSalary: '1100000.00',
+          currency: 'TZS',
+          effectiveFrom: future,
+          status: EmployeeCompensationVersionStatusEnum.ACTIVE,
+          ...(employee.id === assigned.id && {
+            salaryStepNumber: 1,
+            salaryStepGradeId: grade.id,
+            salaryStepSince: future,
+          }),
+        })),
+      );
+      const positionDate = '2099-03-10';
+      const gradeDate = '2099-03-20';
+      for (const scenario of [
+        {
+          employee: futurePosition,
+          date: positionDate,
+          field: EmployeeMovementFieldEnum.POSITION,
+          targetId: position.id,
+        },
+        {
+          employee: futureGrade,
+          date: gradeDate,
+          field: EmployeeMovementFieldEnum.GRADE,
+          targetId: employmentGrade.id,
+        },
+        {
+          employee: unapproved,
+          date: gradeDate,
+          field: EmployeeMovementFieldEnum.POSITION,
+          targetId: position.id,
+        },
+      ]) {
+        const movement = await movementRepo.save({
+          companyId,
+          employeeId: scenario.employee.id,
+          movementNo: `GRADE-${scenario.employee.id}`,
+          effectiveDate: scenario.date,
+          status:
+            scenario.employee.id === unapproved.id
+              ? EmployeeMovementStatusEnum.DRAFT
+              : EmployeeMovementStatusEnum.SCHEDULED,
+          title: 'Grade impact fixture',
+          reason: 'Dated employee assignment',
+          movementType: EmployeeMovementTypeEnum.COMPOSITE,
+          currentSnapshot: {},
+          proposedSnapshot: {},
+          snapshotHash: 'grade-impact-fixture',
+        });
+        await dataSource
+          .getRepository(EmployeeMovementChange)
+          .save({
+            movementId: movement.id,
+            field: scenario.field,
+            newReferenceId: scenario.targetId,
+          });
+      }
+      const revisionDate = '2099-03-01';
+      const nextScale = {
+        ...changes,
+        steps: ['1150000', '1350000'],
+        effective_from: revisionDate,
+      };
+      const preview = await http()
+        .post(api(`/grades/${grade.id}/impact`))
+        .set('Authorization', maker)
+        .send(nextScale)
+        .expect(201);
+      expect(preview.body).toMatchObject({
+        affectedCount: 3,
+        requiresReview: true,
+      });
+      expect(preview.body.employees).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            employeeId: assigned.id,
+            date: revisionDate,
+            problem: expect.stringContaining(
+              'differs from the revised step rate',
+            ),
+          }),
+          expect.objectContaining({
+            employeeId: futurePosition.id,
+            date: positionDate,
+            problem: null,
+          }),
+          expect.objectContaining({
+            employeeId: futureGrade.id,
+            date: gradeDate,
+            problem: null,
+          }),
+        ]),
+      );
+      const proposal = await http()
+        .put(api(`/grades/${grade.id}`))
+        .set('Authorization', maker)
+        .send(nextScale)
+        .expect(200);
+      const review = (acknowledge_impact: boolean) =>
+        http()
+          .post(api(`/grades/versions/${proposal.body.id}/review`))
+          .set('Authorization', checker)
+          .send({ approve: true, acknowledge_impact });
+      await review(false).expect(409);
+      await review(true).expect(201);
+      expect(
+        await compensationRepo.findOneByOrFail({ id: salaries[0].id }),
+      ).toMatchObject({ baseSalary: '1100000.00', salaryStepNumber: 1 });
+    } finally {
+      await movementRepo.delete({ companyId });
+      await compensationRepo.delete({ companyId });
+      await employeeRepo.delete([
+        assigned.id,
+        futurePosition.id,
+        futureGrade.id,
+        unapproved.id,
+      ]);
+    }
+  });
+
+  it('requires an independent approver and previews the effective structure version', async () => {
     const structures = (
       await http()
         .get(api('/salary-structures'))
@@ -347,13 +769,13 @@ describe('Payroll setup (e2e, real Postgres)', () => {
 
     await http()
       .post(api(`/salary-structures/${str003.id}/submit`))
-      .set('Authorization', maker)
+      .set('Authorization', soloHr)
       .expect(201);
     const ownPending = await http()
       .get(api(`/salary-structures/${str003.id}`))
-      .set('Authorization', maker)
+      .set('Authorization', soloHr)
       .expect(200);
-    expect(ownPending.body.can_approve).toBe(true);
+    expect(ownPending.body.can_approve).toBe(false);
     const otherPending = await http()
       .get(api(`/salary-structures/${str003.id}`))
       .set('Authorization', otherPreparer)
@@ -365,7 +787,11 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       .expect(403);
     await http()
       .post(api(`/salary-structures/${str003.id}/approve`))
-      .set('Authorization', maker)
+      .set('Authorization', soloHr)
+      .expect(403);
+    await http()
+      .post(api(`/salary-structures/${str003.id}/approve`))
+      .set('Authorization', checker)
       .expect(201);
     const approved = await http()
       .get(api(`/salary-structures/${str003.id}`))
@@ -393,6 +819,44 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     });
     expect(draft.body.lines).toHaveLength(approved.body.lines.length);
 
+    await http()
+      .post(api(`/salary-structures/${next.body.id}/submit`))
+      .set('Authorization', maker)
+      .expect(201);
+    await http()
+      .post(api(`/salary-structures/${next.body.id}/approve`))
+      .set('Authorization', checker)
+      .expect(201);
+    const dated = await http()
+      .get(api(`/salary-structures/${str003.id}/preview`))
+      .query({ basic: '2000000', as_of: midyear })
+      .set('Authorization', maker)
+      .expect(200);
+    expect(dated.body).toMatchObject({
+      as_of: midyear,
+      structure_version_number: 2,
+      gross_pay: '2800000.00',
+    });
+    const impact = await http()
+      .get(api(`/salary-structures/${str003.id}/retirement-impact`))
+      .set('Authorization', maker)
+      .expect(200);
+    expect(impact.body.employees_requiring_reassignment).toEqual([]);
+    await http()
+      .post(api(`/salary-structures/${str003.id}/retire`))
+      .set('Authorization', maker)
+      .send({ last_active_date: impact.body.last_active_date })
+      .expect(201);
+    const historical = await http()
+      .get(api(`/salary-structures/${str003.id}/preview`))
+      .query({ basic: '2000000', as_of: targetDate })
+      .set('Authorization', maker)
+      .expect(200);
+    expect(historical.body).toMatchObject({
+      structure_version_number: 1,
+      gross_pay: '2800000.00',
+    });
+
     const status = await http()
       .get(api('/status'))
       .query({ target_date: midyear })
@@ -417,7 +881,11 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       id: number;
       endDate: string;
       version: number;
+      cutoffDay: number;
+      paymentDay: number;
+      inheritCompanyDays: boolean;
     };
+    expect(calendar.inheritCompanyDays).toBe(true);
     const year = Number(calendar.endDate.slice(0, 4)) + 1;
     const target_date = `${year}-01-01`;
     const periodsPath = api(`/calendars/${calendar.id}/periods`);
@@ -440,8 +908,6 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       .set('Authorization', maker)
       .send({
         end_date: `${year}-12-31`,
-        payment_day: 26,
-        cutoff_day: 19,
         expected_version: calendar.version,
       })
       .expect(201);
@@ -454,8 +920,8 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     expect(extended.body[12]).toMatchObject({
       sequence: 13,
       startDate: target_date,
-      cutoffDate: previousWeekday(year, 1, 19),
-      paymentDate: previousWeekday(year, 1, 26),
+      cutoffDate: previousWeekday(year, 1, calendar.cutoffDay),
+      paymentDate: previousWeekday(year, 1, calendar.paymentDay),
       status: 'SCHEDULED',
     });
     await http()
@@ -733,5 +1199,63 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       financialYear: { year: 2027 },
       taxYear: { year: 2028 },
     });
+  });
+
+  it('creates editable Zanzibar drafts and accounting links once, only for a Zanzibar company', async () => {
+    const preset = (authorization: string) =>
+      http()
+        .post(api('/statutory/presets/zanzibar'))
+        .set('Authorization', authorization);
+    await preset(maker).expect(400);
+    await dataSource.query(
+      "UPDATE payroll_settings SET jurisdiction_code='TZ_ZANZIBAR' WHERE company_id=$1",
+      [companyId],
+    );
+    await preset(checker).expect(403);
+    expect((await preset(maker).expect(201)).body.created).toEqual([
+      'ZSSF',
+      'ZHSF',
+      'SDL_ZNZ',
+    ]);
+    expect((await preset(maker).expect(201)).body.created).toEqual([]);
+    const rows = await dataSource.query(
+      `SELECT s.code, s.is_active, v.status, v.calculation_base, v.employee_rate,
+        v.employer_rate, v.remittance_due_rule, m.credit_account_id
+      FROM statutory_schemes s JOIN statutory_scheme_versions v ON v.scheme_id=s.id
+      JOIN salary_components c ON c.company_id=s.company_id AND c.code=s.employer_component_code
+      JOIN payroll_accounting_mappings m ON m.company_id=s.company_id AND m.component_id=c.id
+      WHERE s.company_id=$1 AND s.jurisdiction_code='TZ_ZANZIBAR' ORDER BY s.code`,
+      [companyId],
+    );
+    expect(rows).toEqual([
+      expect.objectContaining({
+        code: 'SDL_ZNZ',
+        is_active: false,
+        status: 'DRAFT',
+        credit_account_id: expect.any(Number),
+      }),
+      expect.objectContaining({
+        code: 'ZHSF',
+        status: 'DRAFT',
+        calculation_base: 'CONSOLIDATED_SALARY',
+        employee_rate: expect.stringMatching(/^3\.50*$/),
+        remittance_due_rule: {
+          type: 'NEXT_MONTH_DAY',
+          basis: 'PERIOD_END',
+          days: 14,
+        },
+      }),
+      expect.objectContaining({
+        code: 'ZSSF',
+        status: 'DRAFT',
+        calculation_base: 'BASIC',
+        employer_rate: expect.stringMatching(/^14(?:\.0+)?$/),
+        remittance_due_rule: {
+          type: 'NEXT_MONTH_DAY',
+          basis: 'PAYMENT_DATE',
+          days: 15,
+        },
+      }),
+    ]);
   });
 });

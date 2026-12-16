@@ -8,6 +8,7 @@ import {
   IsOptional,
   IsString,
   Length,
+  Matches,
   Max,
   Min,
 } from 'class-validator';
@@ -20,6 +21,13 @@ export class AnalyticsQueryDto {
   @IsOptional()
   @IsDateString()
   date_to?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1900)
+  @Max(9998)
+  payroll_financial_year?: number;
 
   @IsOptional()
   @Type(() => Number)
@@ -269,7 +277,93 @@ export class AnalyticsOperationalReportQueryDto extends AnalyticsQueryDto {
   output_format?: string;
 }
 
-export class StatutoryReportRunDto extends AnalyticsQueryDto {
+export class StatutoryReportRunDto {
   @IsString()
+  @Length(1, 30)
   report_code: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1900)
+  @Max(9998)
+  tax_year?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(12)
+  month?: number;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Length(10, 10)
+  date_from?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Length(10, 10)
+  date_to?: string;
+}
+
+export class StatutoryReportHistoryQueryDto {
+  @IsOptional()
+  @Matches(/^[1-9]\d{0,18}$/)
+  before_id?: string;
+}
+
+export class StatutoryFilingExportDto {
+  @IsOptional()
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/)
+  month?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1900)
+  @Max(9998)
+  year?: number;
+
+  @IsIn(['PAYE', 'PENSION', 'CONTRIBUTION'])
+  kind: 'PAYE' | 'PENSION' | 'CONTRIBUTION';
+
+  @IsOptional()
+  @IsString()
+  @Length(1, 30)
+  scheme_code?: string;
+
+  @IsOptional()
+  @IsIn(['TEMPLATE'])
+  layout?: 'TEMPLATE';
+}
+
+export class StatutoryFundRegistrationDto {
+  @IsString()
+  @Length(1, 30)
+  scheme_code: string;
+
+  @IsIn(['NSSF', 'PSSSF', 'ZSSF', 'NHIF', 'ZHSF', 'HESLB', 'SDL', 'WCF'])
+  fund: 'NSSF' | 'PSSSF' | 'ZSSF' | 'NHIF' | 'ZHSF' | 'HESLB' | 'SDL' | 'WCF';
+
+  @Matches(/^[\w./ -]{1,80}$/)
+  registration_number: string;
+
+  @IsOptional()
+  @Matches(/^[\w./ -]{1,40}$/)
+  region_code?: string;
+
+  @IsOptional()
+  @Matches(/^[\w./ -]{1,80}$/)
+  employer_vote_number?: string | null;
+}
+
+export class StatutoryFilingReceiptDto extends StatutoryFilingExportDto {
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  submitted_on: string;
+
+  @IsString()
+  @Length(1, 160)
+  authority_reference: string;
 }

@@ -40,7 +40,7 @@ import {
 } from '../payroll/entities/payroll-calendar.entities';
 import { EmployeePayrollEnrollment } from '../payroll/entities/employee-payroll-enrollment.entities';
 import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
-import { SalaryComponent } from '../payroll/entities/salary-component.entity';
+import { findSalaryComponentOn } from '../payroll/services/payroll-earning-rules';
 import {
   EmployeePayrollEnrollmentStatusEnum,
   SalaryComponentCategoryEnum,
@@ -1457,6 +1457,7 @@ export class EngagementService {
         {
           employeeId: number;
           componentCode: string;
+          earnedOn?: string;
           amount: bigint;
           items: EngagementRecipient[];
         }
@@ -1470,6 +1471,13 @@ export class EngagementService {
       const currencyByEmployee = new Map(
         profiles.map(({ employeeId, currency }) => [employeeId, currency]),
       );
+      const targetPeriod =
+        periodId === requested.id
+          ? requested
+          : await manager.findOneByOrFail(PayrollPeriod, {
+              companyId,
+              id: periodId,
+            });
       for (const row of rows) {
         const category = categoryById.get(row.categoryId)!;
         const componentCode = category.policy.componentCode;
@@ -1477,9 +1485,16 @@ export class EngagementService {
           throw new ConflictException(
             'This reward must be delivered outside payroll.',
           );
-        const component = await manager
-          .getRepository(SalaryComponent)
-          .findOneBy({ companyId, code: componentCode });
+        const earnedOn =
+          row.effectiveDate >= targetPeriod.startDate &&
+          row.effectiveDate <= targetPeriod.endDate
+            ? row.effectiveDate
+            : undefined;
+        const component = await findSalaryComponentOn(
+          manager,
+          { companyId, code: componentCode },
+          earnedOn ?? targetPeriod.startDate,
+        );
         if (
           !component ||
           component.category !== SalaryComponentCategoryEnum.EARNING ||
@@ -1500,10 +1515,11 @@ export class EngagementService {
               'The reward currency must match the employee’s payroll profile.',
             );
           }
-          const key = `${recipient.employeeId}:${componentCode}`;
+          const key = `${recipient.employeeId}:${componentCode}:${earnedOn ?? ''}`;
           const group = groups.get(key) ?? {
             employeeId: recipient.employeeId,
             componentCode,
+            earnedOn,
             amount: 0n,
             items: [],
           };
@@ -1520,6 +1536,7 @@ export class EngagementService {
           {
             period_id: periodId,
             component_code: group.componentCode,
+            earned_on: group.earnedOn,
             amount: PayrollMoney.fromCents(group.amount),
             reason: 'Approved employee reward allocations',
             reference: `HRMS-REWARD-${periodId}-${Math.min(...group.items.map(({ id }) => id))}`,

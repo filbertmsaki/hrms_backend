@@ -5,10 +5,14 @@ import { PayrollPeriodStatusEnum } from '../payroll.enums';
 export const DEFAULT_PAYROLL_REFERENCE_FORMAT = 'RUN-{run}';
 export const PAYROLL_ROUNDING_MODES = ['HALF_UP', 'HALF_EVEN', 'DOWN'] as const;
 export type PayrollRoundingMode = (typeof PAYROLL_ROUNDING_MODES)[number];
+export type PayrollEarningsRounding = {
+  precision: number;
+  mode: PayrollRoundingMode;
+};
 
 export function earningsRounding(
   settings?: Pick<PayrollSettings, 'decimalPrecision' | 'roundingMode'> | null,
-) {
+): PayrollEarningsRounding | undefined {
   return settings?.roundingMode
     ? { precision: settings.decimalPrecision, mode: settings.roundingMode }
     : undefined;
@@ -55,6 +59,10 @@ export function payrollYear(date: string, startMonth: number) {
     from,
     to: new Date(next - dayMillis).toISOString().slice(0, 10),
   };
+}
+
+export function statutoryPayrollYear(date: string) {
+  return payrollYear(date, 1);
 }
 
 export function payrollProcessingDate(
@@ -104,7 +112,7 @@ export function periodSettings(
       settings?.financialYearStartMonth ?? 1,
     ),
     // The Tanzanian employment income year is a calendar year, independent of the fiscal year.
-    taxYear: payrollYear(period.paymentDate, 1),
+    taxYear: statutoryPayrollYear(period.paymentDate),
     beforeOpeningPeriod:
       !!settings?.openingPeriodStart &&
       period.startDate < settings.openingPeriodStart,

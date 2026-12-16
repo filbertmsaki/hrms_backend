@@ -7,7 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { EntityManager, In, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { AttendanceDailySummary } from '../../attendance/processing/entities/attendance-daily-summary.entity';
@@ -28,6 +28,11 @@ import { PayrollPolicy } from '../entities/payroll-policy.entity';
 import { PayrollPeriodStatusEnum } from '../payroll.enums';
 import { lockPayrollLifecycle } from './payroll-change-window';
 import { payrollBusinessDate } from './payroll-setup.helpers';
+import { nightOvertimeMinutes } from '../night-overtime';
+import {
+  loadPayrollPolicyTimeline,
+  payrollPolicyOn,
+} from './payroll-policy-timeline';
 
 /** Period statuses after which overtime inputs for its dates are frozen. */
 const INPUT_CLOSED_PERIOD_STATUSES = [
@@ -105,6 +110,12 @@ export class PayrollOvertimeRequestService {
         requested_minutes: dto.requested_minutes,
       });
     }
+    if (dto.pay_kind === 'CALL_OUT')
+      await this.assertCallOut(
+        this.requestRepository.manager,
+        summary,
+        dto.requested_minutes,
+      );
     const period = await this.payrollPeriodRepository
       .createQueryBuilder('period')
       .where('period.companyId = :companyId', { companyId })
@@ -120,36 +131,66 @@ export class PayrollOvertimeRequestService {
         'Overtime requests cannot be changed after payroll input has closed for this date.',
       );
     }
-    const existing = await this.requestRepository.findOne({
-      where: {
-        companyId,
-        employeeId: employee.id,
-        workDate,
-        status: In(['PENDING_MANAGER', 'PENDING_HR', 'APPROVED']),
-      },
-    });
-    if (existing) {
-      throw new ConflictException(
-        'An active overtime request already exists for this date.',
-      );
-    }
     let request: PayrollOvertimeRequest;
     try {
-      request = await this.requestRepository.save(
-        this.requestRepository.create({
-          companyId,
-          employeeId: employee.id,
-          managerEmployeeId: manager.id,
-          workDate,
-          requestedMinutes: dto.requested_minutes,
-          reason,
-          status: 'PENDING_MANAGER',
-        }),
+      request = await this.requestRepository.manager.transaction(
+        async (transaction) => {
+          await lockPayrollLifecycle(transaction, companyId);
+          const requests = transaction.getRepository(PayrollOvertimeRequest);
+          const payKind = dto.pay_kind ?? 'ORDINARY';
+          if (
+            await transaction
+              .getRepository(PayrollPeriod)
+              .createQueryBuilder('period')
+              .where(
+                'period.companyId=:companyId AND :workDate BETWEEN period.startDate AND period.endDate',
+                { companyId, workDate },
+              )
+              .andWhere('period.status IN (:...statuses)', {
+                statuses: INPUT_CLOSED_PERIOD_STATUSES,
+              })
+              .getExists()
+          )
+            throw new ConflictException(
+              'Overtime requests cannot be changed after payroll input has closed for this date.',
+            );
+          const existing = await requests.findBy({
+            companyId,
+            employeeId: employee.id,
+            workDate,
+            status: In(['PENDING_MANAGER', 'PENDING_HR', 'APPROVED']),
+          });
+          if (existing.some((entry) => entry.payKind === payKind))
+            throw new ConflictException(
+              'An active request of this overtime type already exists for the date.',
+            );
+          if (
+            existing.reduce(
+              (total, entry) => total + entry.requestedMinutes,
+              dto.requested_minutes,
+            ) > actualMinutes
+          )
+            throw new BadRequestException(
+              'Combined ordinary and call-out requests cannot exceed recorded overtime.',
+            );
+          return requests.save(
+            requests.create({
+              companyId,
+              employeeId: employee.id,
+              managerEmployeeId: manager.id,
+              workDate,
+              requestedMinutes: dto.requested_minutes,
+              payKind,
+              reason,
+              status: 'PENDING_MANAGER',
+            }),
+          );
+        },
       );
     } catch (error) {
       if ((error as { code?: string }).code === '23505') {
         throw new ConflictException(
-          'An active overtime request already exists for this date.',
+          'An active request of this overtime type already exists for the date.',
         );
       }
       throw error;
@@ -163,9 +204,38 @@ export class PayrollOvertimeRequestService {
         employee_id: employee.id,
         work_date: workDate,
         requested_minutes: dto.requested_minutes,
+        pay_kind: request.payKind,
       },
     });
     return request;
+  }
+
+  private async assertCallOut(
+    manager: EntityManager,
+    summary: AttendanceDailySummary,
+    minutes: number,
+  ) {
+    const [verified] = await manager.query<{ minutes: number }[]>(
+      `
+      WITH coverage AS (
+        SELECT range_agg(tstzrange(GREATEST(starts_at,$4::timestamptz),LEAST(ends_at,$5::timestamptz),'[)')) AS periods
+        FROM workforce_day_assignments WHERE company_id=$1 AND employee_id=$2 AND attendance_date=$3
+          AND kind IN ('ON_CALL','STANDBY') AND cancelled_at IS NULL
+          AND $4::timestamptz < $5::timestamptz AND starts_at < $5::timestamptz AND ends_at > $4::timestamptz
+      ) SELECT floor(COALESCE(sum(extract(epoch FROM upper(part)-lower(part))),0)/60)::int AS minutes
+      FROM coverage CROSS JOIN LATERAL unnest(periods) part`,
+      [
+        summary.companyId,
+        summary.employeeId,
+        summary.attendanceDate,
+        summary.checkInAt,
+        summary.checkOutAt,
+      ],
+    );
+    if ((verified?.minutes ?? 0) < minutes)
+      throw new BadRequestException(
+        'Call-out minutes must be verified by attendance during an on-call or standby assignment.',
+      );
   }
 
   async listMine(actor: AuthenticatedUser) {
@@ -313,6 +383,9 @@ export class PayrollOvertimeRequestService {
         hrComments: dto.comments?.trim() || null,
         hrDecidedByCompanyUserId: actor.companyMembershipId ?? null,
         hrDecidedAt: new Date(),
+        ...(approve && dto.approved_night_minutes != null
+          ? { approvedNightMinutes: dto.approved_night_minutes }
+          : {}),
       },
     );
   }
@@ -332,11 +405,16 @@ export class PayrollOvertimeRequestService {
   ) {
     // Payroll → Setup → Payroll Policies: "Approved hours only" means
     // overtime is paid only once approved.
-    const policy = await this.payrollPolicyRepository.findOneBy({
-      companyId,
-      policyKey: 'OVERTIME',
-      isActive: true,
-    });
+    const policy = payrollPolicyOn(
+      await loadPayrollPolicyTimeline(
+        this.payrollPolicyRepository.manager,
+        companyId,
+        ['OVERTIME'],
+        workDate,
+      ),
+      'OVERTIME',
+      workDate,
+    );
     const payrollPolicy =
       policy && policy.effectiveFrom <= workDate
         ? { approvalRequired: policy.treatment === 'APPROVED_HOURS_ONLY' }
@@ -394,12 +472,48 @@ export class PayrollOvertimeRequestService {
           0,
           Number(currentSummary?.overtimeMinutes ?? 0),
         );
+        const other = (
+          await manager.getRepository(PayrollOvertimeRequest).findBy({
+            companyId: request.companyId,
+            employeeId: request.employeeId,
+            workDate: request.workDate,
+            status: 'APPROVED',
+          })
+        ).filter(({ id }) => id !== request.id);
         if (
           !currentSummary ||
-          currentCalculatedMinutes < request.requestedMinutes
+          currentCalculatedMinutes <
+            other.reduce(
+              (total, item) => total + item.requestedMinutes,
+              request.requestedMinutes,
+            )
         ) {
           throw new ConflictException(
             'Calculated overtime changed after this request was submitted. Recalculate attendance and submit a request for the current payable amount.',
+          );
+        }
+        const worked = Number(
+          currentSummary.flags?.actualWorkedMinutes ??
+            currentSummary.workMinutes,
+        );
+        if (request.payKind === 'CALL_OUT')
+          await this.assertCallOut(
+            manager,
+            currentSummary,
+            request.requestedMinutes,
+          );
+        const night = Number(currentSummary.flags?.nightWorkMinutes ?? 0);
+        if (
+          fields.approvedNightMinutes != null &&
+          nightOvertimeMinutes(
+            worked,
+            night,
+            request.requestedMinutes,
+            fields.approvedNightMinutes,
+          ) == null
+        ) {
+          throw new BadRequestException(
+            'The approved night overtime minutes do not match the recorded times for this request.',
           );
         }
         if (
@@ -456,6 +570,9 @@ export class PayrollOvertimeRequestService {
             employee_id: request.employeeId,
             work_date: request.workDate,
             requested_minutes: request.requestedMinutes,
+            ...(fields.approvedNightMinutes == null
+              ? {}
+              : { approved_night_minutes: fields.approvedNightMinutes }),
           },
         },
         manager,

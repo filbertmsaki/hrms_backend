@@ -224,7 +224,7 @@ export async function provisionPayroll(
     if (await componentRepository.existsBy({ companyId, code: seed.code }))
       continue;
     const earning = seed.category === SalaryComponentCategoryEnum.EARNING;
-    const statutory = earning && !seed.statutoryExemption;
+    const attendanceRefund = seed.code === 'ATTENDANCE_REFUND';
     await componentRepository.save(
       componentRepository.create({
         companyId,
@@ -240,14 +240,15 @@ export async function provisionPayroll(
         frequency: seed.frequency ?? SalaryComponentFrequencyEnum.MONTHLY,
         statutorySchemeCode: seed.statutorySchemeCode ?? null,
         includeInGross: earning,
-        includeInPaye: statutory,
-        includeInPension: statutory,
-        includeInSdl: statutory,
-        includeInWcf: statutory,
+        includeInPaye: earning && !attendanceRefund,
+        includeInPension: earning && !attendanceRefund,
+        includeInSdl: earning && !attendanceRefund,
+        includeInWcf: earning && !attendanceRefund,
+        includeInConsolidatedSalary: seed.code === 'BASIC',
         allowEmployeeOverride: seed.allowEmployeeOverride ?? false,
         prorate: seed.prorate ?? false,
         showOnPayslip: true,
-        statutoryTreatmentNote: seed.statutoryExemption ?? null,
+        statutoryTreatmentNote: attendanceRefund ? 'Restores a payroll deduction previously taken after statutory calculation.' : null,
         isSystem: seed.isSystem ?? false,
         status: PayrollRecordStatusEnum.ACTIVE,
         displayOrder: (index + 1) * 10,

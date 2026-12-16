@@ -1699,12 +1699,12 @@ export class AttendanceDailySummaryService {
           'overtimeRequestStatus',
         )
         .addSelect(
-          `(SELECT policy.treatment = 'APPROVED_HOURS_ONLY'
-            FROM payroll_policies policy
+          `(SELECT CASE WHEN policy.is_active THEN policy.treatment = 'APPROVED_HOURS_ONLY' END
+            FROM payroll_policy_revisions policy
             WHERE policy.company_id = summary.company_id
               AND policy.policy_key = 'OVERTIME'
-              AND policy.is_active = true
               AND policy.effective_from <= summary.attendance_date
+            ORDER BY policy.effective_from DESC,policy.version DESC
             LIMIT 1)`,
           'payrollOvertimeApprovalRequired',
         )

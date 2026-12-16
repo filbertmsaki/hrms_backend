@@ -10,10 +10,12 @@ import {
 } from 'typeorm';
 import {
   NegativeNetSalaryPolicyEnum,
+  DEFAULT_PAYROLL_CARRY_FORWARD_RULES,
   PayrollFrequencyEnum,
   PayrollPaymentMethodEnum,
   PayrollProrationMethodEnum,
   PayrollSettingsStatusEnum,
+  type PayrollCarryForwardRules,
 } from '../payroll.enums';
 import type { PayrollRoundingMode } from '../services/payroll-period-settings';
 
@@ -30,6 +32,14 @@ export type PayrollEmployerSector = (typeof PAYROLL_EMPLOYER_SECTORS)[number];
 @Check(
   'CHK_payroll_settings_days',
   '"payment_day" BETWEEN 1 AND 31 AND "cutoff_day" BETWEEN 1 AND 31',
+)
+@Check(
+  'CHK_payroll_settings_weekly_days',
+  '"weekly_payment_day" BETWEEN 1 AND 7 AND "weekly_cutoff_day" BETWEEN 1 AND "weekly_payment_day"',
+)
+@Check(
+  'CHK_payroll_settings_fortnightly_days',
+  '"fortnightly_payment_day" BETWEEN 1 AND 14 AND "fortnightly_cutoff_day" BETWEEN 1 AND "fortnightly_payment_day"',
 )
 @Check('CHK_payroll_settings_precision', '"decimal_precision" BETWEEN 0 AND 2')
 @Check(
@@ -107,6 +117,19 @@ export class PayrollSettings {
   @Column({ name: 'cutoff_day', type: 'smallint', default: 20 })
   cutoffDay: number;
 
+  /** Days counted from the start of each seven- or fourteen-day payroll period. */
+  @Column({ name: 'weekly_payment_day', type: 'smallint', default: 7 })
+  weeklyPaymentDay: number;
+
+  @Column({ name: 'weekly_cutoff_day', type: 'smallint', default: 6 })
+  weeklyCutoffDay: number;
+
+  @Column({ name: 'fortnightly_payment_day', type: 'smallint', default: 14 })
+  fortnightlyPaymentDay: number;
+
+  @Column({ name: 'fortnightly_cutoff_day', type: 'smallint', default: 13 })
+  fortnightlyCutoffDay: number;
+
   @Column({
     name: 'proration_method',
     type: 'varchar',
@@ -153,6 +176,14 @@ export class PayrollSettings {
     default: NegativeNetSalaryPolicyEnum.BLOCK_PAYROLL,
   })
   negativeNetSalaryPolicy: NegativeNetSalaryPolicyEnum;
+
+  @Column({
+    name: 'carry_forward_rules',
+    type: 'jsonb',
+    default: () =>
+      `'${JSON.stringify(DEFAULT_PAYROLL_CARRY_FORWARD_RULES)}'::jsonb`,
+  })
+  carryForwardRules: PayrollCarryForwardRules;
 
   @Column({ name: 'payroll_approval_required', default: false })
   payrollApprovalRequired: boolean;

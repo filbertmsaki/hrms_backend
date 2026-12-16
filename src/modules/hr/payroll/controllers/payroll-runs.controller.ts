@@ -27,11 +27,14 @@ import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import {
   PayrollPeriodInputDto,
+  ImportApprovedEarningsDto,
   CancelPayrollCalculationDto,
   PayrollRunVersionDto,
   PayrollRunOverrideDto,
   PayrollMovementDto,
   PayrollSettlementDto,
+  ReviewPayrollPaymentMonthsDto,
+  WithdrawPayrollPaymentMonthReviewDto,
   PayrollStatementDto,
 } from '../dto/payroll-run.dto';
 import { PayrollRunService } from '../services/payroll-run.service';
@@ -200,6 +203,26 @@ export class PayrollRunsController {
     return this.runs.recordSettlement(req.user, periodId, dto);
   }
 
+  @Post('periods/:periodId/payment-month-review')
+  @Permissions('payroll:payments-confirm')
+  reviewPaymentMonths(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: ReviewPayrollPaymentMonthsDto,
+  ) {
+    return this.runs.reviewPaymentMonths(req.user, periodId, dto);
+  }
+
+  @Post('periods/:periodId/payment-month-review/withdraw')
+  @Permissions('payroll:payments-confirm')
+  withdrawPaymentMonthReview(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: WithdrawPayrollPaymentMonthReviewDto,
+  ) {
+    return this.runs.withdrawPaymentMonthReview(req.user, periodId, dto);
+  }
+
   @Post('periods/:periodId/approve')
   @Permissions('payroll:runs-approve')
   approve(
@@ -308,6 +331,17 @@ export class PayrollRunsController {
     @Body() dto: PayrollPeriodInputDto,
   ) {
     return this.runs.createInput(req.user, employeeId, dto);
+  }
+
+  @Post('periods/:periodId/import-earnings')
+  @RequireCompanyWidePermissions(false)
+  @Permissions('payroll:inputs')
+  importEarnings(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Body() dto: ImportApprovedEarningsDto,
+  ) {
+    return this.runs.importApprovedEarnings(req.user, periodId, dto);
   }
 
   @Post('employees/:employeeId/inputs/:inputId/approve')

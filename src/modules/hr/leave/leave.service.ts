@@ -5741,6 +5741,48 @@ export class LeaveService {
     return request;
   }
 
+  private eligibleEncashmentPeriods(
+    manager: EntityManager,
+    companyId: number,
+    employeeId: number,
+    periodId?: number,
+    code?: string,
+  ) {
+    return manager.query<
+      {
+        id: number;
+        code: string;
+        name: string;
+        calendar: string;
+        payDate: string;
+      }[]
+    >(
+      `
+      SELECT p.id,p.code,p.name,c.name AS calendar,p.payment_date::text AS "payDate"
+      FROM payroll_periods p JOIN payroll_calendars c ON c.id=p.calendar_id AND c.company_id=p.company_id
+      WHERE p.company_id=$1 AND p.status IN ('OPEN','SCHEDULED')
+        AND ($3::int IS NULL OR p.id=$3) AND ($4::text IS NULL OR upper(p.code)=upper($4))
+        AND NOT EXISTS (SELECT 1 FROM payroll_runs r WHERE r.company_id=p.company_id AND r.period_id=p.id AND r.status<>'CANCELLED')
+        AND EXISTS (SELECT 1 FROM employee_payroll_enrollments e WHERE e.company_id=p.company_id
+          AND e.employee_id=$2 AND e.calendar_id=p.calendar_id AND e.status IN ('ACTIVE','SCHEDULED')
+          AND e.effective_from<=p.end_date AND (e.effective_to IS NULL OR e.effective_to>=p.start_date))
+      ORDER BY p.payment_date,p.id LIMIT 40`,
+      [companyId, employeeId, periodId ?? null, code ?? null],
+    );
+  }
+
+  async listLeaveEncashmentPayrollPeriods(companyId: number, id: number) {
+    const item = await this.dataSource.manager
+      .getRepository(LeaveEncashmentRequest)
+      .findOneBy({ id, company_id: companyId });
+    if (!item) throw new NotFoundException('Encashment request not found.');
+    return this.eligibleEncashmentPeriods(
+      this.dataSource.manager,
+      companyId,
+      item.employee_id,
+    );
+  }
+
   async recordLeaveEncashmentPayrollHandoff(
     companyId: number,
     id: number,
@@ -5750,6 +5792,7 @@ export class LeaveService {
     const manualReference = dto.reference?.trim() || null;
 
     const saved = await this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
       const repository = manager.getRepository(LeaveEncashmentRequest);
       const item = await repository.findOne({
         where: { id, company_id: companyId },
@@ -5764,12 +5807,9 @@ export class LeaveService {
         throw new ConflictException(
           'A payroll handoff has already been recorded.',
         );
-      // Payroll handoff is recorded manually until the new payroll engine
-      // consumes encashments: HR names the period (free text) and reference.
-      const periodCode = dto.payroll_period_code.trim();
-      if (!periodCode) {
-        throw new BadRequestException('A payroll period code is required.');
-      }
+      const periodCode = dto.payroll_period_code?.trim();
+      if (!dto.payroll_period_id && !periodCode)
+        throw new BadRequestException('Select a payroll period.');
       // The policy-calculated amount is the default; anything else is an
       // authorised, reasoned and audited override.
       const calculated =
@@ -5812,11 +5852,28 @@ export class LeaveService {
         throw new BadRequestException('A 3-letter currency is required.');
       }
       const reference = manualReference ?? `LEAVE-ENCASHMENT-${item.id}`;
+      const matching = await this.eligibleEncashmentPeriods(
+        manager,
+        companyId,
+        item.employee_id,
+        dto.payroll_period_id,
+        periodCode,
+      );
+      if (matching.length > 1)
+        throw new ConflictException(
+          'More than one payroll period matches the employee and code.',
+        );
+      const period = matching[0];
+      if (!period && (dto.payroll_period_id || !manualReference))
+        throw new ConflictException(
+          'Choose an eligible internal payroll period or provide a reference for an external handoff.',
+        );
+      item.internal_payroll_period_id = period?.id ?? null;
       item.payroll_handoff_reference = reference;
       item.payroll_handed_off_at = new Date();
       item.payroll_handed_off_by_company_user_id =
         actor.companyMembershipId ?? null;
-      item.payroll_period_code = periodCode;
+      item.payroll_period_code = period?.code ?? periodCode!;
       item.currency = currency;
       item.payable_amount = amount.toFixed(2);
       item.payment_status = 'IN_PAYROLL';
@@ -5858,6 +5915,7 @@ export class LeaveService {
     actor: AuthenticatedUser,
   ) {
     const saved = await this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
       const repository = manager.getRepository(LeaveEncashmentRequest);
       const item = await repository.findOne({
         where: { id, company_id: companyId },
@@ -5869,6 +5927,10 @@ export class LeaveService {
           'Only an approved encashment can be reversed.',
         );
       }
+      if (item.internal_payroll_period_id && item.payroll_run_id)
+        throw new ConflictException(
+          'Correct the encashment through its locked payroll run before reversing the leave request.',
+        );
       if (item.payment_status === 'PAID') {
         throw new ConflictException(
           'This encashment has been paid and cannot be reversed.',
@@ -5938,6 +6000,10 @@ export class LeaveService {
       if (item.payment_status === 'PAID') {
         throw new ConflictException('Payment has already been recorded.');
       }
+      if (item.internal_payroll_period_id)
+        throw new ConflictException(
+          'Confirm this encashment through payroll payment reconciliation.',
+        );
       if (item.currency && item.currency !== dto.currency.toUpperCase()) {
         throw new BadRequestException(
           'Payment currency must match the payroll handoff currency.',

@@ -28,6 +28,7 @@ export type FinalEarning = (typeof finalEarnings)[number];
 export type FinalSettlementSupplement = {
   componentCode: string;
   amount: string;
+  financeAccountId?: number;
 };
 export type FinalSettlementPreviewInput = {
   employeeId: number;

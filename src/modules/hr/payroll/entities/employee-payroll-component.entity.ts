@@ -7,6 +7,7 @@ import {
   UpdateDateColumn,
   VersionColumn,
 } from 'typeorm';
+import type { BenefitValuationEvidence } from '../benefit-valuation';
 
 export type EmployeePayrollComponentSection =
   | 'EARNING'
@@ -45,6 +46,9 @@ export class EmployeePayrollComponentChange {
 
   @Column({ type: 'numeric', precision: 18, scale: 2, nullable: true })
   amount: string | null;
+
+  @Column({ name: 'valuation_evidence', type: 'jsonb', nullable: true })
+  valuationEvidence: BenefitValuationEvidence | null;
 
   @Column({ type: 'numeric', precision: 9, scale: 4, nullable: true })
   rate: string | null;

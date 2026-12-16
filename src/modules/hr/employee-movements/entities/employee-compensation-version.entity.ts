@@ -72,6 +72,15 @@ export class EmployeeCompensationVersion {
   })
   salaryStructureCode: string | null;
 
+  @Column({ name: 'salary_step_number', type: 'int', nullable: true })
+  salaryStepNumber: number | null;
+
+  @Column({ name: 'salary_step_grade_id', type: 'int', nullable: true })
+  salaryStepGradeId: number | null;
+
+  @Column({ name: 'salary_step_since', type: 'date', nullable: true })
+  salaryStepSince: string | null;
+
   /**
    * Employee-specific adjustments to the lines of the assigned salary
    * structure, keyed by payroll component code.

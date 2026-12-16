@@ -21,6 +21,7 @@ import {
   LessThanOrEqual,
   MoreThanOrEqual,
   MoreThan,
+  Not,
   Repository,
 } from 'typeorm';
 import {
@@ -88,6 +89,14 @@ import {
   normalizeSalaryOverrideInputs,
 } from '../payroll/services/salary-breakdown';
 import { PositionAvailabilityService } from '../shared/position-availability.service';
+import { structureEligibilityProblem } from '../payroll/services/salary-structures.service';
+import {
+  assertPayrollGradeSalary,
+  gradeSalaryProblem,
+  loadEmployeeGradeContext,
+  loadGradeCatalog,
+  salaryStepDueDate,
+} from '../payroll/services/payroll-grade-timeline';
 import { addDaysToDateOnly } from '../shared/hr.utils';
 import {
   EmployeeCompensationVersion,
@@ -1167,6 +1176,59 @@ export class EmployeeMovementsService {
   ): Promise<void> {
     const changes: Partial<EmployeeMovementChange>[] = [];
 
+    const code =
+      dto.salary_revision?.salary_structure_code ??
+      current.salary_structure_code;
+    if (
+      typeof code === 'string' &&
+      (dto.salary_revision ||
+        dto.new_position_id ||
+        dto.new_grade_id ||
+        dto.new_employment_type)
+    ) {
+      const target = await this.findEffectiveSalaryStructure(
+        movement.companyId,
+        code,
+        movement.effectiveDate,
+        manager,
+        true,
+      );
+      if (!target)
+        throw new BadRequestException(
+          `Salary structure ${code} has no approved version on ${movement.effectiveDate}.`,
+        );
+      const problem = structureEligibilityProblem(
+        target.structure,
+        (dto.new_employment_type ??
+          current.employment_type) as EmploymentTypeEnum,
+        (dto.new_position_id ?? current.position_id ?? null) as number | null,
+      );
+      if (problem) throw new BadRequestException(problem);
+      const amount = dto.salary_revision?.base_salary ?? current.base_salary;
+      const currency = dto.salary_revision?.currency ?? current.salary_currency;
+      if (typeof amount === 'string' && typeof currency === 'string') {
+        const employee = await manager.getRepository(Employee).findOneByOrFail({
+          company_id: movement.companyId,
+          id: movement.employeeId,
+        });
+        await assertPayrollGradeSalary(
+          manager,
+          employee,
+          movement.effectiveDate,
+          target.structure.salaryGradeId,
+          {
+            amount,
+            currency: currency.toUpperCase(),
+            step: dto.salary_revision?.salary_step_number,
+          },
+          {
+            positionId: dto.new_position_id,
+            employmentGradeId: dto.new_grade_id,
+          },
+        );
+      }
+    }
+
     if (dto.new_branch_id && dto.new_branch_id !== current.branch_id) {
       changes.push({
         field: EmployeeMovementFieldEnum.BRANCH,
@@ -1262,6 +1324,11 @@ export class EmployeeMovementsService {
           amount: dto.salary_revision.base_salary,
           currency: dto.salary_revision.currency.toUpperCase(),
           salary_structure_code: salaryStructureCode,
+          ...(dto.salary_revision.salary_step_number === undefined
+            ? {}
+            : {
+                salary_step_number: dto.salary_revision.salary_step_number,
+              }),
           // Present only when the revision sets overrides; null clears them.
           ...(componentOverrides !== undefined
             ? { component_overrides: componentOverrides }
@@ -1337,6 +1404,16 @@ export class EmployeeMovementsService {
               typeof change.newValue?.salary_structure_code === 'string'
                 ? change.newValue.salary_structure_code
                 : undefined,
+            ...(Object.prototype.hasOwnProperty.call(
+              change.newValue ?? {},
+              'salary_step_number',
+            )
+              ? {
+                  salary_step_number: change.newValue?.salary_step_number as
+                    | number
+                    | null,
+                }
+              : {}),
             component_overrides: this.overridesFromMovementValue(
               change.newValue,
             ),
@@ -1489,10 +1566,223 @@ export class EmployeeMovementsService {
   // Create
   // ---------------------------------------------------------------------
 
+  private static readonly retryableProgressionStatuses = [
+    EmployeeMovementStatusEnum.REJECTED,
+    EmployeeMovementStatusEnum.CANCELLED,
+  ];
+
+  async salaryProgressions(
+    actor: AuthenticatedUser,
+    effectiveFrom = payrollBusinessDate(),
+    employeeId?: number,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const perms = ['employee_salary:read', 'payroll:profiles-read'];
+    if (!hasAnyPermission(actor.permissions, perms))
+      throw new ForbiddenException('Employee salary access is required.');
+    const date = new Date(`${effectiveFrom}T00:00:00Z`);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom) ||
+      !Number.isFinite(date.getTime()) ||
+      date.toISOString().slice(0, 10) !== effectiveFrom ||
+      effectiveFrom < payrollBusinessDate()
+    )
+      throw new BadRequestException(
+        'Choose today or a future progression date.',
+      );
+    const scope = await this.hrAccessService.getAccessibleEmployeeIds(
+      narrowActorToPermissions(actor, perms),
+    );
+    if (
+      scope !== null &&
+      (scope.length === 0 || (employeeId && !scope.includes(employeeId)))
+    )
+      return [];
+    const manager = this.dataSource.manager;
+    const catalog = await loadGradeCatalog(manager, companyId);
+    const source = manager
+      .getRepository(EmployeeCompensationVersion)
+      .createQueryBuilder('salary')
+      .innerJoinAndSelect('salary.employee', 'employee')
+      .where(
+        'salary.companyId = :companyId AND employee.employment_status = :status',
+        {
+          companyId,
+          status: EmploymentStatusEnum.ACTIVE,
+        },
+      )
+      .andWhere('salary.salaryStepNumber IS NOT NULL')
+      .andWhere('salary.status IN (:...statuses)', {
+        statuses: [
+          EmployeeCompensationVersionStatusEnum.ACTIVE,
+          EmployeeCompensationVersionStatusEnum.SCHEDULED,
+          EmployeeCompensationVersionStatusEnum.SUPERSEDED,
+        ],
+      })
+      .andWhere(
+        'salary.effectiveFrom <= :date AND (salary.effectiveTo IS NULL OR salary.effectiveTo >= :date)',
+        { date: effectiveFrom },
+      )
+      .orderBy('salary.employeeId', 'ASC')
+      .addOrderBy('salary.effectiveFrom', 'DESC')
+      .addOrderBy('salary.id', 'DESC');
+    if (employeeId)
+      source.andWhere('salary.employeeId = :employeeId', { employeeId });
+    if (scope !== null)
+      source.andWhere('salary.employeeId IN (:...scope)', { scope });
+    const salaries = await source.getMany();
+    const movements = salaries.length
+      ? await manager.getRepository(EmployeeMovement).find({
+          where: {
+            companyId,
+            salaryProgressionSourceId: In(salaries.map(({ id }) => id)),
+          },
+          select: { id: true, salaryProgressionSourceId: true, status: true },
+          order: { id: 'DESC' },
+        })
+      : [];
+    const latestBySource = new Map<number | null, (typeof movements)[number]>();
+    for (const movement of movements) {
+      if (!latestBySource.has(movement.salaryProgressionSourceId))
+        latestBySource.set(movement.salaryProgressionSourceId, movement);
+    }
+    const result: {
+      employeeId: number;
+      employeeNumber: string;
+      salaryId: number;
+      structureCode: string;
+      gradeCode: string;
+      currentStep: number;
+      nextStep: number;
+      amount: string;
+      currency: string;
+      dueDate: string;
+      effectiveFrom: string;
+      movementId: number | null;
+      movementStatus: string | null;
+      canRetry: boolean;
+      problem: string | null;
+    }[] = [];
+    const seen = new Set<number>();
+    for (const salary of salaries) {
+      if (
+        seen.has(salary.employeeId) ||
+        !salary.salaryStructureCode ||
+        !salary.salaryStepNumber
+      )
+        continue;
+      seen.add(salary.employeeId);
+      const structure = await this.findEffectiveSalaryStructure(
+        companyId,
+        salary.salaryStructureCode,
+        effectiveFrom,
+        manager,
+        true,
+      );
+      if (!structure) continue;
+      const assignment = (
+        await loadEmployeeGradeContext(manager, salary.employee, catalog)
+      ).on(effectiveFrom, structure.structure.salaryGradeId);
+      const grade = assignment.grade;
+      const amount = grade?.steps[salary.salaryStepNumber];
+      if (
+        !grade?.progressionMonths ||
+        !amount ||
+        grade.id !== salary.salaryStepGradeId
+      )
+        continue;
+      const dueDate = salaryStepDueDate(
+        salary.salaryStepSince ?? salary.effectiveFrom,
+        grade.progressionMonths,
+      );
+      if (dueDate > effectiveFrom) continue;
+      const existing = latestBySource.get(salary.id);
+      const basic = PayrollMoney.toCents(amount);
+      const outside =
+        (structure.structure.minimumBasic &&
+          basic < PayrollMoney.toCents(structure.structure.minimumBasic)) ||
+        (structure.structure.maximumBasic &&
+          basic > PayrollMoney.toCents(structure.structure.maximumBasic));
+      const problem = assignment.conflict
+        ? 'Reconcile the position, employment grade and salary structure.'
+        : (gradeSalaryProblem(grade, { amount, currency: salary.currency }) ??
+          (outside
+            ? 'The next step is outside the approved salary structure range.'
+            : basic <= PayrollMoney.toCents(salary.baseSalary)
+              ? 'Review the approved salary before progressing to the next step.'
+              : null));
+      result.push({
+        employeeId: salary.employeeId,
+        employeeNumber: salary.employee.employee_no,
+        salaryId: salary.id,
+        structureCode: salary.salaryStructureCode,
+        gradeCode: grade.code,
+        currentStep: salary.salaryStepNumber,
+        nextStep: salary.salaryStepNumber + 1,
+        amount,
+        currency: salary.currency,
+        dueDate,
+        effectiveFrom,
+        movementId: existing?.id ?? null,
+        movementStatus: existing?.status ?? null,
+        canRetry:
+          !!existing &&
+          EmployeeMovementsService.retryableProgressionStatuses.includes(
+            existing.status,
+          ),
+        problem,
+      });
+    }
+    return result;
+  }
+
+  async prepareSalaryProgression(
+    actor: AuthenticatedUser,
+    employeeId: number,
+    effectiveFrom = payrollBusinessDate(),
+    retry = false,
+  ) {
+    const [proposal] = await this.salaryProgressions(
+      actor,
+      effectiveFrom,
+      employeeId,
+    );
+    if (!proposal)
+      throw new BadRequestException(
+        'This employee has no eligible step progression on the selected date.',
+      );
+    if (proposal.movementId && !(retry && proposal.canRetry))
+      return this.findOne(actor, proposal.movementId);
+    if (proposal.problem) throw new BadRequestException(proposal.problem);
+    const reason = `Salary grade ${proposal.gradeCode} step ${proposal.nextStep} due since ${proposal.dueDate}`;
+    return this.create(
+      actor,
+      {
+        employee_id: employeeId,
+        effective_date: effectiveFrom,
+        movement_type: EmployeeMovementTypeEnum.SALARY_REVISION,
+        title: `Salary step ${proposal.currentStep} to ${proposal.nextStep}`,
+        reason,
+        salary_revision: {
+          base_salary: proposal.amount,
+          currency: proposal.currency,
+          salary_structure_code: proposal.structureCode,
+          salary_step_number: proposal.nextStep,
+          justification: reason,
+        },
+      },
+      undefined,
+      proposal.salaryId,
+      retry,
+    );
+  }
+
   async create(
     actor: AuthenticatedUser,
     dto: CreateEmployeeMovementDto,
     reversesMovementId?: number,
+    progressionSourceId?: number,
+    retryProgression = false,
   ): Promise<EmployeeMovement> {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     if (
@@ -1537,6 +1827,36 @@ export class EmployeeMovementsService {
 
       await this.hrAccessService.assertCanAccessEmployee(actor, employee);
       if (dto.salary_revision) await this.assertSalaryAccess(actor, employee);
+      if (progressionSourceId) {
+        await manager.query(
+          'SELECT pg_advisory_xact_lock(hashtext($1), $2::int)',
+          ['salary-grade-progression', progressionSourceId],
+        );
+        const prepared = await manager.getRepository(EmployeeMovement).findOne({
+          where: {
+            companyId,
+            employeeId: employee.id,
+            salaryProgressionSourceId: progressionSourceId,
+            ...(retryProgression && {
+              status: Not(
+                In(EmployeeMovementsService.retryableProgressionStatuses),
+              ),
+            }),
+          },
+          order: { id: 'DESC' },
+        });
+        if (prepared) return prepared;
+        const source = await this.getCurrentCompensation(
+          companyId,
+          employee.id,
+          manager,
+          dto.effective_date,
+        );
+        if (source?.id !== progressionSourceId)
+          throw new ConflictException(
+            'An updated salary already applies. Refresh the step progression preview.',
+          );
+      }
 
       if (employee.employment_status !== EmploymentStatusEnum.ACTIVE) {
         throw new BadRequestException(
@@ -1590,6 +1910,9 @@ export class EmployeeMovementsService {
           companyId,
           employeeId: employee.id,
           movementNo,
+          ...(progressionSourceId && {
+            salaryProgressionSourceId: progressionSourceId,
+          }),
           movementType: dto.movement_type,
           status: EmployeeMovementStatusEnum.DRAFT,
           title: dto.title.trim(),
@@ -3286,6 +3609,7 @@ export class EmployeeMovementsService {
       amount: string;
       currency: string;
       salary_structure_code?: string;
+      salary_step_number?: number | null;
       component_overrides?: Record<string, SalaryComponentOverride> | null;
       revision_reference?: string;
       justification: string;
@@ -3353,6 +3677,47 @@ export class EmployeeMovementsService {
       value.salary_structure_code?.trim().toUpperCase() ||
       current?.salaryStructureCode ||
       null;
+    const step =
+      value.salary_step_number !== undefined
+        ? value.salary_step_number
+        : current &&
+            PayrollMoney.toCents(current.baseSalary) ===
+              PayrollMoney.toCents(value.amount)
+          ? current.salaryStepNumber
+          : null;
+    const target = salaryStructureCode
+      ? await this.findEffectiveSalaryStructure(
+          movement.companyId,
+          salaryStructureCode,
+          movement.effectiveDate,
+          manager,
+          true,
+        )
+      : null;
+    const grade =
+      target || step
+        ? await assertPayrollGradeSalary(
+            manager,
+            employee,
+            movement.effectiveDate,
+            target?.structure.salaryGradeId ?? null,
+            {
+              amount: value.amount,
+              currency: value.currency.toUpperCase(),
+              step,
+            },
+            {
+              positionId: employee.primary_position_id,
+              employmentGradeId: employee.grade_id,
+            },
+          )
+        : null;
+    const stepSince =
+      step &&
+      current?.salaryStepNumber === step &&
+      current.salaryStepGradeId === grade?.id
+        ? (current.salaryStepSince ?? movement.effectiveDate)
+        : movement.effectiveDate;
     // Overrides set on the revision win; otherwise the current ones carry
     // over. Either way only components in the target structure are kept, so a
     // structure switch preserves custom amounts for shared components.
@@ -3365,13 +3730,6 @@ export class EmployeeMovementsService {
     let componentOverrides: Record<string, SalaryComponentOverride> | null =
       null;
     if (sourceOverrides && salaryStructureCode) {
-      const target = await this.findEffectiveSalaryStructure(
-        movement.companyId,
-        salaryStructureCode,
-        movement.effectiveDate,
-        manager,
-        true,
-      );
       componentOverrides = target
         ? fitSalaryOverridesToStructure(sourceOverrides, target.components)
         : sourceOverrides;
@@ -3384,6 +3742,9 @@ export class EmployeeMovementsService {
       baseSalary: value.amount,
       currency: value.currency.toUpperCase(),
       salaryStructureCode,
+      salaryStepNumber: step ?? null,
+      salaryStepGradeId: step ? grade!.id : null,
+      salaryStepSince: step ? stepSince : null,
       componentOverrides,
       payFrequency: current?.payFrequency ?? 'MONTHLY',
       effectiveFrom: movement.effectiveDate,
@@ -3418,6 +3779,9 @@ export class EmployeeMovementsService {
         baseSalary: current.baseSalary,
         currency: current.currency,
         salaryStructureCode: current.salaryStructureCode,
+        salaryStepNumber: current.salaryStepNumber,
+        salaryStepGradeId: current.salaryStepGradeId,
+        salaryStepSince: current.salaryStepSince,
         componentOverrides: current.componentOverrides,
         payFrequency: current.payFrequency,
         effectiveFrom: addDaysToDateOnly(temporaryEnd, 1),
@@ -3442,6 +3806,78 @@ export class EmployeeMovementsService {
     employee: Employee,
     manager: EntityManager,
   ): Promise<void> {
+    const relevant = (movement.changes ?? []).filter(
+      ({ field }) =>
+        field === EmployeeMovementFieldEnum.POSITION ||
+        field === EmployeeMovementFieldEnum.GRADE ||
+        field === EmployeeMovementFieldEnum.EMPLOYMENT_TYPE ||
+        field === EmployeeMovementFieldEnum.BASE_SALARY,
+    );
+    if (relevant.length) {
+      const salary = relevant.find(
+        ({ field }) => field === EmployeeMovementFieldEnum.BASE_SALARY,
+      );
+      const existing = await this.getCurrentCompensation(
+        movement.companyId,
+        employee.id,
+        manager,
+        movement.effectiveDate,
+      );
+      const code =
+        typeof salary?.newValue?.salary_structure_code === 'string'
+          ? salary.newValue.salary_structure_code
+          : existing?.salaryStructureCode;
+      if (code) {
+        const target = await this.findEffectiveSalaryStructure(
+          movement.companyId,
+          code,
+          movement.effectiveDate,
+          manager,
+          true,
+        );
+        if (!target)
+          throw new BadRequestException(
+            `Salary structure ${code} has no approved version on ${movement.effectiveDate}.`,
+          );
+        const position = relevant.find(
+          ({ field }) => field === EmployeeMovementFieldEnum.POSITION,
+        );
+        const type = relevant.find(
+          ({ field }) => field === EmployeeMovementFieldEnum.EMPLOYMENT_TYPE,
+        );
+        const problem = structureEligibilityProblem(
+          target.structure,
+          (type?.newValue?.value ??
+            employee.employment_type) as EmploymentTypeEnum,
+          position?.newReferenceId ?? employee.primary_position_id,
+        );
+        if (problem) throw new BadRequestException(problem);
+        const employmentGrade = relevant.find(
+          ({ field }) => field === EmployeeMovementFieldEnum.GRADE,
+        );
+        if (!salary && existing) {
+          const grade = await assertPayrollGradeSalary(
+            manager,
+            employee,
+            movement.effectiveDate,
+            target.structure.salaryGradeId,
+            { amount: existing.baseSalary, currency: existing.currency },
+            {
+              positionId: position?.newReferenceId ?? undefined,
+              employmentGradeId: employmentGrade?.newReferenceId ?? undefined,
+            },
+          );
+          if (
+            existing.salaryStepNumber &&
+            (grade?.id !== existing.salaryStepGradeId ||
+              !grade.steps[existing.salaryStepNumber - 1])
+          )
+            throw new BadRequestException(
+              'Include a salary revision assigning a valid step for the new grade.',
+            );
+        }
+      }
+    }
     for (const change of movement.changes ?? []) {
       switch (change.field) {
         case EmployeeMovementFieldEnum.BRANCH:

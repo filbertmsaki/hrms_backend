@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   Param,
@@ -94,6 +95,24 @@ export class WorkforceConfigurationVersionsController {
       dto.source_id,
       dto.effective_on,
     );
+  }
+
+  @Delete(':kind/:versionId')
+  async cancel(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param(
+      'kind',
+      new ParseEnumPipe({
+        SHIFT: 'SHIFT',
+        WORK_SCHEDULE: 'WORK_SCHEDULE',
+        POLICY: 'POLICY',
+      }),
+    )
+    kind: WorkforceConfigurationKind,
+    @Param('versionId', ParseIntPipe) versionId: number,
+  ) {
+    const companyId = await this.authorize(req.user, kind);
+    return this.versions.cancelScheduled(companyId, kind, String(versionId));
   }
 
   private async authorize(

@@ -171,6 +171,46 @@ describe('MyPayslipPdfService', () => {
       expect(text).toContain(expected);
   });
 
+  it('prints each grade version and step with its applicable dates', async () => {
+    const pdf = await service.render(
+      {
+        ...payslip,
+        gradeVersions: [
+          {
+            code: 'G04',
+            versionNumber: 2,
+            step: 1,
+            from: '2026-11-01',
+            to: '2026-11-15',
+          },
+          {
+            code: 'G05',
+            versionNumber: 3,
+            step: null,
+            from: '2026-11-16',
+            to: '2026-11-30',
+          },
+        ],
+      },
+      context,
+    );
+    const { text } = extractPdfText(pdf);
+    for (const expected of [
+      'SALARY GRADE AND STEP',
+      'G04',
+      'Version 2',
+      'Step 1',
+      '1 Nov 2026',
+      '15 Nov 2026',
+      'G05',
+      'Version 3',
+      'Salary band',
+      '16 Nov 2026',
+      '30 Nov 2026',
+    ])
+      expect(text).toContain(expected);
+  });
+
   it('adds the proration section and flows long payslips across pages', async () => {
     const long: FinancePayslip = {
       ...payslip,

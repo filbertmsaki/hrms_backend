@@ -37,6 +37,27 @@ const configurationTables = {
   POLICY: 'attendance_policies',
 } as const;
 
+/** Fields that identify a record or switch it on; they change at once, never from a date. */
+const immediateFields = {
+  SHIFT: [
+    'name',
+    'code',
+    'description',
+    'branch_id',
+    'department_id',
+    'status',
+  ],
+  WORK_SCHEDULE: [
+    'name',
+    'code',
+    'description',
+    'branch_id',
+    'status',
+    'is_default',
+  ],
+  POLICY: ['name', 'is_active'],
+} as const;
+
 @Injectable()
 export class WorkforceConfigurationVersionsService {
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
@@ -55,10 +76,13 @@ export class WorkforceConfigurationVersionsService {
         name: string | null;
         scheduled_by: number | null;
         scheduled_from_version_id: string;
+        changed_fields: Record<string, unknown> | null;
+        pending: boolean;
       })[]
     >(
       `SELECT v.id::text,v.configuration_id,v.effective_on::text,v.configuration#>>'{master,name}' AS name,
-              v.scheduled_by,v.scheduled_from_version_id::text
+              v.scheduled_by,v.scheduled_from_version_id::text,v.changed_fields,
+              v.effective_on>workforce_company_today(v.company_id) AS pending
         FROM workforce_configuration_versions v
         WHERE v.company_id=$1 AND v.kind=$2 AND v.scheduled_from_version_id IS NOT NULL
         ORDER BY v.effective_on DESC,v.id DESC`,
@@ -147,6 +171,219 @@ export class WorkforceConfigurationVersionsService {
       );
       return scheduled;
     });
+  }
+
+  /**
+   * Records an edit that starts on a later date. Returns null when the date is
+   * today, so the caller saves the record as usual.
+   */
+  async scheduleEdit<Entity extends ObjectLiteral>(params: {
+    companyId: number;
+    actorId: number;
+    kind: WorkforceConfigurationKind;
+    repository: Repository<Entity>;
+    before: Entity;
+    after: Entity;
+    effectiveOn: string;
+  }) {
+    const { companyId, kind, repository, before, after } = params;
+    const effectiveOn = normalizeDateInput(params.effectiveOn, 'effective_on');
+    const { databaseName: keyColumn } = repository.metadata.primaryColumns[0];
+    const targetId = Number(
+      repository.metadata.primaryColumns[0].getEntityValue(before),
+    );
+    const changes: Record<string, unknown> = {};
+    for (const column of repository.metadata.columns) {
+      if (
+        column.isVirtual ||
+        column.isUpdateDate ||
+        column.databaseName === keyColumn
+      )
+        continue;
+      const next: unknown = column.getEntityValue(after);
+      if (
+        JSON.stringify(next ?? null) !==
+        JSON.stringify(column.getEntityValue(before) ?? null)
+      )
+        changes[column.databaseName] = next ?? null;
+    }
+
+    return this.dataSource.transaction(async (manager) => {
+      const [date] = await manager.query<{ today: string }[]>(
+        'SELECT workforce_company_today($1)::text AS today',
+        [companyId],
+      );
+      if (!date?.today || effectiveOn < date.today)
+        throw new BadRequestException('Choose today or a later date.');
+      if (effectiveOn === date.today) return null;
+      if (immediateFields[kind].some((field) => field in changes))
+        throw new BadRequestException(
+          'Name, code, location and status change at once. Save them with today as the start date, then schedule the other changes.',
+        );
+
+      await manager.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1,41955))',
+        [`${kind}:${targetId}`],
+      );
+      const [target] = await manager.query<WorkforceConfigurationVersion[]>(
+        `SELECT id::text,configuration FROM workforce_configuration_versions
+         WHERE company_id=$1 AND kind=$2 AND configuration_id=$3 AND effective_on<=$4
+         ORDER BY effective_on DESC,id DESC LIMIT 1`,
+        [companyId, kind, targetId, effectiveOn],
+      );
+      if (!target?.configuration)
+        throw new NotFoundException(
+          'This record has no active configuration to change.',
+        );
+
+      // PostgreSQL rewrites each value the way it stores it, e.g. 08:00 as 08:00:00.
+      const [normalized] = await manager.query<
+        { changed: Record<string, unknown> | null }[]
+      >(
+        `SELECT jsonb_object_agg(field.key,field.value) AS changed
+         FROM jsonb_each(to_jsonb(jsonb_populate_record(NULL::${configurationTables[kind]},$1::jsonb))) field
+         WHERE $1::jsonb ? field.key`,
+        [JSON.stringify(changes)],
+      );
+      const master = target.configuration.master;
+      const changed = Object.fromEntries(
+        Object.entries(normalized?.changed ?? {}).filter(
+          ([field, value]) =>
+            JSON.stringify(value) !== JSON.stringify(master[field] ?? null),
+        ),
+      );
+      if (!Object.keys(changed).length)
+        throw new BadRequestException(
+          'Change at least one value before choosing a later start date.',
+        );
+      const [scheduled] = await manager.query<ScheduledConfiguration[]>(
+        `INSERT INTO workforce_configuration_versions
+          (company_id,kind,configuration_id,effective_on,configuration,scheduled_from_version_id,scheduled_by,changed_fields)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         RETURNING id::text,configuration_id,effective_on::text`,
+        [
+          companyId,
+          kind,
+          targetId,
+          effectiveOn,
+          { ...target.configuration, master: { ...master, ...changed } },
+          target.id,
+          params.actorId,
+          changed,
+        ],
+      );
+      return scheduled;
+    });
+  }
+
+  /** Cancels a scheduled change that has not started yet. */
+  async cancelScheduled(
+    companyId: number,
+    kind: WorkforceConfigurationKind,
+    versionId: string,
+  ) {
+    const removed = await this.deletePending(
+      companyId,
+      kind,
+      'id=$3::bigint',
+      versionId,
+    );
+    if (!removed)
+      throw new NotFoundException(
+        'This change has already started or no longer exists.',
+      );
+    return { message: 'Scheduled change cancelled' };
+  }
+
+  /** Drops changes still waiting for a record that is being deleted. */
+  async cancelAllScheduled(
+    companyId: number,
+    kind: WorkforceConfigurationKind,
+    configurationId: number,
+  ) {
+    await this.deletePending(
+      companyId,
+      kind,
+      'configuration_id=$3::integer',
+      configurationId,
+    );
+  }
+
+  private deletePending(
+    companyId: number,
+    kind: WorkforceConfigurationKind,
+    condition: string,
+    value: string | number,
+  ) {
+    return this.dataSource.transaction(async (manager) => {
+      const [removed] = await manager.query<
+        [{ effective_on: string }[], number]
+      >(
+        `DELETE FROM workforce_configuration_versions
+         WHERE company_id=$1 AND kind=$2 AND ${condition} AND scheduled_from_version_id IS NOT NULL
+           AND effective_on>workforce_company_today(company_id)
+         RETURNING effective_on::text`,
+        [companyId, kind, value],
+      );
+      const first = removed.map((row) => row.effective_on).sort()[0];
+      if (first)
+        await manager.query(
+          "SELECT enqueue_attendance_source_change($1,NULL,$2::date,NULL,'workforce_configuration_versions')",
+          [companyId, first],
+        );
+      return removed.length;
+    });
+  }
+
+  /**
+   * Writes scheduled edits to their live record once their date arrives, so the
+   * next edit starts from the values in force. Only the edited fields are
+   * written; other changes made in the meantime stay.
+   */
+  async applyDueEdits() {
+    const due = await this.dataSource.query<
+      {
+        id: string;
+        company_id: number;
+        kind: WorkforceConfigurationKind;
+        configuration_id: number;
+      }[]
+    >(
+      `SELECT id::text,company_id,kind,configuration_id FROM workforce_configuration_versions
+       WHERE changed_fields IS NOT NULL AND applied_at IS NULL
+         AND effective_on<=workforce_company_today(company_id)
+       ORDER BY effective_on,id`,
+    );
+    for (const edit of due) {
+      await this.dataSource.transaction(async (manager) => {
+        await manager.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1,41955))',
+          [`${edit.kind}:${edit.configuration_id}`],
+        );
+        const [claimed] = await manager.query<
+          [{ changed_fields: Record<string, unknown> }[], number]
+        >(
+          `UPDATE workforce_configuration_versions SET applied_at=clock_timestamp()
+           WHERE id=$1 AND applied_at IS NULL RETURNING changed_fields`,
+          [edit.id],
+        );
+        if (!claimed.length) return;
+        const columns = Object.keys(claimed[0].changed_fields)
+          .map((column) => `"${column.replace(/"/g, '""')}"`)
+          .join(',');
+        await manager.query(
+          `UPDATE ${configurationTables[edit.kind]} SET (${columns})=
+             (SELECT ${columns} FROM jsonb_populate_record(NULL::${configurationTables[edit.kind]},$3::jsonb))
+           WHERE company_id=$1 AND id=$2 ${edit.kind === 'SHIFT' ? 'AND deleted_at IS NULL' : ''}`,
+          [
+            edit.company_id,
+            edit.configuration_id,
+            JSON.stringify(claimed[0].changed_fields),
+          ],
+        );
+      });
+    }
+    return due.length;
   }
 
   async findHoliday(

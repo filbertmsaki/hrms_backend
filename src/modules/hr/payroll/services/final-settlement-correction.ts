@@ -188,6 +188,27 @@ export function subtractSettledPayroll(
         'The statutory version changed since the original payroll. Review a same-period statutory correction.',
       );
     }
+    const payCycle = after?.pay_cycle ?? line.pay_cycle;
+    const payeSpecial =
+      after?.paye_special || line.paye_special
+        ? {
+            taxable_base: difference(
+              after?.paye_special?.taxable_base ?? '0.00',
+              line.paye_special?.taxable_base,
+            ),
+            withholding: difference(
+              after?.paye_special?.withholding ?? '0.00',
+              line.paye_special?.withholding,
+            ),
+          }
+        : undefined;
+    if (
+      Money.toCents(payeSpecial?.taxable_base) < 0n ||
+      Money.toCents(payeSpecial?.withholding) < 0n
+    )
+      throw new ConflictException(
+        'Reconcile the reduction in previously filed separate-rate PAYE through a statutory correction before settling the final wages.',
+      );
     statutory.set(line.scheme_code, {
       ...(after ?? line),
       base_amount: difference(after?.base_amount ?? '0.00', line.base_amount),
@@ -199,6 +220,16 @@ export function subtractSettledPayroll(
         after?.employer_amount ?? '0.00',
         line.employer_amount,
       ),
+      paye_special: payeSpecial,
+      ...(payCycle && {
+        pay_cycle: {
+          ...payCycle,
+          eligible_base: difference(
+            after?.pay_cycle?.eligible_base ?? '0.00',
+            line.pay_cycle?.eligible_base,
+          ),
+        },
+      }),
     });
   }
   return {
@@ -228,6 +259,14 @@ export function subtractSettledPayroll(
         current.report.taxableIncome,
         prior.report.taxableIncome,
       ),
+      ...(current.report.nonStatutoryPreTax || prior.report.nonStatutoryPreTax
+        ? {
+            nonStatutoryPreTax: difference(
+              current.report.nonStatutoryPreTax ?? '0.00',
+              prior.report.nonStatutoryPreTax ?? '0.00',
+            ),
+          }
+        : {}),
       statutory: [...statutory.values()].filter(
         (line) =>
           Money.toCents(line.base_amount) !== 0n ||

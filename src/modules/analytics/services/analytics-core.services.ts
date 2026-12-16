@@ -10,7 +10,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import Decimal from 'decimal.js';
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
@@ -19,7 +19,9 @@ import { join } from 'path';
 import {
   DataSource,
   IsNull,
+  LessThan,
   MoreThan,
+  Raw,
   Repository,
   type DeepPartial,
 } from 'typeorm';
@@ -31,10 +33,12 @@ import {
   resolveActionEmployeeIds,
   type CompanyActionDecision,
 } from '../../../common/authorization/company-action-authorization';
+import { PAYROLL_RUN_EXPORT } from '../../../common/authorization/company-action-policy';
 import { hasPermission } from '../../../common/utils/permission.util';
 import { EmployeeFinanceMoney } from '../../hr/employee-finance/services/employee-finance-money.util';
 import { EmployeeFinanceLedgerService } from '../../hr/employee-finance/services/employee-finance-core.services';
 import { LeaveBalanceService } from '../../hr/leave/services/leave-balance.service';
+import { DEFAULT_PAYROLL_REFERENCE_FORMAT } from '../../hr/payroll/services/payroll-period-settings';
 import {
   AccessibleEmployeeSqlScope,
   HrAccessService,
@@ -79,6 +83,20 @@ import {
   StatutoryReportRunDto,
   UpdateSavedAnalyticsReportDto,
 } from '../dto/analytics.dto';
+import {
+  PAYROLL_REGISTER,
+  payrollReportingPeriod,
+  readPayrollFinancialYearStart,
+  type PayrollReportingPeriod,
+} from './payroll-reporting-period';
+import {
+  isStatutoryReportId,
+  loadStatutoryFilingSource,
+  STATUTORY_FILING_SOURCE_POLICY,
+  CONTRIBUTION_FILING_SOURCE_POLICY,
+  statutoryFilingPeriod,
+  statutoryFilingSnapshot,
+} from './statutory-filing-report';
 
 export type AnalyticsSourceDefinition = {
   code: string;
@@ -488,7 +506,7 @@ function csvEscape(value: unknown) {
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
-function serializeCsv(rows: Record<string, unknown>[]) {
+function serializeCsv(rows: Record<string, unknown>[], protectText = false) {
   if (!rows.length) return '';
   const columns = Array.from(
     rows.reduce((set, row) => {
@@ -499,7 +517,17 @@ function serializeCsv(rows: Record<string, unknown>[]) {
   return [
     columns.map(csvEscape).join(','),
     ...rows.map((row) =>
-      columns.map((column) => csvEscape(row[column])).join(','),
+      columns
+        .map((column) => {
+          const value = row[column];
+          const riskyText =
+            protectText &&
+            typeof value === 'string' &&
+            /^[\s\uFEFF]*[=+\-@]|^[\t\r\n]/.test(value) &&
+            !/^-?\d+(?:\.\d+)?$/.test(value);
+          return csvEscape(riskyText ? `'${value}` : value);
+        })
+        .join(','),
     ),
   ].join('\n');
 }
@@ -1896,7 +1924,12 @@ export class AnalyticsDashboardService {
       metricVersion: 1,
     });
     const cached = this.cacheService.get(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      return {
+        ...cached,
+        ...(await this.payrollDashboard(actor, query, audience)),
+      };
+    }
     const [
       workforce,
       attendance,
@@ -1906,6 +1939,7 @@ export class AnalyticsDashboardService {
       approvals,
       freshness,
       salesField,
+      payroll,
     ] = await Promise.all([
       this.workforce(scope, range),
       this.attendance(scope, range),
@@ -1928,6 +1962,7 @@ export class AnalyticsDashboardService {
             },
           )
         : Promise.resolve(null),
+      this.payrollDashboard(actor, query, audience),
     ]);
     const response = {
       generated_at: new Date().toISOString(),
@@ -1970,7 +2005,89 @@ export class AnalyticsDashboardService {
       sensitivity: AnalyticsSensitivityEnum.CONFIDENTIAL,
     });
     this.cacheService.set(cacheKey, response, undefined, scope.companyId);
-    return response;
+    return { ...response, ...payroll };
+  }
+
+  private async payrollDashboard(
+    actor: AuthenticatedUser,
+    query: AnalyticsQueryDto,
+    audience: string,
+  ) {
+    if (audience !== 'HR' && audience !== 'MANAGEMENT') return {};
+
+    let decision: Omit<CompanyActionDecision, 'action'>;
+    try {
+      decision = companyPermissionDecision(
+        actor,
+        [
+          [`analytics:dashboards-${audience.toLowerCase()}`],
+          ['payroll:runs-read'],
+        ],
+        'company',
+      );
+    } catch (error) {
+      if (error instanceof ForbiddenException) return {};
+      throw error;
+    }
+
+    const [scope, startMonth] = await Promise.all([
+      this.scopeService.resolveForAction(actor, decision, query),
+      readPayrollFinancialYearStart(this.dataSource, decision.companyId),
+    ]);
+    const period = payrollReportingPeriod(startMonth, {
+      payroll_financial_year: query.payroll_financial_year,
+    });
+    const { source, params } = lockedPayrollSource(scope, period, {});
+    const rows = await queryRows<{
+      all_currencies: number;
+      locked_runs: string;
+      currency: string | null;
+      gross_pay: string;
+      deductions: string;
+      net_pay: string;
+      employer_cost: string;
+    }>(
+      this.dataSource,
+      `SELECT GROUPING(result.currency) AS all_currencies,
+        COUNT(DISTINCT run.id) AS locked_runs, result.currency,
+        SUM(result."grossSalary")::text AS gross_pay,
+        SUM(result."totalDeductions")::text AS deductions,
+        SUM(result."netSalary")::text AS net_pay,
+        SUM(result."grossSalary" + result."employerContributions")::text AS employer_cost
+        ${source}
+        GROUP BY GROUPING SETS ((), (result.currency))
+        ORDER BY all_currencies DESC, result.currency`,
+      params,
+    );
+    await this.auditService.log({
+      actor,
+      action: 'analytics.dashboard.payroll_viewed',
+      resourceType: 'DASHBOARD',
+      resourceCode: audience,
+      purpose: query.purpose ?? null,
+      scopeHash: scope.scopeHash,
+      sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
+      metadata: { period },
+    });
+    return {
+      payroll: {
+        period,
+        locked_runs: numberFrom(
+          rows.find((row) => row.all_currencies === 1)?.locked_runs,
+        ),
+        totals_by_currency: rows
+          .filter((row) => row.all_currencies === 0)
+          .map(
+            ({ currency, gross_pay, deductions, net_pay, employer_cost }) => ({
+              currency,
+              gross_pay,
+              deductions,
+              net_pay,
+              employer_cost,
+            }),
+          ),
+      },
+    };
   }
 
   private assertDateRange(dateFrom: string, dateTo: string) {
@@ -2750,6 +2867,11 @@ export class AnalyticsReportService {
             ['leave_requests:read'],
           ),
         ]),
+        catalogCategory('Payroll Reports', [
+          catalogReport(PAYROLL_REGISTER, 'Payroll Register', null, [
+            'payroll:runs-read',
+          ]),
+        ]),
         catalogCategory('Field Staff Reports', [
           catalogReport(
             'GEOLOCATION_ATTENDANCE',
@@ -3383,6 +3505,7 @@ type OperationalReportQueryArgs = {
   companyId: number;
   scope: AnalyticsResolvedScope;
   query: AnalyticsOperationalReportQueryDto;
+  payrollPeriod?: PayrollReportingPeriod;
 };
 
 function compactSql(value: string) {
@@ -3487,6 +3610,96 @@ function employeeJoins() {
     LEFT JOIN employee_grades grade ON grade.id = e.grade_id
     LEFT JOIN employees manager ON manager.id = e.reports_to
   `;
+}
+
+function lockedPayrollSource(
+  scope: AnalyticsResolvedScope,
+  period: PayrollReportingPeriod,
+  query: AnalyticsOperationalReportQueryDto,
+) {
+  const params: unknown[] = [scope.companyId, period.dateFrom, period.dateTo];
+  const conditions = [
+    'run.company_id = $1',
+    "run.status = 'LOCKED'",
+    'period.start_date BETWEEN $2::date AND $3::date',
+  ];
+  appendScopedEmployeeFilters(conditions, params, scope, {
+    employeeColumn: 'result."employeeId"',
+    branchColumn: 'e.primary_branch_id',
+    departmentColumn: 'e.primary_department_id',
+  });
+  appendOptionalStringFilter(conditions, params, 'run.status', query.status);
+  appendOptionalStringFilter(
+    conditions,
+    params,
+    'e.employment_status',
+    query.employment_status,
+  );
+  if (query.payroll_run_id) {
+    conditions.push(`run.id = ${addParam(params, query.payroll_run_id)}`);
+  }
+  if (query.payroll_period_id) {
+    conditions.push(`period.id = ${addParam(params, query.payroll_period_id)}`);
+  }
+  return {
+    params,
+    source: `
+      FROM payroll_runs run
+      JOIN payroll_periods period ON period.company_id = run.company_id
+        AND period.id = run.period_id
+      CROSS JOIN LATERAL jsonb_to_recordset(run.results) AS result(
+        "employeeId" int, currency text, "grossSalary" numeric,
+        "totalDeductions" numeric, "netSalary" numeric,
+        "employerContributions" numeric, report jsonb
+      )
+      LEFT JOIN employees e ON e.company_id = run.company_id AND e.id = result."employeeId"
+      LEFT JOIN departments department ON department.company_id = run.company_id
+        AND department.id = e.primary_department_id
+      WHERE ${conditions.join(' AND ')}
+    `,
+  };
+}
+
+function buildPayrollRegister(args: OperationalReportQueryArgs) {
+  if (!args.payrollPeriod)
+    throw new Error('Payroll reporting period is required');
+  const { source, params } = lockedPayrollSource(
+    args.scope,
+    args.payrollPeriod,
+    args.query,
+  );
+  const startMonth = addParam(
+    params,
+    args.payrollPeriod.financialYearStartMonth,
+  );
+  const defaultReference = addParam(params, DEFAULT_PAYROLL_REFERENCE_FORMAT);
+  return {
+    params,
+    sql: compactSql(`
+      SELECT replace(replace(replace(
+          COALESCE(run.report_context #>> '{settings,referenceFormat}', ${defaultReference}),
+          '{run}', run.id::text), '{company}', run.company_id::text),
+          '{period}', period.code) AS run_no,
+        COALESCE(result.report #>> '{identity,number}',
+          run.report_context -> 'legacyIdentities' -> (result."employeeId"::text) ->> 'number',
+          e.employee_no) AS employee_number,
+        COALESCE(result.report #>> '{identity,name}',
+          run.report_context -> 'legacyIdentities' -> (result."employeeId"::text) ->> 'name',
+          ${fullNameSql('e')}) AS employee_name,
+        department.name AS department,
+        period.start_date::text AS period_start, period.end_date::text AS period_end,
+        period.payment_date::text AS scheduled_payment_date,
+        EXTRACT(YEAR FROM period.start_date)::int -
+          (EXTRACT(MONTH FROM period.start_date) < ${startMonth}::int)::int AS financial_year,
+        EXTRACT(YEAR FROM period.payment_date)::int AS scheduled_tax_year,
+        result.currency, result."grossSalary"::text AS gross_pay,
+        result."totalDeductions"::text AS deductions, result."netSalary"::text AS net_pay,
+        (result."grossSalary" + result."employerContributions")::text AS employer_cost,
+        run.status
+      ${source}
+      ORDER BY period.start_date, run.id, result."employeeId"
+    `),
+  };
 }
 
 function buildBaseEmployeeReport(
@@ -4608,6 +4821,14 @@ function buildLoanSettlementReport(args: OperationalReportQueryArgs) {
 
 export const OPERATIONAL_REPORTS: OperationalReportDefinition[] = [
   {
+    code: PAYROLL_REGISTER,
+    name: 'Payroll Register',
+    category: 'Payroll Reports',
+    permissions: ['payroll:runs-read'],
+    sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
+    build: buildPayrollRegister,
+  },
+  {
     code: 'EMPLOYEE_MASTER',
     name: 'Employee Master Report',
     category: 'Employee Reports',
@@ -5068,6 +5289,20 @@ export class AnalyticsOperationalReportService {
       required_permissions: definition.permissions,
       sensitivity: definition.sensitivity,
       exports: ['CSV', 'XLSX', 'PDF', 'JSON'],
+      ...(definition.code === PAYROLL_REGISTER
+        ? {
+            filters: [
+              'payroll_financial_year',
+              'date_from',
+              'date_to',
+              'branch_id',
+              'department_id',
+              'employee_id',
+              'payroll_period_id',
+              'payroll_run_id',
+            ],
+          }
+        : {}),
       implementation_status: 'DEDICATED_OPERATIONAL_RUNNER',
     }));
   }
@@ -5116,10 +5351,16 @@ export class AnalyticsOperationalReportService {
         source_policy: 'SHARED_WORK_ACTIVITY_ELIGIBILITY_SERVICE',
       };
     }
+    const payrollPeriod = await this.resolvePayrollPeriod(
+      definition,
+      scope.companyId,
+      query,
+    );
     const built = definition.build({
-      companyId: actor.companyId!,
+      companyId: scope.companyId,
       scope,
       query,
+      payrollPeriod,
     });
     const countRows = await queryRows<{ total: unknown }>(
       this.dataSource,
@@ -5160,6 +5401,7 @@ export class AnalyticsOperationalReportService {
       total: numberFrom(countRows[0]?.total),
       page,
       limit,
+      ...(payrollPeriod ? { payroll_period: payrollPeriod } : {}),
       source_policy:
         definition.sensitivity === AnalyticsSensitivityEnum.HIGHLY_RESTRICTED
           ? 'FINALIZED_OR_POSTED_SOURCE_RECORDS_ONLY'
@@ -5173,11 +5415,23 @@ export class AnalyticsOperationalReportService {
     query: AnalyticsOperationalReportQueryDto,
   ) {
     const definition = this.getDefinition(code);
-    const decision = authorizeCompanyAction(
-      actor,
-      'analytics.operational-report.export',
-      definition.permissions,
-    );
+    const decision =
+      definition.code === PAYROLL_REGISTER
+        ? companyPermissionDecision(
+            actor,
+            [
+              ['analytics:reports'],
+              ['analytics:exports'],
+              definition.permissions,
+              [PAYROLL_RUN_EXPORT],
+            ],
+            'company',
+          )
+        : authorizeCompanyAction(
+            actor,
+            'analytics.operational-report.export',
+            definition.permissions,
+          );
     const scope = await this.scopeService.resolveForAction(
       actor,
       decision,
@@ -5320,26 +5574,47 @@ export class AnalyticsOperationalReportService {
     scope: AnalyticsResolvedScope,
     query: AnalyticsOperationalReportQueryDto,
   ) {
+    const payrollPeriod = await this.resolvePayrollPeriod(
+      definition,
+      companyId,
+      query,
+    );
+    const format = (query.output_format ?? 'XLSX').toUpperCase();
+    const maxRows = payrollPeriod && format === 'PDF' ? 1000 : 50000;
     const built = definition.build({
       companyId,
       scope,
-      query: { ...query, page: 1, limit: 50000 },
+      query: { ...query, page: 1, limit: maxRows },
+      payrollPeriod,
     });
     const rawRows = await queryRows<AnalyticsQueryRow>(
       this.dataSource,
-      `${built.sql} LIMIT ${addParam(built.params, 50000)}`,
+      `${built.sql} LIMIT ${addParam(built.params, payrollPeriod ? maxRows + 1 : maxRows)}`,
       built.params,
     );
+    if (payrollPeriod && rawRows.length > maxRows) {
+      throw new BadRequestException(
+        `The payroll register exceeds ${maxRows.toLocaleString('en-US')} rows for ${format}. ${
+          format === 'PDF'
+            ? 'Use CSV or XLSX, or narrow the date range.'
+            : 'Narrow the date range and export in parts.'
+        }`,
+      );
+    }
     const rows = await this.enrichRows(definition.code, rawRows, companyId);
-    const format = (query.output_format ?? 'XLSX').toUpperCase();
     const typedRows = rows as Record<string, unknown>[];
     const buffer =
       format === 'JSON'
         ? Buffer.from(JSON.stringify(typedRows, null, 2), 'utf8')
         : format === 'CSV'
-          ? Buffer.from(serializeCsv(typedRows), 'utf8')
+          ? Buffer.from(serializeCsv(typedRows, !!payrollPeriod), 'utf8')
           : format === 'PDF'
-            ? await serializePdf(typedRows, definition.name)
+            ? await serializePdf(
+                typedRows,
+                payrollPeriod
+                  ? `${definition.name} (${payrollPeriod.dateFrom} to ${payrollPeriod.dateTo})`
+                  : definition.name,
+              )
             : await serializeXlsx(typedRows);
     const extension =
       format === 'JSON'
@@ -5349,10 +5624,11 @@ export class AnalyticsOperationalReportService {
           : format === 'PDF'
             ? 'pdf'
             : 'xlsx';
+    const dateLabel = payrollPeriod
+      ? `${payrollPeriod.dateFrom}_to_${payrollPeriod.dateTo}`
+      : new Date().toISOString().slice(0, 10);
     return {
-      filename: `${sanitizeFilenamePart(definition.code.toLowerCase())}-${new Date()
-        .toISOString()
-        .slice(0, 10)}.${extension}`,
+      filename: `${sanitizeFilenamePart(definition.code.toLowerCase())}-${dateLabel}.${extension}`,
       mimeType:
         format === 'JSON'
           ? 'application/json'
@@ -5364,6 +5640,19 @@ export class AnalyticsOperationalReportService {
       buffer,
       recordCount: rows.length,
     };
+  }
+
+  private async resolvePayrollPeriod(
+    definition: OperationalReportDefinition,
+    companyId: number,
+    query: AnalyticsOperationalReportQueryDto,
+  ) {
+    if (definition.code !== PAYROLL_REGISTER) return undefined;
+    const startMonth = await readPayrollFinancialYearStart(
+      this.dataSource,
+      companyId,
+    );
+    return payrollReportingPeriod(startMonth, query);
   }
 
   private getDefinition(code: string) {
@@ -5458,7 +5747,7 @@ export class AnalyticsOperationalReportService {
     return companyPermissionDecision(
       actor,
       [['analytics:reports'], definition.permissions],
-      'employee',
+      definition.code === PAYROLL_REGISTER ? 'company' : 'employee',
     );
   }
 }
@@ -5662,43 +5951,135 @@ export class AnalyticsChangeEventService {
   }
 }
 
+const statutoryHistoryPageSize = 20;
+const statutoryReportSummaryFields = [
+  'id',
+  'runNo',
+  'reportCode',
+  'periodFrom',
+  'periodTo',
+  'status',
+  'createdAt',
+] as const;
+
 @Injectable()
 export class AnalyticsStatutoryReportService {
   constructor(
     private readonly auditService: AnalyticsAuditService,
     @InjectRepository(StatutoryReportRun)
     private readonly repository: Repository<StatutoryReportRun>,
+    @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
-  async run(actor: AuthenticatedUser, dto: StatutoryReportRunDto) {
-    const range = defaultRange(dto);
-    // Payroll totals came from the removed payroll runs; until payroll is
-    // rebuilt a statutory run records the period without totals.
-    const snapshot = {
-      report_code: dto.report_code,
-      period: range,
-      totals: {},
-      source_policy: 'PAYROLL_NOT_AVAILABLE',
+  private companyId(actor: AuthenticatedUser) {
+    return companyPermissionDecision(
+      actor,
+      [['analytics:statutory-reports'], ['payroll:runs-read']],
+      'company',
+    ).companyId;
+  }
+
+  private filingHistoryWhere(actor: AuthenticatedUser) {
+    return {
+      companyId: this.companyId(actor),
+      snapshot: Raw(
+        (column) => `${column} ->> 'source_policy' IN (:...sourcePolicies)`,
+        {
+          sourcePolicies: [
+            STATUTORY_FILING_SOURCE_POLICY,
+            CONTRIBUTION_FILING_SOURCE_POLICY,
+          ],
+        },
+      ),
     };
-    const outputHash = hash(snapshot);
+  }
+
+  async history(actor: AuthenticatedUser, beforeId?: string) {
+    const where = this.filingHistoryWhere(actor);
+    if (beforeId !== undefined && !isStatutoryReportId(beforeId)) {
+      throw new BadRequestException('Invalid statutory report history cursor.');
+    }
+    const rows = await this.repository.find({
+      where: { ...where, ...(beforeId && { id: LessThan(beforeId) }) },
+      select: [...statutoryReportSummaryFields],
+      order: { id: 'DESC' },
+      take: statutoryHistoryPageSize + 1,
+    });
+    const items = rows.slice(0, statutoryHistoryPageSize);
+    return {
+      items,
+      next_cursor:
+        rows.length > statutoryHistoryPageSize ? items.at(-1)!.id : null,
+    };
+  }
+
+  async open(actor: AuthenticatedUser, id: string) {
+    const where = this.filingHistoryWhere(actor);
+    if (!isStatutoryReportId(id)) {
+      throw new NotFoundException('Statutory report not found.');
+    }
+    const report = await this.repository.findOne({
+      where: { ...where, id },
+      select: [...statutoryReportSummaryFields, 'snapshot'],
+    });
+    if (!report) throw new NotFoundException('Statutory report not found.');
+    await this.auditService.log({
+      actor,
+      action: 'analytics.statutory_report.opened',
+      resourceType: 'STATUTORY_REPORT',
+      resourceCode: report.reportCode,
+      sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
+      metadata: { runId: report.id },
+    });
+    return report;
+  }
+
+  async run(actor: AuthenticatedUser, dto: StatutoryReportRunDto) {
+    const companyId = this.companyId(actor);
+    const period = statutoryFilingPeriod(dto);
+    const source = await loadStatutoryFilingSource(
+      this.dataSource,
+      companyId,
+      period,
+    );
+    const results = statutoryFilingSnapshot(source, period);
+    const snapshot = {
+      report_code: period.reportCode,
+      period: { dateFrom: period.dateFrom, dateTo: period.dateTo },
+      tax_year_basis: 'CALENDAR_YEAR',
+      tax_year: period.taxYear,
+      source_policy: period.bookedContributions
+        ? CONTRIBUTION_FILING_SOURCE_POLICY
+        : STATUTORY_FILING_SOURCE_POLICY,
+      export_details_version: 1,
+      ...results,
+    };
     const run = await this.repository.save(
       this.repository.create({
-        companyId: actor.companyId!,
-        runNo: `STAT-${actor.companyId}-${dto.report_code}-${Date.now()}`,
-        reportCode: dto.report_code.trim().toUpperCase(),
-        periodFrom: range.dateFrom,
-        periodTo: range.dateTo,
-        sourceHash: outputHash,
-        outputHash,
+        companyId,
+        runNo: `STAT-${companyId}-${period.reportCode}-${randomUUID()}`,
+        reportCode: period.reportCode,
+        periodFrom: period.dateFrom,
+        periodTo: period.dateTo,
+        sourceHash: hash(source),
+        outputHash: hash(snapshot),
         snapshot,
+        status: results.issues.length ? 'REVIEW_REQUIRED' : 'GENERATED',
       }),
     );
     await this.auditService.log({
       actor,
       action: 'analytics.statutory_report.generated',
       resourceType: 'STATUTORY_REPORT',
-      resourceCode: dto.report_code,
+      resourceCode: period.reportCode,
       sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
+      metadata: {
+        runId: run.id,
+        taxYear: period.taxYear.year,
+        period: snapshot.period,
+        lineCount: results.lines.length,
+        issueCount: results.issues.length,
+      },
     });
     return run;
   }

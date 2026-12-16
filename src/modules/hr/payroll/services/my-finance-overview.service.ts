@@ -12,14 +12,16 @@ import {
 } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { EmployeePayrollEnrollment } from '../entities/employee-payroll-enrollment.entities';
 import type { FinanceSalaryLine } from '../entities/published-payslip.entity';
-import { SalaryComponent } from '../entities/salary-component.entity';
 import { EmployeePayrollEnrollmentStatusEnum } from '../payroll.enums';
 import { EnrollmentReadinessService } from './enrollment-readiness.service';
 import { PayrollMoney } from './payroll-money.util';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 import { earningsRounding, payrollYear } from './payroll-period-settings';
 import { PayrollSettings } from '../entities/payroll-settings.entity';
-import { PublishedPayslipService } from './published-payslip.service';
+import {
+  employeePayslipLines,
+  PublishedPayslipService,
+} from './published-payslip.service';
 import { buildSalaryBreakdown } from './salary-breakdown';
 import { SalaryStructureResolver } from './salary-structures.service';
 
@@ -237,14 +239,6 @@ export class MyFinanceOverviewService {
       );
       if (validation.ready && validation.firstPeriod && validation.preview) {
         const { preview } = validation;
-        const hidden = preview.lines.length
-          ? await manager.getRepository(SalaryComponent).findBy({
-              companyId,
-              code: In(preview.lines.map((line) => line.code)),
-              showOnPayslip: false,
-            })
-          : [];
-        const hiddenCodes = new Set(hidden.map((row) => row.code));
         return {
           ...estimate,
           grossSalary: preview.grossPay,
@@ -255,17 +249,18 @@ export class MyFinanceOverviewService {
               .filter((line) => line.category === 'EMPLOYER_CONTRIBUTION')
               .map((line) => line.amount),
           ),
-          lines: preview.lines
-            .filter((line) => !hiddenCodes.has(line.code))
-            .map((line) =>
-              payrollLine(
+          lines: employeePayslipLines(
+            preview.lines.map((line) => ({
+              ...payrollLine(
                 line.code,
                 line.name,
                 line.amount,
                 line.category,
                 line.nonCash,
               ),
-            ),
+              hiddenOnPayslip: line.hiddenOnPayslip,
+            })),
+          ),
         };
       }
     }
@@ -292,17 +287,18 @@ export class MyFinanceOverviewService {
     return {
       ...estimate,
       grossSalary: breakdown.earnings.length ? breakdown.gross_pay : null,
-      lines: breakdown.earnings
-        .filter((line) => line.show_on_payslip)
-        .map((line) =>
-          payrollLine(
+      lines: employeePayslipLines(
+        breakdown.earnings.map((line) => ({
+          ...payrollLine(
             line.component_code,
             line.component_name,
             line.amount,
             line.category,
             line.non_cash,
           ),
-        ),
+          ...(!line.show_on_payslip ? { hiddenOnPayslip: true as const } : {}),
+        })),
+      ),
     };
   }
 }

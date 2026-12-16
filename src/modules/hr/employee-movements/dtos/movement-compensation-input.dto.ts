@@ -3,11 +3,14 @@ import {
   IsArray,
   IsBoolean,
   IsDateString,
+  IsInt,
   IsNumberString,
   IsOptional,
   IsString,
   Length,
   MaxLength,
+  Min,
+  Max,
   Matches,
   ValidateNested,
 } from 'class-validator';
@@ -42,6 +45,12 @@ export class MovementCompensationInputDto {
   @MaxLength(100)
   @IsOptional()
   salary_structure_code?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  salary_step_number?: number | null;
 
   /**
    * Replaces the employee's structure overrides when sent (an empty list or

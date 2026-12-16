@@ -19,6 +19,10 @@ import { Base64FileDto } from '../../../files/dtos/base64-file.dto';
 
 export class DraftDeductionCategoryDto {
   @IsOptional()
+  @Matches(/\S/)
+  @MaxLength(300)
+  pre_tax_authority?: string;
+  @IsOptional()
   @IsIn(['WRITTEN_AUTHORITY', 'WRITTEN_DEBT', 'LOSS_DAMAGE'])
   legal_basis?: 'WRITTEN_AUTHORITY' | 'WRITTEN_DEBT' | 'LOSS_DAMAGE';
 
@@ -90,6 +94,25 @@ export class DraftDeductionCategoryDto {
   carry_forward: boolean;
 }
 
+export class DeductionLossReviewDto {
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  actual_loss: string;
+
+  @Matches(/\S/)
+  @MaxLength(1000)
+  findings: string;
+
+  @Matches(/\S/)
+  @MaxLength(1000)
+  calculation: string;
+}
+
+export class SaveDeductionLossReviewDto extends DeductionLossReviewDto {
+  @IsInt()
+  @Min(1)
+  expected_version: number;
+}
+
 export class DraftEmployeeDeductionDto {
   @IsInt()
   @Min(1)
@@ -130,6 +153,11 @@ export class DraftEmployeeDeductionDto {
   @IsInt()
   @Min(1)
   consent_id?: number;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => DeductionLossReviewDto)
+  loss_review?: DeductionLossReviewDto;
 }
 
 export class UploadDeductionDocumentDto {
@@ -179,6 +207,11 @@ export class SubmitDeductionRefundDto {
 }
 
 export class PayDeductionRefundDto {
+  @IsOptional()
+  @Matches(/\S/)
+  @MaxLength(300)
+  tax_correction_reference?: string;
+
   @IsInt()
   @Min(1)
   expected_version: number;
@@ -290,4 +323,113 @@ export class ReviseRecoveryScheduleDto {
   @Type(() => RecoveryInstallmentDto)
   @ValidateNested({ each: true })
   installments: RecoveryInstallmentDto[];
+}
+
+export class TransferDeductionDto {
+  @IsInt()
+  @Min(1)
+  expected_version: number;
+
+  @IsInt()
+  @Min(1)
+  category_id: number;
+
+  @IsInt()
+  @Min(1)
+  period_id: number;
+
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  installment_amount: string;
+
+  @Matches(/\S/)
+  @MaxLength(1000)
+  reason: string;
+}
+
+export class DeductionControlsDto {
+  @Matches(/^\d{1,3}(\.\d{1,4})?$/)
+  aggregate_percent: string;
+
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  protected_net: string;
+}
+
+export class DeductionObligationSourceDto {
+  @IsIn(['CASE', 'ASSIGNMENT', 'INPUT', 'ENROLLMENT', 'STAFF_FINANCE'])
+  source_type: 'CASE' | 'ASSIGNMENT' | 'INPUT' | 'ENROLLMENT' | 'STAFF_FINANCE';
+
+  @Matches(/^[A-Za-z0-9._:-]{1,120}$/)
+  source_key: string;
+}
+
+export class LinkDeductionObligationsDto {
+  @IsInt()
+  @Min(1)
+  employee_id: number;
+
+  @Matches(/\S/)
+  @MaxLength(150)
+  obligation_reference: string;
+
+  @IsDefined()
+  @ValidateNested()
+  @Type(() => DeductionObligationSourceDto)
+  owner: DeductionObligationSourceDto;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => DeductionObligationSourceDto)
+  sources: DeductionObligationSourceDto[];
+}
+
+export class DeductionPayeeDto {
+  @Matches(/^[A-Z0-9][A-Z0-9_.-]{0,39}$/)
+  component_code: string;
+
+  @Matches(/\S/)
+  @MaxLength(150)
+  payee_name: string;
+
+  @Matches(/\S/)
+  @MaxLength(150)
+  payee_reference: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(31)
+  due_day: number;
+}
+
+export class DeductionPaymentEvidenceDto {
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  paid_on: string;
+
+  @Matches(/\S/)
+  @MaxLength(150)
+  reference: string;
+
+  @Matches(/\S/)
+  @MaxLength(500)
+  evidence: string;
+}
+
+export class DeductionRemittanceItemDto {
+  @IsInt()
+  @Min(1)
+  payable_id: number;
+
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  amount: string;
+}
+
+export class RecordDeductionRemittanceDto extends DeductionPaymentEvidenceDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => DeductionRemittanceItemDto)
+  items: DeductionRemittanceItemDto[];
 }

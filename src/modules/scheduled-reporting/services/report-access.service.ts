@@ -7,8 +7,10 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { companyPermissionDecision } from '../../../common/authorization/company-action-authorization';
+import { PAYROLL_RUN_EXPORT } from '../../../common/authorization/company-action-policy';
 import { resolveCompanyModules } from '../../../common/utils/company-modules.util';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
+import { PAYROLL_REGISTER } from '../../analytics/services/payroll-reporting-period';
 import { companyMembershipAccess } from '../../companies/company-membership-access';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { ReportDefinition } from '../entities/report-definition.entity';
@@ -55,6 +57,9 @@ export function authorizeRegisteredReport(
       );
     }
     permissions.push(['analytics:reports'], ['analytics:exports']);
+    if (definition.reportCode === PAYROLL_REGISTER) {
+      permissions.push([PAYROLL_RUN_EXPORT]);
+    }
   }
   return companyPermissionDecision(actor, permissions, 'company');
 }

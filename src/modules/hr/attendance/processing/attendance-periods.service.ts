@@ -351,6 +351,8 @@ export class AttendancePeriodsService {
                THEN org.department_id ELSE e.primary_department_id END,
              'approved_overtime_minutes', COALESCE(overtime.approved_minutes, 0),
              'overtime_request_id', overtime.request_id,
+             'overtime_pay_kind', COALESCE(overtime.pay_kind,'ORDINARY'),
+             'overtime_requests', COALESCE(overtime.items,'[]'::jsonb),
              'processing_lifecycle', 'APPROVED',
              'confirmed_absence', closing_evidence.confirmed_absence,
              'payroll_metrics', jsonb_build_object(
@@ -373,8 +375,11 @@ export class AttendancePeriodsService {
                  OR COALESCE((s.flags->>'worksOnRestDay')::boolean, false)
                  THEN COALESCE((s.flags->>'actualWorkedMinutes')::integer, s.work_minutes) ELSE 0 END,
                'night_work_minutes', COALESCE((s.flags->>'nightWorkMinutes')::integer,0),
+               'on_call_minutes', COALESCE(availability.on_call_minutes, 0),
+               'standby_minutes', COALESCE(availability.standby_minutes, 0),
                'qualifying_shift_work', COALESCE((s.flags->>'qualifyingShiftWork')::boolean,false),
                'approved_overtime_minutes', COALESCE(overtime.approved_minutes, 0),
+               'approved_night_overtime_minutes', overtime.approved_night_minutes,
                'late_minutes', s.late_minutes,
                'early_departure_minutes', s.early_departure_minutes,
                'adjustment', s.flags->'manualAdjustment'
@@ -382,6 +387,13 @@ export class AttendancePeriodsService {
            )
            FROM attendance_daily_summaries s JOIN employees e ON e.id = s.employee_id AND e.company_id = s.company_id
            LEFT JOIN LATERAL workforce_employee_organization_on(s.company_id, s.employee_id, s.attendance_date) org ON true
+           LEFT JOIN LATERAL (
+             SELECT FLOOR((SUM(EXTRACT(EPOCH FROM (a.ends_at - a.starts_at))) FILTER (WHERE a.kind='ON_CALL')) / 60)::integer AS on_call_minutes,
+               FLOOR((SUM(EXTRACT(EPOCH FROM (a.ends_at - a.starts_at))) FILTER (WHERE a.kind='STANDBY')) / 60)::integer AS standby_minutes
+             FROM workforce_day_assignments a
+             WHERE a.company_id=s.company_id AND a.employee_id=s.employee_id AND a.attendance_date=s.attendance_date
+               AND a.kind IN ('ON_CALL','STANDBY') AND a.cancelled_at IS NULL
+           ) availability ON true
            CROSS JOIN LATERAL (SELECT COALESCE(
              (s.schedule_snapshot #>> '{scheduled,workingMinutes}')::integer,
              (s.flags->>'expectedWorkMinutes')::integer, 0
@@ -393,7 +405,12 @@ export class AttendancePeriodsService {
              ) AS confirmed_absence) closing_evidence
            LEFT JOIN LATERAL (
              SELECT LEAST(s.overtime_minutes, COALESCE(SUM(o.requested_minutes), 0)) AS approved_minutes,
-               MAX(o.id) AS request_id
+               MAX(o.id) AS request_id,
+               MAX(o.pay_kind) AS pay_kind,
+               jsonb_agg(jsonb_build_object('id',o.id,'minutes',o.requested_minutes,'kind',o.pay_kind,
+                 'nightMinutes',o.approved_night_minutes) ORDER BY o.id) AS items,
+               CASE WHEN COUNT(*) = COUNT(o.approved_night_minutes) AND SUM(o.requested_minutes) <= s.overtime_minutes
+                 THEN SUM(o.approved_night_minutes)::integer END AS approved_night_minutes
              FROM payroll_overtime_requests o
              WHERE o.company_id = s.company_id AND o.employee_id = s.employee_id
                AND o.work_date = s.attendance_date AND o.status = 'APPROVED'
@@ -595,6 +612,16 @@ export class AttendancePeriodsService {
              AND status IN ('submitted', 'pending_department_manager', 'pending_hr', 'in_review', 'returned_for_correction')
          UNION ALL SELECT 'PENDING_OVERTIME', count(*)::integer FROM payroll_overtime_requests
            WHERE company_id = $1 AND work_date BETWEEN $2 AND $3 AND status IN ('PENDING_MANAGER', 'PENDING_HR')
+         UNION ALL SELECT 'OVERTIME_NIGHT_ALLOCATION', count(*)::integer FROM summaries s
+           CROSS JOIN LATERAL (SELECT count(*) AS requests,count(o.approved_night_minutes) AS verified,
+             sum(o.approved_night_minutes) AS night,sum(o.requested_minutes) AS overtime
+             FROM payroll_overtime_requests o WHERE o.company_id=s.company_id AND o.employee_id=s.employee_id
+               AND o.work_date=s.attendance_date AND o.status='APPROVED') split
+           CROSS JOIN LATERAL (SELECT COALESCE((s.flags->>'nightWorkMinutes')::int,0) AS night,
+             COALESCE((s.flags->>'actualWorkedMinutes')::int,s.work_minutes) AS worked) hours
+           WHERE split.requests>1 AND hours.night>0 AND hours.night<hours.worked AND (
+             split.verified<>split.requests OR split.night<GREATEST(0,hours.night+split.overtime-hours.worked)
+             OR split.night>LEAST(hours.night,split.overtime))
          UNION ALL SELECT 'UNREVIEWED_OVERTIME', count(*)::integer FROM summaries s
            WHERE s.overtime_minutes > 0 AND COALESCE((s.flags->>'overtimeRequiresApproval')::boolean, false)
              AND NOT EXISTS (SELECT 1 FROM payroll_overtime_requests o WHERE o.company_id = s.company_id
@@ -642,6 +669,11 @@ export class AttendancePeriodsService {
                WHERE o.company_id = s.company_id AND o.employee_id = s.employee_id
                  AND o.work_date = s.attendance_date AND o.status = 'APPROVED'
            ), 0))
+           OR (a.result ? 'overtime_requests' AND a.result->'overtime_requests' IS DISTINCT FROM COALESCE((
+             SELECT jsonb_agg(jsonb_build_object('id',o.id,'minutes',o.requested_minutes,'kind',o.pay_kind,
+               'nightMinutes',o.approved_night_minutes) ORDER BY o.id) FROM payroll_overtime_requests o
+             WHERE o.company_id=s.company_id AND o.employee_id=s.employee_id AND o.work_date=s.attendance_date AND o.status='APPROVED'
+           ),'[]'::jsonb))
        ) AS changed`,
       [
         period.id,

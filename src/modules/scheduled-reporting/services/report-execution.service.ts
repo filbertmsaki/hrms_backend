@@ -9,6 +9,11 @@ import { Repository } from 'typeorm';
 import { FilesService } from '../../files/files.service';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { ensureCompanyScopedActor } from '../../../common/utils/scoped-rbac.util';
+import {
+  PAYROLL_REGISTER,
+  payrollReportingPeriod,
+  readPayrollFinancialYearStart,
+} from '../../analytics/services/payroll-reporting-period';
 import { ReportAccessService } from './report-access.service';
 import { ReportExecution } from '../entities/report-execution.entity';
 import { ReportTemplate } from '../entities/report-template.entity';
@@ -58,8 +63,21 @@ export class ReportExecutionService {
     );
     this.reportAccess.requireActor(actor, definition.reportCode, 'run');
 
-    const dateTo = input.dateTo ?? this.today();
-    const dateFrom = input.dateFrom ?? dateTo;
+    const manualDateTo = input.dateTo ?? this.today();
+    const { dateFrom, dateTo } =
+      definition.reportCode === PAYROLL_REGISTER
+        ? payrollReportingPeriod(
+            await readPayrollFinancialYearStart(
+              this.templateRepository,
+              companyId,
+            ),
+            {
+              ...(template.reportFilters ?? {}),
+              ...(input.dateFrom != null ? { date_from: input.dateFrom } : {}),
+              ...(input.dateTo != null ? { date_to: input.dateTo } : {}),
+            },
+          )
+        : { dateFrom: input.dateFrom ?? manualDateTo, dateTo: manualDateTo };
 
     return this.executionRepository.save(
       this.executionRepository.create({

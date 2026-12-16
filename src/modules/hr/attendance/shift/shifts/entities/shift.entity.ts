@@ -97,20 +97,21 @@ export class Shift {
   @Column({ name: 'check_out_after_minutes', type: 'int', nullable: true })
   checkOutAfterMinutes: number | null;
 
-  @Column({ name: 'grace_in_minutes', type: 'int', default: 0 })
-  graceInMinutes: number;
+  // Empty attendance rules use the attendance policy; a value overrides it.
+  @Column({ name: 'grace_in_minutes', type: 'int', nullable: true })
+  graceInMinutes: number | null;
 
   @Column({ name: 'grace_out_minutes', type: 'int', default: 0 })
   graceOutMinutes: number;
 
-  @Column({ name: 'late_after_minutes', type: 'int', default: 0 })
-  lateAfterMinutes: number;
+  @Column({ name: 'late_after_minutes', type: 'int', nullable: true })
+  lateAfterMinutes: number | null;
 
-  @Column({ name: 'half_day_after_minutes', type: 'int', default: 0 })
-  halfDayAfterMinutes: number;
+  @Column({ name: 'half_day_after_minutes', type: 'int', nullable: true })
+  halfDayAfterMinutes: number | null;
 
-  @Column({ name: 'absent_after_minutes', type: 'int', default: 0 })
-  absentAfterMinutes: number;
+  @Column({ name: 'absent_after_minutes', type: 'int', nullable: true })
+  absentAfterMinutes: number | null;
 
   @Column({ name: 'early_leave_after_minutes', type: 'int', default: 0 })
   earlyLeaveAfterMinutes: number;
@@ -121,14 +122,14 @@ export class Shift {
   @Column({ name: 'crosses_midnight', type: 'boolean', default: false })
   crossesMidnight: boolean;
 
-  @Column({ name: 'allow_overtime', type: 'boolean', default: false })
-  allowOvertime: boolean;
+  @Column({ name: 'allow_overtime', type: 'boolean', nullable: true })
+  allowOvertime: boolean | null;
 
-  @Column({ name: 'max_overtime_minutes', type: 'int', default: 0 })
-  maxOvertimeMinutes: number;
+  @Column({ name: 'max_overtime_minutes', type: 'int', nullable: true })
+  maxOvertimeMinutes: number | null;
 
-  @Column({ name: 'overtime_start_after_minutes', type: 'int', default: 0 })
-  overtimeStartAfterMinutes: number;
+  @Column({ name: 'overtime_start_after_minutes', type: 'int', nullable: true })
+  overtimeStartAfterMinutes: number | null;
 
   @Column({
     name: 'overtime_rate_multiplier',
@@ -170,17 +171,17 @@ export class Shift {
   @Column({ name: 'requires_checkout', type: 'boolean', default: true })
   requiresCheckout: boolean;
 
-  @Column({ name: 'allow_early_checkin', type: 'boolean', default: true })
-  allowEarlyCheckin: boolean;
+  @Column({ name: 'allow_early_checkin', type: 'boolean', nullable: true })
+  allowEarlyCheckin: boolean | null;
 
-  @Column({ name: 'allow_late_checkout', type: 'boolean', default: true })
-  allowLateCheckout: boolean;
+  @Column({ name: 'allow_late_checkout', type: 'boolean', nullable: true })
+  allowLateCheckout: boolean | null;
 
   @Column({ name: 'allow_multiple_checkin', type: 'boolean', default: false })
   allowMultipleCheckin: boolean;
 
-  @Column({ name: 'auto_mark_absent', type: 'boolean', default: true })
-  autoMarkAbsent: boolean;
+  @Column({ name: 'auto_mark_absent', type: 'boolean', nullable: true })
+  autoMarkAbsent: boolean | null;
 
   @Column({ name: 'allow_mobile_attendance', type: 'boolean', default: true })
   allowMobileAttendance: boolean;

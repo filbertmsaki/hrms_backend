@@ -13,6 +13,7 @@ import { Shift } from './entities/shift.entity';
 import { CreateShiftDto } from './dtos/create-shift.dto';
 import { UpdateShiftDto } from './dtos/update-shift.dto';
 import { ShiftQueryDto } from './dtos/shift-query.dto';
+import { WorkforceConfigurationVersionsService } from '../../processing/workforce-configuration-versions.service';
 import {
   ensureCompanyOwnedEntity,
   ensureUniqueEntity,
@@ -29,6 +30,7 @@ export class ShiftsService {
     private readonly branchRepository: Repository<Branch>,
     @InjectRepository(Department)
     private readonly departmentRepository: Repository<Department>,
+    private readonly configurationVersions: WorkforceConfigurationVersionsService,
   ) {}
 
   private async ensureBranch(
@@ -102,17 +104,17 @@ export class ShiftsService {
       checkOutBeforeMinutes: dto.check_out_before_minutes ?? null,
       checkOutAfterMinutes: dto.check_out_after_minutes ?? null,
       halfDayMinutes: dto.half_day_minutes,
-      graceInMinutes: dto.grace_in_minutes ?? 0,
+      graceInMinutes: dto.grace_in_minutes ?? null,
       graceOutMinutes: dto.grace_out_minutes ?? 0,
-      lateAfterMinutes: dto.late_after_minutes ?? 0,
-      halfDayAfterMinutes: dto.half_day_after_minutes ?? 0,
-      absentAfterMinutes: dto.absent_after_minutes ?? 0,
+      lateAfterMinutes: dto.late_after_minutes ?? null,
+      halfDayAfterMinutes: dto.half_day_after_minutes ?? null,
+      absentAfterMinutes: dto.absent_after_minutes ?? null,
       earlyLeaveAfterMinutes: dto.early_leave_after_minutes ?? 0,
       isNightShift: dto.is_night_shift ?? false,
       crossesMidnight: dto.crosses_midnight ?? false,
-      allowOvertime: dto.allow_overtime ?? false,
-      maxOvertimeMinutes: dto.max_overtime_minutes ?? 0,
-      overtimeStartAfterMinutes: dto.overtime_start_after_minutes ?? 0,
+      allowOvertime: dto.allow_overtime ?? null,
+      maxOvertimeMinutes: dto.max_overtime_minutes ?? null,
+      overtimeStartAfterMinutes: dto.overtime_start_after_minutes ?? null,
       overtimeRateMultiplier:
         dto.overtime_rate_multiplier?.toFixed(2) ?? '1.00',
       weekendMultiplier: dto.weekend_multiplier?.toFixed(2) ?? '1.00',
@@ -120,10 +122,10 @@ export class ShiftsService {
       overtimeRequiresApproval: dto.overtime_requires_approval ?? false,
       overtimeAutoCalculate: dto.overtime_auto_calculate ?? true,
       requiresCheckout: dto.requires_checkout ?? true,
-      allowEarlyCheckin: dto.allow_early_checkin ?? true,
-      allowLateCheckout: dto.allow_late_checkout ?? true,
+      allowEarlyCheckin: dto.allow_early_checkin ?? null,
+      allowLateCheckout: dto.allow_late_checkout ?? null,
       allowMultipleCheckin: dto.allow_multiple_checkin ?? false,
-      autoMarkAbsent: dto.auto_mark_absent ?? true,
+      autoMarkAbsent: dto.auto_mark_absent ?? null,
       allowMobileAttendance: dto.allow_mobile_attendance ?? true,
       allowRemoteAttendance: dto.allow_remote_attendance ?? false,
       requireGeofence: dto.require_geofence ?? false,
@@ -194,8 +196,14 @@ export class ShiftsService {
     return this.findOrFail(companyId, id);
   }
 
-  async update(companyId: number, id: number, dto: UpdateShiftDto) {
+  async update(
+    companyId: number,
+    id: number,
+    dto: UpdateShiftDto,
+    actorId: number,
+  ) {
     const item = await this.findOrFail(companyId, id);
+    const before = { ...item };
 
     if (dto.branch_id !== undefined) {
       await this.ensureBranch(companyId, dto.branch_id);
@@ -307,12 +315,26 @@ export class ShiftsService {
     }
     this.applyWorkingHours(item);
 
+    if (dto.effective_on) {
+      const scheduled = await this.configurationVersions.scheduleEdit({
+        companyId,
+        actorId,
+        kind: 'SHIFT',
+        repository: this.shiftRepository,
+        before,
+        after: item,
+        effectiveOn: dto.effective_on,
+      });
+      if (scheduled) return { ...before, scheduled_change: scheduled };
+    }
+
     return this.shiftRepository.save(item);
   }
 
   async remove(companyId: number, id: number): Promise<{ message: string }> {
     const item = await this.findOrFail(companyId, id);
     await this.shiftRepository.softRemove(item);
+    await this.configurationVersions.cancelAllScheduled(companyId, 'SHIFT', id);
     return { message: 'Shift deleted successfully' };
   }
 

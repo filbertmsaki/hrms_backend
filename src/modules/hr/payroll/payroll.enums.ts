@@ -9,6 +9,8 @@ export enum PayrollFrequencyEnum {
   FORTNIGHTLY = 'FORTNIGHTLY',
 }
 
+export const PAYROLL_JURISDICTIONS = ['TZ_MAINLAND', 'TZ_ZANZIBAR'];
+
 export enum PayrollProrationMethodEnum {
   /** Actual calendar days in the period. */
   CALENDAR_DAYS = 'CALENDAR_DAYS',
@@ -33,6 +35,22 @@ export enum NegativeNetSalaryPolicyEnum {
   /** Hold the shortfall and recover it in the next period. */
   CARRY_FORWARD = 'CARRY_FORWARD',
 }
+
+export const PAYROLL_CARRY_FORWARD_SOURCES = [
+  'STAFF_FINANCE',
+  'APPROVED_RECOVERIES',
+] as const;
+export type PayrollCarryForwardSource =
+  (typeof PAYROLL_CARRY_FORWARD_SOURCES)[number];
+export type PayrollCarryForwardRules = {
+  priority: PayrollCarryForwardSource[];
+  protected_net: string;
+};
+
+export const DEFAULT_PAYROLL_CARRY_FORWARD_RULES: PayrollCarryForwardRules = {
+  priority: ['STAFF_FINANCE'],
+  protected_net: '0.00',
+};
 
 export enum PayrollSettingsStatusEnum {
   DRAFT = 'DRAFT',
@@ -86,6 +104,7 @@ export enum StatutoryCalculationBaseEnum {
   SDL_BASE = 'SDL_BASE',
   /** Earnings flagged for WCF. */
   WCF_BASE = 'WCF_BASE',
+  CONSOLIDATED_SALARY = 'CONSOLIDATED_SALARY',
 }
 
 export enum StatutoryVersionStatusEnum {
@@ -128,6 +147,7 @@ export enum SalaryComponentCalculationEnum {
   DAILY_RATE = 'DAILY_RATE',
   /** Entered per period (bonus, commission). */
   VARIABLE = 'VARIABLE',
+  FORMULA = 'FORMULA',
   /** Computed by the engine (arrears). */
   CALCULATED = 'CALCULATED',
   /** From a statutory scheme (PAYE, NSSF, SDL…). */

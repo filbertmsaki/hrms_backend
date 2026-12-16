@@ -25,6 +25,8 @@ import {
   PublishedPayslipPaymentStatus,
 } from '../src/modules/hr/payroll/entities/published-payslip.entity';
 import { PayrollAuditLog } from '../src/modules/hr/payroll/entities/payroll-audit-log.entity';
+import { SalaryStructure } from '../src/modules/hr/payroll/entities/salary-structure.entities';
+import { SalaryStructureResolver } from '../src/modules/hr/payroll/services/salary-structures.service';
 import { Document } from '../src/modules/hr/documents/entities/document.entity';
 import { DocumentEntityTypeEnum } from '../src/modules/hr/documents/enums/document-entity-type.enum';
 import {
@@ -36,6 +38,16 @@ import {
 import { PayrollArrearsService } from '../src/modules/hr/payroll/services/payroll-arrears.service';
 import { PayrollAuditService } from '../src/modules/hr/payroll/services/payroll-audit.service';
 import { EmployeeDeductionsService } from '../src/modules/hr/payroll/services/employee-deductions.service';
+import { payrollBusinessDate } from '../src/modules/hr/payroll/services/payroll-setup.helpers';
+import {
+  deductionCashJournal,
+  deductionPayableRegister,
+} from '../src/modules/hr/payroll/services/payroll-deduction-cash';
+import {
+  deductionObligationLinks,
+  deductionObligationOwners,
+  overlappingDeductionObligations,
+} from '../src/modules/hr/payroll/services/payroll-deduction-obligations';
 import { generateMonthlyPeriods } from '../src/modules/hr/payroll/services/payroll-period-generator';
 import { buildPayrollRunReport } from '../src/modules/hr/payroll/services/payroll-run-report';
 import { loadPayrollAdjustmentReport } from '../src/modules/hr/payroll/services/payroll-adjustment-report';
@@ -139,6 +151,7 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
       notifications as never,
       recovery,
       {} as never,
+      new SalaryStructureResolver(db.getRepository(SalaryStructure)),
     );
     corrections = new PayrollStatutoryCorrectionsService(
       db,
@@ -191,7 +204,9 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
       'payroll:arrears-read',
       'payroll:arrears-approve',
       'payroll:deductions-adjust',
+      'payroll:deductions-approve',
       'payroll:deductions-read',
+      'payroll:payments-confirm',
     ]);
     self = await actor('employee', ['payroll:payslips-self']);
     employee = await manager.getRepository(Employee).save({
@@ -631,7 +646,8 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
       payableThrough: periods[4].endDate,
     };
     expect(
-      await recovery.applications(manager, periods[4], employee.id, pay),
+      (await recovery.applications(manager, periods[4], employee.id, pay))
+        .applications,
     ).toEqual([]);
     await expect(
       recovery.decide(preparer, proposal, 'submit', {
@@ -682,8 +698,206 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
       reason: 'Signed consent attached',
     });
     expect(
-      await recovery.applications(manager, periods[4], employee.id, pay),
+      (await recovery.applications(manager, periods[4], employee.id, pay))
+        .applications,
     ).toEqual([]);
+  });
+
+  it('reconciles a verified historical earning once per approved source reference', async () => {
+    const document = await manager.getRepository(Document).save({
+      company_id: company.id,
+      entity_type: DocumentEntityTypeEnum.EMPLOYEE,
+      entity_id: employee.id,
+      title: 'Approved correction',
+      file_name: 'fixture.pdf',
+      original_file_name: 'fixture.pdf',
+      file_path: 'fixture.pdf',
+      is_verified: true,
+    });
+    const correction = {
+      employee_id: employee.id,
+      source_period_id: periods[0].id,
+      start_period_id: periods[3].id,
+      source_module: 'PAYROLL' as const,
+      source_reference: 'VERIFIED-BASIC-01',
+      earning_code: 'BASIC',
+      component_code: 'ARREARS',
+      corrected: '1500250.00',
+      reason: 'Authorized historical earning correction',
+      evidence_id: document.id,
+    };
+    const reconciled = await arrears.reconcileEarningSource(
+      preparer,
+      correction,
+    );
+    expect(reconciled).toMatchObject({
+      arrears_id: expect.any(Number),
+      recovery_id: null,
+    });
+    expect(await arrears.reconcileEarningSource(preparer, correction)).toEqual(
+      reconciled,
+    );
+    await expect(
+      arrears.reconcileEarningSource(preparer, {
+        ...correction,
+        corrected: '1500300.00',
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    const [record] = await manager.query<{ amount: string; status: string }[]>(
+      'SELECT amount, status FROM payroll_arrears WHERE company_id=$1 AND id=$2',
+      [company.id, reconciled.arrears_id],
+    );
+    expect(record).toEqual({ amount: '250.00', status: 'SUBMITTED' });
+    const [category] = await manager.query<{ id: number }[]>(
+      `
+      INSERT INTO payroll_deduction_categories
+       (company_id,code,name,description,component_code,authority_reference,effective_from,status,
+        calculation,period_maximum,aggregate_percent,protected_net,priority,
+        requires_document,requires_consent,carry_forward,prepared_by,legal_basis)
+      VALUES ($1,'SOURCE_CORRECTION','Earning overpayment','Fixture','OVERPAYMENT','Fixture notice','2026-01-01',
+        'APPROVED','FIXED',1000000,100,0,1,true,true,true,$2,'WRITTEN_DEBT') RETURNING id
+    `,
+      [company.id, preparer.companyMembershipId],
+    );
+    const recoveryInput = {
+      ...correction,
+      source_period_id: periods[1].id,
+      source_reference: 'VERIFIED-BASIC-02',
+      corrected: '1499750.00',
+      recovery_category_id: category.id,
+    };
+    const proposed = await arrears.reconcileEarningSource(
+      preparer,
+      recoveryInput,
+    );
+    expect(proposed).toMatchObject({
+      arrears_id: null,
+      recovery_id: expect.any(Number),
+    });
+    expect(
+      await arrears.reconcileEarningSource(preparer, recoveryInput),
+    ).toEqual(proposed);
+    const [recoveryDraft] = await manager.query<
+      { status: string; consent_received: boolean }[]
+    >(
+      'SELECT status, (consent_id IS NOT NULL) AS consent_received FROM payroll_employee_deductions WHERE company_id=$1 AND id=$2',
+      [company.id, proposed.recovery_id],
+    );
+    expect(recoveryDraft).toEqual({ status: 'DRAFT', consent_received: false });
+  });
+
+  it('transfers a verified attendance correction to the next available payroll without replacing the snapshot', async () => {
+    const original = periods[0];
+    for (const period of periods.slice(3)) {
+      await manager
+        .getRepository(PayrollPeriod)
+        .update(period.id, { status: PayrollPeriodStatusEnum.PROCESSING });
+    }
+    const [next] = generateMonthlyPeriods({
+      startDate: '2090-01-01',
+      endDate: '2090-01-31',
+      cutoffDay: 20,
+      paymentDay: 25,
+    });
+    const target = await manager.getRepository(PayrollPeriod).save({
+      ...next,
+      sequence: 99,
+      companyId: company.id,
+      calendarId: original.calendarId,
+      status: PayrollPeriodStatusEnum.SCHEDULED,
+    });
+    const workDate = '2026-01-15';
+    await manager.query(
+      `WITH locked AS (
+        INSERT INTO attendance_periods (company_id,start_date,end_date,status,snapshot_version,approved_by,approved_at,locked_at)
+        VALUES ($1,$2,$2,'LOCKED',1,$5,now(),now()) RETURNING id
+      ), snapshot AS (
+        INSERT INTO attendance_period_snapshots (period_id,version,employee_id,attendance_date,result)
+        SELECT id,1,$3,$2,'{"approved_overtime_minutes":0}'::jsonb FROM locked
+        RETURNING period_id,version,employee_id,attendance_date,result
+      ) INSERT INTO attendance_payroll_inputs
+        (attendance_period_id,snapshot_version,payroll_period_id,employee_id,attendance_date,reference_data,imported_by)
+        SELECT period_id,version,$4,employee_id,attendance_date,result,$5 FROM snapshot`,
+      [
+        company.id,
+        workDate,
+        employee.id,
+        original.id,
+        approver.companyMembershipId,
+      ],
+    );
+    const document = await manager.getRepository(Document).save({
+      company_id: company.id,
+      entity_type: DocumentEntityTypeEnum.EMPLOYEE,
+      entity_id: employee.id,
+      title: 'Verified January overtime correction',
+      file_name: 'fixture.pdf',
+      original_file_name: 'fixture.pdf',
+      file_path: 'fixture.pdf',
+      is_verified: true,
+    });
+    const input = {
+      employee_id: employee.id,
+      source: 'ATTENDANCE' as const,
+      work_date: workDate,
+      earning_code: 'OVERTIME',
+      corrected: '250.00',
+      reason: 'Verified original period overtime entitlement',
+      evidence_id: document.id,
+    };
+    const receipt = await arrears.reconcileHistoricalHrSource(preparer, input);
+    expect(receipt).toMatchObject({
+      arrears_id: expect.any(Number),
+      recovery_id: null,
+    });
+    expect(await arrears.reconcileHistoricalHrSource(preparer, input)).toEqual(
+      receipt,
+    );
+    const [adjustment] = await manager.query<{ target_period_id: number }[]>(
+      'SELECT target_period_id FROM payroll_earning_source_corrections WHERE id=$1',
+      [receipt.id],
+    );
+    expect(adjustment.target_period_id).toBe(target.id);
+    const [frozen] = await manager.query<{ reference_data: unknown }[]>(
+      'SELECT reference_data FROM attendance_payroll_inputs WHERE payroll_period_id=$1 AND employee_id=$2',
+      [original.id, employee.id],
+    );
+    expect(frozen.reference_data).toEqual({ approved_overtime_minutes: 0 });
+
+    const [leave] = await manager.query<{ id: number }[]>(
+      `
+      WITH kind AS (INSERT INTO leave_types (company_id,name,code) VALUES ($1,'Fixture annual leave','FIXTURE_ANNUAL') RETURNING id)
+      INSERT INTO leave_requests (company_id,employee_id,leave_type_id,leave_no,start_date,end_date,total_days,reason,created_by_company_user_id,version,status)
+      SELECT $1,$2,id,'SOURCE-LEAVE-01','2026-01-19','2026-01-19',1,'Fixture annual leave',$3,1,'approved' FROM kind
+      RETURNING id`,
+      [company.id, employee.id, approver.companyMembershipId],
+    );
+    await manager.query(
+      `
+      INSERT INTO salary_components (company_id,code,name,category,calculation_method,calculation_config,include_in_gross,version)
+      VALUES ($1,'ANNUAL_FIXTURE','Fixture leave allowance','EARNING','POLICY_BASED',
+        '{"leave_type_code":"FIXTURE_ANNUAL","annual_amount":"600"}'::jsonb,true,1)`,
+      [company.id],
+    );
+    const leaveInput = {
+      ...input,
+      source: 'LEAVE' as const,
+      work_date: undefined,
+      leave_request_id: leave.id,
+      earning_code: 'ANNUAL_FIXTURE',
+      corrected: '600.00',
+    };
+    const leaveReceipt = await arrears.reconcileHistoricalHrSource(
+      preparer,
+      leaveInput,
+    );
+    expect(leaveReceipt).toMatchObject({
+      arrears_id: expect.any(Number),
+      recovery_id: null,
+    });
+    expect(
+      await arrears.reconcileHistoricalHrSource(preparer, leaveInput),
+    ).toEqual(leaveReceipt);
   });
 
   it('aggregates loss and damage deductions separately and offsets direct repayments and reversals', async () => {
@@ -719,8 +933,8 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
         `
         INSERT INTO payroll_employee_deductions
           (company_id,employee_id,category_id,initial_period_id,status,reference,reason,currency,
-           amount,prepared_by,approved_by,notified_on)
-        VALUES ($1,$2,$3,$4,'APPROVED',$5,'Fixture','TZS',$6,$7,$8,'2026-04-01') RETURNING id
+           amount,prepared_by,approved_by,notified_on,loss_review)
+        VALUES ($1,$2,$3,$4,'APPROVED',$5,'Fixture','TZS',$6,$7,$8,'2026-04-01',$9) RETURNING id
       `,
         [
           company.id,
@@ -731,6 +945,13 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
           index === 0 ? '400000.00' : '150000.00',
           preparer.companyMembershipId,
           approver.companyMembershipId,
+          index === 0
+            ? null
+            : JSON.stringify({
+                actual_loss: '150000.00',
+                findings: 'Fixture incident findings',
+                calculation: 'Fixture replacement cost',
+              }),
         ],
       );
       debts.push(item.id);
@@ -742,8 +963,9 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
       componentCodes: [],
       payableThrough: periods[4].endDate,
     };
-    const installments = () =>
-      recovery.applications(manager, periods[4], employee.id, pay);
+    const installments = async () =>
+      (await recovery.applications(manager, periods[4], employee.id, pay))
+        .applications;
     expect((await installments()).map(({ amount }) => amount)).toEqual([
       '400000.00',
       '150000.00',
@@ -818,9 +1040,10 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
       '100000.00',
     ]);
     expect(
-      (await recovery.applications(manager, periods[5], employee.id, pay)).find(
-        ({ deductionId }) => deductionId === debts[0],
-      )?.amount,
+      (
+        await recovery.applications(manager, periods[5], employee.id, pay)
+      ).applications.find(({ deductionId }) => deductionId === debts[0])
+        ?.amount,
     ).toBe('120000.01');
     const report = await loadPayrollAdjustmentReport(
       manager,
@@ -1162,5 +1385,240 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
       [company.id, calculation.id],
     );
     expect(count).toBe(0);
+  });
+
+  it('transfers an outstanding case, links duplicate sources and reconciles a beneficiary payment', async () => {
+    const current = await manager
+      .getRepository(PayrollCalendar)
+      .findOneByOrFail({ companyId: company.id });
+    const year = new Date().getFullYear() + 1;
+    const calendar = await manager.getRepository(PayrollCalendar).save({
+      ...current,
+      id: undefined,
+      code: 'DEDUCTIONS-FUTURE',
+      name: 'Transferred payroll',
+      startDate: `${year}-02-01`,
+      endDate: `${year}-02-28`,
+      isDefault: false,
+    });
+    const [newPeriod] = await manager.getRepository(PayrollPeriod).save(
+      generateMonthlyPeriods({
+        startDate: calendar.startDate,
+        endDate: calendar.endDate,
+        cutoffDay: 20,
+        paymentDay: 25,
+      }).map((period) => ({
+        ...period,
+        companyId: company.id,
+        calendarId: calendar.id,
+        status: PayrollPeriodStatusEnum.OPEN,
+      })),
+    );
+    const [policy] = await manager.query<{ id: number }[]>(
+      `INSERT INTO payroll_deduction_categories
+      (company_id,code,name,description,component_code,authority_reference,effective_from,status,calculation,
+       period_maximum,aggregate_percent,protected_net,priority,requires_document,requires_consent,carry_forward,prepared_by)
+       VALUES ($1,'TRANSFER_TEST','Transfer policy','Fixture','UNION','Fixture order','2026-01-01','APPROVED','FIXED',
+       1000,100,0,1,false,false,true,$2) RETURNING id`,
+      [company.id, preparer.companyMembershipId],
+    );
+    const [deduction] = await manager.query<{ id: number; version: number }[]>(
+      `INSERT INTO payroll_employee_deductions
+      (company_id,employee_id,category_id,initial_period_id,status,reference,reason,currency,amount,prepared_by,approved_by,installment_amount)
+      VALUES ($1,$2,$3,$4,'APPROVED','TRANSFER-ORIGINAL','Fixture','TZS',1000,$5,$6,300) RETURNING id,version`,
+      [
+        company.id,
+        employee.id,
+        policy.id,
+        periods[6].id,
+        preparer.companyMembershipId,
+        approver.companyMembershipId,
+      ],
+    );
+    const replacement = await recovery.draftCategory(preparer, {
+      code: 'TRANSFER_TEST',
+      name: 'Replacement policy',
+      description: 'Fixture',
+      component_code: 'UNION',
+      authority_reference: 'Fixture order',
+      effective_from: newPeriod.startDate,
+      calculation: 'FIXED',
+      period_maximum: '1000',
+      aggregate_percent: '100',
+      protected_net: '0',
+      priority: 1,
+      requires_document: false,
+      requires_consent: false,
+      carry_forward: true,
+    });
+    await recovery.decideCategory(
+      approver,
+      replacement.id,
+      { expected_version: replacement.version, reason: 'Approved successor' },
+      true,
+    );
+    await recovery.transferDeduction(approver, deduction.id, {
+      expected_version: deduction.version,
+      category_id: replacement.id,
+      period_id: newPeriod.id,
+      installment_amount: '225.00',
+      reason: 'Moved to the new payroll calendar',
+    });
+    const first = await recovery.applications(manager, newPeriod, employee.id, {
+      currency: 'TZS',
+      gross: '1000',
+      net: '1000',
+      componentCodes: [],
+      payableThrough: newPeriod.endDate,
+      aggregateRemaining: 20000n,
+      protectedNet: 0n,
+    });
+    expect(first.applications).toEqual([
+      expect.objectContaining({ deductionId: deduction.id, amount: '200.00' }),
+    ]);
+    expect(first.deferred).toEqual([
+      expect.objectContaining({ requested: '225.00', deferred: '25.00' }),
+    ]);
+    const [input] = await manager.query<{ id: number }[]>(
+      `INSERT INTO employee_payroll_period_inputs
+      (company_id,period_id,employee_id,reference,component_code,amount,reason,status,requested_by,approved_by,version)
+      VALUES ($1,$2,$3,'OTHER-REF','WELFARE',50,'Fixture','APPROVED',$4,$5,1) RETURNING id`,
+      [
+        company.id,
+        newPeriod.id,
+        employee.id,
+        preparer.companyMembershipId,
+        approver.companyMembershipId,
+      ],
+    );
+    const sources = [
+      {
+        source_type: 'CASE' as const,
+        source_key: String(deduction.id),
+        reference: 'TRANSFER-ORIGINAL',
+        component_code: 'UNION',
+      },
+      {
+        source_type: 'INPUT' as const,
+        source_key: String(input.id),
+        reference: 'OTHER-REF',
+        component_code: 'WELFARE',
+      },
+    ];
+    await recovery.linkObligations(approver, {
+      employee_id: employee.id,
+      obligation_reference: 'Fixture shared debt',
+      owner: sources[0],
+      sources,
+    });
+    const links = await deductionObligationLinks(
+      manager,
+      company.id,
+      employee.id,
+    );
+    expect(overlappingDeductionObligations(sources, links)).toEqual([
+      'FIXTURE SHARED DEBT (UNION, WELFARE)',
+    ]);
+    const owners = await deductionObligationOwners(
+      manager,
+      company.id,
+      employee.id,
+    );
+    expect(
+      overlappingDeductionObligations([sources[1]], links, owners),
+    ).toEqual(['FIXTURE SHARED DEBT (WELFARE)']);
+    expect(
+      overlappingDeductionObligations([sources[0]], links, owners),
+    ).toEqual([]);
+
+    await recovery.savePayee(preparer, {
+      component_code: 'UNION',
+      payee_name: 'Fixture Union',
+      payee_reference: 'FIXTURE-REGISTER',
+      due_day: 15,
+    });
+    const [accounts] = await manager.query<{ debit: number; credit: number }[]>(
+      `SELECT m.debit_account_id AS debit,m.credit_account_id AS credit
+      FROM payroll_accounting_mappings m JOIN salary_components c ON (c.company_id,c.id)=(m.company_id,m.component_id)
+      WHERE m.company_id=$1 AND c.code='UNION'`,
+      [company.id],
+    );
+    const run = await manager
+      .getRepository(PayrollRun)
+      .save({
+        companyId: company.id,
+        periodId: newPeriod.id,
+        status: 'LOCKED',
+        fingerprint: 'statutory-deduction-fixture',
+        preparedBy: preparer.companyMembershipId,
+        results: [
+          {
+            ...result(),
+            netSalary: '800.00',
+            journal: [
+              {
+                componentCode: 'UNION',
+                debitAccountId: accounts.debit,
+                creditAccountId: accounts.credit,
+                amount: '200.00',
+              },
+            ],
+          },
+        ],
+      });
+    await recovery.reserve(manager, run);
+    const [payable] = await deductionPayableRegister(manager, company.id);
+    expect(payable).toMatchObject({
+      collected: false,
+      amount: '200.00',
+      due_date: `${year}-03-15`,
+    });
+    const receipt = {
+      paid_on: payrollBusinessDate(),
+      reference: 'BENEFICIARY-01',
+      evidence: 'Verified bank reference',
+      items: [{ payable_id: payable.id, amount: '175.00' }],
+    };
+    await expect(recovery.remit(approver, receipt)).rejects.toMatchObject({
+      status: 409,
+    });
+    await recovery.reconcile(manager, run, employee.id, true);
+    const paid = await recovery.remit(approver, receipt);
+    expect(await recovery.remit(approver, receipt)).toEqual(paid);
+    expect(
+      (await deductionPayableRegister(manager, company.id))[0],
+    ).toMatchObject({ remitted: '175.00', outstanding: '25.00' });
+    await expect(
+      recovery.assertCollectionCanReverse(
+        manager,
+        company.id,
+        employee.id,
+        run.id,
+        null,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    await recovery.reverseRemittance(approver, paid.id, {
+      ...receipt,
+      reference: 'BENEFICIARY-REV-01',
+    });
+    expect(
+      (await deductionPayableRegister(manager, company.id))[0],
+    ).toMatchObject({ remitted: '0.00', outstanding: '200.00' });
+    expect(await deductionCashJournal(manager, company.id)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          reference: 'BENEFICIARY-01',
+          debit_account: 'DEDUCTIONS_PAYABLE',
+          credit_account: 'BANK',
+          amount: '175.00',
+        }),
+        expect.objectContaining({
+          reference: 'BENEFICIARY-REV-01',
+          debit_account: 'BANK',
+          credit_account: 'DEDUCTIONS_PAYABLE',
+          amount: '175.00',
+        }),
+      ]),
+    );
   });
 });

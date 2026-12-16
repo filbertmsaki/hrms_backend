@@ -13,8 +13,6 @@ import { AttendanceWifiNetworkStatusEnum } from '../wifi-networks/enums/attendan
 import { HolidayGroup } from '../holidays/entities/holiday-group.entity';
 import { Timetable } from '../timetable/timetables/entities/timetable.entity';
 import { TimetableStatusEnum } from '../timetable/timetables/enums/timetable-status.enum';
-import { EmployeeTimetable } from '../timetable/employee-timetables/entities/employee-timetable.entity';
-import { EmployeeTimetableStatusEnum } from '../timetable/employee-timetables/enums/employee-timetable-status.enum';
 
 type SetupStatusItem = {
   code: string;
@@ -31,9 +29,6 @@ export class AttendanceSetupCompletionService {
 
     @InjectRepository(Timetable)
     private readonly timetableRepository: Repository<Timetable>,
-
-    @InjectRepository(EmployeeTimetable)
-    private readonly employeeTimetableRepository: Repository<EmployeeTimetable>,
 
     @InjectRepository(AttendanceCheckpoint)
     private readonly checkpointRepository: Repository<AttendanceCheckpoint>,
@@ -95,7 +90,7 @@ export class AttendanceSetupCompletionService {
 
     this.checkCalculationPolicy(activePolicy, completed, missing, warnings);
 
-    const [defaultTimetableCount, employeeTimetableCount, activeCheckpoints] =
+    const [defaultTimetableCount, [{ assignmentCount }], activeCheckpoints] =
       await Promise.all([
         this.timetableRepository.count({
           where: {
@@ -104,12 +99,14 @@ export class AttendanceSetupCompletionService {
             isDefault: true,
           },
         }),
-        this.employeeTimetableRepository.count({
-          where: {
-            companyId,
-            status: EmployeeTimetableStatusEnum.ACTIVE,
-          },
-        }),
+        // Covers schedules given to an employee, group, department, branch or
+        // the whole company.
+        this.timetableRepository.query<[{ assignmentCount: number }]>(
+          `SELECT count(*)::int AS "assignmentCount" FROM workforce_schedule_assignments
+           WHERE company_id = $1 AND (shift_id IS NOT NULL OR timetable_id IS NOT NULL)
+             AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)`,
+          [companyId],
+        ),
         this.checkpointRepository.find({
           where: {
             policySetId: activePolicy.id,
@@ -121,24 +118,24 @@ export class AttendanceSetupCompletionService {
         }),
       ]);
 
-    if (defaultTimetableCount > 0 || employeeTimetableCount > 0) {
+    if (defaultTimetableCount > 0 || assignmentCount > 0) {
       completed.push({
         code: 'SCHEDULE_SOURCE_FOUND',
         message:
           defaultTimetableCount > 0
-            ? 'Default active timetable is configured.'
-            : 'Employee timetable assignments are configured.',
+            ? 'A default work schedule is configured.'
+            : 'Work schedule assignments are configured.',
         severity: 'INFO',
         metadata: {
           defaultTimetableCount,
-          employeeTimetableCount,
+          assignmentCount,
         },
       });
     } else {
       missing.push({
         code: 'SCHEDULE_SOURCE_MISSING',
         message:
-          'No default timetable or employee timetable assignment is configured.',
+          'No default work schedule or schedule assignment is configured.',
         severity: 'ERROR',
       });
     }

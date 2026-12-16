@@ -4,6 +4,7 @@ import {
   IsIn,
   IsInt,
   IsOptional,
+  IsObject,
   IsString,
   Matches,
   MaxLength,
@@ -12,6 +13,7 @@ import {
 } from 'class-validator';
 import type { EmployeePayrollComponentSection } from '../entities/employee-payroll-component.entity';
 import { PayrollRunVersionDto } from './payroll-run.dto';
+import type { BenefitValuationEvidence } from '../benefit-valuation';
 
 export class EmployeePayrollComponentDto {
   @IsString()
@@ -34,6 +36,10 @@ export class EmployeePayrollComponentDto {
   @IsString()
   @Matches(/^\d{1,16}(\.\d{1,2})?$/)
   amount?: string;
+
+  @IsOptional()
+  @IsObject()
+  valuation_evidence?: BenefitValuationEvidence;
 
   @IsOptional()
   @IsString()

@@ -67,7 +67,7 @@ export const PAYROLL_POLICY_CATALOG: PayrollPolicyDefinition[] = [
     key: 'SICK_LEAVE',
     label: 'Sick leave',
     description:
-      'Sick leave pay bands. Defaults follow the Employment and Labour Relations Act (Mainland): first 63 days full pay, next 63 days half pay in a leave cycle.',
+      'Use the pay bands approved on the Leave request, or pay sick leave in full under company policy.',
     treatments: [
       {
         value: 'STATUTORY_AND_COMPANY_POLICY',
@@ -76,24 +76,6 @@ export const PAYROLL_POLICY_CATALOG: PayrollPolicyDefinition[] = [
       { value: 'FULLY_PAID', label: 'Fully paid' },
     ],
     defaultTreatment: 'STATUTORY_AND_COMPANY_POLICY',
-    parameters: [
-      {
-        key: 'full_pay_days',
-        label: 'Full pay days per cycle',
-        type: 'number',
-        min: 0,
-        max: 366,
-        default: 63,
-      },
-      {
-        key: 'half_pay_days',
-        label: 'Half pay days per cycle',
-        type: 'number',
-        min: 0,
-        max: 366,
-        default: 63,
-      },
-    ],
   },
   {
     key: 'OFFICIAL_DUTY',
@@ -134,15 +116,26 @@ export const PAYROLL_POLICY_CATALOG: PayrollPolicyDefinition[] = [
   },
   {
     key: 'LATENESS',
-    label: 'Lateness',
+    label: 'Lateness and early departure',
     description:
-      'Pay effect of late arrival. A deduction needs a lawful, approved policy; until then lateness does not reduce pay.',
+      'How finalized late arrival and early departure minutes affect scheduled pay.',
     treatments: [
       { value: 'NO_DEDUCTION', label: 'No pay deduction' },
       {
         value: 'APPROVED_POLICY',
         label: 'According to lawful approved policy',
       },
+    ],
+    defaultTreatment: 'NO_DEDUCTION',
+  },
+  {
+    key: 'CONFIRMED_ABSENCE',
+    label: 'Confirmed absence',
+    description:
+      'Pay treatment for a scheduled workday confirmed absent during attendance approval.',
+    treatments: [
+      { value: 'NO_DEDUCTION', label: 'No pay deduction' },
+      { value: 'APPROVED_POLICY', label: 'Deduct confirmed unpaid time' },
     ],
     defaultTreatment: 'NO_DEDUCTION',
   },
@@ -189,7 +182,7 @@ export const PAYROLL_POLICY_CATALOG: PayrollPolicyDefinition[] = [
     key: 'PUBLIC_HOLIDAYS',
     label: 'Public holidays',
     description:
-      'Public holidays are paid; work on a public holiday is paid at the multiplier below (Mainland law: double the hourly basic wage).',
+      'Set holiday work rates through an approved holiday-work earning in Components and include it in the applicable salary structure.',
     treatments: [
       {
         value: 'PAID_PER_LAW',
@@ -197,16 +190,6 @@ export const PAYROLL_POLICY_CATALOG: PayrollPolicyDefinition[] = [
       },
     ],
     defaultTreatment: 'PAID_PER_LAW',
-    parameters: [
-      {
-        key: 'holiday_work_multiplier',
-        label: 'Holiday work pay multiplier',
-        type: 'number',
-        min: 1,
-        max: 5,
-        default: 2,
-      },
-    ],
   },
 ];
 

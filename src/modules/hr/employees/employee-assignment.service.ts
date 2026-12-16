@@ -14,6 +14,7 @@ import { Branch } from '../branches/entities/branch.entity';
 import { CostCenter } from '../cost-centers/entities/cost-center.entity';
 import { Department } from '../departments/entities/department.entity';
 import { EmployeeGrade } from '../grades/entities/employee-grade.entity';
+import { lockPayrollLifecycle } from '../payroll/services/payroll-change-window';
 import { Position } from '../positions/entities/position.entity';
 import { HrAccessService } from '../shared/hr-access.service';
 import { addDaysToDateOnly } from '../shared/hr.utils';
@@ -255,8 +256,13 @@ export class EmployeeAssignmentService {
 
     await this.hrAccessService.assertCanAccessEmployee(actor, existing);
 
+    const changesBranch = Object.prototype.hasOwnProperty.call(
+      dto,
+      'branch_id',
+    );
     const employeeResult = await this.dataSource.transaction(
       async (manager) => {
+        if (changesBranch) await lockPayrollLifecycle(manager, companyId);
         const employee = await this.findEmployeeOrFail(
           manager,
           companyId,
@@ -282,7 +288,7 @@ export class EmployeeAssignmentService {
           cost_center_id: employee.cost_center_id,
         };
 
-        if (Object.prototype.hasOwnProperty.call(dto, 'branch_id')) {
+        if (changesBranch) {
           const branch = dto.branch_id
             ? await this.resolveBranch(manager, companyId, dto.branch_id, actor)
             : null;

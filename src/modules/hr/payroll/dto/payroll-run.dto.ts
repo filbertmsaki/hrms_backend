@@ -1,4 +1,8 @@
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsDateString,
   IsIn,
   IsBoolean,
   IsInt,
@@ -8,7 +12,9 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { PAYROLL_RUN_STAGES, type PayrollRunStage } from '../payroll.enums';
 import {
   payrollMovementTypes,
@@ -111,7 +117,93 @@ export class PayrollSettlementDto {
   reverses_id?: number;
 }
 
+export class PayrollPaymentMonthAllocationDto {
+  @Matches(/^[A-Z0-9_.-]{1,80}$/)
+  scheme_code: string;
+
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/)
+  month: string;
+
+  @Matches(/^-?\d{1,16}(\.\d{1,2})?$/)
+  eligible_base: string;
+
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  employee_amount: string;
+
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  employer_amount: string;
+
+  @IsOptional()
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  basic_pay?: string;
+
+  @IsOptional()
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  gross_pay?: string;
+
+  @IsOptional()
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  non_statutory_pre_tax?: string;
+
+  @IsOptional()
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  non_cash_benefits?: string;
+
+  @IsOptional()
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  separate_taxable_base?: string;
+
+  @IsOptional()
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  separate_paye_withheld?: string;
+}
+
+export class ReviewPaymentMonthsDto {
+  @Matches(/\S/)
+  @MaxLength(300)
+  evidence_reference: string;
+
+  @IsOptional()
+  @Matches(/\S/)
+  @MaxLength(300)
+  later_payroll_reference?: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @IsInt({ each: true })
+  settlement_ids: number[];
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => PayrollPaymentMonthAllocationDto)
+  allocations: PayrollPaymentMonthAllocationDto[];
+}
+
+export class ReviewPayrollPaymentMonthsDto extends ReviewPaymentMonthsDto {
+  @IsInt()
+  @Min(1)
+  employee_id: number;
+}
+
+export class WithdrawPayrollPaymentMonthReviewDto {
+  @IsInt()
+  @Min(1)
+  review_id: number;
+
+  @Matches(/\S/)
+  @MaxLength(300)
+  reason: string;
+}
+
 export class PayrollPeriodInputDto {
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  earned_on?: string;
+
   @IsInt()
   @Min(1)
   period_id: number;
@@ -156,6 +248,38 @@ export class PayrollRunVersionDto {
   @IsInt()
   @Min(0)
   expected_version: number;
+}
+
+export class ImportedEarningDto {
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  earned_on?: string;
+
+  @IsInt()
+  @Min(1)
+  employee_id: number;
+
+  @Matches(/^[A-Z0-9][A-Z0-9_-]{0,39}$/)
+  component_code: string;
+
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  amount: string;
+
+  @Matches(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/)
+  source_reference: string;
+}
+
+export class ImportApprovedEarningsDto {
+  @Matches(/^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$/)
+  source: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(250)
+  @ValidateNested({ each: true })
+  @Type(() => ImportedEarningDto)
+  entries: ImportedEarningDto[];
 }
 
 export class CancelPayrollCalculationDto extends PayrollRunVersionDto {

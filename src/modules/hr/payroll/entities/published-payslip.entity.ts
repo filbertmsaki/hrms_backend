@@ -8,7 +8,6 @@ import {
   JoinColumn,
   ManyToOne,
   PrimaryGeneratedColumn,
-  Unique,
 } from 'typeorm';
 import { Company } from '../../../companies/entities/company.entity';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
@@ -53,6 +52,9 @@ export type FinanceSalaryLine = {
   code: string;
   label: string;
   amount: string;
+  /** Internal snapshot of component visibility at calculation time. */
+  hiddenOnPayslip?: true;
+  earningRuleId?: number;
 };
 
 /**
@@ -60,11 +62,19 @@ export type FinanceSalaryLine = {
  * Payment reporting can change without rewriting the published salary.
  */
 @Entity('published_payslips')
-@Unique('UQ_published_payslip_employee_period', [
-  'companyId',
-  'employeeId',
-  'period',
-])
+@Index(
+  'UQ_published_payslip_run_employee',
+  ['companyId', 'payrollRunId', 'employeeId'],
+  {
+    unique: true,
+    where: 'payroll_run_id IS NOT NULL',
+  },
+)
+@Index(
+  'UQ_published_payslip_external_month',
+  ['companyId', 'employeeId', 'period'],
+  { unique: true, where: 'payroll_run_id IS NULL' },
+)
 @Index('IDX_published_payslip_employee', ['employeeId'])
 @Index('IDX_published_payslip_run', ['companyId', 'payrollRunId'])
 @ForeignKey(

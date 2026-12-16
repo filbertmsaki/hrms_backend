@@ -324,10 +324,10 @@ export class AttendanceSchedulePreviewService {
 
   private getSourceLabel(source: string) {
     const labels: Record<string, string> = {
-      SHIFT_SCHEDULE: 'Manual shift schedule override',
+      SHIFT_SCHEDULE: 'Change to this day',
       SHIFT_ASSIGNMENT: 'Direct shift assignment',
-      EMPLOYEE_TIMETABLE: 'Employee timetable',
-      COMPANY_DEFAULT_TIMETABLE: 'Company default timetable',
+      EMPLOYEE_TIMETABLE: 'Own work schedule',
+      COMPANY_DEFAULT_TIMETABLE: 'Default work schedule',
       NONE: 'No schedule',
     };
 

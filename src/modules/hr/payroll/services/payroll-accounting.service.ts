@@ -28,6 +28,7 @@ import {
   PayrollApprovalWorkflow,
 } from '../entities/payroll-approval.entities';
 import { SalaryComponent } from '../entities/salary-component.entity';
+import { resolveEarningRules } from './payroll-earning-rules';
 import {
   GlAccountTypeEnum,
   PAYROLL_RUN_STAGES,
@@ -38,7 +39,11 @@ import {
 } from '../payroll.enums';
 import { PayrollAuditService } from './payroll-audit.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
-import { assertExpectedVersion, cleanText } from './payroll-setup.helpers';
+import {
+  assertExpectedVersion,
+  cleanText,
+  payrollBusinessDate,
+} from './payroll-setup.helpers';
 
 @Injectable()
 export class PayrollAccountingService {
@@ -144,7 +149,7 @@ export class PayrollAccountingService {
 
   async listMappings(actor: AuthenticatedUser) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
-    const [mappings, components] = await Promise.all([
+    const [mappings, catalog] = await Promise.all([
       this.mappingRepository.find({
         where: { companyId },
         relations: { component: true, debitAccount: true, creditAccount: true },
@@ -154,11 +159,25 @@ export class PayrollAccountingService {
         order: { category: 'ASC', displayOrder: 'ASC', code: 'ASC' },
       }),
     ]);
+    const date = payrollBusinessDate();
+    const components = await resolveEarningRules(
+      this.dataSource.manager,
+      catalog,
+      date,
+    );
+    const byId = new Map(
+      components.map((component) => [component.id, component]),
+    );
     const mapped = new Set(
       mappings.map((mapping) => mapping.componentId).filter(Boolean),
     );
     return {
-      mappings,
+      mappings: mappings.map((mapping) => ({
+        ...mapping,
+        component:
+          (mapping.componentId && byId.get(mapping.componentId)) ||
+          mapping.component,
+      })),
       unmapped_components: components
         .filter((component) => !mapped.has(component.id))
         .map((component) => ({

@@ -147,6 +147,7 @@ describe('AttendanceProcessingCronService', () => {
       cleanupSettings as unknown as AttendanceCleanupSettingsService,
       auxiliaryCleanup as unknown as AttendanceAuxiliaryCleanupService,
       cleanupMonitor as unknown as AttendanceCleanupMonitorService,
+      { applyDueEdits: jest.fn() } as never,
     );
   });
 

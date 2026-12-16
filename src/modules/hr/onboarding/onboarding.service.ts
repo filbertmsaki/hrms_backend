@@ -68,6 +68,10 @@ import {
 } from '../employees/employee-payroll-source';
 import { employeeStatutoryReadiness } from '../payroll/services/employee-statutory-readiness';
 import { loadEffectiveStatutorySchemes } from '../payroll/services/statutory-configuration.service';
+import {
+  employeeBranchPayrollJurisdiction,
+  usesBranchPayrollJurisdiction,
+} from '../payroll/services/payroll-paye-jurisdiction';
 import { statutorySkipReason } from '../payroll/services/statutory-calculator';
 import {
   StatutoryApplicabilityEnum,
@@ -5101,7 +5105,7 @@ export class OnboardingService {
     });
     const effectiveDate =
       employee.hire_date ?? new Date().toISOString().slice(0, 10);
-    const [profile, salary, contract, source, schemes, settings] =
+    const [profile, salary, contract, source, branch, settings] =
       await Promise.all([
         manager.getRepository(EmployeePayrollProfile).findOne({
           where: {
@@ -5128,18 +5132,36 @@ export class OnboardingService {
           order: { version: 'DESC' },
         }),
         resolveEmployeePayrollData(manager, employee, effectiveDate),
-        loadEffectiveStatutorySchemes(manager, companyId, effectiveDate),
+        employeeBranchPayrollJurisdiction(manager, employee, effectiveDate),
         manager
           .getRepository(PayrollSettings)
           .findOne({ where: { companyId } }),
       ]);
+    const companyJurisdiction = settings?.jurisdictionCode ?? 'TZ_MAINLAND';
+    const employeeJurisdiction = branch.jurisdiction ?? companyJurisdiction;
+    const effectiveSchemes = await loadEffectiveStatutorySchemes(
+      manager,
+      companyId,
+      effectiveDate,
+      companyJurisdiction,
+      employeeJurisdiction,
+    );
+    const schemes = branch.problem
+      ? effectiveSchemes.filter(
+          ({ schemeType }) => !usesBranchPayrollJurisdiction(schemeType),
+        )
+      : effectiveSchemes;
     const missing: string[] = [];
+    if (branch.problem) missing.push('employee branch payroll jurisdiction');
     if (!employee.primary_position_id) missing.push('position');
     if (!employee.reports_to) missing.push('reporting manager');
     if (!profile) missing.push('payroll profile');
     const membershipCodes = source.memberships.map((item) => item.schemeCode);
     const statutoryContext = {
       memberships: membershipCodes,
+      pensionJurisdiction: branch.problem
+        ? undefined
+        : (branch.jurisdiction ?? settings?.jurisdictionCode),
       loanBeneficiary: source.memberships.some(
         (item) =>
           item.schemeCode === 'HESLB' ||

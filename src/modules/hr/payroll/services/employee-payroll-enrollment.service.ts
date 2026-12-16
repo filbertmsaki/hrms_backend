@@ -9,9 +9,15 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
+  employeeBranchPayrollJurisdiction,
+  usesBranchPayrollJurisdiction,
+} from './payroll-paye-jurisdiction';
+import {
   DataSource,
   EntityManager,
   In,
+  LessThanOrEqual,
+  MoreThanOrEqual,
   QueryFailedError,
   Repository,
   SelectQueryBuilder,
@@ -56,13 +62,19 @@ import {
   PayrollApprovalLevel,
   PayrollApprovalWorkflow,
 } from '../entities/payroll-approval.entities';
-import { PayrollCalendar } from '../entities/payroll-calendar.entities';
+import {
+  PayrollCalendar,
+  PayrollPeriod,
+} from '../entities/payroll-calendar.entities';
 import {
   EnrollmentInputs,
   PayrollEnrollmentInputs,
 } from '../entities/payroll-enrollment-inputs.entity';
 import { PayrollSettings } from '../entities/payroll-settings.entity';
-import { SalaryGrade } from '../entities/salary-grade.entity';
+import {
+  loadEmployeeGradeContext,
+  loadGradeCatalog,
+} from './payroll-grade-timeline';
 import { SalaryStructure } from '../entities/salary-structure.entities';
 import { StatutoryScheme } from '../entities/statutory.entities';
 import {
@@ -107,9 +119,18 @@ import {
   buildSalaryBreakdown,
   fitSalaryOverridesToStructure,
 } from './salary-breakdown';
+import { loadApprovedPayeReliefs } from './paye-approved-inputs';
 import { earningsRounding } from './payroll-period-settings';
-import { SalaryStructureResolver } from './salary-structures.service';
+import {
+  SalaryStructureResolver,
+  loadSalaryStructureEmploymentTypes,
+  structureEligibilityProblem,
+} from './salary-structures.service';
 import { StatutoryConfigurationService } from './statutory-configuration.service';
+import {
+  loadStudentLoanLimits,
+  studentLoanMembershipIds,
+} from './payroll-student-loan-statements';
 import { payrollSelfApprovalAllowed } from './payroll-self-approval';
 
 const READ = 'payroll:profiles-read';
@@ -379,22 +400,57 @@ export class EmployeePayrollEnrollmentService {
       throw new ForbiddenException(
         'You do not have permission to preview this enrollment.',
       );
+    const previewPeriod =
+      asOf !== undefined &&
+      (row.status === Status.ACTIVE || row.status === Status.ENDED);
+    const parsedDate = asOf && new Date(`${asOf}T00:00:00Z`);
     if (
       asOf !== undefined &&
       (typeof asOf !== 'string' ||
         !/^\d{4}-\d{2}-\d{2}$/.test(asOf) ||
+        !parsedDate ||
+        !Number.isFinite(parsedDate.getTime()) ||
+        parsedDate.toISOString().slice(0, 10) !== asOf ||
         !coversDate(row.effectiveFrom, row.effectiveTo, asOf) ||
-        (row.status !== Status.ACTIVE && asOf !== row.effectiveFrom))
+        (!previewPeriod && asOf !== row.effectiveFrom))
     ) {
       throw new BadRequestException(
         'Choose a date covered by this enrollment.',
       );
     }
+    let previewDate = asOf;
+    if (previewPeriod && asOf) {
+      const manager = this.dataSource.manager;
+      const [period, employee] = await Promise.all([
+        manager.getRepository(PayrollPeriod).findOneBy({
+          companyId,
+          calendarId: row.calendarId,
+          startDate: LessThanOrEqual(asOf),
+          endDate: MoreThanOrEqual(asOf),
+        }),
+        manager
+          .getRepository(Employee)
+          .findOneByOrFail({ company_id: companyId, id: row.employeeId }),
+      ]);
+      if (!period)
+        throw new BadRequestException(
+          'Choose a date in a pay period on this employee’s calendar.',
+        );
+      row.employee = employee;
+      previewDate = [period.endDate, row.effectiveTo, employee.exit_date]
+        .filter((date): date is string => Boolean(date))
+        .sort()[0];
+      if (previewDate < period.startDate)
+        throw new BadRequestException(
+          'This enrollment has no payable dates in the selected period.',
+        );
+    }
     const { validation } = await this.readiness.evaluate(
       actor,
       this.dataSource.manager,
       row,
-      asOf,
+      previewDate,
+      { previewPeriod },
     );
     return validation;
   }
@@ -1270,6 +1326,13 @@ export class EmployeePayrollEnrollmentService {
           : null,
       }),
     );
+    const effectiveGrade = (
+      await loadEmployeeGradeContext(
+        manager,
+        enrollment.employee,
+        await loadGradeCatalog(manager, companyId),
+      )
+    ).on(enrollment.effectiveFrom, undefined, enrollment.gradeCode).grade;
     return {
       ...toEnrollmentSummary(
         enrollment,
@@ -1278,14 +1341,15 @@ export class EmployeePayrollEnrollmentService {
         liveProfile,
         contractWarnings.get(id) ?? null,
       ),
-      gradeCode: assignment.position?.payroll_salary_grade_id
-        ? ((
-            await manager.getRepository(SalaryGrade).findOneBy({
-              companyId,
-              id: assignment.position.payroll_salary_grade_id,
-            })
-          )?.code ?? enrollment.gradeCode)
-        : enrollment.gradeCode,
+      gradeCode: effectiveGrade?.code ?? null,
+      gradeBand: effectiveGrade && {
+        minimumAmount: effectiveGrade.minimumAmount,
+        maximumAmount: effectiveGrade.maximumAmount,
+        currency: effectiveGrade.currency,
+        versionNumber: effectiveGrade.versionNumber,
+      },
+      salaryStepNumber:
+        enrollment.compensationVersion?.salaryStepNumber ?? null,
       paymentMethod: enrollment.paymentMethod,
       costCenter: enrollment.costCenterOverride
         ? enrollment.costCenter
@@ -1592,20 +1656,36 @@ export class EmployeePayrollEnrollmentService {
       employee,
       effectiveFrom,
     );
-    const positionGradeId = assignment.position?.payroll_salary_grade_id;
-    const positionGrade = positionGradeId
-      ? await manager
-          .getRepository(SalaryGrade)
-          .findOneBy({ id: positionGradeId, companyId })
+    const resolved = salaryStructureCode
+      ? await this.structureResolver.resolve(
+          companyId,
+          salaryStructureCode,
+          effectiveFrom,
+          manager,
+        )
       : null;
+    if (resolved) {
+      const employmentType = resolved.structure.eligibleEmploymentType
+        ? (await loadSalaryStructureEmploymentTypes(manager, employee)).on(
+            effectiveFrom,
+          )
+        : employee.employment_type;
+      const problem = structureEligibilityProblem(
+        resolved.structure,
+        employmentType,
+        assignment.position?.id ?? null,
+      );
+      if (problem) throw new BadRequestException(problem);
+    }
     const gradeCode =
-      positionGrade?.code ??
-      (await this.structureGradeCode(
-        manager,
-        companyId,
-        salaryStructureCode,
-        effectiveFrom,
-      ));
+      (
+        await loadEmployeeGradeContext(
+          manager,
+          employee,
+          await loadGradeCatalog(manager, companyId),
+        )
+      ).on(effectiveFrom, resolved?.structure.salaryGradeId).grade?.code ??
+      null;
 
     const paymentMethod =
       dto.payment_method ??
@@ -1780,6 +1860,9 @@ export class EmployeePayrollEnrollmentService {
       lock: { mode: 'pessimistic_write' },
     });
     const before = existing ? profileAuditValues(existing) : null;
+    const calendar = await manager
+      .getRepository(PayrollCalendar)
+      .findOneByOrFail({ companyId, id: enrollment.calendarId });
     const profile =
       existing ??
       repository.create({
@@ -1787,7 +1870,7 @@ export class EmployeePayrollEnrollmentService {
         employeeId: employee.id,
         paymentMethod: enrollment.paymentMethod,
         currency: await this.companyCurrency(companyId, manager),
-        payFrequency: 'MONTHLY',
+        payFrequency: calendar.frequency,
         payrollEnabled: false,
         payrollHold: false,
         payrollHoldReason: null,
@@ -1798,6 +1881,7 @@ export class EmployeePayrollEnrollmentService {
     profile.updatedByCompanyUserId = actor?.companyMembershipId ?? null;
     profile.payrollEnabled = true;
     profile.paymentMethod = enrollment.paymentMethod;
+    profile.payFrequency = calendar.frequency;
     profile.effectiveFrom = enrollment.effectiveFrom;
 
     const saved = await repository.save(profile);
@@ -2077,29 +2161,6 @@ export class EmployeePayrollEnrollmentService {
     return calendar.id;
   }
 
-  private async structureGradeCode(
-    manager: EntityManager,
-    companyId: number,
-    code: string,
-    onDate: string,
-  ) {
-    const resolved = await this.structureResolver.resolve(
-      companyId,
-      code,
-      onDate,
-      manager,
-    );
-    if (!resolved?.structure.salaryGradeId) return null;
-    return (
-      (
-        await manager.getRepository(SalaryGrade).findOne({
-          where: { id: resolved.structure.salaryGradeId, companyId },
-          select: { id: true, code: true },
-        })
-      )?.code ?? null
-    );
-  }
-
   private async companyCurrency(companyId: number, manager?: EntityManager) {
     return (
       (
@@ -2126,10 +2187,16 @@ export class EmployeePayrollEnrollmentService {
   /** Same shape as the structure preview, for this employee's salary. */
   private async salaryBreakdown(
     enrollment: EmployeePayrollEnrollment,
-    profile: { taxResidencyCode: string } | null,
+    profile: { taxResidencyCode: string; employmentTaxCategory: string } | null,
     memberships: Pick<
       EmployeeStatutoryMembership,
-      'schemeCode' | 'effectiveFrom' | 'effectiveTo'
+      | 'id'
+      | 'schemeCode'
+      | 'effectiveFrom'
+      | 'effectiveTo'
+      | 'verifiedAt'
+      | 'membershipNumber'
+      | 'verificationReference'
     >[],
     schemes: StatutoryScheme[],
   ) {
@@ -2142,53 +2209,101 @@ export class EmployeePayrollEnrollmentService {
       onDate,
     );
     if (!resolved) return null;
-    const membershipCodes = memberships
-      .filter(
-        (item) =>
-          item.effectiveFrom <= onDate &&
-          (!item.effectiveTo || item.effectiveTo >= onDate),
-      )
-      .map((item) => item.schemeCode);
-    const [schemeInputs, settings, activeEmployees] = await Promise.all([
-      this.statutoryService.effectiveSchemeInputs(companyId, onDate),
+    const effectiveMemberships = memberships.filter(
+      (item) =>
+        item.effectiveFrom <= onDate &&
+        (!item.effectiveTo || item.effectiveTo >= onDate),
+    );
+    const membershipCodes = effectiveMemberships.map((item) => item.schemeCode);
+    const [branchPayroll, settings, activeEmployees] = await Promise.all([
+      employeeBranchPayrollJurisdiction(
+        this.dataSource.manager,
+        enrollment.employee,
+        onDate,
+      ),
       this.dataSource.getRepository(PayrollSettings).findOne({
         where: { companyId },
         select: {
           id: true,
           employerSector: true,
+          jurisdictionCode: true,
           decimalPrecision: true,
           roundingMode: true,
         },
       }),
       countPayrollEmployerHeadcount(this.dataSource.manager, companyId, onDate),
     ]);
+    const companyJurisdiction = settings?.jurisdictionCode ?? 'TZ_MAINLAND';
+    const payeJurisdiction = branchPayroll.jurisdiction ?? companyJurisdiction;
+    const effectiveSchemes = await this.statutoryService.effectiveSchemeInputs(
+      companyId,
+      onDate,
+      this.dataSource.manager,
+      {
+        companyJurisdiction,
+        branchJurisdiction: payeJurisdiction,
+      },
+    );
+    const schemeInputs = branchPayroll.problem
+      ? effectiveSchemes.filter(
+          ({ schemeType }) => !usesBranchPayrollJurisdiction(schemeType),
+        )
+      : effectiveSchemes;
     const loanBeneficiary = membershipCodes.some(
       (code) =>
         code === 'HESLB' ||
         schemes.find((scheme) => scheme.code === code)?.schemeType ===
           StatutorySchemeTypeEnum.STUDENT_LOAN,
     );
+    const studentLoanLimits = await loadStudentLoanLimits(
+      this.dataSource.manager,
+      companyId,
+      enrollment.employeeId,
+      studentLoanMembershipIds(effectiveMemberships, schemeInputs),
+      onDate,
+    );
+    const payeReliefs = await loadApprovedPayeReliefs(this.dataSource.manager, {
+      companyId,
+      employeeId: enrollment.employeeId,
+      jurisdiction: branchPayroll.problem ? undefined : payeJurisdiction,
+      date: onDate,
+      currency: compensation.currency,
+      residency: profile?.taxResidencyCode,
+      employmentCategory: profile?.employmentTaxCategory,
+    });
+    const breakdown = buildSalaryBreakdown({
+      earningRounding: earningsRounding(settings),
+      lines: resolved.lines,
+      baseSalary: compensation.baseSalary,
+      overrides: fitSalaryOverridesToStructure(
+        compensation.componentOverrides,
+        resolved.components,
+      ),
+      statutorySchemes: schemeInputs,
+      statutoryContext: {
+        memberships: membershipCodes,
+        pensionMemberships: effectiveMemberships,
+        pensionJurisdiction: branchPayroll.problem
+          ? undefined
+          : payeJurisdiction,
+        loanBeneficiary,
+        studentLoanLimits,
+        taxResidencyCode: profile?.taxResidencyCode ?? null,
+        employmentTaxCategory: profile?.employmentTaxCategory ?? null,
+        payeJurisdiction,
+        payeReliefs,
+        employmentType: enrollment.employee?.employment_type ?? null,
+        employerHeadcount: activeEmployees,
+        employerSector: settings?.employerSector ?? null,
+      },
+    });
     return {
       basic_salary: compensation.baseSalary,
       as_of: onDate,
-      ...buildSalaryBreakdown({
-        earningRounding: earningsRounding(settings),
-        lines: resolved.lines,
-        baseSalary: compensation.baseSalary,
-        overrides: fitSalaryOverridesToStructure(
-          compensation.componentOverrides,
-          resolved.components,
-        ),
-        statutorySchemes: schemeInputs,
-        statutoryContext: {
-          memberships: membershipCodes,
-          loanBeneficiary,
-          taxResidencyCode: profile?.taxResidencyCode ?? null,
-          employmentType: enrollment.employee?.employment_type ?? null,
-          employerHeadcount: activeEmployees,
-          employerSector: settings?.employerSector ?? null,
-        },
-      }),
+      ...breakdown,
+      warnings: branchPayroll.problem
+        ? [...breakdown.warnings, branchPayroll.problem]
+        : breakdown.warnings,
     };
   }
 

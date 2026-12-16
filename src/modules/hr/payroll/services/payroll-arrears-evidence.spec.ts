@@ -79,6 +79,7 @@ function setup({ status = 'SUBMITTED', uploader = 10, evidenceId = 5 } = {}) {
     {} as never,
     deductions,
     documents as never,
+    { resolve: jest.fn() } as never,
   );
   return {
     service,

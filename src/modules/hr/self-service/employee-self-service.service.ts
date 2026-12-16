@@ -2496,7 +2496,7 @@ export class EmployeeSelfServiceService {
           endTime: string;
           expectedWorkMinutes: number;
           requiresCheckout: boolean;
-          allowOvertime: boolean;
+          allowOvertime: boolean | null;
           crossesMidnight: boolean;
         }
       | null

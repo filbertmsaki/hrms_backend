@@ -31,6 +31,7 @@ import { TimetableHolidayRulesService } from './timetable-holiday-rules/timetabl
 import { AttendanceAssignmentDomainService } from '../shared/attendance-assignment-domain.service';
 import { AttendanceScheduleAuditLog } from '../schedules/entities/attendance-schedule-audit-log.entity';
 import { AttendanceScheduleAuditService } from '../schedules/attendance-schedule-audit.service';
+import { WorkforceConfigurationVersionsService } from '../processing/workforce-configuration-versions.service';
 
 @Module({
   imports: [
@@ -62,6 +63,7 @@ import { AttendanceScheduleAuditService } from '../schedules/attendance-schedule
     TimetableHolidayRulesController,
   ],
   providers: [
+    WorkforceConfigurationVersionsService,
     TimetablesService,
     TimetableDaysService,
     TimetableDayShiftOptionsService,

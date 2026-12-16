@@ -25,6 +25,7 @@ import { ShiftRotationRulesController } from './shift-rotation-rules/shift-rotat
 import { ShiftSchedulesService } from './shift-schedules/shift-schedules.service';
 import { ShiftSchedulesController } from './shift-schedules/shift-schedules.controller';
 import { AttendanceAssignmentDomainService } from '../shared/attendance-assignment-domain.service';
+import { WorkforceConfigurationVersionsService } from '../processing/workforce-configuration-versions.service';
 
 @Module({
   imports: [
@@ -52,6 +53,7 @@ import { AttendanceAssignmentDomainService } from '../shared/attendance-assignme
     ShiftSchedulesController,
   ],
   providers: [
+    WorkforceConfigurationVersionsService,
     ShiftsService,
     ShiftBreaksService,
     ShiftAssignmentsService,

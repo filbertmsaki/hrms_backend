@@ -22,6 +22,7 @@ import { OnboardingNumberSequence } from './entities/onboarding-number-sequence.
 import { Document } from '../documents/entities/document.entity';
 import { Employee } from '../employees/entities/employee.entity';
 import { EmployeeBankAccount } from '../employees/entities/employee-bank-account.entity';
+import { EmployeeBranchAssignment } from '../employees/entities/employee-branch-assignment.entity';
 import { EmployeeIdentification } from '../employees/entities/employee-identification.entity';
 import { EmployeeTaxDetails } from '../employees/entities/employee-tax-details.entity';
 import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
@@ -1751,6 +1752,7 @@ describe('OnboardingService', () => {
           if (entity === PayrollSettings)
             return { findOne: jest.fn().mockResolvedValue(null) };
           if (
+            entity === EmployeeBranchAssignment ||
             entity === EmployeeStatutoryMembership ||
             entity === StatutoryScheme
           )
@@ -1837,6 +1839,7 @@ describe('OnboardingService', () => {
           entity === OnboardingApproval ||
           entity === EmployeeIdentification ||
           entity === EmployeeTaxDetails ||
+          entity === EmployeeBranchAssignment ||
           entity === EmployeeStatutoryMembership ||
           entity === EmployeeBankAccount ||
           entity === StatutoryScheme

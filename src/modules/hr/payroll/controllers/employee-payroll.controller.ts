@@ -27,6 +27,7 @@ import {
   PayrollProfileQueryDto,
   RejectStartingSalaryDto,
   SalaryProposalDto,
+  SalaryGradeOptionsDto,
   UpsertEmployeePayrollProfileDto,
 } from '../dto/employee-salary.dto';
 import { PayrollWorkflowOverrideDto } from '../dto/payroll-run.dto';
@@ -155,6 +156,20 @@ export class EmployeePayrollController {
     @Body() dto: SalaryProposalDto,
   ) {
     return this.salaryService.previewProposal(req.user, employeeId, dto);
+  }
+
+  @Get(':employeeId/salary/grade-options')
+  @PermissionsAny(
+    'employee_salary:read',
+    'employee_salary:assign',
+    'payroll:profiles-read',
+  )
+  gradeOptions(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Query() dto: SalaryGradeOptionsDto,
+  ) {
+    return this.salaryService.gradeOptions(req.user, employeeId, dto);
   }
 
   @Post(':employeeId/salary/approve')

@@ -51,6 +51,7 @@ import {
   AnalyticsSourceRegistryService,
   AnalyticsStatutoryReportService,
 } from './services/analytics-core.services';
+import { StatutoryFilingExportService } from './services/statutory-filing-export.service';
 
 const analyticsEntities = [
   AnalyticsAccessLog,
@@ -107,6 +108,7 @@ const analyticsEntities = [
     AnalyticsSnapshotService,
     AnalyticsSourceRegistryService,
     AnalyticsStatutoryReportService,
+    StatutoryFilingExportService,
   ],
   exports: [
     AnalyticsDashboardService,

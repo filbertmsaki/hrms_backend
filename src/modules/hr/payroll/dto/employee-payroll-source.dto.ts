@@ -54,6 +54,15 @@ export class VerifyEmployeeMembershipDto extends ExpectedVersionDto {
   @IsString()
   @MaxLength(160)
   exception_reference?: string | null;
+
+  @IsOptional()
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  loan_outstanding?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(DAY)
+  loan_balance_as_of?: string;
 }
 
 export class EmployeePayrollNumberDto {

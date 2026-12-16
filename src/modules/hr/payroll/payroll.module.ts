@@ -57,6 +57,7 @@ import { PayrollSettings } from './entities/payroll-settings.entity';
 import { PublishedPayslip } from './entities/published-payslip.entity';
 import { SalaryComponent } from './entities/salary-component.entity';
 import { SalaryGrade } from './entities/salary-grade.entity';
+import { SalaryGradeAdministrationService } from './services/salary-grade-administration.service';
 import {
   SalaryStructure,
   SalaryStructureLine,
@@ -183,6 +184,7 @@ export const PAYROLL_ENTITIES = [
     PayrollSetupStatusService,
     StatutoryConfigurationService,
     SalaryCatalogService,
+    SalaryGradeAdministrationService,
     SalaryStructureResolver,
     SalaryStructuresService,
     PayrollAccountingService,

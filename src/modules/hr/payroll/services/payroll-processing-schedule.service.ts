@@ -148,7 +148,7 @@ export class PayrollProcessingScheduleService {
           calendar.id AS calendar_id, starts.effective_from::text
         FROM payroll_settings settings
         JOIN payroll_calendars calendar ON calendar.company_id = settings.company_id AND calendar.is_default
-          AND calendar.status = 'ACTIVE' AND calendar.frequency = 'MONTHLY'
+          AND calendar.status = 'ACTIVE'
         JOIN company_users member ON member.id = settings.automatic_enrollment_preparer_id
           AND member.company_id = settings.company_id AND member.status = 'active'
         JOIN users app_user ON app_user.id = member.user_id

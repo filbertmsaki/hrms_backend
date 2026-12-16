@@ -45,6 +45,16 @@ import {
 import { PayrollMoney } from './payroll-money.util';
 import type { PayrollPeriodCalculation } from './payroll-proration';
 import { payrollBusinessDate } from './payroll-setup.helpers';
+import { earningAttendanceMetric } from '../earning-attendance-source';
+import { quantifyMonthlyBenefit } from '../benefit-valuation';
+import {
+  loanBenefitMonthEnd,
+  staffFinanceBenefit,
+} from './staff-finance-benefit';
+import {
+  findSalaryComponentOn,
+  resolveEarningRules,
+} from './payroll-earning-rules';
 import type { StructureLineWithComponent } from './salary-breakdown';
 import { SalaryStructureResolver } from './salary-structures.service';
 
@@ -70,8 +80,7 @@ export function takesDailyInput(component: SalaryComponent) {
     component.calculationMethod === Method.DAILY_RATE &&
     component.category === Category.EARNING &&
     component.includeInGross &&
-    // Attendance calculates the shift allowance from qualifying shifts.
-    component.code !== 'SHIFT_ALLOWANCE'
+    !earningAttendanceMetric(component)
   );
 }
 
@@ -81,6 +90,7 @@ function takesPolicyInput(component: SalaryComponent) {
     component.calculationMethod === Method.POLICY_BASED &&
     component.category === Category.EARNING &&
     component.includeInGross &&
+    !component.calculationConfig?.leave_type_code &&
     component.frequency !== Frequency.MONTHLY
   );
 }
@@ -202,7 +212,14 @@ export class EmployeePayrollComponentsService {
         }),
         this.dataSource
           .getRepository(SalaryComponent)
-          .find({ where: { companyId }, order: { name: 'ASC' } }),
+          .find({ where: { companyId }, order: { name: 'ASC' } })
+          .then((rows) =>
+            resolveEarningRules(
+              this.dataSource.manager,
+              rows,
+              payrollBusinessDate(),
+            ),
+          ),
         this.dataSource.getRepository(PayrollSettings).findOneBy({ companyId }),
       ]);
     const previousIds = history.flatMap((row) =>
@@ -286,6 +303,7 @@ export class EmployeePayrollComponentsService {
         taxable: component.includeInPaye,
         cash: component.includeInGross,
         prorate: component.prorate,
+        benefitValuation: component.calculationConfig?.benefit_valuation,
       })),
     };
   }
@@ -310,6 +328,7 @@ export class EmployeePayrollComponentsService {
         effectiveFrom: dto.effective_from,
         effectiveTo: dto.effective_to ?? null,
         amount: dto.amount ?? null,
+        valuationEvidence: dto.valuation_evidence ?? null,
         rate: dto.rate ?? null,
         stopped: dto.stopped ?? false,
         previousId: dto.previous_id ?? null,
@@ -432,6 +451,7 @@ export class EmployeePayrollComponentsService {
         previous.stopped ||
         row.amount ||
         row.rate ||
+        row.valuationEvidence ||
         row.effectiveTo ||
         row.section !== previous.section
       )
@@ -440,20 +460,39 @@ export class EmployeePayrollComponentsService {
         );
       return;
     }
-    const component = await manager
-      .getRepository(SalaryComponent)
-      .findOneBy({ companyId, code: componentCode });
+    const component = await findSalaryComponentOn(
+      manager,
+      { companyId, code: componentCode },
+      row.effectiveFrom,
+    );
     if (!component || !componentSections(component).includes(row.section))
       throw new BadRequestException(
         'Choose a configured component that allows employee assignments in this section.',
       );
+    const benefitValuation = component.calculationConfig?.benefit_valuation;
     if (
-      component.calculationMethod === Method.PERCENTAGE
+      benefitValuation &&
+      (!row.valuationEvidence ||
+        (row.id == null && row.amount !== null) ||
+        row.rate)
+    ) {
+      throw new BadRequestException(
+        'Enter the valuation evidence for this benefit. Payroll calculates the non-cash amount.',
+      );
+    }
+    if (!benefitValuation && row.valuationEvidence) {
+      throw new BadRequestException(
+        'Valuation evidence applies to a configured non-cash benefit.',
+      );
+    }
+    if (
+      !benefitValuation &&
+      (component.calculationMethod === Method.PERCENTAGE
         ? !row.rate ||
           Number(row.rate) <= 0 ||
           Number(row.rate) > 1000 ||
           Boolean(row.amount)
-        : PayrollMoney.toCents(row.amount) <= 0n || Boolean(row.rate)
+        : PayrollMoney.toCents(row.amount) <= 0n || Boolean(row.rate))
     )
       throw new BadRequestException(
         'Enter a positive amount or the configured percentage rate.',
@@ -479,6 +518,55 @@ export class EmployeePayrollComponentsService {
         },
         order: { effectiveFrom: 'DESC', id: 'DESC' },
       });
+    if (benefitValuation && row.valuationEvidence) {
+      const linkedLoan =
+        benefitValuation === 'CONCESSIONAL_LOAN' &&
+        row.valuationEvidence.staff_finance === '1';
+      if (
+        benefitValuation === 'VEHICLE' &&
+        row.valuationEvidence.engine_cc != null &&
+        salary?.currency !== 'TZS'
+      ) {
+        throw new BadRequestException(
+          'Use the verified annual value in the payroll currency for this vehicle benefit.',
+        );
+      }
+      if (benefitValuation === 'CONCESSIONAL_LOAN' && !salary) {
+        throw new BadRequestException(
+          'An approved basic salary is needed to value this loan benefit.',
+        );
+      }
+      if (linkedLoan && salary?.currency !== 'TZS') {
+        throw new BadRequestException(
+          'Staff Finance loan valuation requires approved TZS payroll compensation.',
+        );
+      }
+      const amount = linkedLoan
+        ? await staffFinanceBenefit(
+            manager,
+            companyId,
+            employeeId,
+            row.effectiveFrom,
+            loanBenefitMonthEnd(row.effectiveFrom),
+            salary!.baseSalary,
+            row.valuationEvidence,
+          )
+        : quantifyMonthlyBenefit(
+            benefitValuation,
+            row.valuationEvidence,
+            salary?.baseSalary ?? '0',
+          );
+      if (
+        !linkedLoan &&
+        row.id != null &&
+        PayrollMoney.toCents(row.amount) !== PayrollMoney.toCents(amount)
+      ) {
+        throw new ConflictException(
+          'The benefit value changed after preparation. Cancel this draft and prepare it again.',
+        );
+      }
+      row.amount = amount;
+    }
     const structure = salary?.salaryStructureCode
       ? await this.resolver.resolve(
           companyId,
@@ -589,21 +677,35 @@ export async function resolveEmployeePayrollComponents(
     list.push(row);
     byCode.set(row.componentCode, list);
   }
-  const components = byCode.size
+  const catalog = byCode.size
     ? await manager
         .getRepository(SalaryComponent)
         .findBy({ companyId, code: In([...byCode.keys()]) })
     : [];
+  const components = await resolveEarningRules(
+    manager,
+    catalog,
+    period?.snapshot.periodStart ?? date,
+  );
   const lines: StructureLineWithComponent[] = [];
   const problems: string[] = [];
   const revisions: number[] = [];
+  let linkedLoanCode: string | undefined;
   for (const [code, changes] of byCode) {
     const component = components.find((entry) => entry.code === code);
+    const hasLinkedLoan =
+      component?.calculationConfig?.benefit_valuation === 'CONCESSIONAL_LOAN' &&
+      changes.some(
+        ({ valuationEvidence }) => valuationEvidence?.staff_finance === '1',
+      );
     const proration = component?.prorate ? period : undefined;
-    const start = proration?.snapshot.payableFrom ?? end;
     const datedLines: StructureLineWithComponent[] = [];
     for (const [index, row] of changes.entries()) {
       const next = changes[index + 1];
+      const linkedLoan =
+        hasLinkedLoan && row.valuationEvidence?.staff_finance === '1';
+      const start =
+        (linkedLoan ? period : proration)?.snapshot.payableFrom ?? end;
       const from = row.effectiveFrom > start ? row.effectiveFrom : start;
       const to = [
         end,
@@ -612,7 +714,7 @@ export async function resolveEmployeePayrollComponents(
       ].sort()[0];
       if (row.stopped || from > to) continue;
       const days = proration?.count(from, to) ?? 0;
-      if (proration && days === 0) continue;
+      if (!linkedLoan && proration && days === 0) continue;
       if (
         !component ||
         !componentSections(component).includes(row.section) ||
@@ -624,9 +726,28 @@ export async function resolveEmployeePayrollComponents(
         );
         continue;
       }
+      if (linkedLoan && linkedLoanCode && linkedLoanCode !== code) {
+        problems.push(
+          'Use one Staff Finance benefit assignment for the employee’s combined loan balance.',
+        );
+        continue;
+      }
+      const amount =
+        linkedLoan && period
+          ? await staffFinanceBenefit(
+              manager,
+              companyId,
+              employeeId,
+              from,
+              to,
+              period.snapshot.monthlyBasicSalary,
+              row.valuationEvidence!,
+            )
+          : row.amount;
+      if (linkedLoan) linkedLoanCode = code;
       datedLines.push({
         component,
-        amount: row.amount,
+        amount,
         percentage: row.rate,
         calculationBase: component.calculationBase,
         calculationMethod:
@@ -634,7 +755,8 @@ export async function resolveEmployeePayrollComponents(
         applicability: StructureLineApplicabilityEnum.ALWAYS,
         displayOrder: component.displayOrder,
         employeeAssignment: true,
-        payableDates: proration ? { from, to, days } : undefined,
+        ...(linkedLoan && period ? { periodAmount: true as const } : {}),
+        payableDates: proration && !linkedLoan ? { from, to, days } : undefined,
       });
       revisions.push(row.id);
     }

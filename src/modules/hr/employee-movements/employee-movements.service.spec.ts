@@ -35,7 +35,11 @@ import {
   SalaryStructure,
   SalaryStructureLine,
 } from '../payroll/entities/salary-structure.entities';
-import { SalaryComponentCalculationEnum } from '../payroll/payroll.enums';
+import {
+  PayrollRecordStatusEnum,
+  SalaryComponentCalculationEnum,
+} from '../payroll/payroll.enums';
+import { SalaryGrade } from '../payroll/entities/salary-grade.entity';
 
 type MockRepo = Record<string, jest.Mock>;
 
@@ -1353,11 +1357,19 @@ describe('EmployeeMovementsService', () => {
 
     const buildManager = (
       current: Partial<EmployeeCompensationVersion> | null,
+      stepGrade?: SalaryGrade,
     ) => {
       const structureRepo = createRepositoryMock();
       structureRepo.findOne.mockImplementation(
         ({ where }: { where: Array<{ code: string }> }) =>
-          Promise.resolve(structures[where[0].code] ?? null),
+          Promise.resolve(
+            structures[where[0].code]
+              ? {
+                  ...structures[where[0].code],
+                  salaryGradeId: stepGrade?.id,
+                }
+              : null,
+          ),
       );
       const lineRepo = createRepositoryMock();
       lineRepo.find.mockImplementation(
@@ -1390,11 +1402,45 @@ describe('EmployeeMovementsService', () => {
       const changeRepo = createRepositoryMock();
 
       const manager = {
+        query: jest.fn().mockImplementation((sql: string) =>
+          Promise.resolve(
+            stepGrade && sql.includes('FROM payroll_grade_revisions')
+              ? [
+                  {
+                    id: 21,
+                    gradeId: stepGrade.id,
+                    versionNumber: 1,
+                    effectiveFrom: '2026-01-01',
+                    band: {
+                      ...stepGrade,
+                      steps: ['2000000.00', '2500000.00'],
+                      progressionMonths: 12,
+                    },
+                  },
+                ]
+              : [],
+          ),
+        ),
         getRepository: jest.fn((entity: unknown) => {
           if (entity === SalaryStructure) return structureRepo;
           if (entity === SalaryStructureLine) return lineRepo;
           if (entity === EmployeeCompensationVersion) return compensationRepo;
           if (entity === EmployeeMovementChange) return changeRepo;
+          if (entity === Employee)
+            return {
+              findOneByOrFail: jest.fn().mockResolvedValue({
+                id: current.employeeId,
+                company_id: current.companyId,
+                primary_position_id: null,
+                grade_id: null,
+              }),
+            };
+          if (entity === SalaryGrade)
+            return {
+              findBy: jest.fn().mockResolvedValue(stepGrade ? [stepGrade] : []),
+            };
+          if (entity === EmployeePosition)
+            return { find: jest.fn().mockResolvedValue([]) };
           throw new Error('Unexpected repository requested');
         }),
       };
@@ -1451,6 +1497,42 @@ describe('EmployeeMovementsService', () => {
         componentOverrides: {
           HOUSING: { amount: '400000.00', rate: null, excluded: false },
         },
+      });
+    });
+
+    it('persists the step and its effective date when applying an approved salary revision', async () => {
+      const grade = {
+        id: 4,
+        code: 'G04',
+        currency: 'TZS',
+        status: PayrollRecordStatusEnum.ACTIVE,
+        minimumAmount: '1500000.00',
+        midpointAmount: '2000000.00',
+        maximumAmount: '2800000.00',
+      } as SalaryGrade;
+      const { manager, compensationRepo } = buildManager(
+        currentCompensation,
+        grade,
+      );
+      await internals().applySalaryRevision(
+        salaryMovement,
+        buildEmployee(),
+        {
+          newValue: {
+            amount: '2500000.00',
+            currency: 'TZS',
+            salary_structure_code: 'STD-MONTHLY',
+            salary_step_number: 2,
+            justification: 'Approved movement to step 2',
+          },
+        },
+        manager,
+      );
+      expect(savedCompensation(compensationRepo)).toMatchObject({
+        baseSalary: '2500000.00',
+        salaryStepNumber: 2,
+        salaryStepGradeId: 4,
+        salaryStepSince: salaryMovement.effectiveDate,
       });
     });
 

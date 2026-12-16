@@ -16,6 +16,7 @@ import {
 import { AuthGuard } from '@nestjs/passport';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Request as ExpressRequest } from 'express';
+import { IsBoolean, IsOptional } from 'class-validator';
 import { TenantGuard } from '../../../common/guards/tenant.guard';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import {
@@ -43,8 +44,15 @@ import {
 } from './dtos/approve-employee-movement.dto';
 import { EmployeeMovementLetterTypeEnum } from './enums/employee-movement-letter-type.enum';
 import { UploadDocumentDto } from '../documents/dtos/upload-document.dto';
+import { PayrollSetupStatusQueryDto } from '../payroll/dto/payroll-setup.dto';
 
 type AuthedRequest = ExpressRequest & { user: AuthenticatedUser };
+
+class PrepareSalaryProgressionDto extends PayrollSetupStatusQueryDto {
+  @IsOptional()
+  @IsBoolean()
+  retry?: boolean;
+}
 
 @ApiTags('Employee Movements')
 @ApiBearerAuth('access-token')
@@ -52,6 +60,32 @@ type AuthedRequest = ExpressRequest & { user: AuthenticatedUser };
 @UseGuards(AuthGuard('jwt'), TenantGuard)
 export class EmployeeMovementsController {
   constructor(private readonly service: EmployeeMovementsService) {}
+
+  @Get('salary-progressions')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employee_movements:create')
+  listSalaryProgressions(
+    @Req() req: AuthedRequest,
+    @Query() query: PayrollSetupStatusQueryDto,
+  ) {
+    return this.service.salaryProgressions(req.user, query.target_date);
+  }
+
+  @Post('salary-progressions/:employeeId')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employee_movements:create')
+  prepareSalaryProgression(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Body() dto: PrepareSalaryProgressionDto,
+  ) {
+    return this.service.prepareSalaryProgression(
+      req.user,
+      employeeId,
+      dto.target_date,
+      dto.retry,
+    );
+  }
 
   @Post()
   @UseGuards(PermissionsGuard)

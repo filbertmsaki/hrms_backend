@@ -39,6 +39,17 @@ export class PayrollOvertimeRequest {
   @Column({ name: 'requested_minutes', type: 'int' })
   requestedMinutes: number;
 
+  @Column({
+    name: 'pay_kind',
+    type: 'varchar',
+    length: 16,
+    default: 'ORDINARY',
+  })
+  payKind: 'ORDINARY' | 'CALL_OUT';
+
+  @Column({ name: 'approved_night_minutes', type: 'integer', nullable: true })
+  approvedNightMinutes: number | null;
+
   @Column({ type: 'text' })
   reason: string;
 

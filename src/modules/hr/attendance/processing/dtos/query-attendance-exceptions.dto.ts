@@ -2,6 +2,7 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsDateString,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -70,6 +71,14 @@ export class QueryAttendanceExceptionsDto {
   @MaxLength(80)
   @IsOptional()
   exception_type?: string;
+
+  @ApiPropertyOptional({
+    example: 'true',
+    description: 'Leave out punches whose person is not linked to an employee',
+  })
+  @IsIn(['true', 'false'])
+  @IsOptional()
+  exclude_unlinked?: 'true' | 'false';
 
   @ApiPropertyOptional({
     example: 'Amina',

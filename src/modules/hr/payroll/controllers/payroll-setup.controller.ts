@@ -30,7 +30,6 @@ import {
   ExpectedVersionDto,
   ExtendPayrollCalendarDto,
   NewSalaryStructureVersionDto,
-  OptionalReasonDto,
   PayrollAuditQueryDto,
   PayrollSetupStatusQueryDto,
   ReasonDto,
@@ -42,9 +41,14 @@ import {
   SaveSalaryComponentDto,
   SaveSalaryGradeDto,
   MapPositionSalaryGradeDto,
+  MapEmploymentSalaryGradeDto,
+  ReviewGradeChangeDto,
   SaveSalaryStructureDto,
   SaveStatutoryVersionDto,
   SalaryStructureQueryDto,
+  SalaryStructurePreviewQueryDto,
+  SalaryStructureRetirementDateDto,
+  RetireSalaryStructureDto,
   StatutoryPreviewDto,
   UpdatePayrollCalendarDto,
   UpdatePayrollPeriodDatesDto,
@@ -56,6 +60,7 @@ import {
 } from '../payroll.enums';
 import { PayrollAccountingService } from '../services/payroll-accounting.service';
 import { PayrollAuditService } from '../services/payroll-audit.service';
+import { SalaryGradeAdministrationService } from '../services/salary-grade-administration.service';
 import { PayrollSettingsService } from '../services/payroll-settings.service';
 import { PayrollSetupStatusService } from '../services/payroll-setup-status.service';
 import { SalaryCatalogService } from '../services/salary-catalog.service';
@@ -78,6 +83,7 @@ export class PayrollSetupController {
     private readonly settings: PayrollSettingsService,
     private readonly statutory: StatutoryConfigurationService,
     private readonly catalog: SalaryCatalogService,
+    private readonly grades: SalaryGradeAdministrationService,
     private readonly structures: SalaryStructuresService,
     private readonly accounting: PayrollAccountingService,
     private readonly audit: PayrollAuditService,
@@ -219,6 +225,12 @@ export class PayrollSetupController {
 
   /* Step 3: Statutory configuration */
 
+  @Post('statutory/presets/zanzibar')
+  @Permissions(WRITE)
+  addZanzibarDrafts(@Req() req: AuthedRequest) {
+    return this.statutory.addZanzibarDrafts(req.user);
+  }
+
   @Get('statutory/schemes')
   @Permissions(READ)
   listSchemes(@Req() req: AuthedRequest, @Query('as_of') asOf?: string) {
@@ -343,6 +355,12 @@ export class PayrollSetupController {
     return this.catalog.listComponents(req.user);
   }
 
+  @Get('components/leave-types')
+  @PermissionsAny(READ, WRITE)
+  earningLeaveTypes(@Req() req: AuthedRequest) {
+    return this.catalog.earningLeaveTypes(req.user);
+  }
+
   @Post('components')
   @Permissions(WRITE)
   createComponent(
@@ -360,6 +378,35 @@ export class PayrollSetupController {
     @Body() dto: SaveSalaryComponentDto,
   ) {
     return this.catalog.updateComponent(req.user, id, dto);
+  }
+
+  @Get('components/:id/rules')
+  @PermissionsAny(READ, WRITE)
+  earningRuleHistory(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.catalog.earningRuleHistory(req.user, id);
+  }
+
+  @Post('components/:id/rules/:ruleId/:decision')
+  @PermissionsAny(WRITE, 'payroll:structure-approve')
+  reviewEarningRule(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('ruleId', ParseIntPipe) ruleId: number,
+    @Param(
+      'decision',
+      new ParseEnumPipe({ approve: 'approve', reject: 'reject' }),
+    )
+    decision: 'approve' | 'reject',
+  ) {
+    return this.catalog.reviewEarningRule(
+      req.user,
+      id,
+      ruleId,
+      decision === 'approve',
+    );
   }
 
   @Post('components/:id/activate')
@@ -392,14 +439,17 @@ export class PayrollSetupController {
 
   @Get('grades')
   @PermissionsAny(READ, 'employee_salary:read', 'employee_salary:assign')
-  listGrades(@Req() req: AuthedRequest) {
-    return this.catalog.listGrades(req.user);
+  listGrades(
+    @Req() req: AuthedRequest,
+    @Query() query: PayrollSetupStatusQueryDto,
+  ) {
+    return this.grades.listGrades(req.user, query.target_date);
   }
 
   @Get('grades/positions')
   @Permissions(READ)
   listPositionGrades(@Req() req: AuthedRequest) {
-    return this.catalog.listPositionGrades(req.user);
+    return this.grades.listTargets(req.user, 'POSITION');
   }
 
   @Put('grades/positions/:id')
@@ -409,13 +459,88 @@ export class PayrollSetupController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: MapPositionSalaryGradeDto,
   ) {
-    return this.catalog.mapPositionGrade(req.user, id, dto);
+    return this.grades.mapTarget(req.user, 'POSITION', id, dto);
+  }
+
+  @Get('grades/employment-grades')
+  @Permissions(READ)
+  listEmploymentGradeMappings(@Req() req: AuthedRequest) {
+    return this.grades.listTargets(req.user, 'EMPLOYMENT_GRADE');
+  }
+
+  @Put('grades/employment-grades/:id')
+  @Permissions(WRITE)
+  mapEmploymentGrade(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: MapEmploymentSalaryGradeDto,
+  ) {
+    return this.grades.mapTarget(req.user, 'EMPLOYMENT_GRADE', id, dto);
+  }
+
+  @Post('grades/positions/:id/impact')
+  @Permissions(READ)
+  positionMappingImpact(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: MapEmploymentSalaryGradeDto,
+  ) {
+    return this.grades.previewMapping(req.user, 'POSITION', id, dto);
+  }
+
+  @Post('grades/employment-grades/:id/impact')
+  @Permissions(READ)
+  employmentMappingImpact(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: MapEmploymentSalaryGradeDto,
+  ) {
+    return this.grades.previewMapping(req.user, 'EMPLOYMENT_GRADE', id, dto);
+  }
+
+  @Get('grades/:id/versions')
+  @Permissions(READ)
+  gradeHistory(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.grades.history(req.user, id);
+  }
+
+  @Post('grades/:id/impact')
+  @Permissions(READ)
+  gradeImpact(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SaveSalaryGradeDto,
+  ) {
+    return this.grades.previewGrade(req.user, id, dto);
+  }
+
+  @Post('grades/versions/:id/review')
+  @Permissions('payroll:structure-approve')
+  reviewGrade(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReviewGradeChangeDto,
+  ) {
+    return this.grades.reviewGrade(req.user, id, dto);
+  }
+
+  @Post('grades/mappings/:id/review')
+  @Permissions('payroll:structure-approve')
+  reviewGradeMapping(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReviewGradeChangeDto,
+  ) {
+    return this.grades.reviewMapping(req.user, id, dto);
   }
 
   @Post('grades')
   @Permissions(WRITE)
   createGrade(@Req() req: AuthedRequest, @Body() dto: SaveSalaryGradeDto) {
-    return this.catalog.createGrade(req.user, dto);
+    return this.grades.createGrade(req.user, dto);
   }
 
   @Put('grades/:id')
@@ -425,7 +550,7 @@ export class PayrollSetupController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: SaveSalaryGradeDto,
   ) {
-    return this.catalog.updateGrade(req.user, id, dto);
+    return this.grades.updateGrade(req.user, id, dto);
   }
 
   @Post('grades/:id/activate')
@@ -434,7 +559,7 @@ export class PayrollSetupController {
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
   ) {
-    return this.catalog.setGradeStatus(
+    return this.grades.setGradeStatus(
       req.user,
       id,
       PayrollRecordStatusEnum.ACTIVE,
@@ -447,7 +572,7 @@ export class PayrollSetupController {
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
   ) {
-    return this.catalog.setGradeStatus(
+    return this.grades.setGradeStatus(
       req.user,
       id,
       PayrollRecordStatusEnum.INACTIVE,
@@ -479,13 +604,9 @@ export class PayrollSetupController {
   previewStructure(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
-    @Query('basic') basic?: string,
+    @Query() query: SalaryStructurePreviewQueryDto,
   ) {
-    return this.structures.preview(
-      req.user,
-      id,
-      typeof basic === 'string' && basic.trim() ? basic : undefined,
-    );
+    return this.structures.preview(req.user, id, query);
   }
 
   @Post('salary-structures')
@@ -545,12 +666,22 @@ export class PayrollSetupController {
   }
 
   @Post('salary-structures/:id/approve')
-  @PermissionsAny('payroll:structure-approve', WRITE)
+  @Permissions('payroll:structure-approve')
   approveStructure(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.structures.approve(req.user, id);
+  }
+
+  @Get('salary-structures/:id/retirement-impact')
+  @Permissions(WRITE)
+  structureRetirementImpact(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Query() dto: SalaryStructureRetirementDateDto,
+  ) {
+    return this.structures.retirementImpact(req.user, id, dto.last_active_date);
   }
 
   @Post('salary-structures/:id/reject')
@@ -568,9 +699,9 @@ export class PayrollSetupController {
   retireStructure(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
-    @Body() dto: OptionalReasonDto,
+    @Body() dto: RetireSalaryStructureDto,
   ) {
-    return this.structures.retire(req.user, id, dto.reason);
+    return this.structures.retire(req.user, id, dto);
   }
 
   /* Step 7: Payroll policies */

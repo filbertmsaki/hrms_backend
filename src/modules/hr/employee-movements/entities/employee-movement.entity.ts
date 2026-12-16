@@ -34,6 +34,9 @@ export class EmployeeMovement {
   @Column({ name: 'employee_id' })
   employeeId: number;
 
+  @Column({ name: 'salary_progression_source_id', type: 'int', nullable: true })
+  salaryProgressionSourceId: number | null;
+
   @Column({ name: 'movement_no', type: 'varchar', length: 60 })
   movementNo: string;
 

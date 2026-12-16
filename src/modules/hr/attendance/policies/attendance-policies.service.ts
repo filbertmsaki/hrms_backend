@@ -12,6 +12,7 @@ import { CreateAttendancePolicyDto } from './dtos/create-attendance-policy.dto';
 import { UpdateAttendancePolicyDto } from './dtos/update-attendance-policy.dto';
 import { buildPaginationMeta } from '../../shared/hr.utils';
 import { AttendancePolicy } from './entities/attendance-policy.entity';
+import { WorkforceConfigurationVersionsService } from '../processing/workforce-configuration-versions.service';
 import {
   normalizeNonBlankText,
   validateAttendanceThresholdProgression,
@@ -22,6 +23,7 @@ export class AttendancePoliciesService {
   constructor(
     @InjectRepository(AttendancePolicy)
     private readonly attendancePolicyRepository: Repository<AttendancePolicy>,
+    private readonly configurationVersions: WorkforceConfigurationVersionsService,
   ) {}
 
   private mapAttendancePolicy(policy: AttendancePolicy) {
@@ -286,9 +288,11 @@ export class AttendancePoliciesService {
   async update(
     companyId: number,
     policyId: number,
-    dto: UpdateAttendancePolicyDto,
+    { effective_on: effectiveOn, ...dto }: UpdateAttendancePolicyDto,
+    actorId: number,
   ) {
     const policy = await this.findPolicyOrFail(companyId, policyId);
+    const before = { ...policy };
 
     const resolvedLateAfterMinutes =
       dto.late_after_minutes ?? policy.late_after_minutes;
@@ -342,6 +346,23 @@ export class AttendancePoliciesService {
         dto.weekend_overtime_multiplier.toFixed(2);
     }
 
+    if (effectiveOn) {
+      const scheduled = await this.configurationVersions.scheduleEdit({
+        companyId,
+        actorId,
+        kind: 'POLICY',
+        repository: this.attendancePolicyRepository,
+        before,
+        after: policy,
+        effectiveOn,
+      });
+      if (scheduled)
+        return {
+          ...this.mapAttendancePolicy(before),
+          scheduled_change: scheduled,
+        };
+    }
+
     const saved = await this.attendancePolicyRepository.save(policy);
     if (dto.is_active === true) {
       await this.setPolicyActiveState(companyId, saved.id, true);
@@ -373,6 +394,11 @@ export class AttendancePoliciesService {
     }
 
     await this.attendancePolicyRepository.remove(policy);
+    await this.configurationVersions.cancelAllScheduled(
+      companyId,
+      'POLICY',
+      policyId,
+    );
 
     return {
       message: 'Attendance policy deleted successfully',

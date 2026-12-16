@@ -37,7 +37,7 @@ export class Branch {
   @Column({ type: 'varchar', length: 100, nullable: true })
   country: string | null;
 
-  /** Statutory leave jurisdiction (e.g. TZ-ZANZIBAR); null = company default. */
+  /** Branch jurisdiction for statutory leave and PAYE. A null value uses the applicable company default. */
   @Column({ type: 'varchar', length: 32, nullable: true })
   statutory_jurisdiction_code: string | null;
 

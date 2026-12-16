@@ -27,6 +27,8 @@ import {
 } from '../dto/employee-payroll-source.dto';
 import { EmployeeStatutoryMembership } from '../entities/employee-payroll-enrollment.entities';
 import { StatutoryScheme } from '../entities/statutory.entities';
+import { StatutorySchemeTypeEnum } from '../payroll.enums';
+import { PayrollMoney } from './payroll-money.util';
 import { PayrollAuditService } from './payroll-audit.service';
 import {
   assertSalaryChangeWindow,
@@ -116,7 +118,7 @@ export class EmployeePayrollSourceService {
         }),
         manager.getRepository(StatutoryScheme).find({
           where: { companyId, isActive: true },
-          select: { code: true, name: true },
+          select: { code: true, name: true, schemeType: true },
           order: { code: 'ASC' },
         }),
         findVerifiedEmployeeTaxId(manager, employeeId, payrollBusinessDate()),
@@ -124,9 +126,29 @@ export class EmployeePayrollSourceService {
           .getRepository(Employee)
           .findOneByOrFail({ company_id: companyId, id: employeeId }),
       ]);
+    const balances = memberships.length
+      ? await manager.query<
+          {
+            membership_id: number;
+            balance_as_of: string;
+            outstanding_amount: string;
+            authority_reference: string;
+          }[]
+        >(
+          `SELECT DISTINCT ON (membership_id) membership_id, balance_as_of::text, outstanding_amount::text, authority_reference
+      FROM payroll_student_loan_statements WHERE membership_id = ANY($1::integer[])
+      ORDER BY membership_id, balance_as_of DESC, id DESC`,
+          [memberships.map(({ id }) => id)],
+        )
+      : [];
     return {
       taxDetails,
-      memberships: memberships.map(membershipView),
+      memberships: memberships.map((row) => ({
+        ...membershipView(row),
+        loanStatement:
+          balances.find((statement) => statement.membership_id === row.id) ??
+          null,
+      })),
       schemes,
       maskedTin: maskAccountNumber(taxId?.identification_number),
       payrollNumber: employeePayrollNumber(employee),
@@ -276,6 +298,16 @@ export class EmployeePayrollSourceService {
         !!existing &&
         existing.schemeCode === dto.scheme_code &&
         existing.membershipNumber === number;
+      if (existing && !sameIdentity) {
+        const [statement] = await manager.query(
+          'SELECT id FROM payroll_student_loan_statements WHERE membership_id=$1 LIMIT 1',
+          [existing.id],
+        );
+        if (statement)
+          throw new ConflictException(
+            'End this verified loan membership and add a new membership for the replacement account.',
+          );
+      }
       const changeDate = firstChangedDate(
         existing,
         dto.effective_from,
@@ -336,6 +368,69 @@ export class EmployeePayrollSourceService {
       if (!reference)
         throw new BadRequestException('Enter a verification reference.');
       const exception = dto.exception_reference?.trim() || null;
+      const hasStatement =
+        dto.loan_outstanding != null || dto.loan_balance_as_of != null;
+      if (hasStatement) {
+        if (
+          dto.loan_outstanding == null ||
+          !dto.loan_balance_as_of ||
+          dto.loan_balance_as_of > payrollBusinessDate() ||
+          (row.effectiveTo && dto.loan_balance_as_of > row.effectiveTo)
+        ) {
+          throw new BadRequestException(
+            'Enter the authority balance and a statement date through today, within the loan membership end date if it has ended.',
+          );
+        }
+        const scheme = await manager
+          .getRepository(StatutoryScheme)
+          .findOneBy({ companyId, code: row.schemeCode });
+        if (
+          scheme?.schemeType !== StatutorySchemeTypeEnum.STUDENT_LOAN ||
+          !row.membershipNumber
+        ) {
+          throw new BadRequestException(
+            'Record an authority balance against a numbered student loan membership.',
+          );
+        }
+        const [prior] = await manager.query<
+          { balance_as_of: string; outstanding_amount: string }[]
+        >(
+          'SELECT balance_as_of::text, outstanding_amount::text FROM payroll_student_loan_statements WHERE membership_id=$1 AND authority_reference=$2',
+          [row.id, reference],
+        );
+        if (
+          prior &&
+          (prior.balance_as_of !== dto.loan_balance_as_of ||
+            PayrollMoney.toCents(prior.outstanding_amount) !==
+              PayrollMoney.toCents(dto.loan_outstanding))
+        ) {
+          throw new ConflictException(
+            'This authority reference already has a different verified balance.',
+          );
+        }
+        if (!prior) {
+          await manager.query(
+            `INSERT INTO payroll_student_loan_statements
+             (membership_id, balance_as_of, outstanding_amount, authority_reference, confirmed_by) VALUES ($1,$2,$3,$4,$5)`,
+            [
+              row.id,
+              dto.loan_balance_as_of,
+              dto.loan_outstanding,
+              reference,
+              this.access.ensureActorMembershipId(actor),
+            ],
+          );
+          await this.record(
+            manager,
+            actor,
+            companyId,
+            employeeId,
+            row.id,
+            'employee.student_loan_statement.verified',
+          );
+        }
+        if (row.verifiedAt) return membershipView(row);
+      }
       if (
         row.verifiedAt &&
         row.verificationReference === reference &&

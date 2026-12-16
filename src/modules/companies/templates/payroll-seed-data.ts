@@ -176,8 +176,6 @@ export type ComponentSeed = {
   calculationConfig?: SalaryComponentCalculationConfig;
   frequency?: SalaryComponentFrequencyEnum;
   statutorySchemeCode?: string;
-  /** Earnings only: excluded from PAYE/pension/SDL/WCF, with the legal basis. */
-  statutoryExemption?: string;
   allowEmployeeOverride?: boolean;
   prorate?: boolean;
   /** Locked statutory treatment (Basic Salary and statutory components). */
@@ -278,12 +276,18 @@ export const COMPONENT_SEEDS: ComponentSeed[] = [
     frequency: SalaryComponentFrequencyEnum.ONE_OFF,
   },
   {
+    code: 'ATTENDANCE_REFUND',
+    reportGroup: 'ARREARS',
+    name: 'Attendance deduction refund',
+    category: Category.EARNING,
+    calculationMethod: Calc.CALCULATED,
+    frequency: SalaryComponentFrequencyEnum.ONE_OFF,
+  },
+  {
     code: 'PER_DIEM',
     name: 'Per Diem',
     category: Category.EARNING,
     calculationMethod: Calc.DAILY_RATE,
-    statutoryExemption:
-      'Subsistence for authorized business travel, paid as a reimbursement of expenses and not as an employment emolument. Confirm the treatment with TRA before activating payroll.',
   },
   {
     code: 'LEAVE_ALLOWANCE',
@@ -292,7 +296,20 @@ export const COMPONENT_SEEDS: ComponentSeed[] = [
     calculationMethod: Calc.POLICY_BASED,
     frequency: SalaryComponentFrequencyEnum.ANNUAL,
   },
+  {
+    code: 'LEAVE_ENCASHMENT',
+    name: 'Leave encashment',
+    category: Category.EARNING,
+    calculationMethod: Calc.VARIABLE,
+    frequency: SalaryComponentFrequencyEnum.ONE_OFF,
+  },
   // Employee deductions
+  {
+    code: 'UNPAID_LEAVE',
+    name: 'Unpaid time adjustment',
+    category: Category.DEDUCTION,
+    calculationMethod: Calc.POLICY_BASED,
+  },
   {
     code: 'PAYE',
     name: 'Income Tax',
@@ -577,10 +594,13 @@ export const ACCOUNTING_MAPPING_SEEDS: Record<string, [string, string]> = {
   ACTING: ['ALLOWANCE_EXPENSE', 'SALARY_PAYABLE'],
   PER_DIEM: ['ALLOWANCE_EXPENSE', 'SALARY_PAYABLE'],
   LEAVE_ALLOWANCE: ['ALLOWANCE_EXPENSE', 'SALARY_PAYABLE'],
+  LEAVE_ENCASHMENT: ['ALLOWANCE_EXPENSE', 'SALARY_PAYABLE'],
+  UNPAID_LEAVE: ['SALARY_PAYABLE', 'SALARY_EXPENSE'],
   OVERTIME: ['SALARY_EXPENSE', 'SALARY_PAYABLE'],
   BONUS: ['SALARY_EXPENSE', 'SALARY_PAYABLE'],
   COMMISSION: ['SALARY_EXPENSE', 'SALARY_PAYABLE'],
   ARREARS: ['SALARY_EXPENSE', 'SALARY_PAYABLE'],
+  ATTENDANCE_REFUND: ['SALARY_EXPENSE', 'SALARY_PAYABLE'],
   PAYE: ['SALARY_PAYABLE', 'PAYE_PAYABLE'],
   NSSF_EE: ['SALARY_PAYABLE', 'NSSF_PAYABLE'],
   PSSSF_EE: ['SALARY_PAYABLE', 'PSSSF_PAYABLE'],

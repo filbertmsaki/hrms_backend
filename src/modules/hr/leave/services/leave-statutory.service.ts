@@ -14,6 +14,7 @@ import { AttendanceDailySummary } from '../../attendance/processing/entities/att
 import { Branch } from '../../branches/entities/branch.entity';
 import { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { Employee } from '../../employees/entities/employee.entity';
+import { lockPayrollLifecycle } from '../../payroll/services/payroll-change-window';
 import { LeaveRequest } from '../entities/leave-request.entity';
 import { LeaveStatutoryCompanySettings } from '../entities/leave-statutory-company-settings.entity';
 import {
@@ -650,6 +651,7 @@ export class LeaveStatutoryService {
     actor: AuthenticatedUser,
   ) {
     await this.dataSource.transaction(async (manager) => {
+      if (dto.branches?.length) await lockPayrollLifecycle(manager, companyId);
       if (dto.default_jurisdiction_code !== undefined) {
         await manager.getRepository(LeaveStatutoryCompanySettings).save({
           company_id: companyId,

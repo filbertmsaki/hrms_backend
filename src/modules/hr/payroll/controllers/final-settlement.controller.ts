@@ -27,6 +27,7 @@ import {
   PrepareFinalSettlementDto,
 } from '../dto/final-settlement.dto';
 import { FinalSettlementService } from '../services/final-settlement.service';
+import { ReviewPaymentMonthsDto } from '../dto/payroll-run.dto';
 import { FinalSettlementReportService } from '../services/final-settlement-report.service';
 
 type Authed = Request & { user: AuthenticatedUser };
@@ -107,6 +108,19 @@ export class FinalSettlementController {
     @Body() dto: FinalSettlementPaymentDto,
   ) {
     return this.settlements.recordPayment(req.user, caseId, id, dto);
+  }
+
+  @Post(
+    'offboarding/requests/:caseId/final-settlement/:id/payment-month-review',
+  )
+  @Permissions('payroll:exit-settlement-approve')
+  reviewPaymentMonths(
+    @Req() req: Authed,
+    @Param('caseId', ParseIntPipe) caseId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReviewPaymentMonthsDto,
+  ) {
+    return this.settlements.reviewPaymentMonths(req.user, caseId, id, dto);
   }
 
   @Get('payroll/final-settlements')

@@ -292,7 +292,13 @@ export class MyPayslipPdfService {
     context: PayslipPdfContext,
     adjustments: PayslipAdjustment[] = [],
   ): Promise<Buffer> {
-    const periodLabel = payslipPeriodLabel(payslip.period);
+    const proration = payslip.proration;
+    const submonthly =
+      proration?.frequency === 'WEEKLY' ||
+      proration?.frequency === 'FORTNIGHTLY';
+    const periodLabel = submonthly
+      ? `${shortDate(proration.periodStart)} – ${shortDate(proration.periodEnd)}`
+      : payslipPeriodLabel(payslip.period);
     const { doc, finished } = createHrA4Document({
       title: `Payslip ${periodLabel} – ${payslip.reference}`,
       author: context.branding.companyName,
@@ -342,6 +348,23 @@ export class MyPayslipPdfService {
     ];
     drawHrGridSection(doc, next('Employee Information'), employeeRows);
 
+    if (payslip.gradeVersions?.length) {
+      drawHrGridSection(
+        doc,
+        next('Salary Grade and Step'),
+        payslip.gradeVersions.map(({ code, versionNumber, step, from, to }) => [
+          {
+            label: 'Applicable dates',
+            value: `${shortDate(from)} – ${shortDate(to)}`,
+          },
+          {
+            label: 'Grade and version',
+            value: `${code} · Version ${versionNumber} · ${step === null ? 'Salary band' : `Step ${step}`}`,
+          },
+        ]),
+      );
+    }
+
     const p = payslip.proration;
     if (p) {
       const money = (v: string) => `${payslip.currency} ${payslipAmount(v)}`;
@@ -363,7 +386,9 @@ export class MyPayslipPdfService {
           },
           {
             label: 'Proration',
-            value: `${p.percentage}% (${humanize(p.method)}, divisor ${p.divisor})`,
+            value: submonthly
+              ? 'Calendar days in each wage month'
+              : `${p.percentage}% (${humanize(p.method)}, divisor ${p.divisor})`,
           },
         ],
         [

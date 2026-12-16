@@ -112,6 +112,7 @@ export class AttendancePoliciesController {
       req.user.companyId!,
       id,
       updateAttendancePolicyDto,
+      req.user.id,
     );
   }
 

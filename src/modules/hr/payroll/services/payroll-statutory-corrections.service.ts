@@ -5,23 +5,54 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { DataSource, EntityManager } from 'typeorm';
+import { createHash } from 'crypto';
+import { DataSource, EntityManager, In } from 'typeorm';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { Employee } from '../../employees/entities/employee.entity';
+import { EmployeeTaxDetails } from '../../employees/entities/employee-tax-details.entity';
+import { coversEmployeeDate } from '../../employees/employee-payroll-source';
 import { HrAccessService } from '../../shared/hr-access.service';
 import type {
   CreatePayrollStatutoryCorrectionDto,
+  CreatePayeReliefDto,
+  CreatePayeTransferReviewDto,
+  DecidePayeInputDto,
   DecidePayrollStatutoryCorrectionDto,
+  HistoricalPayeSourceDto,
+  HistoricalPayeAdjustmentDto,
   PayrollStatutoryCorrectionQueryDto,
+  SubmitHistoricalPayeDto,
 } from '../dto/payroll-statutory-correction.dto';
 import { PayrollRun } from '../entities/payroll-run.entity';
+import { EmployeePayrollEnrollment } from '../entities/employee-payroll-enrollment.entities';
+import {
+  PayrollCalendar,
+  PayrollPeriod,
+} from '../entities/payroll-calendar.entities';
+import { PayrollSettings } from '../entities/payroll-settings.entity';
 import { StatutoryScheme } from '../entities/statutory.entities';
+import {
+  EmployeePayrollEnrollmentStatusEnum,
+  StatutorySchemeTypeEnum,
+} from '../payroll.enums';
+import {
+  recalculateHistoricalPaye,
+  type HistoricalPayeCalculation,
+} from './historical-paye-calculation';
 import { PayrollAuditService } from './payroll-audit.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
 import { PayrollMoney } from './payroll-money.util';
 import { payrollBusinessDate } from './payroll-setup.helpers';
+import { employeeBranchPayrollJurisdiction } from './payroll-paye-jurisdiction';
+import { loadEffectiveStatutorySchemes } from './statutory-configuration.service';
+import {
+  isSubmonthly,
+  loadStatutoryPayCycle,
+} from './payroll-statutory-pay-cycle';
+import { payeTransferFingerprint } from './paye-approved-inputs';
+import { statutorySkipReason } from './statutory-calculator';
 
 type CorrectionStatus =
   | 'DRAFT'
@@ -44,6 +75,7 @@ type Correction = {
   prior_employer: string;
   corrected_employee: string;
   corrected_employer: string;
+  paye_calculation: HistoricalPayeCalculation | null;
   status: CorrectionStatus;
   prepared_by: number;
   reviewed_by: number | null;
@@ -60,6 +92,25 @@ const transitions = {
   FILE: ['APPROVED', 'FILED'],
   RECONCILE: ['FILED', 'RECONCILED'],
 } as const;
+
+type PayeInputKind = 'relief' | 'transfer';
+type PayeInputDecisionRow = {
+  id: number;
+  employee_id: number;
+  prepared_by: number;
+  status: string;
+  period_id: number;
+  scheme_code: string;
+  method: CreatePayeTransferReviewDto['method'];
+  prior_fingerprint: string;
+  relief_code: string;
+  effective_from: string;
+  effective_to: string;
+  jurisdiction: string;
+  tax_residency: string;
+  employment_tax_category: string;
+  currency: string;
+};
 
 @Injectable()
 export class PayrollStatutoryCorrectionsService {
@@ -106,99 +157,745 @@ export class PayrollStatutoryCorrectionsService {
     dto: CreatePayrollStatutoryCorrectionDto,
   ) {
     const company = this.access.ensureActorCompanyId(actor);
-    const member = this.access.ensureActorMembershipId(actor);
     return this.db.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, company);
-      await this.employee(
+      const source = await this.correctionSource(
         manager,
         actor,
         company,
+        dto,
+        dto.scheme_code,
+      );
+      return this.saveDraft(manager, actor, source, dto);
+    });
+  }
+
+  async payePeriods(actor: AuthenticatedUser, employeeId: number) {
+    const company = this.access.ensureActorCompanyId(actor);
+    await this.employee(
+      this.db.manager,
+      actor,
+      company,
+      employeeId,
+      'payroll:arrears-prepare',
+    );
+    return this.db.query<{ id: number; label: string }[]>(
+      `SELECT p.id, concat_ws(' · ', calendar.name, p.name) AS label
+       FROM payroll_runs run JOIN payroll_periods p ON (p.company_id,p.id) = (run.company_id,run.period_id)
+       JOIN payroll_calendars calendar ON (calendar.company_id,calendar.id) = (p.company_id,p.calendar_id)
+       WHERE run.company_id = $1 AND run.status = 'LOCKED'
+         AND run.results @> jsonb_build_array(jsonb_build_object('employeeId',$2::int))
+       ORDER BY p.start_date DESC, p.id DESC`,
+      [company, employeeId],
+    );
+  }
+
+  async previewPaye(actor: AuthenticatedUser, dto: HistoricalPayeSourceDto) {
+    const company = this.access.ensureActorCompanyId(actor);
+    return this.db.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, company);
+      const source = await this.correctionSource(manager, actor, company, dto);
+      return this.calculatePaye(manager, source, dto.adjustments);
+    });
+  }
+
+  async payeInputs(actor: AuthenticatedUser, employeeId: number) {
+    const companyId = this.access.ensureActorCompanyId(actor);
+    await this.employee(
+      this.db.manager,
+      actor,
+      companyId,
+      employeeId,
+      'payroll:arrears-read',
+    );
+    const [reliefs, transfers] = await Promise.all([
+      this.db.query<Record<string, unknown>[]>(
+        `SELECT *,effective_from::text,effective_to::text FROM payroll_paye_relief_assignments
+        WHERE company_id=$1 AND employee_id=$2 ORDER BY id DESC LIMIT 50`,
+        [companyId, employeeId],
+      ),
+      this.db.query<Record<string, unknown>[]>(
+        `SELECT review.*, period.name AS period_name FROM payroll_paye_transfer_reviews review
+        JOIN payroll_periods period ON (period.company_id,period.id)=(review.company_id,review.period_id)
+        WHERE review.company_id=$1 AND review.employee_id=$2 ORDER BY review.id DESC LIMIT 50`,
+        [companyId, employeeId],
+      ),
+    ]);
+    return { reliefs, transfers };
+  }
+
+  async payeInputOptions(
+    actor: AuthenticatedUser,
+    employeeId?: number,
+    search = '',
+  ) {
+    const companyId = this.access.ensureActorCompanyId(actor);
+    const member = this.access.ensureActorMembershipId(actor);
+    if (employeeId)
+      await this.employee(
+        this.db.manager,
+        actor,
+        companyId,
+        employeeId,
+        'payroll:arrears-read',
+      );
+    const ids = await this.access.getAccessibleEmployeeIds(
+      narrowActorToPermissions(actor, ['payroll:arrears-read']),
+    );
+    const [employees, periods] = await Promise.all([
+      this.db.query<{ id: number; label: string }[]>(
+        `
+        SELECT id, concat_ws(' · ',employee_no,concat_ws(' ',first_name,last_name)) AS label
+        FROM employees WHERE company_id=$1 AND ($2::int[] IS NULL OR id=ANY($2))
+          AND company_user_id IS DISTINCT FROM $3
+          AND (id=$5 OR concat_ws(' ',employee_no,first_name,last_name) ILIKE $4)
+        ORDER BY (id=$5) DESC NULLS LAST,employee_no LIMIT 50`,
+        [
+          companyId,
+          ids,
+          member,
+          `%${search.trim().slice(0, 100)}%`,
+          employeeId ?? null,
+        ],
+      ),
+      employeeId && hasPermission(actor.permissions, 'payroll:arrears-prepare')
+        ? this.db.query<{ id: number; label: string }[]>(
+            `
+          SELECT p.id, concat_ws(' · ',c.name,p.name) AS label
+          FROM payroll_periods p JOIN payroll_calendars c ON (c.company_id,c.id)=(p.company_id,p.calendar_id)
+          WHERE p.company_id=$1 AND p.status IN ('SCHEDULED','OPEN','PROCESSING') AND c.frequency IN ('WEEKLY','FORTNIGHTLY')
+            AND EXISTS (SELECT 1 FROM employee_payroll_enrollments e
+              WHERE (e.company_id,e.calendar_id)=(p.company_id,p.calendar_id) AND e.employee_id=$2
+                AND e.status IN ('ACTIVE','ENDED') AND e.effective_from <= p.end_date
+                AND (e.effective_to IS NULL OR e.effective_to >= p.start_date))
+          ORDER BY p.payment_date DESC,p.id DESC LIMIT 180`,
+            [companyId, employeeId],
+          )
+        : [],
+    ]);
+    return { employees, periods };
+  }
+
+  async createPayeRelief(actor: AuthenticatedUser, dto: CreatePayeReliefDto) {
+    const companyId = this.access.ensureActorCompanyId(actor);
+    return this.db.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      await this.employee(
+        manager,
+        actor,
+        companyId,
         dto.employee_id,
         'payroll:arrears-prepare',
       );
-      const run = await manager.getRepository(PayrollRun).findOneBy({
-        companyId: company,
-        periodId: dto.original_period_id,
-        status: 'LOCKED',
-      });
-      const result = run?.results.find(
-        ({ employeeId }) => employeeId === dto.employee_id,
-      );
-      const original = result?.report?.statutory.find(
-        ({ scheme_code }) => scheme_code === dto.scheme_code,
-      );
-      if (!run || !result || !original)
-        throw new NotFoundException(
-          'Choose an employee and statutory line from finalized payroll.',
-        );
-      const scheme = await manager.getRepository(StatutoryScheme).findOneBy({
-        companyId: company,
-        code: dto.scheme_code,
-      });
-      if (!scheme)
-        throw new ConflictException(
-          'The original statutory scheme is unavailable.',
-        );
-      const [previous] = await manager.query<
-        Pick<Correction, 'corrected_employee' | 'corrected_employer'>[]
-      >(
-        `SELECT corrected_employee,corrected_employer FROM payroll_statutory_corrections
-         WHERE (company_id,source_run_id,employee_id,scheme_code) = ($1,$2,$3,$4)
-           AND status = 'RECONCILED' ORDER BY id DESC LIMIT 1`,
-        [company, run.id, dto.employee_id, dto.scheme_code],
-      );
-      const beforeEmployee =
-        previous?.corrected_employee ?? original.employee_amount;
-      const beforeEmployer =
-        previous?.corrected_employer ?? original.employer_amount;
       if (
-        PayrollMoney.toCents(dto.corrected_employee) ===
-          PayrollMoney.toCents(beforeEmployee) &&
-        PayrollMoney.toCents(dto.corrected_employer) ===
-          PayrollMoney.toCents(beforeEmployer)
+        dto.effective_from > dto.effective_to ||
+        !PayrollMoney.toCents(dto.amount) ||
+        !PayrollMoney.toCents(dto.maximum_per_payment)
       )
         throw new BadRequestException(
-          'The corrected amounts match the current reconciled amounts.',
+          'Enter an ordered eligibility window, a positive relief and a positive per-payment limit.',
         );
-      const [created] = await manager.query<Correction[]>(
-        `INSERT INTO payroll_statutory_corrections (company_id,employee_id,source_run_id,scheme_code,
-           jurisdiction,currency,prior_employee,prior_employer,corrected_employee,corrected_employer,
-           reference,authority_reference,reason,prepared_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-         ON CONFLICT DO NOTHING RETURNING *`,
+      const [row] = await manager.query<{ id: number }[]>(
+        `INSERT INTO payroll_paye_relief_assignments
+        (company_id,employee_id,relief_code,jurisdiction,tax_residency,employment_tax_category,currency,amount,maximum_per_payment,
+         effective_from,effective_to,authority_reference,evidence_reference,prepared_by)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
         [
-          company,
+          companyId,
           dto.employee_id,
-          run.id,
-          dto.scheme_code,
-          scheme.jurisdictionCode,
-          result.currency,
-          beforeEmployee,
-          beforeEmployer,
-          dto.corrected_employee,
-          dto.corrected_employer,
-          dto.reference.trim(),
+          dto.relief_code,
+          dto.jurisdiction,
+          dto.tax_residency,
+          dto.employment_tax_category,
+          dto.currency,
+          dto.amount,
+          dto.maximum_per_payment,
+          dto.effective_from,
+          dto.effective_to,
           dto.authority_reference.trim(),
-          dto.reason.trim(),
-          member,
+          dto.evidence_reference.trim(),
+          this.access.ensureActorMembershipId(actor),
         ],
       );
-      if (!created)
-        throw new ConflictException(
-          'A correction with this reference or source is already open.',
-        );
-      await this.audit.log(
-        {
-          actor,
-          entityType: 'PAYROLL_STATUTORY_CORRECTION',
-          entityId: created.id,
-          action: 'payroll.statutory_correction.created',
-          summary: { sourceRunId: run.id, reason: dto.reason.trim() },
-        },
-        manager,
-      );
-      return created;
+      await this.auditPayeInput(manager, actor, 'relief', row.id, 'created', {
+        ...dto,
+      });
+      return row;
     });
+  }
+
+  async createPayeTransfer(
+    actor: AuthenticatedUser,
+    dto: CreatePayeTransferReviewDto,
+  ) {
+    const companyId = this.access.ensureActorCompanyId(actor);
+    return this.db.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const employee = await this.employee(
+        manager,
+        actor,
+        companyId,
+        dto.employee_id,
+        'payroll:arrears-prepare',
+      );
+      const source = await this.transferSource(
+        manager,
+        employee,
+        dto.original_period_id,
+        dto.scheme_code,
+        dto.method,
+      );
+      const [row] = await manager.query<{ id: number }[]>(
+        `INSERT INTO payroll_paye_transfer_reviews
+        (company_id,employee_id,period_id,scheme_code,method,prior_fingerprint,prior_totals,authority_reference,prepared_by)
+        VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9) ON CONFLICT DO NOTHING RETURNING id`,
+        [
+          companyId,
+          dto.employee_id,
+          dto.original_period_id,
+          source.schemeCode,
+          dto.method,
+          source.fingerprint,
+          JSON.stringify(source.totals),
+          dto.authority_reference.trim(),
+          this.access.ensureActorMembershipId(actor),
+        ],
+      );
+      if (!row)
+        throw new ConflictException(
+          'A review already covers these earlier PAYE amounts.',
+        );
+      await this.auditPayeInput(manager, actor, 'transfer', row.id, 'created', {
+        ...dto,
+        ...source,
+      });
+      return row;
+    });
+  }
+
+  async decidePayeInput(
+    actor: AuthenticatedUser,
+    kind: string,
+    id: number,
+    dto: DecidePayeInputDto,
+  ) {
+    const companyId = this.access.ensureActorCompanyId(actor);
+    const memberId = this.access.ensureActorMembershipId(actor);
+    if (kind !== 'relief' && kind !== 'transfer')
+      throw new BadRequestException('Choose a relief or transfer review.');
+    const table =
+      kind === 'relief'
+        ? 'payroll_paye_relief_assignments'
+        : 'payroll_paye_transfer_reviews';
+    const reviewer = kind === 'relief' ? 'reviewed_by' : 'approved_by';
+    const reviewedAt = kind === 'relief' ? 'reviewed_at' : 'approved_at';
+    return this.db.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const [row] = await manager.query<PayeInputDecisionRow[]>(
+        `SELECT * FROM ${table} WHERE company_id=$1 AND id=$2 FOR UPDATE`,
+        [companyId, id],
+      );
+      if (!row) throw new NotFoundException('PAYE review not found.');
+      const employee = await this.employee(
+        manager,
+        actor,
+        companyId,
+        row.employee_id,
+        'payroll:arrears-approve',
+      );
+      if (row.prepared_by === memberId)
+        throw new ForbiddenException(
+          'An independent reviewer must decide this PAYE input.',
+        );
+      if (row.status !== 'DRAFT')
+        throw new ConflictException(
+          'This PAYE review has already been decided.',
+        );
+      if (dto.action === 'APPROVE') {
+        if (kind === 'transfer') {
+          const source = await this.transferSource(
+            manager,
+            employee,
+            row.period_id,
+            row.scheme_code,
+            row.method,
+          );
+          if (source.fingerprint !== row.prior_fingerprint)
+            throw new ConflictException(
+              'Earlier withholding changed. Reject this review and prepare a fresh one.',
+            );
+        } else {
+          const [overlap] = await manager.query<{ id: number }[]>(
+            `SELECT id FROM payroll_paye_relief_assignments
+            WHERE company_id=$1 AND employee_id=$2 AND relief_code=$3 AND status='APPROVED'
+              AND effective_from<=$5::date AND effective_to>=$4::date AND jurisdiction=$6
+              AND tax_residency=$7 AND employment_tax_category=$8 AND currency=$9`,
+            [
+              companyId,
+              row.employee_id,
+              row.relief_code,
+              row.effective_from,
+              row.effective_to,
+              row.jurisdiction,
+              row.tax_residency,
+              row.employment_tax_category,
+              row.currency,
+            ],
+          );
+          if (overlap)
+            throw new ConflictException(
+              'This employee already has an approved relief with the same code, eligibility and date window.',
+            );
+        }
+      }
+      const status = dto.action === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+      await manager.query(
+        `UPDATE ${table} SET status=$3,${reviewer}=$4,${reviewedAt}=now() WHERE company_id=$1 AND id=$2`,
+        [companyId, id, status, memberId],
+      );
+      await this.auditPayeInput(
+        manager,
+        actor,
+        kind,
+        id,
+        status.toLowerCase(),
+        { reason: dto.reason.trim() },
+      );
+      return { id, status };
+    });
+  }
+
+  private async transferSource(
+    manager: EntityManager,
+    employee: Employee,
+    periodId: number,
+    expectedScheme: string | undefined,
+    method: CreatePayeTransferReviewDto['method'],
+  ) {
+    const companyId = employee.company_id;
+    const period = await manager
+      .getRepository(PayrollPeriod)
+      .findOneBy({ companyId, id: periodId });
+    if (!period || !['SCHEDULED', 'OPEN', 'PROCESSING'].includes(period.status))
+      throw new BadRequestException(
+        'Choose an unlocked payroll period for the receiving branch.',
+      );
+    const [calendar, settings] = await Promise.all([
+      manager
+        .getRepository(PayrollCalendar)
+        .findOneBy({ companyId, id: period.calendarId }),
+      manager.getRepository(PayrollSettings).findOneBy({ companyId }),
+    ]);
+    if (!calendar || !isSubmonthly(calendar.frequency) || !settings)
+      throw new BadRequestException(
+        'Payroll transfer review requires company settings and a weekly or fortnightly calendar.',
+      );
+    const date =
+      employee.exit_date && employee.exit_date < period.endDate
+        ? employee.exit_date
+        : period.endDate;
+    const [branch, taxes, cycle, enrollments] = await Promise.all([
+      employeeBranchPayrollJurisdiction(manager, employee, date),
+      manager
+        .getRepository(EmployeeTaxDetails)
+        .findBy({ companyId, employeeId: employee.id }),
+      loadStatutoryPayCycle(manager, period, employee.id, calendar.frequency),
+      manager.getRepository(EmployeePayrollEnrollment).findBy({
+        companyId,
+        employeeId: employee.id,
+        calendarId: calendar.id,
+        status: In([
+          EmployeePayrollEnrollmentStatusEnum.ACTIVE,
+          EmployeePayrollEnrollmentStatusEnum.ENDED,
+        ]),
+      }),
+    ]);
+    if (
+      !enrollments.some(({ effectiveFrom, effectiveTo }) =>
+        coversEmployeeDate(effectiveFrom, effectiveTo, date),
+      )
+    )
+      throw new BadRequestException(
+        'Choose a receiving period that covers the employee’s approved payroll enrollment.',
+      );
+    const tax = taxes.filter((item) =>
+      coversEmployeeDate(item.effectiveFrom, item.effectiveTo, date),
+    );
+    if (branch.problem || tax.length !== 1 || !cycle)
+      throw new BadRequestException(
+        branch.problem ?? 'Verify the employee’s tax details for this period.',
+      );
+    const schemes = await loadEffectiveStatutorySchemes(
+      manager,
+      companyId,
+      period.paymentDate,
+      settings.jurisdictionCode,
+      branch.jurisdiction,
+    );
+    const current = schemes.filter(
+      (scheme) =>
+        scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
+        !statutorySkipReason(scheme, {
+          memberships: [],
+          loanBeneficiary: false,
+          employmentType: employee.employment_type?.toUpperCase(),
+          employerSector: settings.employerSector,
+          taxResidencyCode: tax[0].taxResidencyCode,
+          employmentTaxCategory: tax[0].employmentTaxCategory,
+          requirePayeCoverage: true,
+        }),
+    );
+    const rule = current[0]?.payCycleRules?.find(
+      ({ frequency }) => frequency === calendar.frequency,
+    );
+    const prior = cycle.prior.filter(
+      ({ scheme_type }) => scheme_type === StatutorySchemeTypeEnum.INCOME_TAX,
+    );
+    const schemeCode = current[0]?.schemeCode;
+    if (
+      current.length !== 1 ||
+      !schemeCode ||
+      (expectedScheme && expectedScheme !== schemeCode) ||
+      !current[0].versionId ||
+      !rule ||
+      !prior.some((line) => line.scheme_code !== schemeCode)
+    )
+      throw new ConflictException(
+        'Choose the approved PAYE scheme for the receiving branch with earlier withholding from another scheme in the same month.',
+      );
+    const previousCodes = [
+      ...new Set(
+        prior
+          .map(({ scheme_code }) => scheme_code)
+          .filter((code) => code !== schemeCode),
+      ),
+    ];
+    const previousSchemes = await manager
+      .getRepository(StatutoryScheme)
+      .findBy({ companyId, code: In(previousCodes) });
+    const receivingJurisdiction =
+      branch.jurisdiction ?? settings.jurisdictionCode;
+    if (
+      previousSchemes.length !== previousCodes.length ||
+      !previousSchemes.some(
+        ({ jurisdictionCode }) => jurisdictionCode !== receivingJurisdiction,
+      )
+    )
+      throw new ConflictException(
+        'A branch transfer review requires verified earlier withholding in another jurisdiction.',
+      );
+    if (method === 'CARRY_FORWARD' && rule.method !== 'MONTH_TO_DATE')
+      throw new BadRequestException(
+        'Carry-forward is available for month-to-date PAYE.',
+      );
+    if (
+      method === 'CARRY_FORWARD' &&
+      previousSchemes.some(
+        ({ jurisdictionCode }) => jurisdictionCode === receivingJurisdiction,
+      )
+    )
+      throw new ConflictException(
+        'Reconcile earlier PAYE rule changes within the receiving jurisdiction before carrying withholding forward.',
+      );
+    return {
+      schemeCode,
+      fingerprint: payeTransferFingerprint(
+        cycle,
+        schemeCode,
+        current[0].versionId,
+      ),
+      totals: prior.map(({ scheme_code, employee_amount, pay_cycle }) => ({
+        scheme_code,
+        employee_amount,
+        eligible_base: pay_cycle?.eligible_base,
+      })),
+    };
+  }
+
+  private auditPayeInput(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    kind: PayeInputKind,
+    id: number,
+    action: string,
+    summary: Record<string, unknown>,
+  ) {
+    return this.audit.log(
+      {
+        actor,
+        entityType: `PAYROLL_PAYE_${kind.toUpperCase()}`,
+        entityId: id,
+        action: `payroll.paye_${kind}.${action}`,
+        summary,
+      },
+      manager,
+    );
+  }
+
+  async submitPaye(actor: AuthenticatedUser, dto: SubmitHistoricalPayeDto) {
+    const company = this.access.ensureActorCompanyId(actor);
+    return this.db.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, company);
+      const source = await this.correctionSource(manager, actor, company, dto);
+      const preview = await this.calculatePaye(
+        manager,
+        source,
+        dto.adjustments,
+      );
+      if (preview.calculation_fingerprint !== dto.calculation_fingerprint)
+        throw new ConflictException(
+          'The PAYE correction has changed. Recalculate and review the new difference before submitting.',
+        );
+      return this.saveDraft(
+        manager,
+        actor,
+        source,
+        {
+          ...dto,
+          corrected_employee: preview.paye_calculation.recalculated_paye,
+          corrected_employer: source.beforeEmployer,
+        },
+        preview.paye_calculation,
+      );
+    });
+  }
+
+  private async correctionSource(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    company: number,
+    dto: HistoricalPayeSourceDto,
+    schemeCode?: string,
+  ) {
+    await this.employee(
+      manager,
+      actor,
+      company,
+      dto.employee_id,
+      'payroll:arrears-prepare',
+    );
+    const run = await manager.getRepository(PayrollRun).findOneBy({
+      companyId: company,
+      periodId: dto.original_period_id,
+      status: 'LOCKED',
+    });
+    const result = run?.results.find(
+      ({ employeeId }) => employeeId === dto.employee_id,
+    );
+    const lines = result?.report?.statutory ?? [];
+    const paye = schemeCode
+      ? []
+      : lines.filter(
+          ({ scheme_type }) =>
+            scheme_type === StatutorySchemeTypeEnum.INCOME_TAX,
+        );
+    if (paye.length > 1)
+      throw new ConflictException(
+        'The locked payroll has multiple PAYE lines. Review the original evidence before correcting it.',
+      );
+    const original = schemeCode
+      ? lines.find(({ scheme_code }) => scheme_code === schemeCode)
+      : paye[0];
+    if (!run || !result || !original)
+      throw new NotFoundException(
+        schemeCode
+          ? 'Choose an employee and statutory line from finalized payroll.'
+          : 'No PAYE line was recorded for this employee in the locked payroll.',
+      );
+    const scheme = await manager.getRepository(StatutoryScheme).findOneBy({
+      companyId: company,
+      code: original.scheme_code,
+    });
+    if (!scheme)
+      throw new ConflictException(
+        'The original statutory scheme is unavailable.',
+      );
+    const [previous] = await manager.query<
+      Pick<
+        Correction,
+        'id' | 'corrected_employee' | 'corrected_employer' | 'paye_calculation'
+      >[]
+    >(
+      `SELECT id,corrected_employee,corrected_employer,paye_calculation FROM payroll_statutory_corrections
+       WHERE (company_id,source_run_id,employee_id,scheme_code) = ($1,$2,$3,$4)
+         AND status = 'RECONCILED' ORDER BY id DESC LIMIT 1`,
+      [company, run.id, dto.employee_id, original.scheme_code],
+    );
+    return {
+      run,
+      result,
+      original,
+      scheme,
+      previousId: previous?.id ?? null,
+      previousAdjustments: previous?.paye_calculation?.adjustments ?? [],
+      beforeEmployee: previous?.corrected_employee ?? original.employee_amount,
+      beforeEmployer: previous?.corrected_employer ?? original.employer_amount,
+    };
+  }
+
+  private async calculatePaye(
+    manager: EntityManager,
+    source: Awaited<
+      ReturnType<PayrollStatutoryCorrectionsService['correctionSource']>
+    >,
+    newAdjustments: HistoricalPayeAdjustmentDto[] = [],
+  ) {
+    const {
+      run,
+      result,
+      original,
+      scheme,
+      previousId,
+      beforeEmployee,
+      beforeEmployer,
+      previousAdjustments,
+    } = source;
+    const adjustments = [...previousAdjustments, ...newAdjustments];
+    if (
+      new Set(
+        adjustments.map(({ kind, evidence_reference, arrears_id }) =>
+          JSON.stringify([kind, evidence_reference.trim(), arrears_id ?? null]),
+        ),
+      ).size !== adjustments.length
+    )
+      throw new BadRequestException(
+        'Use a distinct evidence reference for each taxable input adjustment.',
+      );
+    for (const item of newAdjustments) {
+      if (item.kind !== 'ARREARS') continue;
+      const [arrears] = await manager.query<{ amount: string }[]>(
+        `SELECT amount::text FROM payroll_arrears
+        WHERE company_id=$1 AND employee_id=$2 AND source_period_id=$3 AND id=$4 AND status='APPROVED' AND currency=$5`,
+        [
+          run.companyId,
+          result.employeeId,
+          run.periodId,
+          item.arrears_id,
+          result.currency,
+        ],
+      );
+      const linkedAmount = adjustments
+        .filter(
+          (change) =>
+            change.kind === 'ARREARS' && change.arrears_id === item.arrears_id,
+        )
+        .reduce(
+          (total, change) => total + PayrollMoney.toCents(change.amount),
+          0n,
+        );
+      if (
+        !arrears ||
+        linkedAmount < 0n ||
+        linkedAmount > PayrollMoney.toCents(arrears.amount)
+      )
+        throw new BadRequestException(
+          'Link the taxable arrears to an approved case for this employee and original payroll period.',
+        );
+    }
+    const payeCalculation = await recalculateHistoricalPaye(
+      manager,
+      run,
+      result,
+      original,
+      scheme,
+      adjustments,
+    );
+    const difference =
+      PayrollMoney.toCents(payeCalculation.recalculated_paye) -
+      PayrollMoney.toCents(beforeEmployee);
+    const fingerprint = createHash('sha256')
+      .update(
+        JSON.stringify([
+          run.companyId,
+          run.id,
+          result.employeeId,
+          result.currency,
+          scheme.code,
+          previousId,
+          beforeEmployee,
+          beforeEmployer,
+          payeCalculation,
+        ]),
+      )
+      .digest('hex');
+    return {
+      scheme_code: scheme.code,
+      jurisdiction: scheme.jurisdictionCode,
+      currency: result.currency,
+      current_paye: beforeEmployee,
+      employee_difference: PayrollMoney.fromCents(difference),
+      has_difference: difference !== 0n,
+      can_submit: difference !== 0n || newAdjustments.length > 0,
+      paye_calculation: payeCalculation,
+      calculation_fingerprint: fingerprint,
+    };
+  }
+
+  private async saveDraft(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    source: Awaited<
+      ReturnType<PayrollStatutoryCorrectionsService['correctionSource']>
+    >,
+    dto: Omit<CreatePayrollStatutoryCorrectionDto, 'scheme_code'>,
+    calculation?: HistoricalPayeCalculation,
+  ) {
+    const { run, result, original, scheme, beforeEmployee, beforeEmployer } =
+      source;
+    if (
+      PayrollMoney.toCents(dto.corrected_employee) ===
+        PayrollMoney.toCents(beforeEmployee) &&
+      PayrollMoney.toCents(dto.corrected_employer) ===
+        PayrollMoney.toCents(beforeEmployer) &&
+      (calculation?.adjustments?.length ?? 0) <=
+        source.previousAdjustments.length
+    )
+      throw new BadRequestException(
+        'The corrected amounts match the current reconciled amounts.',
+      );
+    const [created] = await manager.query<Correction[]>(
+      `INSERT INTO payroll_statutory_corrections (company_id,employee_id,source_run_id,scheme_code,
+         jurisdiction,currency,prior_employee,prior_employer,corrected_employee,corrected_employer,
+         reference,authority_reference,reason,prepared_by,paye_calculation)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       ON CONFLICT DO NOTHING RETURNING *`,
+      [
+        run.companyId,
+        dto.employee_id,
+        run.id,
+        original.scheme_code,
+        scheme.jurisdictionCode,
+        result.currency,
+        beforeEmployee,
+        beforeEmployer,
+        dto.corrected_employee,
+        dto.corrected_employer,
+        dto.reference.trim(),
+        dto.authority_reference.trim(),
+        dto.reason.trim(),
+        this.access.ensureActorMembershipId(actor),
+        calculation ?? null,
+      ],
+    );
+    if (!created)
+      throw new ConflictException(
+        'A correction with this reference or source is already open.',
+      );
+    await this.audit.log(
+      {
+        actor,
+        entityType: 'PAYROLL_STATUTORY_CORRECTION',
+        entityId: created.id,
+        action: 'payroll.statutory_correction.created',
+        summary: {
+          sourceRunId: run.id,
+          reason: dto.reason.trim(),
+          ...(calculation && { payeVersionId: calculation.version_id }),
+        },
+      },
+      manager,
+    );
+    return created;
   }
 
   async decide(
@@ -323,5 +1020,6 @@ export class PayrollStatutoryCorrectionsService {
       throw new ForbiddenException(
         'A different payroll member must manage this correction.',
       );
+    return employee;
   }
 }

@@ -71,6 +71,7 @@ export type PayrollReportContext = {
   > & {
     referenceFormat: string;
     approvalRequired?: boolean;
+    carryForwardRules?: import('../payroll.enums').PayrollCarryForwardRules;
   };
   movements: PayrollMovement[];
   excluded: {
@@ -91,7 +92,25 @@ export type PayrollRunResult = {
   enrollmentId: number;
   compensationVersionId: number;
   compensationVersionIds: number[];
+  gradeVersions?: import('../services/payroll-grade-timeline').PayrollGradeVersionSnapshot[];
+  structureVersions?: {
+    structureId: number;
+    code: string;
+    versionNumber: number;
+    compensationVersionId: number;
+    from: string;
+    to: string;
+  }[];
   currency: string;
+  overtimeSources?: PayrollOvertimeSource[];
+  attendancePremiumSources?: { code: string; workDate: string }[];
+  attendancePayDays?: PayrollAttendancePayDay[];
+  leaveEncashmentIds?: number[];
+  leaveAllowanceSources?: {
+    requestId: number;
+    earningCode: string;
+    amount: string;
+  }[];
   basicSalary: string;
   proration?: PayrollProration;
   organizationalAllocations?: import('../services/payroll-organization-allocation').PayrollOrganizationAllocation[];
@@ -110,6 +129,7 @@ export type PayrollRunResult = {
   }[];
   recoveries: { accountId: number; amount: string }[];
   employeeDeductions?: PayrollDeductionApplication[];
+  deferredDeductions?: import('../services/payroll-carry-forward').PayrollDeferredDeduction[];
   rewardAllocations?: Array<{
     inputId: number;
     recipientId: number;
@@ -124,10 +144,16 @@ export type PayrollRunResult = {
   report?: {
     identity: PayrollReportIdentity;
     taxableIncome: string;
+    nonStatutoryPreTax?: string;
     statutory: StatutoryLine[];
     components: Record<
       string,
-      { order: number; group: PayrollReportGroup | null; version: number }
+      {
+        order: number;
+        group: PayrollReportGroup | null;
+        version: number;
+        earningRuleId?: number;
+      }
     >;
     corrections: {
       code: string;
@@ -137,6 +163,30 @@ export type PayrollRunResult = {
       sourcePeriodId: number | null;
     }[];
   };
+};
+
+export type PayrollOvertimeSource = {
+  sourcePeriodId: number;
+  requestId: number | null;
+  workDate: string;
+  minutes: number;
+  compensationVersionId: number;
+  earningCode: string;
+  earningRuleId: number | null;
+  amount: string;
+  nightSupplement?: { earningCode: string; amount: string };
+};
+
+export type PayrollAttendancePayDay = {
+  date: string;
+  basic: string;
+  deducted: string;
+  leaveRequestId?: number;
+  sick?: boolean;
+  absenceAllowed: boolean;
+  covered: boolean;
+  startsAt: string | null;
+  endsAt: string | null;
 };
 
 @Entity('payroll_runs')
@@ -200,6 +250,8 @@ export class PayrollRun {
   'reference',
 ])
 export class PayrollPeriodInput {
+  @Column({ name: 'earned_on', type: 'date', nullable: true })
+  earnedOn: string | null;
   @PrimaryGeneratedColumn()
   id: number;
 

@@ -119,30 +119,52 @@ export function selectEmployeePayrollBank(
   return verified.length === 1 ? verified[0] : null;
 }
 
+export function loadEmployeePayrollPositions(
+  manager: EntityManager,
+  employee: Employee,
+) {
+  const positionScope = {
+    company_id: employee.company_id,
+    employee_id: employee.id,
+    status: In([
+      EmployeePositionStatusEnum.ACTIVE,
+      EmployeePositionStatusEnum.COMPLETED,
+    ]),
+  };
+  return manager.getRepository(EmployeePosition).find({
+    where: [
+      { ...positionScope, is_primary: true },
+      {
+        ...positionScope,
+        assignment_type: EmployeePositionAssignmentTypeEnum.PRIMARY,
+      },
+    ],
+    order: { start_date: 'DESC', id: 'DESC' },
+  });
+}
+
+export function employeePayrollPositionOn(
+  employee: Employee,
+  positions: EmployeePosition[],
+  date: string,
+) {
+  const assignment = positions.find((item) =>
+    coversEmployeeDate(item.start_date, item.end_date, date),
+  );
+  return (
+    assignment?.position_id ??
+    (!positions.length ? employee.primary_position_id : null)
+  );
+}
+
 export async function resolveEmployeePayrollAssignment(
   manager: EntityManager,
   employee: Employee,
   date: string,
 ) {
   const scope = { company_id: employee.company_id, employee_id: employee.id };
-  const positionScope = {
-    ...scope,
-    status: In([
-      EmployeePositionStatusEnum.ACTIVE,
-      EmployeePositionStatusEnum.COMPLETED,
-    ]),
-  };
   const [positions, history] = await Promise.all([
-    manager.getRepository(EmployeePosition).find({
-      where: [
-        { ...positionScope, is_primary: true },
-        {
-          ...positionScope,
-          assignment_type: EmployeePositionAssignmentTypeEnum.PRIMARY,
-        },
-      ],
-      order: { start_date: 'DESC', id: 'DESC' },
-    }),
+    loadEmployeePayrollPositions(manager, employee),
     manager.getRepository(EmployeeCostCenterHistory).find({
       where: {
         ...scope,
@@ -151,15 +173,10 @@ export async function resolveEmployeePayrollAssignment(
       order: { effective_from: 'DESC', id: 'DESC' },
     }),
   ]);
-  const positionAssignment = positions.find((item) =>
-    coversEmployeeDate(item.start_date, item.end_date, date),
-  );
   const costCenterAssignment = history.find((item) =>
     coversEmployeeDate(item.effective_from, item.effective_to, date),
   );
-  const positionId =
-    positionAssignment?.position_id ??
-    (!positions.length ? employee.primary_position_id : null);
+  const positionId = employeePayrollPositionOn(employee, positions, date);
   const costCenterId =
     costCenterAssignment?.cost_center_id ??
     (!history.length ? employee.cost_center_id : null);

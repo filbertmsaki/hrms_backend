@@ -1,5 +1,8 @@
 import Decimal from 'decimal.js';
-import type { PayrollRoundingMode } from './payroll-period-settings';
+import type {
+  PayrollEarningsRounding,
+  PayrollRoundingMode,
+} from './payroll-period-settings';
 
 const roundingModes: Record<PayrollRoundingMode, Decimal.Rounding> = {
   HALF_UP: Decimal.ROUND_HALF_UP,
@@ -8,6 +11,14 @@ const roundingModes: Record<PayrollRoundingMode, Decimal.Rounding> = {
 };
 
 export class PayrollMoney {
+  static format(value: Decimal, rounding?: PayrollEarningsRounding): string {
+    return rounding
+      ? value
+          .toDecimalPlaces(rounding.precision, roundingModes[rounding.mode])
+          .toFixed(2)
+      : value.toFixed(2, Decimal.ROUND_HALF_UP);
+  }
+
   private static decimalOf(value: string | number | null | undefined): Decimal {
     if (value === null || value === undefined || value === '') {
       return new Decimal(0);
@@ -69,6 +80,7 @@ export class PayrollMoney {
     value: string | number,
     numerator: number | bigint,
     denominator: number | bigint,
+    rounding?: PayrollEarningsRounding,
   ): string {
     const resolvedDenominator = BigInt(denominator);
 
@@ -76,11 +88,14 @@ export class PayrollMoney {
       return '0.00';
     }
 
-    return this.fromDecimal(
-      this.decimalOf(value)
-        .times(String(numerator))
-        .div(String(resolvedDenominator)),
-    );
+    const ratio = this.decimalOf(value)
+      .times(String(numerator))
+      .div(String(resolvedDenominator));
+    return rounding
+      ? ratio
+          .toDecimalPlaces(rounding.precision, roundingModes[rounding.mode])
+          .toFixed(2)
+      : this.fromDecimal(ratio);
   }
 
   static min(left: string | number, right: string | number): string {

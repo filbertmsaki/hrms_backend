@@ -2103,7 +2103,7 @@ export class CompaniesService {
       EMPLOYEE_CONFIGURED: 'Register employees.',
       ACTIVE_ATTENDANCE_POLICY_CONFIGURED:
         'Create and activate an attendance policy.',
-      DEFAULT_TIMETABLE_CONFIGURED: 'Create one active default timetable.',
+      DEFAULT_TIMETABLE_CONFIGURED: 'Create one active default work schedule.',
       ATTENDANCE_DEVICE_CONFIGURED:
         'Add attendance devices if biometric/device attendance is required.',
     };

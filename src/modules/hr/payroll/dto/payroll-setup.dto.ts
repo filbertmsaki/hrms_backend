@@ -1,6 +1,8 @@
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -20,11 +22,23 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
+import {
+  EmployeeTaxCategory,
+  EmployeeTaxResidency,
+} from '../../employees/entities/employee-tax-details.entity';
+import { EmploymentTypeEnum } from '../../employees/enums/employment-type.enum';
 import type { PayrollReportGroup } from '../entities/payroll-run.entity';
+import {
+  PAYE_EARNING_METHODS,
+  PAYE_EARNING_SOURCES,
+  type PayeEarningSource,
+} from '../entities/statutory.entities';
 import {
   ContributionFrequencyEnum,
   GlAccountTypeEnum,
   NegativeNetSalaryPolicyEnum,
+  PAYROLL_CARRY_FORWARD_SOURCES,
+  PAYROLL_JURISDICTIONS,
   PayrollApproverTypeEnum,
   PayrollFrequencyEnum,
   PayrollPaymentMethodEnum,
@@ -38,6 +52,7 @@ import {
   StatutoryCalculationBaseEnum,
   StatutoryCalculationMethodEnum,
   StatutorySchemeTypeEnum,
+  type PayrollCarryForwardSource,
   StructureLineApplicabilityEnum,
 } from '../payroll.enums';
 import {
@@ -69,6 +84,46 @@ export class MapPositionSalaryGradeDto {
 
   @IsDateString()
   expected_updated_at: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  effective_from?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+export class MapEmploymentSalaryGradeDto {
+  @ValidateIf((_, value: unknown) => value !== null)
+  @IsInt()
+  @Min(1)
+  salary_grade_id: number | null;
+
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  effective_from: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+export class ReviewGradeChangeDto {
+  @IsBoolean()
+  approve: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  acknowledge_impact?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
 }
 
 export class ReasonDto {
@@ -94,6 +149,18 @@ export class PayrollSetupStatusQueryDto {
 
 /* ---------- Step 1: General settings ---------- */
 
+export class PayrollCarryForwardRulesDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(PAYROLL_CARRY_FORWARD_SOURCES.length)
+  @ArrayUnique()
+  @IsIn(PAYROLL_CARRY_FORWARD_SOURCES, { each: true })
+  priority: PayrollCarryForwardSource[];
+
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  protected_net: string;
+}
+
 export class SavePayrollSettingsDto extends ExpectedVersionDto {
   @IsString()
   @Length(2, 2)
@@ -117,7 +184,7 @@ export class SavePayrollSettingsDto extends ExpectedVersionDto {
 
   @IsOptional()
   @IsDateString({ strict: true })
-  @Matches(/^\d{4}-\d{2}-01$/)
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
   opening_period_start?: string | null;
 
   @IsOptional()
@@ -146,6 +213,30 @@ export class SavePayrollSettingsDto extends ExpectedVersionDto {
   @Max(31)
   cutoff_day: number;
 
+  @ValidateIf((_settings, value) => value !== undefined)
+  @IsInt()
+  @Min(1)
+  @Max(7)
+  weekly_payment_day?: number;
+
+  @ValidateIf((_settings, value) => value !== undefined)
+  @IsInt()
+  @Min(1)
+  @Max(7)
+  weekly_cutoff_day?: number;
+
+  @ValidateIf((_settings, value) => value !== undefined)
+  @IsInt()
+  @Min(1)
+  @Max(14)
+  fortnightly_payment_day?: number;
+
+  @ValidateIf((_settings, value) => value !== undefined)
+  @IsInt()
+  @Min(1)
+  @Max(14)
+  fortnightly_cutoff_day?: number;
+
   @IsEnum(PayrollProrationMethodEnum)
   proration_method: PayrollProrationMethodEnum;
 
@@ -168,6 +259,12 @@ export class SavePayrollSettingsDto extends ExpectedVersionDto {
 
   @IsEnum(NegativeNetSalaryPolicyEnum)
   negative_net_salary_policy: NegativeNetSalaryPolicyEnum;
+
+  @ValidateIf((_settings, value) => value !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => PayrollCarryForwardRulesDto)
+  carry_forward_rules?: PayrollCarryForwardRulesDto;
 
   @IsBoolean()
   payroll_approval_required: boolean;
@@ -245,15 +342,23 @@ export class CreatePayrollCalendarDto {
   @Max(104)
   number_of_periods?: number;
 
+  @ValidateIf(
+    (calendar: CreatePayrollCalendarDto, value) =>
+      !calendar.inherit_company_days || value !== undefined,
+  )
   @IsInt()
   @Min(1)
   @Max(31)
-  payment_day: number;
+  payment_day?: number;
 
+  @ValidateIf(
+    (calendar: CreatePayrollCalendarDto, value) =>
+      !calendar.inherit_company_days || value !== undefined,
+  )
   @IsInt()
   @Min(1)
   @Max(31)
-  cutoff_day: number;
+  cutoff_day?: number;
 
   @IsOptional()
   @IsIn(PAYROLL_NON_WORKING_DAY_RULES)
@@ -447,6 +552,25 @@ export class StatutoryTaxBandDto {
   rate: string;
 }
 
+export class StatutoryPayCycleRuleDto {
+  @IsIn(['WEEKLY', 'FORTNIGHTLY'])
+  frequency: PayrollFrequencyEnum.WEEKLY | PayrollFrequencyEnum.FORTNIGHTLY;
+
+  @IsIn(['MONTH_TO_DATE', 'PER_PAY_RUN'])
+  method: 'MONTH_TO_DATE' | 'PER_PAY_RUN';
+
+  @IsOptional()
+  @IsNumberString()
+  base_ceiling?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => StatutoryTaxBandDto)
+  tax_bands?: StatutoryTaxBandDto[];
+}
+
 export class StatutoryEligibilityRulesDto {
   @IsOptional()
   @IsInt()
@@ -464,11 +588,56 @@ export class StatutoryEligibilityRulesDto {
 
   @IsOptional()
   @IsArray()
-  @IsString({ each: true })
+  @IsEnum(EmployeeTaxResidency, { each: true })
   tax_residency_codes?: string[] | null;
+
+  @IsOptional()
+  @IsArray()
+  @IsEnum(EmployeeTaxCategory, { each: true })
+  employment_tax_categories?: string[] | null;
+}
+
+export class PayeEarningTreatmentDto {
+  @IsIn(PAYE_EARNING_SOURCES)
+  source: PayeEarningSource;
+
+  @IsOptional()
+  @Matches(CODE_PATTERN, { message: CODE_MESSAGE })
+  @MaxLength(40)
+  component_code?: string | null;
+
+  @IsNumberString()
+  @Matches(/^\d{1,3}(\.\d{1,4})?$/)
+  taxable_percent: string;
+
+  @IsString()
+  @MaxLength(255)
+  authority_reference: string;
+
+  @IsOptional()
+  @IsIn(PAYE_EARNING_METHODS)
+  method?: (typeof PAYE_EARNING_METHODS)[number];
+
+  @IsOptional()
+  @Matches(/^\d{1,3}(\.\d{1,4})?$/)
+  withholding_rate?: string;
 }
 
 export class SaveStatutoryVersionDto extends ExpectedVersionDto {
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => PayeEarningTreatmentDto)
+  paye_earning_treatments?: PayeEarningTreatmentDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(2)
+  @ValidateNested({ each: true })
+  @Type(() => StatutoryPayCycleRuleDto)
+  pay_cycle_rules?: StatutoryPayCycleRuleDto[];
+
   @IsDateString()
   effective_from: string;
 
@@ -519,8 +688,8 @@ export class SaveStatutoryVersionDto extends ExpectedVersionDto {
   remittance_basis?: 'PERIOD_END' | 'PAYMENT_DATE';
 
   @IsOptional()
-  @IsIn(['DAYS_AFTER', 'NEXT_MONTH_END'])
-  remittance_due_type?: 'DAYS_AFTER' | 'NEXT_MONTH_END';
+  @IsIn(['DAYS_AFTER', 'NEXT_MONTH_END', 'NEXT_MONTH_DAY'])
+  remittance_due_type?: 'DAYS_AFTER' | 'NEXT_MONTH_END' | 'NEXT_MONTH_DAY';
 
   @IsOptional()
   @IsInt()
@@ -557,9 +726,68 @@ export class ApproveStatutoryVersionDto {
   note?: string;
 }
 
-export class StatutoryPreviewDto {
+export class PayePreviewEarlierPaymentDto {
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  payment_date: string;
+
   @IsNumberString()
-  gross: string;
+  taxable_income: string;
+
+  @IsNumberString()
+  paye_withheld: string;
+}
+
+export class PayePayCyclePreviewDto {
+  @IsIn([PayrollFrequencyEnum.WEEKLY, PayrollFrequencyEnum.FORTNIGHTLY])
+  frequency: PayrollFrequencyEnum.WEEKLY | PayrollFrequencyEnum.FORTNIGHTLY;
+
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  scheduled_payment_date: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  actual_payment_date?: string;
+
+  @IsOptional()
+  @IsNumberString()
+  pre_tax_deductions?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(12)
+  @ValidateNested({ each: true })
+  @Type(() => PayePreviewEarlierPaymentDto)
+  earlier_payments?: PayePreviewEarlierPaymentDto[];
+}
+
+export class StatutoryPreviewDto {
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => PayePayCyclePreviewDto)
+  paye_pay_cycle?: PayePayCyclePreviewDto;
+
+  @IsOptional()
+  @IsIn(PAYROLL_JURISDICTIONS)
+  jurisdiction_code?: string;
+
+  @IsOptional()
+  @IsIn(['RESIDENT', 'NON_RESIDENT'])
+  tax_residency_code?: string;
+
+  @IsOptional()
+  @IsIn(['PRIMARY_EMPLOYMENT', 'SECONDARY_EMPLOYMENT'])
+  employment_tax_category?: string;
+
+  @ValidateIf(
+    (dto: StatutoryPreviewDto, value: unknown) =>
+      !dto.paye_pay_cycle || value !== undefined,
+  )
+  @IsNumberString()
+  gross?: string;
 
   @IsOptional()
   @IsNumberString()
@@ -570,6 +798,13 @@ export class StatutoryPreviewDto {
   pensionable?: string;
 
   @IsOptional()
+  @IsNumberString()
+  consolidated_salary?: string;
+
+  @ValidateIf(
+    (dto: StatutoryPreviewDto, value: unknown) =>
+      Boolean(dto.paye_pay_cycle) || value != null,
+  )
   @IsNumberString()
   paye_earnings?: string;
 
@@ -604,7 +839,35 @@ export class StatutoryPreviewDto {
 
 /* ---------- Step 4: Salary components ---------- */
 
+import {
+  earningAttendanceMetrics,
+  type EarningAttendanceMetric,
+} from '../earning-attendance-source';
+import {
+  benefitValuationKinds,
+  type BenefitValuationKind,
+} from '../benefit-valuation';
+
 export class SalaryComponentCalculationConfigDto {
+  @IsOptional()
+  @IsIn(benefitValuationKinds)
+  benefit_valuation?: BenefitValuationKind | null;
+
+  @IsOptional()
+  @IsIn(earningAttendanceMetrics)
+  attendance_metric?: EarningAttendanceMetric | null;
+
+  @IsOptional()
+  @Transform(toCode)
+  @IsString()
+  @Matches(CODE_PATTERN)
+  @MaxLength(40)
+  leave_type_code?: string | null;
+
+  @IsOptional()
+  @IsNumberString()
+  annual_amount?: string | null;
+
   @IsOptional()
   @IsNumberString()
   hourly_multiplier?: string | null;
@@ -621,9 +884,19 @@ export class SalaryComponentCalculationConfigDto {
   @IsString()
   @MaxLength(60)
   policy_key?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  formula?: string | null;
 }
 
 export class SaveSalaryComponentDto extends ExpectedVersionDto {
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  effective_from?: string;
+
   @Transform(toCode)
   @IsString()
   @Matches(CODE_PATTERN, { message: CODE_MESSAGE })
@@ -681,6 +954,10 @@ export class SaveSalaryComponentDto extends ExpectedVersionDto {
   @IsBoolean()
   include_in_wcf: boolean;
 
+  @IsOptional()
+  @IsBoolean()
+  include_in_consolidated_salary?: boolean;
+
   @IsBoolean()
   allow_employee_override: boolean;
 
@@ -714,6 +991,28 @@ export class SaveSalaryComponentDto extends ExpectedVersionDto {
 /* ---------- Step 5: Salary grades ---------- */
 
 export class SaveSalaryGradeDto extends ExpectedVersionDto {
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  effective_from?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsNumberString({}, { each: true })
+  steps?: string[];
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(120)
+  progression_months?: number | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
   @Transform(toCode)
   @IsString()
   @Matches(CODE_PATTERN, { message: CODE_MESSAGE })
@@ -778,6 +1077,10 @@ export class SalaryStructureLineDto {
   applicability?: StructureLineApplicabilityEnum;
 
   @IsOptional()
+  @IsEnum(EmploymentTypeEnum)
+  applicable_employment_type?: EmploymentTypeEnum | null;
+
+  @IsOptional()
   @IsInt()
   @Min(0)
   display_order?: number;
@@ -805,6 +1108,15 @@ export class SaveSalaryStructureDto extends ExpectedVersionDto {
   @MaxLength(255)
   target_employees?: string | null;
 
+  @IsOptional()
+  @IsEnum(EmploymentTypeEnum)
+  eligible_employment_type?: EmploymentTypeEnum | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  eligible_position_id?: number | null;
+
   @IsEnum(PayrollFrequencyEnum)
   frequency: PayrollFrequencyEnum;
 
@@ -821,7 +1133,8 @@ export class SaveSalaryStructureDto extends ExpectedVersionDto {
   @IsNumberString()
   maximum_basic?: string | null;
 
-  @IsDateString()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
   effective_from: string;
 
   @IsOptional()
@@ -842,7 +1155,8 @@ export class SaveSalaryStructureDto extends ExpectedVersionDto {
 }
 
 export class NewSalaryStructureVersionDto {
-  @IsDateString()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
   effective_from: string;
 
   @IsString()
@@ -855,6 +1169,35 @@ export class SalaryStructureQueryDto {
   @IsOptional()
   @IsIn(['latest', 'all'])
   versions?: 'latest' | 'all';
+}
+
+export class SalaryStructurePreviewQueryDto {
+  @IsOptional()
+  @IsNumberString()
+  basic?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  as_of?: string;
+
+  @IsOptional()
+  @IsEnum(EmploymentTypeEnum)
+  employment_type?: EmploymentTypeEnum;
+}
+
+export class SalaryStructureRetirementDateDto {
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  last_active_date?: string;
+}
+
+export class RetireSalaryStructureDto extends SalaryStructureRetirementDateDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  reason?: string;
 }
 
 /* ---------- Step 7: Payroll policies ---------- */

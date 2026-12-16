@@ -545,7 +545,7 @@ export class EmployeeStatusChangeService {
       description: current
         ? undefined
         : companyDefaultTimetable
-          ? `Covered by the company default timetable "${companyDefaultTimetable.name}". You can still assign a specific schedule.`
+          ? `Covered by the default work schedule "${companyDefaultTimetable.name}". You can still assign a specific schedule.`
           : 'Activation requires an active shift or timetable assignment.',
       current,
       default: defaultValue,

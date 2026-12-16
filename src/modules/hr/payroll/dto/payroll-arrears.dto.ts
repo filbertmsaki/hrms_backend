@@ -151,6 +151,51 @@ export class GenerateSalaryArrearsDto {
   recovery_category_id?: number;
 }
 
+export class ReconcileEarningSourceDto extends CreatePayrollArrearsDto {
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  recovery_category_id?: number;
+}
+
+export class ReconcileHistoricalHrSourceDto {
+  @IsInt()
+  @Min(1)
+  employee_id: number;
+
+  @IsIn(['ATTENDANCE', 'LEAVE'])
+  source: 'ATTENDANCE' | 'LEAVE';
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  leave_request_id?: number;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  work_date?: string;
+
+  @Matches(/^[A-Z][A-Z0-9_]{0,79}$/)
+  earning_code: string;
+
+  @Matches(/^\d{1,16}(\.\d{1,2})?$/)
+  corrected: string;
+
+  @Matches(/\S/)
+  @MaxLength(1000)
+  reason: string;
+
+  @IsInt()
+  @Min(1)
+  evidence_id: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  recovery_category_id?: number;
+}
+
 export class QueuePayrollAdjustmentJobsDto {
   @IsArray()
   @ArrayMinSize(1)

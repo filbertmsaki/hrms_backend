@@ -25,6 +25,7 @@ describe('AttendancePoliciesService', () => {
 
     service = new AttendancePoliciesService(
       attendancePolicyRepository as unknown as Repository<AttendancePolicy>,
+      {} as never,
     );
   });
 

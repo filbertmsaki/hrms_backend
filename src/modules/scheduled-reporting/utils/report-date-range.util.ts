@@ -1,7 +1,71 @@
+import type { DataSource } from 'typeorm';
+import {
+  payrollFinancialQuarter,
+  payrollReportingPeriod,
+  readPayrollFinancialYearStart,
+} from '../../analytics/services/payroll-reporting-period';
+import { payrollYear } from '../../hr/payroll/services/payroll-period-settings';
+import { payrollBusinessDate } from '../../hr/payroll/services/payroll-setup.helpers';
 import { ReportScheduleTypeEnum } from '../enums/report-schedule-type.enum';
 import { ReportTemplateDateRangeStrategyEnum } from '../enums/report-template-date-range-strategy.enum';
 
 export type ReportDateRange = { dateFrom: string; dateTo: string };
+
+export async function resolveScheduledPayrollRange(
+  source: Pick<DataSource, 'query'>,
+  companyId: number,
+  strategy: ReportTemplateDateRangeStrategyEnum | null | undefined,
+  scheduleType: ReportScheduleTypeEnum,
+  dueAt: Date,
+  timezone: string,
+  filters: Parameters<typeof payrollReportingPeriod>[1],
+): Promise<ReportDateRange> {
+  const selectedStrategy =
+    strategy ??
+    (scheduleType === ReportScheduleTypeEnum.ANNUAL
+      ? ReportTemplateDateRangeStrategyEnum.PREVIOUS_YEAR
+      : scheduleType === ReportScheduleTypeEnum.QUARTERLY
+        ? ReportTemplateDateRangeStrategyEnum.PREVIOUS_QUARTER
+        : undefined);
+  switch (selectedStrategy) {
+    case ReportTemplateDateRangeStrategyEnum.CUSTOM:
+    case ReportTemplateDateRangeStrategyEnum.CURRENT_YEAR:
+    case ReportTemplateDateRangeStrategyEnum.PREVIOUS_YEAR:
+    case ReportTemplateDateRangeStrategyEnum.CURRENT_QUARTER:
+    case ReportTemplateDateRangeStrategyEnum.PREVIOUS_QUARTER:
+      break;
+    default:
+      return resolveReportDateRange(strategy, scheduleType, dueAt, timezone);
+  }
+
+  const startMonth = await readPayrollFinancialYearStart(source, companyId);
+  const today = payrollBusinessDate(dueAt);
+  if (selectedStrategy === ReportTemplateDateRangeStrategyEnum.CUSTOM) {
+    return payrollReportingPeriod(startMonth, filters, today);
+  }
+
+  const financialYear = payrollYear(today, startMonth);
+  if (selectedStrategy === ReportTemplateDateRangeStrategyEnum.CURRENT_YEAR) {
+    return { dateFrom: financialYear.from, dateTo: financialYear.to };
+  }
+  const previousYear = () =>
+    payrollYear(shiftDate(financialYear.from, -1), startMonth);
+  if (selectedStrategy === ReportTemplateDateRangeStrategyEnum.PREVIOUS_YEAR) {
+    const year = previousYear();
+    return { dateFrom: year.from, dateTo: year.to };
+  }
+
+  const monthOffset = (Number(today.slice(5, 7)) - startMonth + 12) % 12;
+  const quarter = Math.floor(monthOffset / 3) + 1;
+  if (
+    selectedStrategy === ReportTemplateDateRangeStrategyEnum.CURRENT_QUARTER
+  ) {
+    return payrollFinancialQuarter(financialYear, quarter);
+  }
+  return quarter === 1
+    ? payrollFinancialQuarter(previousYear(), 4)
+    : payrollFinancialQuarter(financialYear, quarter - 1);
+}
 
 function dateOnly(year: number, month: number, day: number): string {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;

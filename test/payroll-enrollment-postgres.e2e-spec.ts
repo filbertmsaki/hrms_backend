@@ -9,6 +9,7 @@ import { Company } from '../src/modules/companies/entities/company.entity';
 import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
 import { CompanyUserRole } from '../src/modules/companies/entities/company-user-role.entity';
 import { provisionPayroll } from '../src/modules/companies/templates/payroll';
+import { loadStudentLoanLimits } from '../src/modules/hr/payroll/services/payroll-student-loan-statements';
 import { AttendanceDailySummary } from '../src/modules/hr/attendance/processing/entities/attendance-daily-summary.entity';
 import { AttendanceStatus } from '../src/modules/hr/attendance/processing/enums/attendance-status-dimensions.enum';
 import {
@@ -56,6 +57,7 @@ import { EmployeeIdentification } from '../src/modules/hr/employees/entities/emp
 import { EmployeeTaxDetails } from '../src/modules/hr/employees/entities/employee-tax-details.entity';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../src/modules/hr/employees/enums/employment-status.enum';
+import { EmploymentTypeEnum } from '../src/modules/hr/employees/enums/employment-type.enum';
 import { IdentificationTypeEnum } from '../src/modules/hr/employees/enums/identification-type.enum';
 import {
   PayrollApprovalLevel,
@@ -80,8 +82,17 @@ import { PayrollRun } from '../src/modules/hr/payroll/entities/payroll-run.entit
 import { PublishedPayslip } from '../src/modules/hr/payroll/entities/published-payslip.entity';
 import { PayrollAuditLog } from '../src/modules/hr/payroll/entities/payroll-audit-log.entity';
 import { SalaryGrade } from '../src/modules/hr/payroll/entities/salary-grade.entity';
+import { EmployeeMovement } from '../src/modules/hr/employee-movements/entities/employee-movement.entity';
+import { EmployeeMovementStatusEnum } from '../src/modules/hr/employee-movements/enums/employee-movement-status.enum';
+import {
+  gradeBand,
+  INITIAL_GRADE_DATE,
+} from '../src/modules/hr/payroll/services/payroll-grade-timeline';
 import { Position } from '../src/modules/hr/positions/entities/position.entity';
-import { SalaryStructure } from '../src/modules/hr/payroll/entities/salary-structure.entities';
+import {
+  SalaryStructure,
+  SalaryStructureLine,
+} from '../src/modules/hr/payroll/entities/salary-structure.entities';
 import {
   StatutoryScheme,
   StatutorySchemeVersion,
@@ -89,6 +100,7 @@ import {
 import {
   PayrollApproverTypeEnum,
   PayrollPeriodStatusEnum,
+  EmployeePayrollEnrollmentStatusEnum,
   SalaryComponentCalculationEnum,
   SalaryComponentCategoryEnum,
   SalaryComponentFrequencyEnum,
@@ -142,6 +154,39 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       await db.query('DELETE FROM attendance_periods WHERE company_id=$1', [
         companyId,
       ]);
+      await db.query(
+        `DELETE FROM payroll_student_loan_statements statement USING employee_statutory_memberships member
+        WHERE statement.membership_id=member.id AND member.company_id=$1`,
+        [companyId],
+      );
+      await db.query(
+        'DELETE FROM analytics.statutory_report_runs WHERE company_id=$1',
+        [companyId],
+      );
+      await db.transaction(async (manager) => {
+        for (const [table, trigger] of [
+          [
+            'payroll_deduction_cash_journal',
+            'payroll_deduction_cash_journal_immutable',
+          ],
+          [
+            'payroll_deduction_cash_entries',
+            'payroll_deduction_cash_entries_immutable',
+          ],
+        ]) {
+          await manager.query(
+            `ALTER TABLE ${table} DISABLE TRIGGER ${trigger}`,
+          );
+          await manager.query(`DELETE FROM ${table} WHERE company_id=$1`, [
+            companyId,
+          ]);
+          await manager.query(`ALTER TABLE ${table} ENABLE TRIGGER ${trigger}`);
+        }
+        await manager.query(
+          'DELETE FROM payroll_deduction_payables WHERE company_id=$1',
+          [companyId],
+        );
+      });
       for (const table of [
         'engagement_reward_recoveries',
         'engagement_cases',
@@ -154,6 +199,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         'payroll_deduction_allocations',
         'payroll_employee_deductions',
         'payroll_deduction_categories',
+        'payroll_deduction_controls',
         'payroll_settlement_entries',
         'payroll_statement_batches',
         'published_payslips',
@@ -171,6 +217,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         'employee_statutory_memberships',
         'employee_payroll_profiles',
         'employment_contracts',
+        'employee_compensation_versions',
         'payroll_approval_levels',
         'payroll_approval_workflows',
         'payroll_accounting_mappings',
@@ -258,6 +305,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       name: 'Payroll enrollment fixture',
       slug: suffix,
       status: 'active',
+      metadata: { legal: { address: 'Fixture address' } },
     });
     companyId = company.id;
     await db.query(
@@ -286,6 +334,8 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         'payroll:payments-confirm',
         'payroll:inputs-approve',
         'payroll:deductions-read',
+        'analytics:statutory-reports',
+        'analytics:exports',
       ],
       encoded,
       otherCompanyId,
@@ -312,6 +362,8 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         'reports:export',
         'payroll:activate',
         'employee_salary:read',
+        'employee_movements:create',
+        'employee_movements:read',
         'payroll:inputs',
         'payroll:inputs-approve',
         'payroll:runs-process',
@@ -340,6 +392,8 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         'payroll:runs-read',
         'payroll:runs-export',
         'payroll:runs-process',
+        'analytics:statutory-reports',
+        'analytics:exports',
       ],
       encoded,
     );
@@ -359,6 +413,9 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         'payroll:runs-lock',
         'payroll:runs-close',
         'payroll:payments-confirm',
+        'payroll:runs-export',
+        'analytics:statutory-reports',
+        'analytics:exports',
         'payroll:deductions-approve',
         'offboarding_retirement:policy',
       ],
@@ -431,6 +488,20 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     const grade = await db
       .getRepository(SalaryGrade)
       .findOneByOrFail({ companyId, code: 'G04' });
+    await db.query(
+      `INSERT INTO payroll_grade_revisions (company_id, grade_id, version_number, effective_from, state, band)
+      VALUES ($1, $2, 1, $3, 'APPROVED', $4::jsonb)`,
+      [
+        companyId,
+        grade.id,
+        INITIAL_GRADE_DATE,
+        JSON.stringify({
+          ...gradeBand(grade),
+          steps: ['2000000.00', '2100000.00', '2200000.00'],
+          progressionMonths: 1,
+        }),
+      ],
+    );
     const positionUpdate = () =>
       call()
         .put(`/api/payroll/setup/grades/positions/${position.id}`)
@@ -474,6 +545,9 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       baseSalary: '2000000',
       currency: 'TZS',
       salaryStructureCode: 'STR003',
+      salaryStepNumber: 1,
+      salaryStepGradeId: grade.id,
+      salaryStepSince: start,
       effectiveFrom: start,
       status: EmployeeCompensationVersionStatusEnum.SCHEDULED,
       approvedByCompanyUserId: hr.companyUserId,
@@ -707,6 +781,12 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         .send({
           expected_version: record.version,
           verification_reference: 'Verified in Employee Profile',
+          ...(record.id === loanSource.id
+            ? {
+                loan_outstanding: '900000.00',
+                loan_balance_as_of: payrollBusinessDate(),
+              }
+            : {}),
         })
         .expect(201);
     }
@@ -930,10 +1010,87 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       baseSalary: '2100000.00',
       currency: 'TZS',
       salaryStructureCode: 'STR003',
+      salaryStepNumber: 2,
+      salaryStepGradeId: grade.id,
+      salaryStepSince: `${year}-01-16`,
       effectiveFrom: `${year}-01-16`,
       status: EmployeeCompensationVersionStatusEnum.ACTIVE,
       approvedByCompanyUserId: finance.companyUserId,
     });
+    const progressionDate = `${year}-02-16`;
+    const queue = () =>
+      call()
+        .get('/api/employee-movements/salary-progressions')
+        .query({ target_date: progressionDate })
+        .set('Authorization', maker.authorization)
+        .expect(200);
+    expect((await queue()).body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          employeeId,
+          currentStep: 2,
+          nextStep: 3,
+          amount: '2200000.00',
+        }),
+      ]),
+    );
+    const requestProgression = (retry = false) =>
+      call()
+        .post(`/api/employee-movements/salary-progressions/${employeeId}`)
+        .send({ target_date: progressionDate, retry })
+        .set('Authorization', maker.authorization)
+        .expect(201);
+    const progression = await requestProgression();
+    expect(progression.body.status).toBe('DRAFT');
+    expect((await requestProgression()).body.id).toBe(progression.body.id);
+    const movementRepo = db.getRepository(EmployeeMovement);
+    await movementRepo.update(progression.body.id, {
+      status: EmployeeMovementStatusEnum.REJECTED,
+      rejectedAt: new Date(),
+    });
+    expect((await queue()).body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          employeeId,
+          movementId: progression.body.id,
+          movementStatus: 'REJECTED',
+          canRetry: true,
+        }),
+      ]),
+    );
+    expect((await requestProgression()).body.id).toBe(progression.body.id);
+    const [progressionRetry, concurrentRetry] = await Promise.all([
+      requestProgression(true),
+      requestProgression(true),
+    ]);
+    expect(progressionRetry.body.id).not.toBe(progression.body.id);
+    expect(progressionRetry.body.status).toBe('DRAFT');
+    expect(concurrentRetry.body.id).toBe(progressionRetry.body.id);
+    expect((await queue()).body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          employeeId,
+          movementId: progressionRetry.body.id,
+          movementStatus: 'DRAFT',
+          canRetry: false,
+        }),
+      ]),
+    );
+    expect(
+      await movementRepo.findOneByOrFail({ id: progression.body.id }),
+    ).toMatchObject({ status: 'REJECTED' });
+    await movementRepo.update(progressionRetry.body.id, {
+      status: EmployeeMovementStatusEnum.CANCELLED,
+      cancelledAt: new Date(),
+    });
+    const afterCancellation = await requestProgression(true);
+    expect(afterCancellation.body.id).not.toBe(progressionRetry.body.id);
+    expect(afterCancellation.body.status).toBe('DRAFT');
+    await movementRepo.delete([
+      progression.body.id,
+      progressionRetry.body.id,
+      afterCancellation.body.id,
+    ]);
     const componentRepository = db.getRepository(SalaryComponent);
     const mappings = db.getRepository(PayrollAccountingMapping);
     const medical = await componentRepository.findOneByOrFail({
@@ -1051,6 +1208,39 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     });
 
     const inputs = `/api/payroll/runs/employees/${employeeId}/inputs`;
+    const importPath = `/api/payroll/runs/periods/${periods[0].id}/import-earnings`;
+    const sourceEntry = {
+      employee_id: employeeId,
+      component_code: 'BONUS',
+      amount: '1400.00',
+      source_reference: 'APPROVED-BA-01',
+      earned_on: `${year}-01-16`,
+    };
+    const importEarnings = (entries: (typeof sourceEntry)[]) =>
+      call()
+        .post(importPath)
+        .set('Authorization', maker.authorization)
+        .send({ source: 'REWARDS', entries });
+    await importEarnings([
+      sourceEntry,
+      { ...sourceEntry, component_code: 'BASIC', source_reference: 'INVALID' },
+    ]).expect(400);
+    const imported = await importEarnings([sourceEntry]).expect(201);
+    const [importedId] = imported.body.created;
+    expect(importedId).toEqual(expect.any(Number));
+    expect((await importEarnings([sourceEntry]).expect(201)).body).toEqual({
+      created: [],
+      existing: [importedId],
+    });
+    await importEarnings([{ ...sourceEntry, amount: '2400.00' }]).expect(409);
+    await importEarnings([
+      { ...sourceEntry, earned_on: `${year}-01-17` },
+    ]).expect(409);
+    await call()
+      .post(`${inputs}/${importedId}/cancel`)
+      .set('Authorization', maker.authorization)
+      .send({ expected_version: 1 })
+      .expect(201);
     const engagement = '/api/hr/engagement';
     const rewardCategory = await call()
       .post(`${engagement}/categories`)
@@ -1337,6 +1527,190 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     await resetCalculation();
 
     await configureRun([]);
+    const structureRepository = db.getRepository(SalaryStructure);
+    const structureLines = db.getRepository(SalaryStructureLine);
+    const originalStructure = await structureRepository.findOneByOrFail({
+      companyId,
+      code: 'STR003',
+    });
+    const originalLines = await structureLines.findBy({
+      structureId: originalStructure.id,
+    });
+    const meal = await componentRepository.findOneByOrFail({
+      companyId,
+      code: 'MEAL',
+    });
+    const retirementRoute = `/api/payroll/setup/salary-structures/${originalStructure.id}`;
+    const retirementImpact = await call()
+      .get(`${retirementRoute}/retirement-impact`)
+      .query({ last_active_date: `${year}-01-15` })
+      .set('Authorization', maker.authorization)
+      .expect(200);
+    expect(retirementImpact.body.employees_requiring_reassignment).toContain(
+      employeeId,
+    );
+    await call()
+      .post(`${retirementRoute}/retire`)
+      .send({ last_active_date: `${year}-01-15` })
+      .set('Authorization', maker.authorization)
+      .expect(409);
+    const restricted =
+      employee.employment_type === EmploymentTypeEnum.CONTRACT
+        ? EmploymentTypeEnum.INTERN
+        : EmploymentTypeEnum.CONTRACT;
+    await structureRepository.update(originalStructure.id, {
+      eligibleEmploymentType: restricted,
+    });
+    try {
+      const ineligible = await runAction('calculate', operator, 0).expect(409);
+      expect(ineligible.body.message).toContain('is restricted to');
+    } finally {
+      await structureRepository.update(originalStructure.id, {
+        eligibleEmploymentType: originalStructure.eligibleEmploymentType,
+      });
+    }
+    const nextStructure = await structureRepository.save({
+      ...originalStructure,
+      id: undefined,
+      versionNumber: 2,
+      effectiveFrom: `${year}-01-16`,
+    });
+    await structureRepository.update(originalStructure.id, {
+      effectiveTo: `${year}-01-15`,
+      status: SalaryStructureStatusEnum.RETIRED,
+    });
+    await structureLines.save(
+      originalLines.map((line) => ({
+        ...line,
+        id: undefined,
+        structureId: nextStructure.id,
+        amount: line.componentId === meal.id ? '131000.00' : line.amount,
+      })),
+    );
+    const compensationRepository = db.getRepository(
+      EmployeeCompensationVersion,
+    );
+    const secondJanuarySalary = await compensationRepository.findOneByOrFail({
+      companyId,
+      employeeId,
+      effectiveFrom: `${year}-01-16`,
+    });
+    const enrollmentRepository = db.getRepository(EmployeePayrollEnrollment);
+    const enrollmentInputs = db.getRepository(PayrollEnrollmentInputs);
+    const originalEnrollment = await enrollmentRepository.findOneByOrFail({
+      id,
+    });
+    let replacementEnrollmentId: number | undefined;
+    try {
+      const split = await runAction('calculate', operator, 0).expect(201);
+      const result = split.body.results.find(
+        (item) => item.employeeId === employeeId,
+      );
+      expect(result.structureVersions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'STR003',
+            versionNumber: 1,
+            to: `${year}-01-15`,
+          }),
+          expect.objectContaining({
+            code: 'STR003',
+            versionNumber: 2,
+            from: `${year}-01-16`,
+          }),
+        ]),
+      );
+      expect(result.gradeVersions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            code: 'G04',
+            step: 1,
+            to: `${year}-01-15`,
+          }),
+          expect.objectContaining({
+            code: 'G04',
+            step: 2,
+            from: `${year}-01-16`,
+          }),
+        ]),
+      );
+      const activePreview = await call()
+        .post(`${base}/${id}/preview`)
+        .query({ as_of: `${year}-01-14` })
+        .set('Authorization', maker.authorization)
+        .expect(201);
+      expect(activePreview.body.structureVersions).toEqual(
+        result.structureVersions,
+      );
+      expect(activePreview.body.preview.grossPay).toBe(result.grossSalary);
+      expect(
+        PayrollMoney.add(
+          ...result.lines
+            .filter((line) => line.code === 'MEAL')
+            .map((line) => line.amount),
+        ),
+      ).toBe('116000.00');
+      expect(
+        PayrollMoney.add(
+          ...result.journal
+            .filter((line) => line.componentCode === 'MEAL')
+            .map((line) => line.amount),
+        ),
+      ).toBe('116000.00');
+      await resetCalculation();
+      await structureRepository.update(nextStructure.id, {
+        code: 'STR_SPLIT',
+        versionNumber: 1,
+      });
+      await compensationRepository.update(secondJanuarySalary.id, {
+        salaryStructureCode: 'STR_SPLIT',
+      });
+      await enrollmentRepository.update(id, {
+        effectiveTo: `${year}-01-15`,
+        status: EmployeePayrollEnrollmentStatusEnum.ENDED,
+      });
+      const replacement = await enrollmentRepository.save({
+        ...originalEnrollment,
+        id: undefined,
+        effectiveFrom: `${year}-01-16`,
+        salaryStructureCode: 'STR_SPLIT',
+        compensationVersionId: secondJanuarySalary.id,
+      });
+      replacementEnrollmentId = replacement.id;
+      const inputs = await enrollmentInputs.findOneBy({ enrollmentId: id });
+      if (inputs)
+        await enrollmentInputs.save({
+          enrollmentId: replacement.id,
+          payload: inputs.payload,
+        });
+      const transfer = await runAction('calculate', operator, 0).expect(201);
+      const transferred = transfer.body.results.find(
+        (item) => item.employeeId === employeeId,
+      );
+      expect(transferred.enrollmentId).toBe(replacement.id);
+      expect(transferred.structureVersions.map(({ code }) => code)).toEqual([
+        'STR003',
+        'STR_SPLIT',
+      ]);
+      expect(transferred.netSalary).toBe(result.netSalary);
+    } finally {
+      await resetCalculation();
+      if (replacementEnrollmentId)
+        await enrollmentRepository.delete(replacementEnrollmentId);
+      await enrollmentRepository.update(id, {
+        effectiveTo: originalEnrollment.effectiveTo,
+        status: originalEnrollment.status,
+      });
+      await compensationRepository.update(secondJanuarySalary.id, {
+        salaryStructureCode: 'STR003',
+      });
+      await structureLines.delete({ structureId: nextStructure.id });
+      await structureRepository.delete(nextStructure.id);
+      await structureRepository.update(originalStructure.id, {
+        effectiveTo: originalStructure.effectiveTo,
+        status: originalStructure.status,
+      });
+    }
     let calculated = await call()
       .post(`${runPath}/calculate`)
       .set('Authorization', operator.authorization)
@@ -1373,6 +1747,16 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       ]),
     );
     expect(calculated.body.results[0].basicSalary).toBe('2051612.90');
+    expect(calculated.body.results[0].overtimeSources).toEqual([
+      expect.objectContaining({
+        requestId: overtime.id,
+        workDate: overtime.workDate,
+        sourcePeriodId: periods[0].id,
+        minutes: 120,
+        earningCode: 'OVERTIME',
+        amount: '32307.69',
+      }),
+    ]);
 
     // A new hire can complete enrollment after the period has entered processing.
     const hire = employees[9];
@@ -1598,6 +1982,22 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         calculated.body.version,
       ).expect(409);
       expect(stale.body.message).toContain('Payroll source data changed');
+      const setCombinedCap = (aggregate_percent: string) =>
+        call()
+          .post('/api/payroll/deduction-controls')
+          .set('Authorization', maker.authorization)
+          .send({ aggregate_percent, protected_net: '0.00' })
+          .expect(201);
+      await setCombinedCap('1.00');
+      const aboveCap = await runAction(
+        'calculate',
+        operator,
+        calculated.body.version,
+      ).expect(409);
+      expect(aboveCap.body.message).toContain(
+        'approved aggregate cap or minimum take-home pay',
+      );
+      await setCombinedCap('100.00');
       calculated = await runAction(
         'calculate',
         operator,
@@ -1644,7 +2044,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .expect(200);
     await call()
       .get(`${runPath}/report.xlsx`)
-      .set('Authorization', finance.authorization)
+      .set('Authorization', final.authorization)
       .expect(403);
     await call()
       .get(`/api/payroll/runs/periods/${periods[1].id}/report.xlsx`)
@@ -1690,11 +2090,26 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       'Deduction WELFARE',
       'Recovery Summary',
       'Recovery Details',
+      'Overtime Sources',
+      'Salary Structures',
+      'Salary Grades',
       'Outstanding Recovery',
       'Recovery Schedule',
       'Employee Rewards',
     ]);
     expect(workbook.getWorksheet('Employee Rewards')?.rowCount).toBe(2);
+    expect(workbook.getWorksheet('Overtime Sources')?.getRow(2).values).toEqual(
+      expect.arrayContaining([
+        overtime.workDate,
+        overtime.id,
+        120,
+        'OVERTIME',
+        32307.69,
+      ]),
+    );
+    expect(
+      workbook.getWorksheet('Salary Structures')?.rowCount,
+    ).toBeGreaterThan(2);
     expect(payrollReport.getCell('B1').value).toBe('Payroll operator');
     expect(payrollReport.getCell('B2').value).toBeInstanceOf(Date);
     expect(payrollReport.getCell('B3').value).toBe(periods[0].name);
@@ -1804,6 +2219,145 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     const payrollResult = locked.body.results.find(
       (result: { employeeId: number }) => result.employeeId === employeeId,
     );
+    const payslipViewer = await member(
+      'grdess',
+      ['payroll:payslips-self', 'data_scope:self'],
+      encoded,
+    );
+    await db
+      .getRepository(Employee)
+      .update(employeeId, { company_user_id: payslipViewer.companyUserId });
+    try {
+      const payslipPath = `/api/me/finance/payslips/${payrollResult.publishedPayslipId}`;
+      const payslip = await call()
+        .get(payslipPath)
+        .set('Authorization', payslipViewer.authorization)
+        .expect(200);
+      expect(payslip.body.gradeVersions).toEqual([
+        {
+          code: 'G04',
+          versionNumber: 1,
+          step: 1,
+          from: start,
+          to: `${year}-01-15`,
+        },
+        {
+          code: 'G04',
+          versionNumber: 1,
+          step: 2,
+          from: `${year}-01-16`,
+          to: `${year}-01-31`,
+        },
+      ]);
+      expect(payslip.body.netSalary).toBe(payrollResult.netSalary);
+      await call()
+        .get(`${payslipPath}/download`)
+        .set('Authorization', payslipViewer.authorization)
+        .expect('Content-Type', /application\/pdf/)
+        .expect(200);
+      await call()
+        .get(`/api/me/finance/payslips/${newPayslip.id}`)
+        .set('Authorization', payslipViewer.authorization)
+        .expect(404);
+    } finally {
+      await db
+        .getRepository(Employee)
+        .update(employeeId, { company_user_id: null });
+    }
+    const heslb = payrollResult.report.statutory.find(
+      (line: { scheme_code: string }) => line.scheme_code === 'HESLB',
+    );
+    expect(heslb.loan_statement_id).toEqual(expect.any(Number));
+    expect(
+      await loadStudentLoanLimits(
+        db.manager,
+        companyId,
+        employeeId,
+        [loanSource.id],
+        `${year}-02-01`,
+      ),
+    ).toMatchObject({
+      HESLB: {
+        id: heslb.loan_statement_id,
+        remaining: PayrollMoney.add('900000.00', `-${heslb.employee_amount}`),
+      },
+    });
+
+    const reports = '/api/analytics/statutory-reports';
+    await call()
+      .put(`${reports}/filing-setup`)
+      .set('Authorization', maker.authorization)
+      .send({ scheme_code: 'WCF', fund: 'WCF', registration_number: '0000123' })
+      .expect(200);
+    const { body: contributionReport } = await call()
+      .post(`${reports}/run`)
+      .set('Authorization', finance.authorization)
+      .send({ report_code: 'CONTRIBUTIONS', tax_year: year, month: 1 })
+      .expect(201);
+    expect(contributionReport.snapshot.lines).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          scheme_code: 'WCF',
+          employee_id: employeeId,
+          settlement_ids: [],
+        }),
+        expect.objectContaining({
+          scheme_code: 'HESLB',
+          employee_id: employeeId,
+          employee_amount: heslb.employee_amount,
+        }),
+      ]),
+    );
+    await call()
+      .get(`${reports}/${contributionReport.id}/export`)
+      .set('Authorization', finance.authorization)
+      .query({ kind: 'CONTRIBUTION', month: `${year}-01`, scheme_code: 'WCF' })
+      .expect(
+        'Content-Disposition',
+        `attachment; filename="WCF-${year}-01-supporting-schedule.xlsx"`,
+      )
+      .expect(200);
+    const receiptPath = `${reports}/${contributionReport.id}/receipts`;
+    const receipt = {
+      kind: 'CONTRIBUTION',
+      month: `${year}-01`,
+      scheme_code: 'WCF',
+      submitted_on: payrollBusinessDate(),
+      authority_reference: 'FIXTURE-WCF-01',
+    };
+    await call()
+      .post(receiptPath)
+      .set('Authorization', operator.authorization)
+      .send(receipt)
+      .expect(403);
+    await call()
+      .get(receiptPath)
+      .set('Authorization', outsider.authorization)
+      .expect(404);
+    await call()
+      .post(receiptPath)
+      .set('Authorization', finance.authorization)
+      .send(receipt)
+      .expect(201);
+    await call()
+      .post(receiptPath)
+      .set('Authorization', finance.authorization)
+      .send(receipt)
+      .expect(201);
+    expect(
+      (
+        await call()
+          .get(receiptPath)
+          .set('Authorization', finance.authorization)
+          .expect(200)
+      ).body,
+    ).toEqual([
+      expect.objectContaining({
+        authority: 'WCF',
+        authority_reference: receipt.authority_reference,
+        filing_period: `${year}-01`,
+      }),
+    ]);
     const salaryTarget = `salary:${employeeId}`;
     const originalHireTarget = `salary:${hire.id}`;
     const originalPartial = PayrollMoney.add(newResult.netSalary, '-50000.00');
@@ -2601,13 +3155,15 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       payableThrough: deductionPeriod.endDate,
     };
     const deductions = app.get(EmployeeDeductionsService);
-    const preview = () =>
-      deductions.applications(
-        db.manager,
-        deductionPeriod,
-        employees[2].id,
-        pay,
-      );
+    const preview = async () =>
+      (
+        await deductions.applications(
+          db.manager,
+          deductionPeriod,
+          employees[2].id,
+          pay,
+        )
+      ).applications;
     expect(await preview()).toEqual([]);
     await decide(
       finance.authorization,
@@ -3287,6 +3843,14 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
           });
       expect((await confirmRefund().expect(201)).body.status).toBe('PAID');
       expect((await confirmRefund().expect(201)).body.status).toBe('PAID');
+      expect(
+        await db.query(
+          `SELECT j.amount::text, c.code AS cash FROM payroll_deduction_cash_entries e
+        JOIN payroll_deduction_cash_journal j ON (j.company_id,j.cash_entry_id)=(e.company_id,e.id)
+        JOIN payroll_gl_accounts c ON c.id=j.credit_account_id WHERE e.company_id=$1 AND e.refund_id=$2`,
+          [companyId, pendingRefund.id],
+        ),
+      ).toEqual([{ amount: '10000.00', cash: 'BANK' }]);
       await payment(
         `POST-REFUND-RETURN-${suffix}`,
         rest,

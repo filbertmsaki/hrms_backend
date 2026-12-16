@@ -12,6 +12,7 @@ import {
   IsOptional,
   IsString,
   Length,
+  Max,
   MaxLength,
   Min,
   MinLength,
@@ -85,22 +86,42 @@ export class SalaryComponentOverrideDto {
   excluded?: boolean;
 }
 
-export class SalaryProposalDto {
+export class SalaryGradeOptionsDto {
   @IsString()
   @MaxLength(100)
   salary_structure_code: string;
 
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  effective_from: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  position_id?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  employment_grade_id?: number;
+}
+
+export class SalaryProposalDto extends SalaryGradeOptionsDto {
   @IsNumberString()
   base_salary: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  salary_step_number?: number | null;
 
   @IsOptional()
   @IsString()
   @Length(3, 3)
   currency?: string;
-
-  @IsDateString()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/)
-  effective_from: string;
 
   @IsOptional()
   @IsArray()

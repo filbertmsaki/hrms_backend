@@ -281,6 +281,25 @@ export class EmployeeSelfServiceApprovalService {
           dto,
           decision,
           async (reviewerCompanyUserId) => {
+            const [frozen] = await manager.query<{ found: boolean }[]>(
+              `
+              SELECT EXISTS (SELECT 1 FROM attendance_payroll_inputs i
+                JOIN attendance_periods a ON a.id=i.attendance_period_id AND a.company_id=$1
+                JOIN payroll_periods p ON p.id=i.payroll_period_id AND p.company_id=$1
+                WHERE i.employee_id=$2 AND i.attendance_date=$3 AND a.status='LOCKED'
+                  AND p.status IN ('LOCKED','CLOSED')) AS found`,
+              [companyId, request.employeeId, request.attendanceDate],
+            );
+            if (frozen?.found) {
+              request.metadata = {
+                ...request.metadata,
+                payroll_review_required: true,
+              };
+              return {
+                applied_to_summary_id: null,
+                payroll_review_required: true,
+              };
+            }
             const summary =
               await this.attendanceDailySummaryService.upsertAdjustment(
                 companyId,

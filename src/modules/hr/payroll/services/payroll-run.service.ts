@@ -45,11 +45,16 @@ import {
 import { Employee } from '../../employees/entities/employee.entity';
 import { employeePayrollNumber } from '../../employees/employee-payroll-source';
 import { HrAccessService } from '../../shared/hr-access.service';
-import { getMembershipPermissions } from '../../shared/hr.utils';
+import {
+  addDaysToDateOnly,
+  getMembershipPermissions,
+} from '../../shared/hr.utils';
 import {
   PayrollMovementDto,
   PayrollPeriodInputDto,
   PayrollSettlementDto,
+  ReviewPayrollPaymentMonthsDto,
+  WithdrawPayrollPaymentMonthReviewDto,
   PayrollStatementDto,
 } from '../dto/payroll-run.dto';
 import { EmployeePayrollEnrollment } from '../entities/employee-payroll-enrollment.entities';
@@ -57,11 +62,16 @@ import { EmployeePayrollProfile } from '../entities/employee-payroll-profile.ent
 import { PayrollAccountingMapping } from '../entities/payroll-accounting.entities';
 import { PayrollApprovalWorkflow } from '../entities/payroll-approval.entities';
 import { PayrollAuditLog } from '../entities/payroll-audit-log.entity';
+import { PayrollEnrollmentInputs } from '../entities/payroll-enrollment-inputs.entity';
+import { loadGradeCatalog } from './payroll-grade-timeline';
 import {
   PayrollCalendar,
   PayrollPeriod,
 } from '../entities/payroll-calendar.entities';
-import { PayrollPolicy } from '../entities/payroll-policy.entity';
+import {
+  loadPayrollPolicyTimeline,
+  payrollPolicyOn,
+} from './payroll-policy-timeline';
 import {
   PayrollPeriodInput,
   PayrollRun,
@@ -79,14 +89,19 @@ import {
 } from '../entities/published-payslip.entity';
 import { SalaryComponent } from '../entities/salary-component.entity';
 import {
+  findSalaryComponentOn,
+  resolveEarningRules,
+} from './payroll-earning-rules';
+import {
   EmployeePayrollEnrollmentStatusEnum,
   NegativeNetSalaryPolicyEnum,
+  DEFAULT_PAYROLL_CARRY_FORWARD_RULES,
   PayrollApprovalWorkflowTypeEnum,
-  PayrollFrequencyEnum,
   PayrollPeriodStatusEnum,
   PayrollProrationMethodEnum,
   PayrollRecordStatusEnum,
   SalaryComponentCategoryEnum,
+  SalaryComponentCalculationEnum,
   StatutorySchemeTypeEnum,
   SalaryComponentFrequencyEnum,
   type PayrollRunStage,
@@ -109,6 +124,7 @@ import { lockPayrollLifecycle } from './payroll-change-window';
 import {
   DEFAULT_PAYROLL_REFERENCE_FORMAT,
   payrollRunReference,
+  earningsRounding,
   periodSettings,
 } from './payroll-period-settings';
 import {
@@ -116,7 +132,10 @@ import {
   wagesPayable,
 } from './payroll-wage-adjustments.service';
 import { PayrollMoney } from './payroll-money.util';
-import { loadPayrollHolidayLookup } from './payroll-non-working-days';
+import {
+  loadPayrollHolidayLookup,
+  loadPayrollScheduledWorkDates,
+} from './payroll-non-working-days';
 import {
   calculatePayrollProration,
   periodPayableDates,
@@ -447,6 +466,47 @@ export class PayrollRunService {
     });
   }
 
+  async reviewPaymentMonths(
+    actor: AuthenticatedUser,
+    periodId: number,
+    dto: ReviewPayrollPaymentMonthsDto,
+  ) {
+    actor = narrowActorToPermissions(actor, ['payroll:payments-confirm']);
+    const companyId = await this.companyRunScope(actor);
+    return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const { run } = await this.lockedSettlementRun(
+        manager,
+        companyId,
+        periodId,
+      );
+      return this.settlements.reviewPaymentMonths(manager, actor, run, dto);
+    });
+  }
+
+  async withdrawPaymentMonthReview(
+    actor: AuthenticatedUser,
+    periodId: number,
+    dto: WithdrawPayrollPaymentMonthReviewDto,
+  ) {
+    actor = narrowActorToPermissions(actor, ['payroll:payments-confirm']);
+    const companyId = await this.companyRunScope(actor);
+    return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const { run } = await this.lockedSettlementRun(
+        manager,
+        companyId,
+        periodId,
+      );
+      return this.settlements.withdrawPaymentMonthReview(
+        manager,
+        actor,
+        run,
+        dto,
+      );
+    });
+  }
+
   private async lockedSettlementRun(
     manager: EntityManager,
     companyId: number,
@@ -649,6 +709,23 @@ export class PayrollRunService {
         throw new ConflictException(
           'Configure a payroll approver in Accounting & approvals. Cancel any existing calculation before applying a new workflow.',
         );
+      if (hasPermission(actor.permissions, 'payroll:arrears-prepare')) {
+        await this.arrears.prepareClosedLeaveCorrections(
+          manager,
+          actor,
+          period,
+        );
+        await this.arrears.prepareClosedAttendanceCorrections(
+          manager,
+          actor,
+          period,
+        );
+        await this.arrears.prepareClosedAttendanceDeductionCorrections(
+          manager,
+          actor,
+          period,
+        );
+      }
       const { results, fingerprint, reportContext } =
         await this.calculateResults(manager, actor, period);
       const run = await repository.save(
@@ -912,6 +989,21 @@ export class PayrollRunService {
             run.id,
           );
           result.publishedPayslipId = published.id;
+          if (result.leaveEncashmentIds?.length)
+            await manager.query(
+              `
+            UPDATE leave_encashment_requests SET payroll_run_id=$1,payroll_result_id=$2,updated_at=now()
+            WHERE company_id=$3 AND employee_id=$4 AND internal_payroll_period_id=$5 AND id=ANY($6::int[])
+          `,
+              [
+                run.id,
+                published.id,
+                run.companyId,
+                result.employeeId,
+                period.id,
+                result.leaveEncashmentIds,
+              ],
+            );
           if (
             !PayrollMoney.toCents(wagesPayable(result)) &&
             result.recoveries.length
@@ -1077,10 +1169,19 @@ export class PayrollRunService {
         order: { sequence: 'DESC' },
         take: 24,
       }),
-      this.dataSource.getRepository(SalaryComponent).find({
-        where: { companyId, status: PayrollRecordStatusEnum.ACTIVE },
-        order: { name: 'ASC' },
-      }),
+      this.dataSource
+        .getRepository(SalaryComponent)
+        .find({
+          where: { companyId, status: PayrollRecordStatusEnum.ACTIVE },
+          order: { name: 'ASC' },
+        })
+        .then((rows) =>
+          resolveEarningRules(
+            this.dataSource.manager,
+            rows,
+            payrollBusinessDate(),
+          ),
+        ),
     ]);
     return {
       inputs,
@@ -1148,6 +1249,79 @@ export class PayrollRunService {
     };
   }
 
+  async importApprovedEarnings(
+    actor: AuthenticatedUser,
+    periodId: number,
+    dto: import('../dto/payroll-run.dto').ImportApprovedEarningsDto,
+  ) {
+    const companyId = this.access.ensureActorCompanyId(actor);
+    const employeeIds = [
+      ...new Set(dto.entries.map(({ employee_id }) => employee_id)),
+    ];
+    await Promise.all(
+      employeeIds.map((employeeId) => this.employeeScope(actor, employeeId)),
+    );
+    return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const period = await this.period(manager, companyId, periodId);
+      const repository = manager.getRepository(PayrollPeriodInput);
+      const created: number[] = [];
+      const existing: number[] = [];
+      for (const entry of dto.entries) {
+        const reference = `IMPORT:${dto.source.toUpperCase()}:${entry.source_reference.toUpperCase()}`;
+        const prior = await repository.findOneBy({ companyId, reference });
+        if (prior) {
+          if (
+            prior.periodId !== periodId ||
+            prior.employeeId !== entry.employee_id ||
+            prior.componentCode !== entry.component_code ||
+            prior.earnedOn !== (entry.earned_on ?? null) ||
+            PayrollMoney.toCents(prior.amount) !==
+              PayrollMoney.toCents(entry.amount)
+          ) {
+            throw new ConflictException(
+              `Source record ${entry.source_reference} was already imported with different payroll details.`,
+            );
+          }
+          existing.push(prior.id);
+          continue;
+        }
+        const component = await findSalaryComponentOn(
+          manager,
+          { companyId, code: entry.component_code },
+          entry.earned_on ?? period.startDate,
+        );
+        if (
+          !component ||
+          component.category !== SalaryComponentCategoryEnum.EARNING ||
+          component.calculationMethod !==
+            SalaryComponentCalculationEnum.VARIABLE ||
+          !acceptsPeriodInput(component) ||
+          managedAdjustmentComponent(component)
+        ) {
+          throw new BadRequestException(
+            `${entry.component_code} must be an approved variable earning for this period.`,
+          );
+        }
+        const input = await this.createInput(
+          actor,
+          entry.employee_id,
+          {
+            period_id: periodId,
+            component_code: entry.component_code,
+            earned_on: entry.earned_on,
+            amount: entry.amount,
+            reference,
+            reason: `Approved ${dto.source} earning ${entry.source_reference}`,
+          },
+          manager,
+        );
+        created.push(input.id);
+      }
+      return { created, existing };
+    });
+  }
+
   async createInput(
     actor: AuthenticatedUser,
     employeeId: number,
@@ -1175,19 +1349,43 @@ export class PayrollRunService {
         throw new BadRequestException(
           'Choose a period covered by the employee’s active enrollment.',
         );
-      const component = await manager.getRepository(SalaryComponent).findOneBy({
-        companyId,
-        code: dto.component_code,
-        status: PayrollRecordStatusEnum.ACTIVE,
-      });
+      const component = await findSalaryComponentOn(
+        manager,
+        {
+          companyId,
+          code: dto.component_code,
+          status: PayrollRecordStatusEnum.ACTIVE,
+        },
+        dto.earned_on ?? period.startDate,
+      );
       if (!component || !acceptsPeriodInput(component))
         throw new BadRequestException(
           'Choose an active component configured for individual period inputs.',
         );
+      if (
+        dto.earned_on &&
+        (component.category !== SalaryComponentCategoryEnum.EARNING ||
+          dto.earned_on < period.startDate ||
+          dto.earned_on > period.endDate ||
+          dto.earned_on < enrollment.effectiveFrom ||
+          (enrollment.effectiveTo && dto.earned_on > enrollment.effectiveTo))
+      ) {
+        throw new BadRequestException(
+          'Choose an earning date within the selected period and active enrollment.',
+        );
+      }
       const { amount, quantity, rate } = periodInputAmount(component, dto);
       const reason = dto.reason.trim();
       if (!reason) throw new BadRequestException('Enter a reason.');
       const reference = dto.reference?.trim() || null;
+      if (
+        !transactionManager &&
+        reference?.toUpperCase().startsWith('IMPORT:')
+      ) {
+        throw new BadRequestException(
+          'Use the approved earnings import for this source reference.',
+        );
+      }
       if (!transactionManager && reference?.startsWith('HRMS-REWARD-')) {
         throw new BadRequestException(
           'Reward input references are assigned by the employee reward workflow.',
@@ -1294,6 +1492,7 @@ export class PayrollRunService {
           quantity,
           rate,
           reason,
+          earnedOn: dto.earned_on ?? null,
           status: 'DRAFT',
           requestedBy: this.access.ensureActorMembershipId(actor),
           approvedBy: null,
@@ -1406,13 +1605,23 @@ export class PayrollRunService {
               'You cannot approve a payroll input you prepared for yourself.',
             );
         }
-        const component = await manager
-          .getRepository(SalaryComponent)
-          .findOneBy({ companyId, code: row.componentCode });
+        const inputPeriod = await this.period(manager, companyId, row.periodId);
+        const component = await findSalaryComponentOn(
+          manager,
+          { companyId, code: row.componentCode },
+          row.earnedOn ?? inputPeriod.startDate,
+        );
         if (!component || !acceptsPeriodInput(component))
           throw new ConflictException(
             'The component is no longer eligible for period inputs.',
           );
+        if (takesDailyInput(component)) {
+          periodInputAmount(component, {
+            amount: row.amount,
+            days: row.quantity ?? undefined,
+            daily_rate: row.rate ?? undefined,
+          });
+        }
       } else if (row.requestedBy !== memberId) {
         throw new ForbiddenException(
           'Only the preparer may cancel this payroll input.',
@@ -1456,10 +1665,6 @@ export class PayrollRunService {
     const calendar = await manager
       .getRepository(PayrollCalendar)
       .findOneByOrFail({ companyId, id: period.calendarId });
-    if (calendar.frequency !== PayrollFrequencyEnum.MONTHLY)
-      throw new ConflictException(
-        'Live calculation requires a supported payroll frequency.',
-      );
     const rows = await manager
       .getRepository(EmployeePayrollEnrollment)
       .createQueryBuilder('enrollment')
@@ -1480,30 +1685,33 @@ export class PayrollRunService {
       .orderBy('enrollment.employeeId', 'ASC')
       .addOrderBy('enrollment.id', 'ASC')
       .getMany();
-    const [settings, mappings, rawInputs, newEmployeePolicy, finalSettlements] =
-      await Promise.all([
-        manager.getRepository(PayrollSettings).findOneByOrFail({ companyId }),
-        manager.getRepository(PayrollAccountingMapping).find({
-          where: { companyId },
-          relations: { component: true },
-          order: { id: 'ASC' },
-        }),
-        manager.getRepository(PayrollPeriodInput).findBy({
-          companyId,
-          periodId: period.id,
-          ...(preview && { employeeId: preview.employeeId }),
-          status: In(['DRAFT', 'APPROVED']),
-        }),
-        manager.getRepository(PayrollPolicy).findOneBy({
-          companyId,
-          policyKey: 'NEW_EMPLOYEE_PRORATION',
-          isActive: true,
-          treatment: 'NEXT_PERIOD',
-        }),
-        preview
-          ? Promise.resolve([])
-          : settlementPayrollSources(manager, period),
-      ]);
+    const [
+      settings,
+      mappings,
+      rawInputs,
+      newEmployeePolicies,
+      finalSettlements,
+    ] = await Promise.all([
+      manager.getRepository(PayrollSettings).findOneByOrFail({ companyId }),
+      manager.getRepository(PayrollAccountingMapping).find({
+        where: { companyId },
+        relations: { component: true },
+        order: { id: 'ASC' },
+      }),
+      manager.getRepository(PayrollPeriodInput).findBy({
+        companyId,
+        periodId: period.id,
+        ...(preview && { employeeId: preview.employeeId }),
+        status: In(['DRAFT', 'APPROVED']),
+      }),
+      loadPayrollPolicyTimeline(
+        manager,
+        companyId,
+        ['NEW_EMPLOYEE_PRORATION'],
+        period.endDate,
+      ),
+      preview ? Promise.resolve([]) : settlementPayrollSources(manager, period),
+    ]);
     const specialEmployees = new Set(
       finalSettlements
         .filter((item) => item.route !== 'REGULAR')
@@ -1525,6 +1733,15 @@ export class PayrollRunService {
       [...mappings]
         .reverse()
         .map((mapping) => [mapping.component?.code, mapping]),
+    );
+    const calculationComponents = new Map(
+      (
+        await resolveEarningRules(
+          manager,
+          mappings.flatMap(({ component }) => (component ? [component] : [])),
+          period.startDate,
+        )
+      ).map((component) => [component.code, component]),
     );
     const employeeInputs = new Map<number, PayrollPeriodInput[]>();
     for (const input of inputs) {
@@ -1565,8 +1782,58 @@ export class PayrollRunService {
       }
     }
     const excluded = new Map<number, string>();
-    const payableRows = rows.filter(
-      (row) => !specialEmployees.has(row.employeeId),
+    const payableByEmployee = new Map<number, EmployeePayrollEnrollment[]>();
+    for (const row of rows) {
+      if (specialEmployees.has(row.employeeId)) continue;
+      const assignments = payableByEmployee.get(row.employeeId) ?? [];
+      assignments.push(row);
+      payableByEmployee.set(row.employeeId, assignments);
+    }
+    const overlappingPeriodIds = [...payableByEmployee.values()]
+      .filter((assignments) => assignments.length > 1)
+      .flatMap((assignments) => assignments.map(({ id }) => id));
+    const enrollmentInputs = new Map(
+      overlappingPeriodIds.length
+        ? (
+            await manager.getRepository(PayrollEnrollmentInputs).findBy({
+              enrollmentId: In(overlappingPeriodIds),
+            })
+          ).map(({ enrollmentId, payload }) => [
+            enrollmentId,
+            enrollmentFingerprint(payload),
+          ])
+        : [],
+    );
+    const payableRows = [...payableByEmployee.values()].flatMap(
+      (assignments) => {
+        if (assignments.length === 1) return assignments;
+        assignments.sort((a, b) =>
+          a.effectiveFrom.localeCompare(b.effectiveFrom),
+        );
+        const last = assignments.at(-1)!;
+        const structureChanged = assignments.some(
+          (row) => row.salaryStructureCode !== last.salaryStructureCode,
+        );
+        const compatible =
+          structureChanged &&
+          assignments
+            .slice(0, -1)
+            .every(
+              (row, index) =>
+                row.effectiveTo &&
+                addDaysToDateOnly(row.effectiveTo, 1) ===
+                  assignments[index + 1].effectiveFrom &&
+                row.paymentMethod === last.paymentMethod &&
+                row.bankAccountId === last.bankAccountId &&
+                enrollmentInputs.get(row.id) ===
+                  enrollmentInputs.get(last.id) &&
+                row.costCenterOverride === last.costCenterOverride &&
+                (!row.costCenterOverride || row.costCenter === last.costCenter),
+            );
+        return compatible
+          ? [{ ...last, effectiveFrom: assignments[0].effectiveFrom }]
+          : assignments;
+      },
     );
     for (const id of specialEmployees)
       excluded.set(id, 'Wages allocated to an approved final settlement');
@@ -1574,32 +1841,20 @@ export class PayrollRunService {
     const fingerprints: string[] = [];
     const legacyFingerprints: string[] = [];
     const setupCache: SetupReadinessCache = new Map();
+    const gradeCatalog = await loadGradeCatalog(manager, companyId);
     const isHoliday =
       settings.prorationMethod === PayrollProrationMethodEnum.WORKING_DAYS
         ? await loadPayrollHolidayLookup(manager, companyId)
         : undefined;
-    const scheduledWorkDates = new Map<number, Map<string, boolean>>();
-    if (
-      settings.prorationMethod === PayrollProrationMethodEnum.WORKING_DAYS &&
-      payableRows.length
-    ) {
-      const dates = await manager.query<
-        { employee_id: number; date: string; working: boolean }[]
-      >(
-        `SELECT i.employee_id,i.attendance_date::text date,(i.reference_data#>>'{payroll_metrics,scheduled_working_day}')::boolean working
-         FROM attendance_payroll_inputs i JOIN attendance_periods attendance ON attendance.id=i.attendance_period_id
-         WHERE attendance.company_id=$1 AND attendance.status='LOCKED' AND i.payroll_period_id=$2
-           AND i.employee_id=ANY($3) AND i.reference_data#>>'{payroll_metrics,scheduled_working_day}' IS NOT NULL`,
-        [companyId, period.id, payableRows.map(({ employeeId }) => employeeId)],
-      );
-      for (const record of dates) {
-        const employee =
-          scheduledWorkDates.get(record.employee_id) ??
-          new Map<string, boolean>();
-        employee.set(record.date, record.working);
-        scheduledWorkDates.set(record.employee_id, employee);
-      }
-    }
+    const scheduledWorkDates =
+      settings.prorationMethod === PayrollProrationMethodEnum.WORKING_DAYS
+        ? await loadPayrollScheduledWorkDates(
+            manager,
+            companyId,
+            period.id,
+            payableRows.map(({ employeeId }) => employeeId),
+          )
+        : new Map<number, Map<string, boolean>>();
     const paidEmployees = new Set<number>();
     const organizationHistory = await loadPayrollOrganizationHistory(
       manager,
@@ -1641,11 +1896,11 @@ export class PayrollRunService {
       if (
         !preview &&
         !regularSettlements.has(row.employeeId) &&
-        newEmployeePolicy &&
         hireDate &&
         hireDate > period.startDate &&
         hireDate <= period.endDate &&
-        newEmployeePolicy.effectiveFrom <= hireDate
+        payrollPolicyOn(newEmployeePolicies, 'NEW_EMPLOYEE_PRORATION', hireDate)
+          ?.treatment === 'NEXT_PERIOD'
       ) {
         excluded.set(row.employeeId, 'New joiner deferred to next payroll');
         continue;
@@ -1711,17 +1966,9 @@ export class PayrollRunService {
         throw new ConflictException(
           `Employee #${row.employeeId} has no approved salary in the payable period.`,
         );
-      if (
-        versions.some(
-          (version) =>
-            version.currency !== last.currency ||
-            version.salaryStructureCode !== row.salaryStructureCode ||
-            enrollmentFingerprint(version.componentOverrides) !==
-              enrollmentFingerprint(last.componentOverrides),
-        )
-      )
+      if (versions.some((version) => version.currency !== last.currency))
         throw new ConflictException(
-          `Employee #${row.employeeId} has a mid-period structure, currency or component change requiring a reviewed payroll correction.`,
+          `Employee #${row.employeeId} has a mid-period currency change requiring a reviewed payroll correction.`,
         );
       let calculation: ReturnType<typeof calculatePayrollProration>;
       try {
@@ -1733,6 +1980,8 @@ export class PayrollRunService {
           settings.prorationMethod,
           isHoliday,
           (date) => scheduledWorkDates.get(row.employeeId)?.get(date),
+          calendar.frequency,
+          earningsRounding(settings),
         );
       } catch (error) {
         if (!(error instanceof ConflictException)) throw error;
@@ -1768,27 +2017,60 @@ export class PayrollRunService {
           componentCode,
           PayrollMoney.add(arrearsAmounts.get(componentCode), amount),
         );
-      const { validation, fingerprint, legacyFingerprint } =
-        await this.readiness.evaluate(
-          actor,
-          manager,
-          row,
-          calculation.snapshot.payableTo,
-          {
-            setupCache,
-            periodCalculation: calculation,
-            periodSalary: versions,
-            arrearsInputs: [...arrearsAmounts].map(
-              ([componentCode, amount]) => ({ componentCode, amount }),
-            ),
-            settlementInputs: sumSettlementInputs(
-              preview?.lines ?? finalSettlement?.inputs.lines ?? [],
-            ),
-            lockedFinanceDeductions: preview?.priorResult?.lines.filter(
-              ({ code }) => code === 'STAFF_LOAN' || code === 'ADVANCE',
-            ),
+      const {
+        validation,
+        fingerprint,
+        legacyFingerprint,
+        employeeDeductions,
+        nonStatutoryPreTax,
+        deferredDeductions,
+        overtimeSources,
+        attendancePremiumSources,
+        leaveEncashmentIds,
+        leaveAllowanceSources,
+        attendancePayDays,
+      } = await this.readiness.evaluate(
+        actor,
+        manager,
+        row,
+        calculation.snapshot.payableTo,
+        {
+          setupCache,
+          gradeCatalog,
+          periodCalculation: calculation,
+          periodSalary: versions,
+          arrearsSources: cumulativeArrears,
+          arrearsInputs: [...arrearsAmounts].map(([componentCode, amount]) => ({
+            componentCode,
+            amount,
+          })),
+          settlementInputs: sumSettlementInputs(
+            preview?.lines ?? finalSettlement?.inputs.lines ?? [],
+          ),
+          settlementFinance: (
+            preview?.lines ??
+            finalSettlement?.inputs.lines ??
+            []
+          ).flatMap((item) =>
+            item.financeAccountId == null
+              ? []
+              : [
+                  {
+                    accountId: item.financeAccountId,
+                    componentCode: item.componentCode,
+                  },
+                ],
+          ),
+          assessedStatutory: preview?.priorResult?.report?.statutory,
+          lockedFinanceDeductions: preview?.priorResult?.lines.filter(
+            ({ code }) => code === 'STAFF_LOAN' || code === 'ADVANCE',
+          ),
+          payrollRecoveries: {
+            priorCashPaid: preview?.priorCashPaid,
+            lockedApplications: preview?.priorResult?.employeeDeductions,
           },
-        );
+        },
+      );
       if (
         !validation.compensationVersionId ||
         !validation.preview ||
@@ -1828,34 +2110,6 @@ export class PayrollRunService {
           label: line.label.slice(0, 150 - periodLabel.length) + periodLabel,
         };
       });
-      const lockedOffice = preview?.priorResult?.employeeDeductions ?? [];
-      const employeeDeductions = await this.employeeDeductions.applications(
-        manager,
-        period,
-        row.employeeId,
-        {
-          currency: last.currency,
-          gross: validation.preview.grossPay,
-          net: PayrollMoney.fromCents(
-            PayrollMoney.toCents(validation.preview.netPay) -
-              PayrollMoney.toCents(preview?.priorCashPaid),
-          ),
-          componentCodes: lines.map(({ code }) => code),
-          payableThrough: calculation.snapshot.payableTo,
-          lockedApplications: lockedOffice,
-        },
-      );
-      const appliedLines = new Map<string, FinanceSalaryLine>();
-      for (const item of [...lockedOffice, ...employeeDeductions]) {
-        const current = appliedLines.get(item.componentCode);
-        appliedLines.set(item.componentCode, {
-          category: Line.OTHER_DEDUCTION,
-          code: item.componentCode,
-          label: item.name,
-          amount: PayrollMoney.add(current?.amount, item.amount),
-        });
-      }
-      lines.push(...appliedLines.values());
       const cashEarnings = PayrollMoney.add(
         ...validation.preview.lines
           .filter((line) => line.category === 'EARNING' && !line.nonCash)
@@ -1893,10 +2147,6 @@ export class PayrollRunService {
           amount: line.amount,
         };
       });
-      const employeeDeducted = [...lockedOffice, ...employeeDeductions].reduce(
-        (total, item) => total + PayrollMoney.toCents(item.amount),
-        0n,
-      );
       const employerContributions = PayrollMoney.add(
         ...lines
           .filter((line) => line.category === Line.EMPLOYER_CONTRIBUTION)
@@ -1925,20 +2175,28 @@ export class PayrollRunService {
         enrollmentId: row.id,
         compensationVersionId: validation.compensationVersionId,
         compensationVersionIds: versions.map((version) => version.id),
+        structureVersions: validation.structureVersions,
+        gradeVersions: validation.gradeVersions,
+        ...(overtimeSources.length && { overtimeSources }),
+        ...(attendancePremiumSources.length && { attendancePremiumSources }),
+        ...(leaveEncashmentIds.length && { leaveEncashmentIds }),
+        ...(leaveAllowanceSources.length && { leaveAllowanceSources }),
+        ...(attendancePayDays.length && { attendancePayDays }),
         currency: last.currency,
-        basicSalary:
-          lines.find(({ code }) => code === 'BASIC')?.amount ??
-          calculation.basicSalary,
+        basicSalary: lines.some(({ code }) => code === 'BASIC')
+          ? PayrollMoney.add(
+              ...lines
+                .filter(({ code }) => code === 'BASIC')
+                .map(({ amount }) => amount),
+            )
+          : calculation.basicSalary,
         proration: calculation.snapshot,
         ...(organizationalAllocations && { organizationalAllocations }),
         grossSalary: validation.preview.grossPay,
-        totalDeductions: PayrollMoney.fromCents(
-          PayrollMoney.toCents(deducted) + employeeDeducted,
-        ),
-        netSalary: PayrollMoney.fromCents(
-          PayrollMoney.toCents(validation.preview.netPay) - employeeDeducted,
-        ),
+        totalDeductions: deducted,
+        netSalary: validation.preview.netPay,
         ...(employeeDeductions.length > 0 && { employeeDeductions }),
+        ...(deferredDeductions.length > 0 && { deferredDeductions }),
         ...(arrears.length > 0 && { arrears }),
         ...(employeeRewards.length > 0 && {
           rewardAllocations: employeeRewards,
@@ -1955,9 +2213,10 @@ export class PayrollRunService {
           },
           taxableIncome: validation.preview.taxableIncome,
           statutory: validation.statutoryDetails ?? [],
+          ...(nonStatutoryPreTax && { nonStatutoryPreTax }),
           components: Object.fromEntries(
             lines.flatMap((line) => {
-              const component = componentMappings.get(line.code)?.component;
+              const component = calculationComponents.get(line.code);
               return component
                 ? [
                     [
@@ -1966,6 +2225,9 @@ export class PayrollRunService {
                         order: component.displayOrder,
                         group: component.reportGroup,
                         version: component.version,
+                        ...(component.earningRuleId != null && {
+                          earningRuleId: component.earningRuleId,
+                        }),
                       },
                     ],
                   ]
@@ -2068,6 +2330,11 @@ export class PayrollRunService {
         referenceFormat:
           settings.runReferenceFormat ?? DEFAULT_PAYROLL_REFERENCE_FORMAT,
         approvalRequired: settings.payrollApprovalRequired,
+        ...(settings.negativeNetSalaryPolicy ===
+          NegativeNetSalaryPolicyEnum.CARRY_FORWARD && {
+          carryForwardRules:
+            settings.carryForwardRules ?? DEFAULT_PAYROLL_CARRY_FORWARD_RULES,
+        }),
       },
       movements: period.reportMovements,
       excluded: [
@@ -2089,12 +2356,14 @@ export class PayrollRunService {
         ).values(),
       ],
     };
+    const fingerprintResults = results.map(
+      ({ structureVersions: _versions, gradeVersions: _grades, ...result }) =>
+        result,
+    );
     const source = {
-      results: results.map((result) => {
-        const financial = { ...result };
-        delete financial.report;
-        return financial;
-      }),
+      results: fingerprintResults.map(
+        ({ report: _report, ...financial }) => financial,
+      ),
       inputs: inputs.map((item) => item.id).sort((a, b) => a - b),
     };
     const priorSource = {
@@ -2111,13 +2380,13 @@ export class PayrollRunService {
       reportContext,
       fingerprint: enrollmentFingerprint({
         ...source,
-        results,
+        results: fingerprintResults,
         reportContext,
         fingerprints,
       }),
       previousReportFingerprint: enrollmentFingerprint({
         ...source,
-        results,
+        results: fingerprintResults,
         reportContext: previousReportContext,
         fingerprints,
       }),
@@ -2479,6 +2748,7 @@ export class PayrollRunService {
         summary: {
           period_id: input.periodId,
           employee_id: input.employeeId,
+          ...(input.earnedOn ? { earned_on: input.earnedOn } : {}),
           status: input.status,
         },
       },
@@ -2511,6 +2781,8 @@ function toPayslipLine(
     amount: string;
     category: string;
     nonCash?: true;
+    hiddenOnPayslip?: true;
+    earningRuleId?: number;
   },
   statutoryType?: StatutorySchemeTypeEnum,
 ): FinanceSalaryLine {
@@ -2550,6 +2822,10 @@ function toPayslipLine(
     code: item.code,
     label: item.name,
     amount: item.amount,
+    ...(item.hiddenOnPayslip ? { hiddenOnPayslip: true } : {}),
+    ...(item.earningRuleId == null
+      ? {}
+      : { earningRuleId: item.earningRuleId }),
   };
 }
 

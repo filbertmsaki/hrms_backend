@@ -113,7 +113,12 @@ export class TimetablesController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateTimetableDto,
   ) {
-    return this.timetablesService.update(req.user.companyId!, id, dto);
+    return this.timetablesService.update(
+      req.user.companyId!,
+      id,
+      dto,
+      req.user.id,
+    );
   }
 
   @Delete(':id')

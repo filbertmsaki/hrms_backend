@@ -2,6 +2,32 @@ import { EntityManager } from 'typeorm';
 import { AttendanceHolidayTypeEnum } from '../../attendance/holidays/enums/attendance-holiday-type.enum';
 import { NonWorkingDayLookup } from './payroll-period-generator';
 
+export async function loadPayrollScheduledWorkDates(
+  manager: EntityManager,
+  companyId: number,
+  periodId: number,
+  employeeIds: number[],
+) {
+  const dates = new Map<number, Map<string, boolean>>();
+  if (!employeeIds.length) return dates;
+  const rows = await manager.query<
+    { employee_id: number; date: string; working: boolean }[]
+  >(
+    `SELECT i.employee_id, i.attendance_date::text AS date,
+        (i.reference_data#>>'{payroll_metrics,scheduled_working_day}')::boolean AS working
+      FROM attendance_payroll_inputs i JOIN attendance_periods attendance ON attendance.id = i.attendance_period_id
+      WHERE attendance.company_id = $1 AND attendance.status = 'LOCKED' AND i.payroll_period_id = $2
+        AND i.employee_id = ANY($3) AND i.reference_data#>>'{payroll_metrics,scheduled_working_day}' IS NOT NULL`,
+    [companyId, periodId, employeeIds],
+  );
+  for (const { employee_id, date, working } of rows) {
+    const employeeDates = dates.get(employee_id) ?? new Map<string, boolean>();
+    employeeDates.set(date, working);
+    dates.set(employee_id, employeeDates);
+  }
+  return dates;
+}
+
 /**
  * Company-wide holidays that move payroll dates: public, religious and company
  * holidays (not optional ones, nor holidays marked as working days). Branch

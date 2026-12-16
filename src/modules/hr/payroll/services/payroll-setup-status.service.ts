@@ -4,6 +4,7 @@ import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-u
 import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
 import { CompanyUserRole } from '../../../companies/entities/company-user-role.entity';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
+import { Branch } from '../../branches/entities/branch.entity';
 import { HrAccessService } from '../../shared/hr-access.service';
 import { EmployeePayrollEnrollment } from '../entities/employee-payroll-enrollment.entities';
 import {
@@ -21,7 +22,17 @@ import {
 import { PayrollPolicy } from '../entities/payroll-policy.entity';
 import { PayrollSettings } from '../entities/payroll-settings.entity';
 import { SalaryComponent } from '../entities/salary-component.entity';
-import { SalaryGrade } from '../entities/salary-grade.entity';
+import {
+  EmployeeTaxCategory,
+  EmployeeTaxResidency,
+} from '../../employees/entities/employee-tax-details.entity';
+import {
+  payeCoverageOverlaps,
+  pensionFundJurisdiction,
+  statutorySkipReason,
+} from './statutory-calculator';
+import { resolveEarningRules } from './payroll-earning-rules';
+import { gradeOn, loadGradeCatalog } from './payroll-grade-timeline';
 import {
   SalaryStructure,
   SalaryStructureLine,
@@ -47,6 +58,12 @@ import {
   StatutoryVersionStatusEnum,
 } from '../payroll.enums';
 import { isoDay } from './payroll-setup.helpers';
+import { isSubmonthly } from './payroll-statutory-pay-cycle';
+import {
+  normalizePayrollJurisdiction,
+  schemeMatchesPayrollJurisdiction,
+} from './payroll-paye-jurisdiction';
+import type { SubmonthlyFrequency } from './statutory-calculator';
 import {
   approvalProblems,
   type ApprovalLevelInput,
@@ -86,12 +103,14 @@ export class PayrollSetupStatusService {
     targetDate?: string,
     calendarId?: number,
     manager?: EntityManager,
+    branchJurisdiction?: string,
   ) {
     return this.statusForCompany(
       this.hrAccessService.ensureActorCompanyId(actor),
       targetDate,
       calendarId,
       manager,
+      branchJurisdiction,
     );
   }
 
@@ -100,6 +119,7 @@ export class PayrollSetupStatusService {
     targetDate = payrollDate.format(new Date()),
     calendarId?: number,
     manager = this.dataSource.manager,
+    branchJurisdiction?: string,
   ) {
     const parsed = new Date(`${targetDate}T00:00:00Z`);
     if (
@@ -119,21 +139,24 @@ export class PayrollSetupStatusService {
       schemes,
       versions,
       components,
-      grades,
+      gradeCatalog,
       structures,
       policies,
       mappings,
       accounts,
       workflow,
       activeEnrollments,
+      branches,
     ] = await Promise.all([
       repo(PayrollSettings).findOneBy({ companyId }),
       repo(PayrollCalendar).find({ where: { companyId } }),
       repo(PayrollPeriod).find({ where: { companyId } }),
       repo(StatutoryScheme).find({ where: { companyId } }),
       repo(StatutorySchemeVersion).find({ where: { companyId } }),
-      repo(SalaryComponent).find({ where: { companyId } }),
-      repo(SalaryGrade).find({ where: { companyId } }),
+      repo(SalaryComponent)
+        .find({ where: { companyId } })
+        .then((rows) => resolveEarningRules(manager, rows, targetDate)),
+      loadGradeCatalog(manager, companyId),
       repo(SalaryStructure).find({ where: { companyId } }),
       repo(PayrollPolicy).find({ where: { companyId } }),
       repo(PayrollAccountingMapping).find({ where: { companyId } }),
@@ -148,6 +171,12 @@ export class PayrollSetupStatusService {
           status: EmployeePayrollEnrollmentStatusEnum.ACTIVE,
         },
       }),
+      branchJurisdiction
+        ? Promise.resolve<Branch[]>([])
+        : repo(Branch).find({
+            where: { company_id: companyId, status: 'active' },
+            select: { id: true, statutory_jurisdiction_code: true },
+          }),
     ]);
     const levels = workflow
       ? await repo(PayrollApprovalLevel).find({
@@ -244,8 +273,23 @@ export class PayrollSetupStatusService {
     );
 
     // 3. Statutory
-    const jurisdictionSchemes = schemes.filter(
-      (scheme) => scheme.jurisdictionCode === settings?.jurisdictionCode,
+    const branchJurisdictions = new Set(
+      (branchJurisdiction
+        ? [branchJurisdiction]
+        : [
+            settings?.jurisdictionCode,
+            ...branches.map((branch) =>
+              normalizePayrollJurisdiction(branch.statutory_jurisdiction_code),
+            ),
+          ]
+      ).filter((jurisdiction): jurisdiction is string => !!jurisdiction),
+    );
+    const jurisdictionSchemes = schemes.filter((scheme) =>
+      schemeMatchesPayrollJurisdiction(
+        scheme,
+        settings?.jurisdictionCode,
+        branchJurisdictions,
+      ),
     );
     const jurisdictionSchemeIds = new Set(
       jurisdictionSchemes.map(({ id }) => id),
@@ -255,17 +299,69 @@ export class PayrollSetupStatusService {
         jurisdictionSchemeIds.has(version.schemeId) &&
         version.status === StatutoryVersionStatusEnum.PENDING_APPROVAL,
     );
+    const frequency = selectedCalendar?.frequency;
+    const submonthlyFrequency =
+      frequency && isSubmonthly(frequency) ? frequency : undefined;
     const statutory = statutoryReadiness(
       settings,
       jurisdictionSchemes,
       versions,
-      targetDate,
+      submonthlyFrequency && targetPeriod
+        ? targetPeriod.paymentDate
+        : targetDate,
+      submonthlyFrequency,
+      branchJurisdictions,
+      branchJurisdiction ?? settings?.jurisdictionCode,
+    );
+    const incomeRules = statutory.readyVersions.filter(
+      ({ scheme }) => scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX,
+    );
+    const payeGaps = [...branchJurisdictions].flatMap((jurisdiction) =>
+      Object.values(EmployeeTaxResidency).flatMap((taxResidencyCode) =>
+        Object.values(EmployeeTaxCategory).flatMap((employmentTaxCategory) => {
+          const matching = incomeRules.filter(
+            ({ scheme, version }) =>
+              scheme.jurisdictionCode === jurisdiction &&
+              !statutorySkipReason(
+                {
+                  schemeCode: scheme.code,
+                  schemeType: scheme.schemeType,
+                  applicability: version.applicability,
+                  eligibilityRules: version.eligibilityRules,
+                },
+                {
+                  memberships: [],
+                  loanBeneficiary: false,
+                  taxResidencyCode,
+                  employmentTaxCategory,
+                  employerSector: settings?.employerSector,
+                },
+              ),
+          );
+          const ambiguous = matching.some(({ version }, index) =>
+            matching
+              .slice(index + 1)
+              .some(({ version: other }) =>
+                payeCoverageOverlaps(
+                  version.eligibilityRules,
+                  other.eligibilityRules,
+                ),
+              ),
+          );
+          return matching.length && !ambiguous
+            ? []
+            : [
+                `${jurisdiction} · ${taxResidencyCode} / ${employmentTaxCategory}: ${ambiguous ? 'multiple PAYE rules apply' : 'no approved PAYE rule'}.`,
+              ];
+        }),
+      ),
     );
     steps.push(
       step('statutory', 'Statutory configuration', {
         issues: statutory.issues,
         warnings: [
           ...statutory.warnings,
+          ...payeGaps,
           ...(pending.length
             ? [`${pending.length} statutory version(s) await approval.`]
             : []),
@@ -285,6 +381,13 @@ export class PayrollSetupStatusService {
     const componentByCode = new Map(
       activeComponents.map((component) => [component.code, component]),
     );
+    const incomeTaxSchemeCodes = new Set(
+      schemes
+        .filter(
+          (scheme) => scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX,
+        )
+        .map((scheme) => scheme.code),
+    );
     const hasBasic = activeComponents.some(
       (item) =>
         item.code === 'BASIC' &&
@@ -301,7 +404,10 @@ export class PayrollSetupStatusService {
           const component = code ? componentByCode.get(code) : undefined;
           return (
             component?.category === category &&
-            component.statutorySchemeCode === scheme.code
+            (component.statutorySchemeCode === scheme.code ||
+              (category === SalaryComponentCategoryEnum.DEDUCTION &&
+                scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
+                incomeTaxSchemeCodes.has(component.statutorySchemeCode ?? '')))
           );
         };
         const employeeShare =
@@ -354,8 +460,10 @@ export class PayrollSetupStatusService {
     );
 
     // 5. Grades
-    const activeGrades = grades.filter(
-      (item) => item.status === PayrollRecordStatusEnum.ACTIVE,
+    const activeGrades = gradeCatalog.grades.filter(
+      (item) =>
+        gradeOn(gradeCatalog, item.id, targetDate)?.status ===
+        PayrollRecordStatusEnum.ACTIVE,
     );
     steps.push(
       step('grades', 'Salary grades', {
@@ -390,11 +498,9 @@ export class PayrollSetupStatusService {
         !activeGradeIds.has(structure.salaryGradeId)
           ? [`${structure.code} is assigned to an inactive salary grade.`]
           : []),
-        ...(settings &&
-        (structure.currency !== settings.currency ||
-          structure.frequency !== settings.payrollFrequency)
+        ...(settings && structure.currency !== settings.currency
           ? [
-              `${structure.code} has a different currency or frequency from General settings.`,
+              `${structure.code} has a different currency from General settings.`,
             ]
           : []),
         ...(structureLines.filter(
@@ -538,11 +644,16 @@ function step(
   };
 }
 
-function statutoryReadiness(
+export function statutoryReadiness(
   settings: PayrollSettings | null,
   schemes: StatutoryScheme[],
   versions: StatutorySchemeVersion[],
   targetDate: string,
+  frequency?: SubmonthlyFrequency,
+  branchJurisdictions: ReadonlySet<string> = new Set(
+    settings?.jurisdictionCode ? [settings.jurisdictionCode] : [],
+  ),
+  requiredPensionJurisdiction = settings?.jurisdictionCode,
 ) {
   const issues: string[] = [];
   const warnings: string[] = [];
@@ -552,19 +663,10 @@ function statutoryReadiness(
   }> = [];
   const requiredCodes = new Set<string>();
   if (settings?.jurisdictionCode === 'TZ_MAINLAND') {
-    if (settings.employerSector === 'PRIVATE') requiredCodes.add('NSSF');
-    if (settings.employerSector === 'PUBLIC') requiredCodes.add('PSSSF');
     requiredCodes.add('SDL');
     requiredCodes.add('WCF');
   }
-  if (settings?.jurisdictionCode === 'TZ_ZANZIBAR') requiredCodes.add('ZSSF');
 
-  if (
-    !schemes.some(
-      (scheme) => scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX,
-    )
-  )
-    issues.push('Configure an income tax scheme for the payroll jurisdiction.');
   for (const code of requiredCodes) {
     if (!schemes.some((scheme) => scheme.code === code))
       issues.push(`Configure the ${code} scheme for the payroll jurisdiction.`);
@@ -572,11 +674,14 @@ function statutoryReadiness(
 
   const sector = settings?.employerSector;
   for (const scheme of schemes) {
-    if (
-      (scheme.code === 'PSSSF' && sector === 'PRIVATE') ||
-      (scheme.code === 'NSSF' && sector === 'PUBLIC')
-    )
+    const isPension = scheme.schemeType === StatutorySchemeTypeEnum.PENSION;
+    const fundJurisdiction = isPension && pensionFundJurisdiction(scheme.code);
+    if (fundJurisdiction && fundJurisdiction !== scheme.jurisdictionCode) {
+      warnings.push(
+        `${scheme.code} must be configured in ${fundJurisdiction}.`,
+      );
       continue;
+    }
     const approved = versions.filter(
       (version) =>
         version.schemeId === scheme.id &&
@@ -590,22 +695,50 @@ function statutoryReadiness(
         !version.eligibilityRules?.sector ||
         version.eligibilityRules.sector === sector,
     );
-    const required =
-      requiredCodes.has(scheme.code) ||
-      scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX;
+    const isPaye = scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX;
+    const required = requiredCodes.has(scheme.code);
     if (!required && approved.length && !applicable.length) continue;
 
     if (!scheme.isActive) {
       (required ? issues : warnings).push(`${scheme.code} is inactive.`);
     } else if (applicable.length !== 1) {
-      issues.push(
+      (isPension || (isPaye && !applicable.length) ? warnings : issues).push(
         applicable.length
           ? `${scheme.code} has overlapping approved rates on ${targetDate}.`
           : `${scheme.code} needs verified, approved rates effective on ${targetDate}.`,
       );
+    } else if (
+      frequency &&
+      !applicable[0].payCycleRules?.some((rule) => rule.frequency === frequency)
+    ) {
+      (isPaye || isPension ? warnings : issues).push(
+        `${scheme.code} needs an approved ${frequency.toLowerCase()} calculation rule effective on ${targetDate}.`,
+      );
     } else {
       readyVersions.push({ scheme, version: applicable[0] });
     }
+  }
+  for (const jurisdiction of branchJurisdictions) {
+    if (
+      readyVersions.some(
+        ({ scheme }) =>
+          scheme.schemeType === StatutorySchemeTypeEnum.PENSION &&
+          scheme.jurisdictionCode === jurisdiction,
+      )
+    )
+      continue;
+    (jurisdiction === requiredPensionJurisdiction ? issues : warnings).push(
+      `Approve an active pension rule for ${jurisdiction} on ${targetDate}${frequency ? ` with a ${frequency.toLowerCase()} calculation rule` : ''}.`,
+    );
+  }
+  if (
+    !readyVersions.some(
+      ({ scheme }) => scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX,
+    )
+  ) {
+    issues.push(
+      `Approve an active PAYE rule for ${frequency ? `${frequency.toLowerCase()} payroll in ` : ''}the payroll jurisdiction on ${targetDate}.`,
+    );
   }
   return { issues, warnings, readyVersions };
 }

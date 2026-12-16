@@ -24,6 +24,13 @@ import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import {
   AuthorizeProposedRecoveryDto,
+  DeductionControlsDto,
+  DeductionPayeeDto,
+  DeductionPaymentEvidenceDto,
+  LinkDeductionObligationsDto,
+  RecordDeductionRemittanceDto,
+  SaveDeductionLossReviewDto,
+  TransferDeductionDto,
   DecideEmployeeDeductionDto,
   DraftDeductionCategoryDto,
   DraftEmployeeDeductionDto,
@@ -48,6 +55,151 @@ type Authed = Request & { user: AuthenticatedUser };
 @UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
 export class EmployeeDeductionsController {
   constructor(private readonly deductions: EmployeeDeductionsService) {}
+
+  @Get('deduction-controls')
+  @Permissions('payroll:deductions-read')
+  controls(@Req() req: Authed) {
+    return this.deductions.deductionControls(req.user);
+  }
+
+  @Post('deduction-controls')
+  @Permissions('payroll:config')
+  saveControls(@Req() req: Authed, @Body() dto: DeductionControlsDto) {
+    return this.deductions.saveDeductionControls(req.user, dto);
+  }
+
+  @Get('deduction-obligations/employees')
+  @Permissions('payroll:deductions-read')
+  obligationEmployees(
+    @Req() req: Authed,
+    @Query('search', new DefaultValuePipe('')) search: string,
+  ) {
+    return this.deductions.obligationEmployees(req.user, search);
+  }
+
+  @Get('deduction-obligations/:employeeId')
+  @Permissions('payroll:deductions-read')
+  obligations(
+    @Req() req: Authed,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+  ) {
+    return this.deductions.obligationOverview(req.user, employeeId);
+  }
+
+  @Post('deduction-obligations')
+  @Permissions('payroll:deductions-read', 'payroll:deductions-adjust')
+  linkObligations(
+    @Req() req: Authed,
+    @Body() dto: LinkDeductionObligationsDto,
+  ) {
+    return this.deductions.linkObligations(req.user, dto);
+  }
+
+  @Get('deduction-remittances')
+  @Permissions('payroll:deductions-read')
+  payees(@Req() req: Authed) {
+    return this.deductions.payeeWorkspace(req.user);
+  }
+
+  @Get('deduction-remittances.xlsx')
+  @Permissions('payroll:deductions-read', 'payroll:runs-export')
+  async exportRemittances(@Req() req: Authed, @Res() res: Response) {
+    const workbook = new ExcelJS.Workbook();
+    const { payables, journal } = await this.deductions.exportPayeeWorkspace(
+      req.user,
+    );
+    const payablesSheet = workbook.addWorksheet('Beneficiary balances');
+    payablesSheet.addRow([
+      'Beneficiary',
+      'Beneficiary reference',
+      'Employee',
+      'Component',
+      'Payroll run',
+      'Exit settlement',
+      'Due on',
+      'Currency',
+      'Withheld',
+      'Collected',
+      'Remitted',
+      'Refunded',
+      'Outstanding',
+    ]);
+    for (const p of payables)
+      payablesSheet.addRow([
+        p.payee_name,
+        p.payee_reference,
+        p.employee_no,
+        p.component_code,
+        p.run_id,
+        p.settlement_id,
+        p.due_date,
+        p.currency,
+        excelPayrollAmount(PayrollMoney.toCents(p.amount)),
+        p.collected,
+        excelPayrollAmount(PayrollMoney.toCents(p.remitted)),
+        excelPayrollAmount(PayrollMoney.toCents(p.refunded)),
+        excelPayrollAmount(PayrollMoney.toCents(p.outstanding)),
+      ]);
+    const cash = workbook.addWorksheet('Remittance and refund journal');
+    cash.addRow([
+      'Reference',
+      'Paid on',
+      'Refund',
+      'Reverses',
+      'Payable',
+      'Beneficiary',
+      'Debit account',
+      'Credit account',
+      'Currency',
+      'Amount',
+    ]);
+    for (const row of journal)
+      cash.addRow([
+        row.reference,
+        row.paid_on,
+        row.refund_id,
+        row.reverses_id,
+        row.payable_id,
+        row.payee_name,
+        row.debit_account,
+        row.credit_account,
+        row.currency,
+        excelPayrollAmount(PayrollMoney.toCents(row.amount)),
+      ]);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="deduction-remittances-and-refunds.xlsx"',
+    );
+    await workbook.xlsx.write(res);
+    res.end();
+  }
+
+  @Post('deduction-payees')
+  @Permissions('payroll:config')
+  savePayee(@Req() req: Authed, @Body() dto: DeductionPayeeDto) {
+    return this.deductions.savePayee(req.user, dto);
+  }
+
+  @Post('deduction-remittances')
+  @Permissions('payroll:deductions-read', 'payroll:payments-confirm')
+  remit(@Req() req: Authed, @Body() dto: RecordDeductionRemittanceDto) {
+    return this.deductions.remit(req.user, dto);
+  }
+
+  @Post('deduction-remittances/:id/reversal')
+  @Permissions('payroll:deductions-read', 'payroll:payments-confirm')
+  reverseRemittance(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DeductionPaymentEvidenceDto,
+  ) {
+    return this.deductions.reverseRemittance(req.user, id, dto);
+  }
 
   @Get('my-deductions')
   @Permissions('payroll:payslips-self')
@@ -283,6 +435,32 @@ export class EmployeeDeductionsController {
   @Permissions('payroll:deductions-read')
   history(@Req() req: Authed, @Param('id', ParseIntPipe) id: number) {
     return this.deductions.history(req.user, id);
+  }
+
+  @Post('employee-deductions/:id/loss-review')
+  @PermissionsAny('payroll:deductions-prepare', 'payroll:deductions-approve')
+  recordLossReview(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SaveDeductionLossReviewDto,
+  ) {
+    return this.deductions.lossReview(req.user, id, dto);
+  }
+
+  @Get('employee-deductions/:id/transfer-options')
+  @Permissions('payroll:deductions-adjust')
+  transferOptions(@Req() req: Authed, @Param('id', ParseIntPipe) id: number) {
+    return this.deductions.transferOptions(req.user, id);
+  }
+
+  @Post('employee-deductions/:id/transfer')
+  @Permissions('payroll:deductions-adjust')
+  transfer(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: TransferDeductionDto,
+  ) {
+    return this.deductions.transferDeduction(req.user, id, dto);
   }
 
   @Post('employee-deductions/:id/repayments')

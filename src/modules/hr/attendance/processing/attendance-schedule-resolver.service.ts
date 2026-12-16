@@ -1328,7 +1328,7 @@ export class AttendanceScheduleResolverService {
         shift.allowLateCheckout ?? globalConfig.allowLateCheckout,
       autoAbsentIfNoCheckin:
         shift.autoMarkAbsent ?? globalConfig.autoAbsentIfNoCheckin,
-      allowOvertime: shift.allowOvertime,
+      allowOvertime: shift.allowOvertime ?? globalConfig.allowOvertime,
       overtimeStartAfterMinutes:
         shift.overtimeStartAfterMinutes ??
         globalConfig.overtimeStartAfterMinutes,

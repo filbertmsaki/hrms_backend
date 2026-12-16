@@ -291,6 +291,22 @@ describe('validateEnrollment', () => {
     expect(toValidationSummary(result)).not.toHaveProperty('preview');
   });
 
+  it('blocks payroll readiness when the employee has no approved PAYE coverage', () => {
+    const result = run((input) => {
+      input.requirePayeCoverage = true;
+      input.profile!.employmentTaxCategory = 'SECONDARY_EMPLOYMENT';
+    });
+    expect(result.ready).toBe(false);
+    expect(check(result, 'STATUTORY_PAY_CYCLE')).toMatchObject({
+      passed: false,
+      severity: 'ERROR',
+      message: expect.stringContaining('No approved PAYE rule'),
+    });
+    expect(
+      result.preview?.statutory.map((item) => item.schemeCode),
+    ).not.toContain('PAYE');
+  });
+
   it('includes authorized deductions and premiums before checking net pay', () => {
     const result = run((input) => {
       input.additionalLines = [

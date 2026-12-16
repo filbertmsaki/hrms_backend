@@ -9,6 +9,10 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, MoreThan, Repository } from 'typeorm';
+import {
+  employeeBranchPayrollJurisdiction,
+  usesBranchPayrollJurisdiction,
+} from './payroll-paye-jurisdiction';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import {
   activeRoleAssignmentSql,
@@ -42,11 +46,13 @@ import {
   PayrollProfileQueryDto,
   SalaryComponentOverrideDto,
   SalaryProposalDto,
+  SalaryGradeOptionsDto,
   UpsertEmployeePayrollProfileDto,
 } from '../dto/employee-salary.dto';
 import { EmployeePayrollProfile } from '../entities/employee-payroll-profile.entity';
 import {
   EmployeePayrollEnrollmentStatusEnum,
+  PayrollRecordStatusEnum,
   SalaryStructureStatusEnum,
   StatutoryApplicabilityEnum,
   StatutorySchemeTypeEnum,
@@ -57,6 +63,11 @@ import { PayrollAuditLog } from '../entities/payroll-audit-log.entity';
 import { PayrollAuditService } from './payroll-audit.service';
 import { PayrollMoney } from './payroll-money.util';
 import {
+  assertPayrollGradeSalary,
+  loadEmployeeGradeContext,
+  loadGradeCatalog,
+} from './payroll-grade-timeline';
+import {
   replacesPlaceholder,
   resolveEmployeePayrollComponents,
 } from './employee-payroll-components.service';
@@ -65,12 +76,19 @@ import {
   fitSalaryOverridesToStructure,
   normalizeSalaryOverrideInputs,
 } from './salary-breakdown';
+import { loadApprovedPayeReliefs } from './paye-approved-inputs';
 import { earningsRounding } from './payroll-period-settings';
 import {
+  assertStructureEligibility,
+  loadSalaryStructureEmploymentTypes,
   ResolvedSalaryStructure,
   SalaryStructureResolver,
 } from './salary-structures.service';
 import { StatutoryConfigurationService } from './statutory-configuration.service';
+import {
+  loadStudentLoanLimits,
+  studentLoanMembershipIds,
+} from './payroll-student-loan-statements';
 import { payrollSelfApprovalAllowed } from './payroll-self-approval';
 import {
   assertExpectedVersion,
@@ -199,7 +217,8 @@ export class EmployeePayrollProfileService {
 
     profile.paymentMethod = dto.payment_method?.trim() ?? 'BANK_TRANSFER';
     profile.currency = (dto.currency ?? 'TZS').trim().toUpperCase();
-    profile.payFrequency = dto.pay_frequency?.trim() ?? 'MONTHLY';
+    profile.payFrequency =
+      dto.pay_frequency?.trim() ?? existing?.payFrequency ?? 'MONTHLY';
     // Enrollment activation owns payroll eligibility. A saved profile alone
     // does not put an employee on payroll.
     profile.payrollEnabled = existing?.payrollEnabled ?? false;
@@ -548,6 +567,21 @@ export class EmployeeSalaryService {
       ...item,
       approval: this.approvalDetails(item, people),
     });
+    const manager = this.compensationRepository.manager;
+    const grade = resolved
+      ? (
+          await loadEmployeeGradeContext(
+            manager,
+            employee,
+            await loadGradeCatalog(manager, companyId),
+          )
+        ).on(
+          current && current.effectiveFrom > onDate
+            ? current.effectiveFrom
+            : onDate,
+          resolved.structure.salaryGradeId,
+        ).grade
+      : null;
     return {
       employee: {
         id: employee.id,
@@ -572,13 +606,13 @@ export class EmployeeSalaryService {
             currency: resolved.structure.currency,
             effective_from: resolved.structure.effectiveFrom,
             effective_to: resolved.structure.effectiveTo,
-            grade: resolved.structure.salaryGrade
+            grade: grade
               ? {
-                  code: resolved.structure.salaryGrade.code,
-                  name: resolved.structure.salaryGrade.name,
-                  minimum: resolved.structure.salaryGrade.minimumAmount,
-                  midpoint: resolved.structure.salaryGrade.midpointAmount,
-                  maximum: resolved.structure.salaryGrade.maximumAmount,
+                  code: grade.code,
+                  name: grade.name,
+                  minimum: grade.minimumAmount,
+                  midpoint: grade.midpointAmount,
+                  maximum: grade.maximumAmount,
                 }
               : null,
           }
@@ -685,6 +719,12 @@ export class EmployeeSalaryService {
             `No active version of salary structure ${code} is effective on ${dto.effective_from}.`,
           );
         }
+        await assertStructureEligibility(
+          manager,
+          resolved.structure,
+          employee,
+          dto.effective_from,
+        );
         const { minimumBasic, maximumBasic } = resolved.structure;
         if (
           (minimumBasic &&
@@ -706,6 +746,17 @@ export class EmployeeSalaryService {
             `Salary currency ${currency} does not match structure currency ${resolved.structure.currency}.`,
           );
         }
+        const grade = await assertPayrollGradeSalary(
+          manager,
+          employee,
+          dto.effective_from,
+          resolved.structure.salaryGradeId,
+          {
+            amount: dto.base_salary,
+            currency,
+            step: dto.salary_step_number,
+          },
+        );
         const version = await repository.save(
           repository.create({
             companyId,
@@ -714,6 +765,9 @@ export class EmployeeSalaryService {
             baseSalary: PayrollMoney.add(dto.base_salary),
             currency,
             salaryStructureCode: code,
+            salaryStepNumber: dto.salary_step_number ?? null,
+            salaryStepGradeId: dto.salary_step_number ? grade!.id : null,
+            salaryStepSince: dto.salary_step_number ? dto.effective_from : null,
             componentOverrides: normalizeSalaryOverrides(
               dto.component_overrides,
               resolved,
@@ -772,6 +826,49 @@ export class EmployeeSalaryService {
     return { compensation: saved, status: saved.status };
   }
 
+  async gradeOptions(
+    actor: AuthenticatedUser,
+    employeeId: number,
+    dto: SalaryGradeOptionsDto,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const employee = await this.findEmployee(companyId, employeeId);
+    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+    const structure = await this.structureResolver.resolve(
+      companyId,
+      normalizeStructureCode(dto.salary_structure_code),
+      dto.effective_from,
+    );
+    if (!structure) return { grade: null, conflict: false };
+    const manager = this.compensationRepository.manager;
+    const context = await loadEmployeeGradeContext(
+      manager,
+      employee,
+      await loadGradeCatalog(manager, companyId),
+    );
+    const { grade, conflict } = context.on(
+      dto.effective_from,
+      structure.structure.salaryGradeId,
+      null,
+      {
+        positionId: dto.position_id,
+        employmentGradeId: dto.employment_grade_id,
+      },
+    );
+    return {
+      grade: grade && {
+        id: grade.id,
+        code: grade.code,
+        name: grade.name,
+        versionNumber: grade.versionNumber,
+        currency: grade.currency,
+        steps:
+          grade.status === PayrollRecordStatusEnum.ACTIVE ? grade.steps : [],
+      },
+      conflict,
+    };
+  }
+
   async previewProposal(
     actor: AuthenticatedUser,
     employeeId: number,
@@ -785,13 +882,16 @@ export class EmployeeSalaryService {
       normalizeStructureCode(dto.salary_structure_code),
       dto.effective_from,
     );
-    if (
-      !resolved ||
-      resolved.structure.status !== SalaryStructureStatusEnum.ACTIVE
-    )
+    if (!resolved)
       throw new BadRequestException(
         'Choose an approved salary structure effective on this date.',
       );
+    await assertStructureEligibility(
+      this.compensationRepository.manager,
+      resolved.structure,
+      employee,
+      dto.effective_from,
+    );
     const { currency, minimumBasic, maximumBasic } = resolved.structure;
     const basic = PayrollMoney.toCents(dto.base_salary);
     if (
@@ -802,6 +902,17 @@ export class EmployeeSalaryService {
       throw new BadRequestException(
         'Enter a positive basic salary within the structure range.',
       );
+    const grade = await assertPayrollGradeSalary(
+      this.compensationRepository.manager,
+      employee,
+      dto.effective_from,
+      resolved.structure.salaryGradeId,
+      { amount: dto.base_salary, currency, step: dto.salary_step_number },
+      {
+        positionId: dto.position_id,
+        employmentGradeId: dto.employment_grade_id,
+      },
+    );
     const proposal = this.compensationRepository.create({
       companyId,
       employeeId,
@@ -823,6 +934,11 @@ export class EmployeeSalaryService {
     });
     return {
       currency,
+      grade: grade && {
+        code: grade.code,
+        version: grade.versionNumber,
+        steps: grade.steps,
+      },
       breakdown: {
         basic_salary: PayrollMoney.add(dto.base_salary),
         as_of: dto.effective_from,
@@ -971,6 +1087,46 @@ export class EmployeeSalaryService {
       pending.employeeId,
       pending.effectiveFrom,
     );
+    if (pending.salaryStructureCode) {
+      const resolved = await this.structureResolver.resolve(
+        pending.companyId,
+        pending.salaryStructureCode,
+        pending.effectiveFrom,
+        manager,
+      );
+      if (
+        !resolved ||
+        resolved.structure.status !== SalaryStructureStatusEnum.ACTIVE
+      )
+        throw new ConflictException(
+          'The starting salary structure must be active and effective before approval.',
+        );
+      const employee = await manager.getRepository(Employee).findOneByOrFail({
+        id: pending.employeeId,
+        company_id: pending.companyId,
+      });
+      await assertStructureEligibility(
+        manager,
+        resolved.structure,
+        employee,
+        pending.effectiveFrom,
+      );
+      const grade = await assertPayrollGradeSalary(
+        manager,
+        employee,
+        pending.effectiveFrom,
+        resolved.structure.salaryGradeId,
+        {
+          amount: pending.baseSalary,
+          currency: pending.currency,
+          step: pending.salaryStepNumber,
+        },
+      );
+      if (pending.salaryStepNumber && grade?.id !== pending.salaryStepGradeId)
+        throw new ConflictException(
+          'The payroll grade changed. Submit the starting salary again.',
+        );
+    }
     pending.salarySnapshot = await this.snapshot(manager, pending);
     if (!pending.salarySnapshot)
       throw new ConflictException(
@@ -1238,29 +1394,64 @@ export class EmployeeSalaryService {
   ) {
     if (!resolved) return null;
     const { companyId, employeeId } = compensation;
-    const [
-      employee,
-      settings,
-      statutorySchemes,
-      employerHeadcount,
-      individual,
-    ] = await Promise.all([
-      manager
-        .getRepository(Employee)
-        .findOneByOrFail({ id: employeeId, company_id: companyId }),
-      manager.getRepository(PayrollSettings).findOneBy({ companyId }),
-      this.statutoryService.effectiveSchemeInputs(companyId, onDate, manager),
-      countPayrollEmployerHeadcount(manager, companyId, onDate),
-      resolveEmployeePayrollComponents(manager, companyId, employeeId, onDate),
+    const [employee, settings, employerHeadcount, individual] =
+      await Promise.all([
+        manager
+          .getRepository(Employee)
+          .findOneByOrFail({ id: employeeId, company_id: companyId }),
+        manager.getRepository(PayrollSettings).findOneBy({ companyId }),
+        countPayrollEmployerHeadcount(manager, companyId, onDate),
+        resolveEmployeePayrollComponents(
+          manager,
+          companyId,
+          employeeId,
+          onDate,
+        ),
+      ]);
+    const [payrollData, branchPayroll] = await Promise.all([
+      resolveEmployeePayrollData(manager, employee, onDate),
+      employeeBranchPayrollJurisdiction(manager, employee, onDate),
     ]);
-    const payrollData = await resolveEmployeePayrollData(
-      manager,
-      employee,
+    const companyJurisdiction = settings?.jurisdictionCode ?? 'TZ_MAINLAND';
+    const payeJurisdiction = branchPayroll.jurisdiction ?? companyJurisdiction;
+    const effectiveSchemes = await this.statutoryService.effectiveSchemeInputs(
+      companyId,
       onDate,
+      manager,
+      {
+        companyJurisdiction,
+        branchJurisdiction: payeJurisdiction,
+      },
     );
+    const statutorySchemes = branchPayroll.problem
+      ? effectiveSchemes.filter(
+          ({ schemeType }) => !usesBranchPayrollJurisdiction(schemeType),
+        )
+      : effectiveSchemes;
+    const employmentType = resolved.lines.some(
+      (line) => line.applicableEmploymentType,
+    )
+      ? (await loadSalaryStructureEmploymentTypes(manager, employee)).on(onDate)
+      : employee.employment_type;
     const memberships = payrollData.memberships.map(
       (entry) => entry.schemeCode,
     );
+    const studentLoanLimits = await loadStudentLoanLimits(
+      manager,
+      companyId,
+      employeeId,
+      studentLoanMembershipIds(payrollData.memberships, statutorySchemes),
+      onDate,
+    );
+    const payeReliefs = await loadApprovedPayeReliefs(manager, {
+      companyId,
+      employeeId,
+      jurisdiction: branchPayroll.problem ? undefined : payeJurisdiction,
+      date: onDate,
+      currency: compensation.currency,
+      residency: payrollData.tax?.taxResidencyCode,
+      employmentCategory: payrollData.tax?.employmentTaxCategory,
+    });
     const additions = individual.lines.filter(({ component }) => {
       if (
         !resolved.lines.some(
@@ -1290,7 +1481,12 @@ export class EmployeeSalaryService {
       statutorySchemes,
       statutoryContext: {
         memberships,
+        pensionMemberships: payrollData.memberships,
+        pensionJurisdiction: branchPayroll.problem
+          ? undefined
+          : payeJurisdiction,
         loanSchemeCodes: memberships,
+        studentLoanLimits,
         loanBeneficiary: statutorySchemes.some(
           (scheme) =>
             memberships.includes(scheme.schemeCode) &&
@@ -1299,14 +1495,21 @@ export class EmployeeSalaryService {
                 StatutoryApplicabilityEnum.LOAN_BENEFICIARIES),
         ),
         taxResidencyCode: payrollData.tax?.taxResidencyCode ?? null,
-        employmentType: employee.employment_type,
+        employmentTaxCategory: payrollData.tax?.employmentTaxCategory ?? null,
+        payeJurisdiction,
+        payeReliefs,
+        employmentType,
         employerHeadcount,
         employerSector: settings?.employerSector,
       },
     });
     return {
       ...breakdown,
-      warnings: [...breakdown.warnings, ...individual.problems],
+      warnings: [
+        ...breakdown.warnings,
+        ...individual.problems,
+        ...(branchPayroll.problem ? [branchPayroll.problem] : []),
+      ],
     };
   }
 

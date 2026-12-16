@@ -77,6 +77,10 @@ import { FieldVisitLocationEvent } from '../../work-activities/entities/field-vi
 import { AttendancePeriodsController } from './attendance-periods.controller';
 import { AttendancePeriodsService } from './attendance-periods.service';
 import { AttendancePunchImportService } from './attendance-punch-import.service';
+import { AttendanceReviewQueueController } from './attendance-review-queue.controller';
+import { AttendanceReviewQueueService } from './attendance-review-queue.service';
+import { AttendanceScheduleCalendarController } from './attendance-schedule-calendar.controller';
+import { AttendanceScheduleCalendarService } from './attendance-schedule-calendar.service';
 import { AttendanceScopeAssignmentsService } from './attendance-scope-assignments.service';
 import { AttendanceScopeAssignmentsController } from './attendance-scope-assignments.controller';
 
@@ -130,6 +134,8 @@ import { AttendanceScopeAssignmentsController } from './attendance-scope-assignm
     AttendanceBusinessTripsController,
     AttendanceRetentionGovernanceController,
     AttendancePeriodsController,
+    AttendanceReviewQueueController,
+    AttendanceScheduleCalendarController,
     AttendanceScopeAssignmentsController,
     WorkforceConfigurationVersionsController,
     WorkforceWorkingTimeController,
@@ -159,6 +165,8 @@ import { AttendanceScopeAssignmentsController } from './attendance-scope-assignm
     AttendanceRetentionGovernanceService,
     AttendancePeriodsService,
     AttendancePunchImportService,
+    AttendanceReviewQueueService,
+    AttendanceScheduleCalendarService,
     AttendanceScopeAssignmentsService,
     AttendanceCompanyConfigService,
     AttendanceReportCsvService,
@@ -180,6 +188,7 @@ import { AttendanceScopeAssignmentsController } from './attendance-scope-assignm
     AttendanceRecalculationService,
     AttendanceReportPreflightService,
     PostgresAdvisoryLockService,
+    WorkforceConfigurationVersionsService,
     TypeOrmModule,
   ],
 })

@@ -8,7 +8,7 @@ import {
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import ExcelJS from 'exceljs';
-import type { EntityManager } from 'typeorm';
+import { type EntityManager, In } from 'typeorm';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { NotificationsService } from '../../../notifications/notifications.service';
@@ -17,10 +17,31 @@ import { HrAccessService } from '../../shared/hr-access.service';
 import type {
   PayrollSettlementDto,
   PayrollStatementDto,
+  ReviewPayrollPaymentMonthsDto,
+  WithdrawPayrollPaymentMonthReviewDto,
 } from '../dto/payroll-run.dto';
-import type { PayrollRun } from '../entities/payroll-run.entity';
+import type {
+  PayrollRun,
+  PayrollRunResult,
+} from '../entities/payroll-run.entity';
+import { StatutoryScheme } from '../entities/statutory.entities';
+import { StatutorySchemeTypeEnum } from '../payroll.enums';
 import { PayrollAuditService } from './payroll-audit.service';
 import { PayrollMoney } from './payroll-money.util';
+import {
+  assertPaymentMonthReviewWindow,
+  paymentMonthReviewLines,
+  paymentMonthSpecial,
+  paymentMonthSpecialMatches,
+  VERIFIED_TRANSFERRED_WAGE_PAYMENTS,
+  validatePaymentMonthAllocations,
+  validatePaymentMonthEarnings,
+  type PaymentMonthAllocation,
+  type PaymentMonthReview,
+} from './payroll-payment-month-review';
+import type { HistoricalPayeCalculation } from './historical-paye-calculation';
+import type { StatutoryLine } from './statutory-calculator';
+import { loadEffectiveStatutorySchemes } from './statutory-configuration.service';
 import { payrollAdjustmentChannels } from './payroll-adjustment-reminders.service';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 import { PublishedPayslipService } from './published-payslip.service';
@@ -58,6 +79,7 @@ type Entry = {
   evidence: string | null;
   transactionKey: string | null;
   reversesId: number | null;
+  recordedBy: number;
 };
 
 type Obligation = {
@@ -72,6 +94,66 @@ type Obligation = {
 
 const money = (value: bigint) => PayrollMoney.fromCents(value);
 const cents = (value?: string) => PayrollMoney.toCents(value);
+type ReconciledStatutoryLine = {
+  employee_id: number;
+  scheme_code: string;
+  employee: string;
+  employer: string;
+  calculation?: HistoricalPayeCalculation;
+};
+
+function filingEarnings(
+  result: PayrollRunResult,
+  calculation?: HistoricalPayeCalculation,
+) {
+  return {
+    basicSalary: PayrollMoney.add(
+      result.basicSalary,
+      calculation?.basic_pay_delta,
+    ),
+    grossSalary: PayrollMoney.add(
+      result.grossSalary,
+      calculation?.gross_pay_delta,
+    ),
+    nonCashBenefits: PayrollMoney.add(
+      calculation?.non_cash_benefits_delta,
+      ...(result.lines ?? [])
+        .filter(({ category }) => category === 'NON_CASH_BENEFIT')
+        .map(({ amount }) => amount),
+    ),
+    report: {
+      nonStatutoryPreTax: PayrollMoney.add(
+        result.report?.nonStatutoryPreTax,
+        calculation?.pre_tax_deductions_delta,
+      ),
+    },
+  };
+}
+
+function correctedPaymentMonthLine(
+  line: StatutoryLine,
+  correction?: ReconciledStatutoryLine,
+): StatutoryLine {
+  if (!correction) return line;
+  const calculation = correction.calculation;
+  return {
+    ...line,
+    employee_amount: correction.employee,
+    employer_amount: correction.employer,
+    ...(calculation?.adjustments?.length && {
+      base_amount: calculation.assessed_base,
+      ...(line.pay_cycle && {
+        pay_cycle: {
+          ...line.pay_cycle,
+          eligible_base: calculation.eligible_base,
+        },
+      }),
+      ...(calculation.separate_assessment && {
+        paye_special: calculation.separate_assessment,
+      }),
+    }),
+  };
+}
 const digest = (...inputs: unknown[]) =>
   createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
 const bankKey = (source: string, reference: string) =>
@@ -101,8 +183,10 @@ function listObligations(run: PayrollRun): Obligation[] {
         const basis = new Date(
           `${rule.basis === 'PAYMENT_DATE' ? period.paymentDate : period.endDate}T00:00:00Z`,
         );
-        if (rule.type === 'NEXT_MONTH_END') {
+        if (rule.type === 'NEXT_MONTH_END' || rule.type === 'NEXT_MONTH_DAY') {
           basis.setUTCMonth(basis.getUTCMonth() + 2, 0);
+          if (rule.type === 'NEXT_MONTH_DAY')
+            basis.setUTCDate(Math.min(rule.days ?? 1, basis.getUTCDate()));
         } else {
           basis.setUTCDate(basis.getUTCDate() + (rule.days ?? 0));
         }
@@ -133,6 +217,31 @@ function listObligations(run: PayrollRun): Obligation[] {
   ];
 }
 
+function activePayments(history: Entry[]) {
+  const reversed = new Set(history.map(({ reversesId }) => reversesId));
+  return history.filter(
+    ({ kind, id }) => kind === 'SETTLEMENT' && !reversed.has(id),
+  );
+}
+
+function paymentMonthDates(
+  scheduled: string,
+  payments: Entry[],
+  boundary: 'first' | 'last' = 'last',
+) {
+  const scheduledMonth = scheduled.slice(0, 7);
+  const dates = new Map<string, string>();
+  if (boundary === 'first') dates.set(scheduledMonth, scheduled);
+  for (const { date } of payments) {
+    const month = date.slice(0, 7);
+    const prior = dates.get(month);
+    if (!prior || (boundary === 'first' ? date < prior : date > prior))
+      dates.set(month, date);
+  }
+  if (!dates.has(scheduledMonth)) dates.set(scheduledMonth, scheduled);
+  return dates;
+}
+
 @Injectable()
 export class PayrollSettlementService {
   constructor(
@@ -149,15 +258,35 @@ export class PayrollSettlementService {
     return manager.query<Entry[]>(
       `
       SELECT id, target, currency, amount, kind, settlement_date::text AS date, reference, evidence,
-             transaction_key AS "transactionKey", reverses_id AS "reversesId"
+             transaction_key AS "transactionKey", reverses_id AS "reversesId", recorded_by AS "recordedBy"
       FROM payroll_settlement_entries WHERE company_id = $1 AND run_id = $2 ORDER BY id
     `,
       [run.companyId, run.id],
     );
   }
 
+  private corrections(
+    manager: EntityManager,
+    run: PayrollRun,
+    employeeId?: number,
+  ) {
+    return manager.query<ReconciledStatutoryLine[]>(
+      `
+      SELECT DISTINCT ON (employee_id, scheme_code) employee_id, scheme_code, corrected_employee::text AS employee,
+        corrected_employer::text AS employer, paye_calculation AS calculation
+      FROM payroll_statutory_corrections
+      WHERE company_id = $1 AND source_run_id = $2 AND ($3::int IS NULL OR employee_id = $3) AND status = 'RECONCILED'
+      ORDER BY employee_id, scheme_code, id DESC
+    `,
+      [run.companyId, run.id, employeeId ?? null],
+    );
+  }
+
   async balances(manager: EntityManager, run: PayrollRun) {
     const entries = await this.entries(manager, run);
+    const payrollResults = new Map(
+      run.results.map((result) => [result.employeeId, result]),
+    );
     const corrections = await manager.query<
       { employee_id: number; reference: string; transferred: string }[]
     >(
@@ -169,6 +298,51 @@ export class PayrollSettlementService {
     );
     const transferredByEmployee = new Map(
       corrections.map((row) => [row.employee_id, row]),
+    );
+    const releasedWages = transferredByEmployee.size
+      ? await manager.query<Entry[]>(
+          `
+      SELECT id, target, currency, amount::text, settlement_date::text AS date, 'SETTLEMENT' AS kind,
+        reference, evidence, recorded_by AS "recordedBy", NULL::int AS "reversesId", NULL::text AS "transactionKey"
+      FROM (${VERIFIED_TRANSFERRED_WAGE_PAYMENTS}) transferred WHERE run_id=$2
+      ORDER BY settlement_date, id
+    `,
+          [run.companyId, run.id],
+        )
+      : [];
+    const releasedByTarget = new Map<string, Entry[]>();
+    for (const payment of releasedWages) {
+      const key = `${payment.target}:${payment.currency}`;
+      const entries = releasedByTarget.get(key) ?? [];
+      entries.push(payment);
+      releasedByTarget.set(key, entries);
+    }
+    const statutory = new Map(
+      run.results.flatMap((result) => {
+        const lines = paymentMonthReviewLines(result.report?.statutory ?? []);
+        return lines.length ? [[result.employeeId, lines] as const] : [];
+      }),
+    );
+    const reviews = statutory.size
+      ? await manager.query<PaymentMonthReview[]>(
+          `
+      SELECT id, employee_id, settlement_ids, allocations, evidence_reference, later_payroll_reference
+      FROM payroll_payment_month_reviews WHERE company_id = $1 AND run_id = $2 AND withdrawn_at IS NULL
+    `,
+          [run.companyId, run.id],
+        )
+      : [];
+    const reviewByEmployee = new Map(
+      reviews.map((review) => [review.employee_id, review]),
+    );
+    const statutoryCorrections = statutory.size
+      ? await this.corrections(manager, run)
+      : [];
+    const statutoryCorrectionByKey = new Map(
+      statutoryCorrections.map((correction) => [
+        `${correction.employee_id}:${correction.scheme_code}`,
+        correction,
+      ]),
     );
     const groups = new Map<string, Entry[]>();
     for (const entry of entries) {
@@ -188,6 +362,139 @@ export class PayrollSettlementService {
         : undefined;
       const transferred = cents(correction?.transferred);
       const outstanding = cents(item.due) - settled - transferred;
+      const lines = item.employeeId
+        ? statutory.get(item.employeeId)
+        : undefined;
+      const payCycleMonth = lines?.[0].pay_cycle?.contribution_month;
+      const scheduledMonth =
+        payCycleMonth ?? run.reportContext?.period.paymentDate.slice(0, 7);
+      const released =
+        releasedByTarget.get(`${item.target}:${item.currency}`) ?? [];
+      const payments = lines ? [...activePayments(history), ...released] : [];
+      const hasVerifiedSalary =
+        cents(item.due) ===
+        payments.reduce((total, payment) => total + cents(payment.amount), 0n);
+      const lockedResult =
+        item.employeeId == null
+          ? undefined
+          : payrollResults.get(item.employeeId);
+      const actualMonths = [
+        ...new Set(payments.map(({ date }) => date.slice(0, 7))),
+      ].sort();
+      const savedReview = item.employeeId
+        ? reviewByEmployee.get(item.employeeId)
+        : undefined;
+      const changedEvidence =
+        savedReview &&
+        (payments.length !== savedReview.settlement_ids.length ||
+          payments.some(({ id }) => !savedReview.settlement_ids.includes(id)));
+      const reviewOutdated =
+        changedEvidence ||
+        (savedReview &&
+          lines?.some((original) => {
+            const correction = statutoryCorrectionByKey.get(
+              `${item.employeeId}:${original.scheme_code}`,
+            );
+            const line = correctedPaymentMonthLine(original, correction);
+            const parts = savedReview.allocations.filter(
+              (part) => part.line.scheme_code === line.scheme_code,
+            );
+            if (!paymentMonthSpecialMatches(parts, line.paye_special))
+              return true;
+            if (!correction) return false;
+            const calculation = correction.calculation;
+            const earnings =
+              lockedResult && calculation?.adjustments?.length
+                ? filingEarnings(lockedResult, calculation)
+                : undefined;
+            return (
+              PayrollMoney.add(
+                ...parts.map((part) => part.line.employee_amount),
+              ) !== PayrollMoney.add(line.employee_amount) ||
+              PayrollMoney.add(
+                ...parts.map((part) => part.line.employer_amount),
+              ) !== PayrollMoney.add(line.employer_amount) ||
+              Boolean(
+                earnings &&
+                (PayrollMoney.add(
+                  ...parts.map(
+                    (part) =>
+                      part.line.pay_cycle?.eligible_base ??
+                      part.line.base_amount,
+                  ),
+                ) !==
+                  PayrollMoney.add(
+                    line.pay_cycle?.eligible_base ?? line.base_amount,
+                  ) ||
+                  (actualMonths.length > 1 &&
+                    (PayrollMoney.add(
+                      ...parts.map((part) => part.basic_pay),
+                    ) !== earnings.basicSalary ||
+                      PayrollMoney.add(
+                        ...parts.map((part) => part.gross_pay),
+                      ) !== earnings.grossSalary ||
+                      PayrollMoney.add(
+                        ...parts.map((part) => part.non_cash_benefits),
+                      ) !== earnings.nonCashBenefits ||
+                      PayrollMoney.add(
+                        ...parts.map((part) => part.non_statutory_pre_tax),
+                      ) !== earnings.report.nonStatutoryPreTax))),
+              )
+            );
+          }));
+      const paymentMonthReview =
+        item.employeeId &&
+        scheduledMonth &&
+        lines &&
+        (savedReview ||
+          actualMonths.length > 1 ||
+          ((payCycleMonth || released.length) &&
+            actualMonths.some((month) => month !== scheduledMonth)))
+          ? {
+              scheduledMonth,
+              actualMonths,
+              settlementIds: payments.map(({ id }) => id),
+              verified: hasVerifiedSalary,
+              payments,
+              statutory: lines.map((original) => {
+                const correction = statutoryCorrectionByKey.get(
+                  `${item.employeeId}:${original.scheme_code}`,
+                );
+                const line = correctedPaymentMonthLine(original, correction);
+                const earnings =
+                  lockedResult &&
+                  filingEarnings(lockedResult, correction?.calculation);
+                return {
+                  schemeCode: line.scheme_code,
+                  schemeName: line.scheme_name,
+                  actualPaymentOnly:
+                    line.scheme_type === StatutorySchemeTypeEnum.INCOME_TAX ||
+                    !line.pay_cycle,
+                  eligibleBase:
+                    line.pay_cycle?.eligible_base ?? line.base_amount,
+                  employeeAmount: line.employee_amount,
+                  employerAmount: line.employer_amount,
+                  separatePaye: line.paye_special,
+                  ...(line.scheme_type === StatutorySchemeTypeEnum.INCOME_TAX &&
+                    earnings &&
+                    (actualMonths.length > 1 ||
+                      cents(earnings.report.nonStatutoryPreTax) !== 0n) && {
+                      filingEarnings: {
+                        basicPay: earnings.basicSalary,
+                        grossPay: earnings.grossSalary,
+                        nonStatutoryPreTax:
+                          cents(earnings.report.nonStatutoryPreTax) !== 0n
+                            ? earnings.report.nonStatutoryPreTax
+                            : undefined,
+                        nonCashBenefits: earnings.nonCashBenefits,
+                      },
+                    }),
+                };
+              }),
+              review: savedReview ?? null,
+              reviewOutdated: Boolean(reviewOutdated),
+            }
+          : undefined;
       const status = correction
         ? 'TRANSFERRED'
         : !cents(item.due)
@@ -209,11 +516,288 @@ export class PayrollSettlementService {
         }),
         status,
         history,
+        ...(paymentMonthReview && { paymentMonthReview }),
         overdue: Boolean(
           item.dueDate && item.dueDate < asOf && outstanding > 0n,
         ),
       };
     });
+  }
+
+  async reviewPaymentMonths(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    run: PayrollRun,
+    dto: ReviewPayrollPaymentMonthsDto,
+  ) {
+    const member = this.access.ensureActorMembershipId(actor);
+    const balance = (await this.balances(manager, run)).find(
+      ({ employeeId }) => employeeId === dto.employee_id,
+    );
+    const pending = balance?.paymentMonthReview;
+    const period = run.reportContext?.period;
+    const lockedResult = run.results.find(
+      ({ employeeId }) => employeeId === dto.employee_id,
+    );
+    const bookedStatutory = paymentMonthReviewLines(
+      lockedResult?.report?.statutory ?? [],
+    );
+    if (
+      !balance ||
+      !pending ||
+      !period ||
+      !lockedResult ||
+      (pending.review && !pending.reviewOutdated) ||
+      !pending.verified
+    )
+      throw new ConflictException(
+        'Review is available once the full salary has been verified and its payments require a withholding month allocation.',
+      );
+    const payments = pending.payments;
+    if (
+      payments.length !== dto.settlement_ids.length ||
+      payments.some(({ id }) => !dto.settlement_ids.includes(id))
+    )
+      throw new ConflictException(
+        'Payment evidence changed. Reload and review the current transactions.',
+      );
+    if (payments.some(({ recordedBy }) => recordedBy === member))
+      throw new ForbiddenException(
+        'A Finance reviewer who did not record the salary payments must approve their withholding months.',
+      );
+
+    const dates = paymentMonthDates(period.paymentDate, payments);
+    const corrections = await this.corrections(manager, run, dto.employee_id);
+    const byScheme = new Map(corrections.map((row) => [row.scheme_code, row]));
+    const statutory = bookedStatutory.map((line) =>
+      correctedPaymentMonthLine(line, byScheme.get(line.scheme_code)),
+    );
+    validatePaymentMonthAllocations(
+      statutory,
+      dto.allocations,
+      dates,
+      new Map(
+        corrections
+          .filter((row) => !row.calculation?.adjustments?.length)
+          .map((row) => [row.scheme_code, row]),
+      ),
+      pending.actualMonths,
+    );
+    const paye = statutory.find(
+      ({ scheme_type }) => scheme_type === StatutorySchemeTypeEnum.INCOME_TAX,
+    );
+    validatePaymentMonthEarnings(
+      statutory,
+      dto.allocations,
+      filingEarnings(
+        lockedResult,
+        paye && byScheme.get(paye.scheme_code)?.calculation,
+      ),
+    );
+    await assertPaymentMonthReviewWindow(
+      manager,
+      run.companyId,
+      run.id,
+      dto.employee_id,
+      period.startDate,
+      paymentMonthDates(period.paymentDate, payments, 'first'),
+      dto.later_payroll_reference?.trim(),
+    );
+
+    const actualDates = [
+      ...new Set(
+        dto.allocations
+          .filter(({ month }) => month !== pending.scheduledMonth)
+          .map(({ month }) => dates.get(month)!),
+      ),
+    ];
+    // Review a late payment against the jurisdiction of the original locked scheme.
+    const reviewedCodes = statutory
+      .filter(({ pay_cycle }) => pay_cycle)
+      .map(({ scheme_code }) => scheme_code);
+    const reviewedSchemes =
+      actualDates.length && reviewedCodes.length
+        ? await manager.getRepository(StatutoryScheme).findBy({
+            companyId: run.companyId,
+            code: In(reviewedCodes),
+          })
+        : [];
+    const jurisdictions = [
+      ...new Set(
+        reviewedSchemes.map(({ jurisdictionCode }) => jurisdictionCode),
+      ),
+    ];
+    const effective = new Map(
+      await Promise.all(
+        actualDates.map(
+          async (date) =>
+            [
+              date,
+              (
+                await Promise.all(
+                  jurisdictions.map((jurisdiction) =>
+                    loadEffectiveStatutorySchemes(
+                      manager,
+                      run.companyId,
+                      date,
+                      jurisdiction,
+                    ),
+                  ),
+                )
+              ).flat(),
+            ] as const,
+        ),
+      ),
+    );
+    const allocations = dto.allocations.map((input): PaymentMonthAllocation => {
+      const date = dates.get(input.month)!;
+      const original = statutory.find(
+        ({ scheme_code }) => scheme_code === input.scheme_code,
+      )!;
+      const amounts = {
+        employee_amount: money(cents(input.employee_amount)),
+        employer_amount: money(cents(input.employer_amount)),
+        paye_special: paymentMonthSpecial(
+          original,
+          input,
+          dto.allocations.filter(
+            ({ scheme_code }) => scheme_code === input.scheme_code,
+          ).length === 1,
+        ),
+      };
+      const earnings = {
+        ...(input.basic_pay != null && input.gross_pay != null
+          ? {
+              basic_pay: money(cents(input.basic_pay)),
+              gross_pay: money(cents(input.gross_pay)),
+            }
+          : {}),
+        ...(input.non_statutory_pre_tax != null
+          ? { non_statutory_pre_tax: money(cents(input.non_statutory_pre_tax)) }
+          : {}),
+        ...(input.non_cash_benefits != null
+          ? { non_cash_benefits: money(cents(input.non_cash_benefits)) }
+          : {}),
+      };
+      const payCycle = original.pay_cycle;
+      if (!payCycle) {
+        return {
+          date,
+          ...earnings,
+          line: {
+            ...original,
+            ...amounts,
+            base_amount: money(cents(input.eligible_base)),
+          },
+        };
+      }
+      const scheme = effective
+        .get(date)
+        ?.find(({ schemeCode }) => schemeCode === input.scheme_code);
+      const rule = scheme?.payCycleRules?.find(
+        ({ frequency }) => frequency === payCycle.frequency,
+      );
+      if (input.month !== pending.scheduledMonth && (!scheme || !rule))
+        throw new ConflictException(
+          `${input.scheme_code} needs an approved pay-cycle rule on ${date}.`,
+        );
+      return {
+        date,
+        ...earnings,
+        line: {
+          ...original,
+          ...(scheme && {
+            version_id: scheme.versionId,
+            version_number: scheme.versionNumber,
+            legal_reference: scheme.legalReference,
+          }),
+          ...amounts,
+          pay_cycle: {
+            ...payCycle,
+            method: rule?.method ?? payCycle.method,
+            contribution_month: input.month,
+            eligible_base: money(cents(input.eligible_base)),
+          },
+        },
+      };
+    });
+    if (pending.review)
+      await manager.query(
+        'UPDATE payroll_payment_month_reviews SET withdrawn_at=now() WHERE company_id=$1 AND run_id=$2 AND id=$3 AND withdrawn_at IS NULL',
+        [run.companyId, run.id, pending.review.id],
+      );
+    const [review] = await manager.query<PaymentMonthReview[]>(
+      `
+      INSERT INTO payroll_payment_month_reviews (company_id, run_id, employee_id, settlement_ids, allocations, evidence_reference, reviewed_by, later_payroll_reference)
+      VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8)
+      RETURNING id, employee_id, settlement_ids, allocations, evidence_reference, later_payroll_reference
+    `,
+      [
+        run.companyId,
+        run.id,
+        dto.employee_id,
+        pending.settlementIds,
+        JSON.stringify(allocations),
+        dto.evidence_reference.trim(),
+        member,
+        dto.later_payroll_reference?.trim() ?? null,
+      ],
+    );
+    await this.audit.log(
+      {
+        actor,
+        companyId: run.companyId,
+        entityType: 'PAYROLL_RUN',
+        entityId: run.id,
+        action: 'payroll.payment_month_review.approved',
+        summary: { review, supersededReviewId: pending.review?.id },
+      },
+      manager,
+    );
+    return review;
+  }
+
+  async withdrawPaymentMonthReview(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    run: PayrollRun,
+    dto: WithdrawPayrollPaymentMonthReviewDto,
+  ) {
+    const balance = (await this.balances(manager, run)).find(
+      ({ paymentMonthReview }) =>
+        paymentMonthReview?.review?.id === dto.review_id,
+    );
+    const period = run.reportContext?.period;
+    if (!balance?.employeeId || !period)
+      throw new NotFoundException('Active payment month review not found.');
+    await assertPaymentMonthReviewWindow(
+      manager,
+      run.companyId,
+      run.id,
+      balance.employeeId,
+      period.startDate,
+      paymentMonthDates(
+        period.paymentDate,
+        balance.paymentMonthReview?.payments ?? activePayments(balance.history),
+        'first',
+      ),
+    );
+    await manager.query(
+      `UPDATE payroll_payment_month_reviews SET withdrawn_at = now() WHERE company_id = $1 AND run_id = $2 AND id = $3 AND withdrawn_at IS NULL`,
+      [run.companyId, run.id, dto.review_id],
+    );
+    await this.audit.log(
+      {
+        actor,
+        companyId: run.companyId,
+        entityType: 'PAYROLL_RUN',
+        entityId: run.id,
+        action: 'payroll.payment_month_review.withdrawn',
+        summary: { reviewId: dto.review_id, reason: dto.reason.trim() },
+      },
+      manager,
+    );
+    return { withdrawn: true };
   }
 
   async statements(manager: EntityManager, run: PayrollRun) {
@@ -452,6 +1036,20 @@ export class PayrollSettlementService {
       throw new BadRequestException(
         'Provide a valid settlement date, reference, and evidence.',
       );
+    const result = run.results.find(
+      ({ employeeId }) => employeeId === balance.employeeId,
+    );
+    const reviewLines = paymentMonthReviewLines(
+      result?.report?.statutory ?? [],
+    );
+    const scheduledMonth = reviewLines[0]?.pay_cycle?.contribution_month;
+    const reviewRequired =
+      dto.kind === 'SETTLEMENT' &&
+      reviewLines.length > 0 &&
+      ((!!scheduledMonth && date.slice(0, 7) !== scheduledMonth) ||
+        activePayments(balance.history).some(
+          (payment) => payment.date.slice(0, 7) !== date.slice(0, 7),
+        ));
     const amount =
       dto.kind === 'SETTLEMENT'
         ? cents(line?.amount ?? dto.amount)
@@ -490,7 +1088,10 @@ export class PayrollSettlementService {
         existing.currency === dto.currency &&
         cents(existing.amount) === amount
       )
-        return { recorded: false };
+        return {
+          recorded: false,
+          ...(reviewRequired && { reviewRequired: true }),
+        };
       throw new ConflictException(
         'This transaction reference has already been allocated.',
       );
@@ -501,6 +1102,10 @@ export class PayrollSettlementService {
     )
       throw new ConflictException('This settlement has already been reversed.');
     if (dto.kind === 'REVERSAL' && balance.employeeId) {
+      if (balance.paymentMonthReview?.review)
+        throw new ConflictException(
+          'Withdraw the approved payment month review before reversing the salary evidence.',
+        );
       await this.deductions.assertCollectionCanReverse(
         manager,
         run.companyId,
@@ -556,9 +1161,6 @@ export class PayrollSettlementService {
         this.access.ensureActorMembershipId(actor),
       ],
     );
-    const result = run.results.find(
-      (item) => item.employeeId === balance.employeeId,
-    );
     if (result?.publishedPayslipId) {
       if (dto.kind === 'SETTLEMENT')
         await this.deductions.assertPayableAllocations(
@@ -600,12 +1202,59 @@ export class PayrollSettlementService {
         latest?.date ?? date,
         latest?.reference ?? reference,
       );
-      if (result.employeeDeductions?.length) {
-        await this.deductions.reconcile(
-          manager,
-          run,
-          result.employeeId,
-          outstanding === 0n,
+      await this.deductions.reconcile(
+        manager,
+        run,
+        result.employeeId,
+        outstanding === 0n,
+        latest?.date ?? date,
+      );
+      if (result.leaveEncashmentIds?.length && !result.wageAdjustment?.hold) {
+        const confirmed = outstanding === 0n;
+        await manager.query(
+          `UPDATE leave_encashment_requests SET
+          payment_status=$1,payment_confirmed_via=$2,paid_at=$3,payment_reference=$4,payment_synced_at=now(),updated_at=now()
+          WHERE company_id=$5 AND employee_id=$6 AND payroll_run_id=$7 AND id=ANY($8::int[])`,
+          [
+            confirmed
+              ? 'PAID'
+              : dto.kind === 'FAILED'
+                ? 'FAILED'
+                : 'IN_PAYROLL',
+            confirmed ? 'payroll' : null,
+            confirmed ? `${latest?.date ?? date}T00:00:00` : null,
+            confirmed ? (latest?.reference ?? reference) : null,
+            run.companyId,
+            result.employeeId,
+            run.id,
+            result.leaveEncashmentIds,
+          ],
+        );
+      }
+      const affectedHolds = [
+        ...(result.wageAdjustment?.hold ? [result.wageAdjustment.hold.id] : []),
+        ...(result.wageAdjustment?.releases.map(({ holdId }) => holdId) ?? []),
+      ];
+      if (affectedHolds.length) {
+        await manager.query(
+          `
+          WITH hold_status AS (
+            SELECT h.run_id, (slip.payment_status='PAID' OR (slip.wage_adjustment->>'payable')::numeric=0)
+              AND h.posted_amount <= COALESCE((SELECT SUM(release.paid_amount) FROM payroll_wage_adjustments release
+                WHERE release.company_id=h.company_id AND release.source_hold_id=h.id), 0) AS fully_paid
+            FROM payroll_wage_adjustments h JOIN published_payslips slip ON slip.company_id=h.company_id
+              AND slip.payroll_run_id=h.run_id AND slip.employee_id=h.employee_id
+            WHERE h.company_id=$1 AND h.employee_id=$2 AND h.id=ANY($3::int[]) AND h.source_hold_id IS NULL
+          )
+          UPDATE leave_encashment_requests leave SET
+            payment_status=CASE WHEN state.fully_paid THEN 'PAID' ELSE 'IN_PAYROLL' END,
+            payment_confirmed_via=CASE WHEN state.fully_paid THEN 'payroll' END,
+            paid_at=CASE WHEN state.fully_paid THEN COALESCE(leave.paid_at,$4::timestamp) END,
+            payment_reference=CASE WHEN state.fully_paid THEN COALESCE(leave.payment_reference,$5) END,
+            payment_synced_at=now(),updated_at=now()
+          FROM hold_status state WHERE leave.company_id=$1 AND leave.employee_id=$2 AND leave.payroll_run_id=state.run_id
+            AND leave.internal_payroll_period_id IS NOT NULL`,
+          [run.companyId, result.employeeId, affectedHolds, date, reference],
         );
       }
       if (
@@ -662,10 +1311,14 @@ export class PayrollSettlementService {
           target: dto.target,
           currency: dto.currency,
           amount: money(amount),
+          ...(reviewRequired && {
+            scheduledMonth,
+            actualMonth: date.slice(0, 7),
+          }),
         },
       },
       manager,
     );
-    return { recorded: true };
+    return { recorded: true, ...(reviewRequired && { reviewRequired: true }) };
   }
 }

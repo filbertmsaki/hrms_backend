@@ -19,6 +19,7 @@ import { formatDateOnly } from '../../shared/hr.utils';
 import { AttendancePolicy } from '../policies/entities/attendance-policy.entity';
 import { AttendanceDailySummaryService } from './attendance-daily-summary.service';
 import { AttendanceEventIngestionService } from './attendance-event-ingestion.service';
+import { WorkforceConfigurationVersionsService } from './workforce-configuration-versions.service';
 import { AttendanceRawLogProcessingStatusEnum } from './enums/attendance-raw-log-processing-status.enum';
 
 @Injectable()
@@ -42,6 +43,7 @@ export class AttendanceProcessingCronService {
     private readonly cleanupSettings: AttendanceCleanupSettingsService,
     private readonly auxiliaryCleanup: AttendanceAuxiliaryCleanupService,
     private readonly cleanupMonitor: AttendanceCleanupMonitorService,
+    private readonly configurationVersions: WorkforceConfigurationVersionsService,
   ) {}
 
   @Cron(process.env.ATTENDANCE_INCREMENTAL_CRON || '*/2 * * * *')
@@ -94,8 +96,12 @@ export class AttendanceProcessingCronService {
   @Cron('*/15 * * * *')
   async generateUpcomingAttendancePlans() {
     if (!this.isEnabled()) return;
-    await this.advisoryLockService.runWithLock('attendance:daily-plans', () =>
-      this.dailySummaryService.generateUpcomingDailyPlans(),
+    await this.advisoryLockService.runWithLock(
+      'attendance:daily-plans',
+      async () => {
+        await this.configurationVersions.applyDueEdits();
+        await this.dailySummaryService.generateUpcomingDailyPlans();
+      },
     );
   }
 

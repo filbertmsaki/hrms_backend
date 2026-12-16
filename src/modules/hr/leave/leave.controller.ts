@@ -192,6 +192,19 @@ export class LeaveController {
     );
   }
 
+  @Get('encashments/:id/payroll-periods')
+  @UseGuards(PermissionsGuard)
+  @PermissionsAny('leave_balances:manage', 'leave_balances:adjust-manually')
+  listLeaveEncashmentPayrollPeriods(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.leaveService.listLeaveEncashmentPayrollPeriods(
+      req.user.companyId!,
+      id,
+    );
+  }
+
   @Post('encashments/:id/payment')
   @UseGuards(PermissionsGuard)
   @PermissionsAny('leave_balances:manage', 'leave_balances:adjust-manually')

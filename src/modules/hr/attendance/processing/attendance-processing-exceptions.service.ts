@@ -130,6 +130,7 @@ export class AttendanceProcessingExceptionsService {
       to_date,
       status,
       exception_type,
+      exclude_unlinked,
       search,
     } = query;
 
@@ -166,6 +167,11 @@ export class AttendanceProcessingExceptionsService {
     if (exception_type?.trim()) {
       qb.andWhere('exception.exception_type = :exceptionType', {
         exceptionType: exception_type.trim().toUpperCase(),
+      });
+    }
+    if (exclude_unlinked === 'true') {
+      qb.andWhere('exception.exception_type <> :unlinkedType', {
+        unlinkedType: AttendanceExceptionTypeEnum.UNRESOLVED_EMPLOYEE,
       });
     }
     if (search?.trim()) {

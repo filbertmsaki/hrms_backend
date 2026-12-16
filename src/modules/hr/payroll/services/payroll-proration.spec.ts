@@ -1,6 +1,8 @@
 import type { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
+import { EmploymentTypeEnum } from '../../employees/enums/employment-type.enum';
 import type { SalaryComponent } from '../entities/salary-component.entity';
 import {
+  PayrollFrequencyEnum,
   PayrollProrationMethodEnum as Method,
   SalaryComponentBaseEnum as Base,
   SalaryComponentCalculationEnum as Calculation,
@@ -25,6 +27,110 @@ const salary = (
   ({ effectiveFrom, effectiveTo, baseSalary }) as EmployeeCompensationVersion;
 
 describe('payroll proration', () => {
+  it.each([
+    [
+      PayrollFrequencyEnum.MONTHLY,
+      '2026-06-01',
+      '2026-06-30',
+      '4500.00',
+      '450.00',
+      '150.00',
+    ],
+    [
+      PayrollFrequencyEnum.WEEKLY,
+      '2026-06-13',
+      '2026-06-19',
+      '1100.00',
+      '110.00',
+      '30.00',
+    ],
+  ])(
+    'splits recurring structure amounts on a %s calendar',
+    (frequency, from, to, basic, allowance, conditional) => {
+      const period = calculatePayrollProration(
+        { startDate: from, endDate: to },
+        { from, to },
+        null,
+        [salary(from, '3000', '2026-06-15'), salary('2026-06-16', '6000')],
+        Method.CALENDAR_DAYS,
+        undefined,
+        undefined,
+        frequency,
+      );
+      const window = (start: string, end: string) => ({
+        from: start,
+        to: end,
+        days: period.count(start, end),
+        totalDays: period.componentDivisor(period.snapshot.eligibleDays),
+      });
+      const line = (
+        code: string,
+        calculationMethod: Calculation,
+        payableDates: ReturnType<typeof window>,
+        amount: string | null,
+        extra: Partial<StructureLineWithComponent> = {},
+      ): StructureLineWithComponent => ({
+        component: {
+          code,
+          name: code,
+          category: Category.EARNING,
+          includeInGross: true,
+          includeInPaye: true,
+          showOnPayslip: true,
+          calculationConfig:
+            code === 'FORMULA' ? { formula: '[FIXED] * 2' } : null,
+        } as SalaryComponent,
+        calculationMethod,
+        payableDates,
+        amount,
+        percentage: '10',
+        calculationBase: Base.BASIC,
+        displayOrder: 1,
+        structureWindow: true,
+        applicability: StructureLineApplicabilityEnum.ALWAYS,
+        ...extra,
+      });
+      const lines = [
+        window(from, '2026-06-15'),
+        window('2026-06-16', to),
+      ].flatMap((dates, index) => [
+        line('BASIC', Calculation.EMPLOYEE_SPECIFIC, dates, null),
+        line('FIXED', Calculation.FIXED_AMOUNT, dates, '300', {
+          periodOverride: index ? { amount: '600' } : null,
+        }),
+        line('PCT', Calculation.PERCENTAGE, dates, null),
+        line('FORMULA', Calculation.FORMULA, dates, null),
+        line('CONDITIONAL', Calculation.FIXED_AMOUNT, dates, '300', {
+          applicability: StructureLineApplicabilityEnum.IF_APPLICABLE,
+          applicableEmploymentType: index
+            ? EmploymentTypeEnum.CONTRACT
+            : EmploymentTypeEnum.FULL_TIME,
+        }),
+      ]);
+      const result = buildSalaryBreakdown({
+        lines,
+        baseSalary: period.basicSalary,
+        periodCalculation: period,
+        overrides: null,
+        statutorySchemes: [],
+        statutoryContext: {
+          memberships: [],
+          loanBeneficiary: false,
+          employmentType: 'full_time',
+        },
+      });
+      const total = (code: string) =>
+        result.earnings
+          .filter(({ component_code }) => component_code === code)
+          .reduce((sum, { amount }) => sum + Number(amount), 0)
+          .toFixed(2);
+      expect(total('BASIC')).toBe(basic);
+      expect(total('FIXED')).toBe(allowance);
+      expect(total('PCT')).toBe(allowance);
+      expect(total('FORMULA')).toBe((2 * Number(allowance)).toFixed(2));
+      expect(total('CONDITIONAL')).toBe(conditional);
+    },
+  );
   it('uses transferred working dates when a roster differs from the calendar', () => {
     const period = { startDate: '2026-11-06', endDate: '2026-11-08' };
     const result = calculatePayrollProration(

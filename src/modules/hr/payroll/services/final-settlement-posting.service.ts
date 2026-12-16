@@ -23,6 +23,10 @@ import { PayrollMoney } from './payroll-money.util';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 import { PublishedPayslipService } from './published-payslip.service';
 import { EmployeeDeductionsService } from './employee-deductions.service';
+import {
+  collectDeductionPayables,
+  reserveDeductionPayables,
+} from './payroll-deduction-cash';
 
 @Injectable()
 export class FinalSettlementPostingService {
@@ -75,6 +79,12 @@ export class FinalSettlementPostingService {
       );
     }
     if (settlement.route !== 'REGULAR') {
+      await reserveDeductionPayables(
+        manager,
+        settlement.company_id,
+        { settlementId: settlement.id },
+        settlement.calculation,
+      );
       for (const line of settlement.calculation.arrears ?? []) {
         await manager.query(
           `INSERT INTO payroll_exit_arrears_allocations (company_id,arrears_id,settlement_id,policy_id,amount)
@@ -128,6 +138,10 @@ export class FinalSettlementPostingService {
     }
     await manager.query(
       'DELETE FROM payroll_exit_office_allocations WHERE company_id = $1 AND settlement_id = $2 AND NOT collected',
+      [settlement.company_id, settlement.id],
+    );
+    await manager.query(
+      'DELETE FROM payroll_deduction_payables WHERE company_id=$1 AND settlement_id=$2 AND NOT collected',
       [settlement.company_id, settlement.id],
     );
   }
@@ -345,6 +359,14 @@ export class FinalSettlementPostingService {
       );
     }
     if (settlement.route !== 'REGULAR') {
+      await collectDeductionPayables(
+        manager,
+        settlement.company_id,
+        settlement.employee_id,
+        { settlementId: settlement.id },
+        paid,
+        date,
+      );
       await manager.query(
         'UPDATE payroll_exit_office_allocations SET collected = $3 WHERE company_id = $1 AND settlement_id = $2',
         [settlement.company_id, settlement.id, paid],

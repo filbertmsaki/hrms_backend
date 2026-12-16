@@ -6,19 +6,20 @@ import {
 import {
   StatutoryEmployeeContext,
   StatutorySchemeInput,
+  pensionFundJurisdiction,
+  selectPensionScheme,
   statutorySkipReason,
 } from './statutory-calculator';
-
-type MembershipIssue = 'missing' | 'number_missing' | 'unverified';
 
 export function employeeStatutoryReadiness(
   schemes: StatutorySchemeInput[],
   memberships: EmployeeStatutoryMembership[],
   context: StatutoryEmployeeContext,
 ) {
-  const pension = schemes.filter(
-    (item) => item.schemeType === StatutorySchemeTypeEnum.PENSION,
-  );
+  const pension = selectPensionScheme(schemes, {
+    ...context,
+    pensionMemberships: memberships,
+  });
   const health = schemes.filter(
     (item) => item.schemeType === StatutorySchemeTypeEnum.HEALTH_INSURANCE,
   );
@@ -33,39 +34,11 @@ export function employeeStatutoryReadiness(
     );
   const verified = (membership: EmployeeStatutoryMembership) =>
     Boolean(membership.verifiedAt && membership.verificationReference);
-  const pensionMemberships = matches(pension);
   const healthMemberships = matches(health);
   const loanMemberships = memberships.filter(
     (item) =>
       item.schemeCode === 'HESLB' ||
       loans.some((scheme) => scheme.schemeCode === item.schemeCode),
-  );
-  const requiredPensions = pension.filter(
-    (scheme) =>
-      scheme.membershipNumberRequired &&
-      !statutorySkipReason(scheme, {
-        ...context,
-        memberships: [...context.memberships, scheme.schemeCode],
-      }),
-  );
-  const pensionConflicts = pensionMemberships.filter(
-    (item) => !item.verifiedAt || !item.exceptionReference,
-  );
-  const conflictingPension = pensionConflicts.length > 1;
-  const pensionIssues = requiredPensions.flatMap(
-    ({ schemeCode }): { schemeCode: string; reason: MembershipIssue }[] => {
-      const records = pensionMemberships.filter(
-        (item) => item.schemeCode === schemeCode,
-      );
-      const numbered = records.filter((item) => item.membershipNumber);
-      if (numbered.some(verified)) return [];
-      const reason = !records.length
-        ? 'missing'
-        : !numbered.length
-          ? 'number_missing'
-          : 'unverified';
-      return [{ schemeCode, reason }];
-    },
   );
   const healthIssues = [
     ...healthMemberships
@@ -92,19 +65,24 @@ export function employeeStatutoryReadiness(
     .filter((item) => !item.membershipNumber || !verified(item))
     .map((item) => item.schemeCode);
   const unavailableSchemes = memberships
-    .filter(
-      (item) =>
-        !schemes.some((scheme) => scheme.schemeCode === item.schemeCode),
-    )
+    .filter(({ schemeCode }) => {
+      const fundJurisdiction = pensionFundJurisdiction(schemeCode);
+      if (
+        fundJurisdiction &&
+        context.pensionJurisdiction &&
+        fundJurisdiction !== context.pensionJurisdiction
+      )
+        return false;
+      return !schemes.some((scheme) => scheme.schemeCode === schemeCode);
+    })
     .map((item) => item.schemeCode);
   return {
-    conflictingPension,
-    pensionConflictCodes: pensionConflicts.map((item) => item.schemeCode),
-    pensionIssues,
+    pensionProblem: pension.problem,
+    missingPensionCodes: pension.missingCodes ?? [],
     healthIssues,
     studentLoanIssues,
     unavailableSchemes,
-    pensionReady: !conflictingPension && !pensionIssues.length,
+    pensionReady: !pension.problem,
     healthReady: !healthIssues.length,
     studentLoanReady: !studentLoanIssues.length,
     schemesReady: !unavailableSchemes.length,

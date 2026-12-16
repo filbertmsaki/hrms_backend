@@ -524,6 +524,120 @@ export async function buildPayrollRunReport(
   const references = registerSheet(workbook, period, run.results, details);
   addPayrollReportSchedules(workbook, period, run.results, details, references);
   adjustmentSheets(workbook, period, run.results, details);
+  const overtimeSources = run.results.flatMap((result) =>
+    (result.overtimeSources ?? []).map((source) => ({
+      source,
+      employee: employeeIdentity(result, details),
+      currency: result.currency,
+    })),
+  );
+  if (overtimeSources.length) {
+    const sheet = workbook.addWorksheet('Overtime Sources', {
+      views: [{ state: 'frozen', ySplit: 1 }],
+    });
+    sheet.columns = [
+      'Employee Number',
+      'Employee Name',
+      'Work Date',
+      'Source Period ID',
+      'Request ID',
+      'Minutes',
+      'Earning',
+      'Rule ID',
+      'Original Salary Version',
+      'Currency',
+      'Amount',
+      'Night Supplement',
+      'Supplement Amount',
+    ].map((header, index) => ({ header, width: index === 1 ? 30 : 19 }));
+    for (const { employee, source, currency } of overtimeSources) {
+      sheet.addRow([
+        employee.number,
+        employee.name,
+        source.workDate,
+        source.sourcePeriodId,
+        source.requestId,
+        source.minutes,
+        source.earningCode,
+        source.earningRuleId,
+        source.compensationVersionId,
+        currency,
+        Number(source.amount),
+        source.nightSupplement?.earningCode ?? null,
+        source.nightSupplement ? Number(source.nightSupplement.amount) : null,
+      ]);
+    }
+    sheet.getColumn(11).numFmt = money;
+    sheet.getColumn(13).numFmt = money;
+    stylePayrollReportTable(sheet, 1);
+  }
+  const structureVersions = run.results.flatMap((result) =>
+    (result.structureVersions ?? []).map((version) => ({
+      ...version,
+      employee: employeeIdentity(result, details),
+    })),
+  );
+  if (structureVersions.length) {
+    const sheet = workbook.addWorksheet('Salary Structures', {
+      views: [{ state: 'frozen', ySplit: 1 }],
+    });
+    sheet.columns = [
+      'Employee Number',
+      'Employee Name',
+      'Structure',
+      'Version',
+      'From',
+      'Through',
+    ].map((header, index) => ({ header, width: index === 1 ? 30 : 18 }));
+    for (const item of structureVersions) {
+      sheet.addRow([
+        item.employee.number,
+        item.employee.name,
+        item.code,
+        item.versionNumber,
+        item.from,
+        item.to,
+      ]);
+    }
+    stylePayrollReportTable(sheet, 1);
+  }
+  const grades = run.results.flatMap((result) =>
+    (result.gradeVersions ?? []).map((version) => ({
+      ...version,
+      employee: employeeIdentity(result, details),
+    })),
+  );
+  if (grades.length) {
+    const sheet = workbook.addWorksheet('Salary Grades', {
+      views: [{ state: 'frozen', ySplit: 1 }],
+    });
+    sheet.columns = [
+      'Employee Number',
+      'Employee Name',
+      'Grade',
+      'Version',
+      'Step',
+      'Step Basic',
+      'Currency',
+      'From',
+      'Through',
+    ].map((header, index) => ({ header, width: index === 1 ? 30 : 18 }));
+    for (const item of grades) {
+      sheet.addRow([
+        item.employee.number,
+        item.employee.name,
+        item.code,
+        item.versionNumber,
+        item.step,
+        item.stepRate === null ? null : Number(item.stepRate),
+        item.currency,
+        item.from,
+        item.to,
+      ]);
+    }
+    sheet.getColumn(6).numFmt = money;
+    stylePayrollReportTable(sheet, 1);
+  }
   if (details.adjustments)
     addPayrollAdjustmentReport(
       workbook,

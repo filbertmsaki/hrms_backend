@@ -225,15 +225,29 @@ export class AttendanceRecalculationService {
 
     try {
       mode = this.resolveRefreshMode(job);
-      result = await this.executeRefreshMode({
-        companyId: job.companyId,
-        startDate: job.dateFrom,
-        endDate: job.dateTo,
-        employeeId: job.employeeId ?? undefined,
-        deviceId: this.resolveMetadataDeviceId(job),
-        mode,
-        requestedByCompanyUserId: job.requestedByCompanyUserId ?? null,
-      });
+      const linkedEmployeeNo = job.metadata?.linked_employee_no;
+      if (typeof linkedEmployeeNo === 'string' && job.employeeId) {
+        await this.attendanceProcessingService.attachPunches(
+          job.companyId,
+          this.resolveMetadataDeviceId(job)!,
+          linkedEmployeeNo,
+        );
+        // The punches now have their owner, so the days only need new results.
+        mode = AttendanceRefreshRunModeEnum.SUMMARIES_ONLY;
+      }
+      if (job.metadata?.rebuild_summaries === false) {
+        result = { employeeCount: 0, daysComputed: 0, summariesUpserted: 0 };
+      } else {
+        result = await this.executeRefreshMode({
+          companyId: job.companyId,
+          startDate: job.dateFrom,
+          endDate: job.dateTo,
+          employeeId: job.employeeId ?? undefined,
+          deviceId: this.resolveMetadataDeviceId(job),
+          mode,
+          requestedByCompanyUserId: job.requestedByCompanyUserId ?? null,
+        });
+      }
       if (
         'status' in result &&
         (result.status === 'PARTIAL' || result.status === 'FAILED')
@@ -325,6 +339,35 @@ export class AttendanceRecalculationService {
       processed: results.length,
       results,
     };
+  }
+
+  /** Gives a newly linked person their past punches, then their daily results. */
+  async attachDevicePerson(input: {
+    companyId: number;
+    employeeId: number;
+    deviceId: number;
+    employeeNo: string;
+    dateFrom: string;
+    dateTo: string;
+    rebuildSummaries: boolean;
+    requestedByCompanyUserId: number | null;
+  }) {
+    const job = await this.createJob({
+      companyId: input.companyId,
+      employeeId: input.employeeId,
+      dateFrom: input.dateFrom,
+      dateTo: input.dateTo,
+      requestedByCompanyUserId: input.requestedByCompanyUserId,
+      reason: 'DEVICE_PERSON_LINKED',
+      metadata: {
+        refresh_mode: AttendanceRefreshRunModeEnum.DATABASE_ONLY,
+        device_id: input.deviceId,
+        linked_employee_no: input.employeeNo,
+        rebuild_summaries: input.rebuildSummaries,
+      },
+    });
+    void this.executeQueuedJobInBackground(job.id);
+    return job;
   }
 
   private async createJob(input: {

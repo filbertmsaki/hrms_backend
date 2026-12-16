@@ -144,6 +144,36 @@ export class AttendanceProcessingService {
     };
   }
 
+  /**
+   * Processes every punch one reader number ever made again, on any date. A
+   * newly linked person gets all of them, including those in locked periods,
+   * whose daily results stay as they were closed.
+   */
+  async attachPunches(companyId: number, deviceId: number, employeeNo: string) {
+    let cursor = 0;
+    let failed = 0;
+    while (true) {
+      const rows = await this.rawLogRepository
+        .createQueryBuilder('log')
+        .where('log.company_id = :companyId', { companyId })
+        .andWhere('log.device_id = :deviceId', { deviceId })
+        .andWhere('btrim(log.employee_no) = :employeeNo', { employeeNo })
+        .andWhere('log.id > :cursor', { cursor })
+        .orderBy('log.id', 'ASC')
+        .take(500)
+        .getMany();
+      if (!rows.length) break;
+      for (const row of rows) {
+        cursor = row.id;
+        failed += (await this.processRawLog(companyId, row)).failed;
+      }
+    }
+    if (failed)
+      throw new Error(
+        `${failed} punches could not be attached. Retry the job.`,
+      );
+  }
+
   async processIncrementalDate(
     companyId: number,
     attendanceDate: string,

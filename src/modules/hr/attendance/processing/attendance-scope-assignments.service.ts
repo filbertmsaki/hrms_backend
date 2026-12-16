@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { HrAccessService } from '../../shared/hr-access.service';
 import { normalizeDateInput } from '../../shared/hr.utils';
@@ -81,7 +81,10 @@ export class AttendanceScopeAssignmentsService {
   ) {}
 
   async list(actor: AuthenticatedUser) {
-    const companyId = await this.companyId(actor);
+    const { companyId, employees } = await this.reach(
+      actor,
+      'shift_assignments:read',
+    );
     const timetableEmployees = await this.timetableReaders(actor);
     return this.dataSource.query<ScopeAssignmentDetail[]>(
       `SELECT a.*, a.effective_from::text AS effective_from, a.effective_to::text AS effective_to,
@@ -99,13 +102,18 @@ export class AttendanceScopeAssignmentsService {
        LEFT JOIN employees e ON a.scope_type = 'EMPLOYEE' AND e.id = a.scope_id
        WHERE a.company_id = $1 AND a.status = 'ACTIVE'
          AND (a.origin <> 'EMPLOYEE_TIMETABLE' OR $2::int[] IS NULL OR a.scope_id = ANY($2::int[]))
+         AND ($3::int[] IS NULL OR (a.scope_type = 'EMPLOYEE' AND a.scope_id = ANY($3::int[])))
        ORDER BY a.effective_from DESC, a.origin, a.id DESC`,
-      [companyId, timetableEmployees],
+      [companyId, timetableEmployees, employees],
     );
   }
 
   async options(actor: AuthenticatedUser) {
-    const companyId = await this.companyId(actor);
+    const { companyId, employees: accessible } = await this.reach(
+      actor,
+      'shift_assignments:read',
+    );
+    const companyWide = accessible === null;
     const [
       branches,
       departments,
@@ -118,13 +126,13 @@ export class AttendanceScopeAssignmentsService {
       ...(['branches', 'departments', 'workforce_groups'] as const).map(
         (table) =>
           this.dataSource.query<NamedOption[]>(
-            `SELECT id, name FROM ${table} WHERE company_id = $1 ORDER BY name`,
-            [companyId],
+            `SELECT id, name FROM ${table} WHERE company_id = $1 AND $2::boolean ORDER BY name`,
+            [companyId, companyWide],
           ),
       ),
       this.dataSource.query<NamedOption[]>(
-        `SELECT id, concat(employee_no, ' · ', concat_ws(' ', first_name, last_name)) AS name FROM employees WHERE company_id = $1 AND employment_status = 'active' ORDER BY first_name, last_name`,
-        [companyId],
+        `SELECT id, concat(employee_no, ' · ', concat_ws(' ', first_name, last_name)) AS name FROM employees WHERE company_id = $1 AND employment_status = 'active' AND ($2::int[] IS NULL OR id = ANY($2)) ORDER BY first_name, last_name`,
+        [companyId, accessible],
       ),
       this.dataSource.query<NamedOption[]>(
         `SELECT id, name FROM shifts WHERE company_id = $1 AND deleted_at IS NULL ORDER BY name`,
@@ -140,6 +148,7 @@ export class AttendanceScopeAssignmentsService {
       ),
     ]);
     return {
+      company_wide: companyWide,
       BRANCH: branches,
       DEPARTMENT: departments,
       GROUP: groups,
@@ -246,27 +255,92 @@ export class AttendanceScopeAssignmentsService {
     actor: AuthenticatedUser,
     dto: CreateAttendanceScopeAssignmentDto,
   ) {
-    const companyId = await this.companyId(actor);
-    return this.dataSource.transaction((manager) =>
-      writeWorkforceAssignment(
+    const { companyId, employees } = await this.reach(
+      actor,
+      'shift_assignments:create',
+    );
+    if (
+      employees &&
+      (dto.scope_type !== 'EMPLOYEE' || !employees.includes(dto.scope_id ?? 0))
+    ) {
+      throw new ForbiddenException(
+        'You can assign schedules only to the employees you manage.',
+      );
+    }
+    return this.dataSource.transaction(async (manager) => {
+      if (
+        dto.supersede_open_assignment &&
+        dto.scope_type === 'EMPLOYEE' &&
+        (dto.shift_id || dto.timetable_id)
+      ) {
+        await this.endEarlierDirectAssignments(manager, actor, companyId, dto);
+      }
+      return writeWorkforceAssignment(
         manager,
         companyId,
         actor.companyMembershipId!,
         dto,
-      ),
+      );
+    });
+  }
+
+  /**
+   * Direct shift and work-schedule assignments made before there was one form
+   * are ended too, so a person is left with a single current assignment.
+   */
+  private async endEarlierDirectAssignments(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    companyId: number,
+    dto: CreateAttendanceScopeAssignmentDto,
+  ) {
+    const from = normalizeDateInput(dto.effective_from, 'effective_from');
+    await manager.query('SELECT pg_advisory_xact_lock(41952, $1)', [companyId]);
+    const open = await manager.query<ScopeAssignmentRow[]>(
+      `SELECT *, effective_from::text, effective_to::text FROM workforce_assignments
+       WHERE company_id=$1 AND scope_type='EMPLOYEE' AND scope_id=$2 AND status='ACTIVE'
+         AND origin IN ('SHIFT_ASSIGNMENT','EMPLOYEE_TIMETABLE')
+         AND effective_to IS NULL AND effective_from < $3::date FOR UPDATE`,
+      [companyId, dto.scope_id, from],
     );
+    const audit = manager.getRepository(AttendanceScheduleAuditLog);
+    for (const before of open) {
+      const [after] = await manager.query<ScopeAssignmentRow[]>(
+        `WITH changed AS (
+           UPDATE workforce_assignments SET effective_to=$4::date - 1, updated_at=now()
+           WHERE company_id=$1 AND origin=$2 AND id=$3
+           RETURNING *, effective_from::text AS starts_on, effective_to::text AS ends_on
+         ) SELECT * FROM changed`,
+        [companyId, before.origin, before.id, from],
+      );
+      await audit.save(
+        audit.create({
+          companyId,
+          entityType: before.origin!,
+          entityId: before.id,
+          action: 'END',
+          actorUserId: actor.id,
+          beforeState: before,
+          afterState: { ...after, reconciliation_reason: dto.reason.trim() },
+        }),
+      );
+    }
   }
 
   async conflicts(actor: AuthenticatedUser) {
-    const companyId = await this.companyId(actor);
+    const { companyId, employees } = await this.reach(
+      actor,
+      'shift_assignments:read',
+    );
     const timetableEmployees = await this.timetableReaders(actor);
     return this.dataSource.query<AssignmentConflict[]>(
       `SELECT c.origin, c.preferred_id, c.overlapping_id, c.shared_dates::text,
          e.employee_no, concat_ws(' ',e.first_name,e.last_name) AS employee_name
        FROM workforce_assignment_conflicts c JOIN employees e ON e.company_id=c.company_id AND e.id=c.employee_id
        WHERE c.company_id=$1 AND (c.origin='SHIFT_ASSIGNMENT' OR $2::int[] IS NULL OR c.employee_id = ANY($2::int[]))
+         AND ($3::int[] IS NULL OR c.employee_id = ANY($3::int[]))
        ORDER BY e.employee_no, c.origin, c.preferred_id, c.overlapping_id`,
-      [companyId, timetableEmployees],
+      [companyId, timetableEmployees, employees],
     );
   }
 
@@ -309,9 +383,7 @@ export class AttendanceScopeAssignmentsService {
         'You do not have permission to change this assignment.',
       );
     }
-    const companyId = await this.companyId(
-      narrowActorToPermissions(actor, [permission]),
-    );
+    const { companyId, employees } = await this.reach(actor, permission);
     const end = dto.effective_to
       ? normalizeDateInput(dto.effective_to, 'effective_to')
       : null;
@@ -333,8 +405,9 @@ export class AttendanceScopeAssignmentsService {
         (ScopeAssignmentRow & { status: string })[]
       >(
         `SELECT *, effective_from::text, effective_to::text FROM workforce_assignments
-         WHERE company_id=$1 AND origin=$2 AND id=$3 AND status='ACTIVE' FOR UPDATE`,
-        [companyId, origin, id],
+         WHERE company_id=$1 AND origin=$2 AND id=$3 AND status='ACTIVE'
+           AND ($4::int[] IS NULL OR (scope_type='EMPLOYEE' AND scope_id=ANY($4::int[]))) FOR UPDATE`,
+        [companyId, origin, id, employees],
       );
       if (!before)
         throw new NotFoundException('Active schedule assignment not found.');
@@ -419,6 +492,21 @@ export class AttendanceScopeAssignmentsService {
         schedule?.origin === 'SCOPED' &&
         schedule.precedence === otherSchedule?.precedence,
       policyConflict: !!policy && policy.scope_type === otherPolicy?.scope_type,
+    };
+  }
+
+  /**
+   * Company-wide administrators see every assignment (employees is null).
+   * Anyone else works with the direct assignments of their own employees.
+   */
+  private async reach(actor: AuthenticatedUser, permission: string) {
+    if (!actor.companyId || !actor.companyMembershipId)
+      throw new ForbiddenException('An active company is required.');
+    return {
+      companyId: actor.companyId,
+      employees: await this.access.getAccessibleEmployeeIds(
+        narrowActorToPermissions(actor, [permission]),
+      ),
     };
   }
 

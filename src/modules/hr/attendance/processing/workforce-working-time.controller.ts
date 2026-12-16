@@ -63,8 +63,11 @@ type WorkingTimeRule = {
   recorded_at: Date;
 };
 
+type NamedOption = { id: number; name: string };
+
 type WorkingTimeIssue = {
   employee_id: number;
+  employee_name: string;
   attendance_date: string;
   rule_id: number;
   reason: string;
@@ -188,8 +191,72 @@ export class WorkforceWorkingTimeController {
       narrowActorToPermissions(user, ['shift_schedules:read']),
     );
     return this.dataSource.query<WorkingTimeIssue[]>(
-      `SELECT *,attendance_date::text FROM workforce_working_time_issues($1,$2::date,$3::date)
-       WHERE $4::integer[] IS NULL OR employee_id=ANY($4) ORDER BY attendance_date,employee_id,reason LIMIT 1000`,
+      `SELECT issue.*,issue.attendance_date::text,concat_ws(' ',e.first_name,e.last_name) AS employee_name
+       FROM workforce_working_time_issues($1,$2::date,$3::date) issue JOIN employees e ON e.id=issue.employee_id
+       WHERE $4::integer[] IS NULL OR issue.employee_id=ANY($4)
+       ORDER BY issue.attendance_date,issue.employee_id,issue.reason LIMIT 1000`,
+      [user.companyId, from, through, accessible],
+    );
+  }
+
+  /** The people and shifts this actor can use when adding an extra shift. */
+  @Get('options')
+  @Permissions('shift_schedules:create')
+  async options(@Req() { user }: ActorRequest) {
+    const accessible = await this.access.getAccessibleEmployeeIds(
+      narrowActorToPermissions(user, ['shift_schedules:create']),
+    );
+    const [employees, shifts, [company]] = await Promise.all([
+      this.dataSource.query<NamedOption[]>(
+        `SELECT id,concat(employee_no,' · ',concat_ws(' ',first_name,last_name)) AS name FROM employees
+         WHERE company_id=$1 AND employment_status='active' AND ($2::integer[] IS NULL OR id=ANY($2))
+         ORDER BY first_name,last_name`,
+        [user.companyId, accessible],
+      ),
+      this.dataSource.query<NamedOption[]>(
+        `SELECT id,name FROM shifts WHERE company_id=$1 AND status='ACTIVE' AND deleted_at IS NULL ORDER BY name`,
+        [user.companyId],
+      ),
+      this.dataSource.query<{ timezone: string }[]>(
+        `SELECT COALESCE(z.name,'UTC') AS timezone FROM companies c
+         LEFT JOIN pg_timezone_names z ON z.name=c.metadata->>'timezone' WHERE c.id=$1`,
+        [user.companyId],
+      ),
+    ]);
+    return { employees, shifts, timezone: company.timezone };
+  }
+
+  @Get('day-assignments')
+  @Permissions('shift_schedules:read')
+  async listAll(
+    @Req() { user }: ActorRequest,
+    @Query('from') from: string,
+    @Query('through') through: string,
+  ) {
+    this.checkRange(from, through);
+    const accessible = await this.access.getAccessibleEmployeeIds(
+      narrowActorToPermissions(user, ['shift_schedules:read']),
+    );
+    return this.dataSource.query<
+      (WorkforceDayAssignment & {
+        employee_id: number;
+        employee_name: string;
+        shift_name: string | null;
+        start_time: string | null;
+        end_time: string | null;
+      })[]
+    >(
+      `SELECT a.id,a.employee_id,concat_ws(' ',e.first_name,e.last_name) AS employee_name,
+         a.attendance_date::text AS date,a.kind,a.shift_id,s.name AS shift_name,a.starts_at,a.ends_at,a.reason,
+         COALESCE(to_char(a.starts_at AT TIME ZONE zone.name,'HH24:MI'),left(s.start_time::text,5)) AS start_time,
+         COALESCE(to_char(a.ends_at AT TIME ZONE zone.name,'HH24:MI'),left(s.end_time::text,5)) AS end_time
+       FROM workforce_day_assignments a JOIN employees e ON e.id=a.employee_id
+       LEFT JOIN shifts s ON s.id=a.shift_id
+       CROSS JOIN (SELECT COALESCE((SELECT z.name FROM pg_timezone_names z JOIN companies c
+         ON z.name=c.metadata->>'timezone' WHERE c.id=$1),'UTC') AS name) zone
+       WHERE a.company_id=$1 AND a.attendance_date BETWEEN $2 AND $3 AND a.cancelled_at IS NULL
+         AND ($4::integer[] IS NULL OR a.employee_id=ANY($4))
+       ORDER BY a.attendance_date,employee_name,a.id`,
       [user.companyId, from, through, accessible],
     );
   }

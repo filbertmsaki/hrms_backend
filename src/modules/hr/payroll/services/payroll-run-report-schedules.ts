@@ -294,6 +294,23 @@ export function addPayrollReportSchedules(
         ['Reverses Entry ID', 18],
       ])
     : null;
+  const paymentMonthReviews = details.balances.some(
+    (item) => item.paymentMonthReview,
+  )
+    ? reportSheet(workbook, 'Withholding Month Reviews', infoRows, [
+        ['Employee', 32],
+        ['Currency', 13],
+        ['Scheduled Month', 18],
+        ['Actual Payment Months', 25],
+        ['Review Status', 22],
+        ['Statutory Scheme', 24],
+        ['Withholding Month', 19],
+        ['Eligible Base', 20, MONEY],
+        ['Employee Amount', 20, MONEY],
+        ['Employer Amount', 20, MONEY],
+        ['Evidence Reference', 44],
+      ])
+    : null;
   const wageAdjustments = results.some((row) => row.wageAdjustment)
     ? reportSheet(workbook, 'Wage Adjustments', infoRows, [
         ['Payroll Number', 20, '@'],
@@ -306,6 +323,22 @@ export function addPayrollReportSchedules(
         ['Payable', 21, MONEY],
         ['Confirmed Paid', 21, MONEY],
         ['References', 44],
+      ])
+    : null;
+  const deferredDeductions = results.some(
+    (row) => row.deferredDeductions?.length,
+  )
+    ? reportSheet(workbook, 'Deferred Deductions', infoRows, [
+        ['Payroll Number', 20, '@'],
+        ['Employee', 35],
+        ['Source', 24],
+        ['Recovery ID', 14],
+        ['Component', 22],
+        ['Deduction', 32],
+        ['Currency', 12],
+        ['Requested', 18, MONEY],
+        ['In This Run', 18, MONEY],
+        ['Deferred', 18, MONEY],
       ])
     : null;
   const currentById = new Map(results.map((row) => [row.employeeId, row]));
@@ -749,6 +782,51 @@ export function addPayrollReportSchedules(
         ]);
     }
   }
+  if (paymentMonthReviews) {
+    for (const balance of details.balances) {
+      const detail = balance.paymentMonthReview;
+      if (!detail) continue;
+      const values = [
+        balance.label,
+        balance.currency,
+        detail.scheduledMonth,
+        detail.actualMonths.join(', '),
+      ];
+      if (!detail.review) {
+        paymentMonthReviews.addRow([...values, 'Pending']);
+        continue;
+      }
+      for (const { line } of detail.review.allocations)
+        paymentMonthReviews.addRow([
+          ...values,
+          'Reviewed',
+          line.scheme_code,
+          line.pay_cycle?.contribution_month,
+          amount(cents(line.pay_cycle?.eligible_base)),
+          amount(cents(line.employee_amount)),
+          amount(cents(line.employer_amount)),
+          detail.review.evidence_reference,
+        ]);
+    }
+  }
+  if (deferredDeductions) {
+    for (const result of results) {
+      for (const item of result.deferredDeductions ?? [])
+        deferredDeductions.addRow([
+          ...identity(result, details.context, result.employeeId),
+          item.source === 'STAFF_FINANCE'
+            ? 'Staff Finance'
+            : 'Approved recovery',
+          item.sourceId,
+          item.code,
+          item.label,
+          result.currency,
+          amount(cents(item.requested)),
+          amount(cents(item.collected)),
+          amount(cents(item.deferred)),
+        ]);
+    }
+  }
   const deductions = new Map<
     string,
     Array<{
@@ -851,7 +929,9 @@ export function addPayrollReportSchedules(
     payment,
     remittances,
     ...(settlementEntries ? [settlementEntries] : []),
+    ...(paymentMonthReviews ? [paymentMonthReviews] : []),
     ...(wageAdjustments ? [wageAdjustments] : []),
+    ...(deferredDeductions ? [deferredDeductions] : []),
     ...deductionSheets,
   ]) {
     stylePayrollReportTable(sheet, headerRow);

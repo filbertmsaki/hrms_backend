@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { OPERATIONAL_REPORTS } from '../../analytics/services/analytics-core.services';
+import { PAYROLL_REGISTER } from '../../analytics/services/payroll-reporting-period';
 import { ReportOutputFormatEnum } from '../enums/report-output-format.enum';
 import { ReportRunner } from '../interfaces/report-runner.interface';
 import { AttendanceSummaryReportRunner } from './runners/attendance-summary-report-runner.service';
@@ -51,7 +52,10 @@ const operationalDefinition = (
     ReportOutputFormatEnum.XLSX,
     ReportOutputFormatEnum.CSV,
   ],
-  supportedFilterFields: OPERATIONAL_FILTER_FIELDS,
+  supportedFilterFields:
+    reportCode === PAYROLL_REGISTER
+      ? [...OPERATIONAL_FILTER_FIELDS, 'payroll_financial_year']
+      : OPERATIONAL_FILTER_FIELDS,
   requiredPermissions,
   emailDeliverySupported: true,
   backgroundGenerationSupported: false,

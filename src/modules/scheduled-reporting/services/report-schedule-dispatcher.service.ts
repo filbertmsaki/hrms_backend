@@ -3,6 +3,7 @@ import { Interval } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { LessThanOrEqual, Not, Repository } from 'typeorm';
 import { PostgresAdvisoryLockService } from '../../../common/database/postgres-advisory-lock.service';
+import { PAYROLL_REGISTER } from '../../analytics/services/payroll-reporting-period';
 import { ReportExecution } from '../entities/report-execution.entity';
 import { ReportSchedule } from '../entities/report-schedule.entity';
 import { ReportTemplate } from '../entities/report-template.entity';
@@ -10,7 +11,10 @@ import { ReportEmailDeliveryStatusEnum } from '../enums/report-email-delivery-st
 import { ReportExecutionSourceEnum } from '../enums/report-execution-source.enum';
 import { ReportExecutionStatusEnum } from '../enums/report-execution-status.enum';
 import { computeNextScheduleRunAt } from '../utils/report-schedule-next-run.util';
-import { resolveReportDateRange } from '../utils/report-date-range.util';
+import {
+  resolveReportDateRange,
+  resolveScheduledPayrollRange,
+} from '../utils/report-date-range.util';
 
 export const REPORT_SCHEDULE_DISPATCH_LOCK_KEY =
   'scheduled-reporting:schedule-dispatch';
@@ -86,6 +90,7 @@ export class ReportScheduleDispatcherService {
     }
     const template = await this.templateRepository.findOne({
       where: { id: schedule.templateId, companyId: schedule.companyId },
+      relations: { reportDefinition: true },
     });
 
     if (!template || !template.isActive) {
@@ -94,12 +99,6 @@ export class ReportScheduleDispatcherService {
       return;
     }
 
-    const dateRange = resolveReportDateRange(
-      template.dateRangeStrategy,
-      schedule.scheduleType,
-      now,
-      schedule.timezone,
-    );
     // Identify the due occurrence, not the dispatch date. A delayed retry of
     // the same occurrence must deduplicate even across midnight, while two
     // separate occurrences on the same date must not suppress each other.
@@ -113,6 +112,23 @@ export class ReportScheduleDispatcherService {
     });
 
     if (!existing) {
+      const dateRange =
+        template.reportDefinition?.reportCode === PAYROLL_REGISTER
+          ? await resolveScheduledPayrollRange(
+              this.templateRepository,
+              schedule.companyId,
+              template.dateRangeStrategy,
+              schedule.scheduleType,
+              schedule.nextRunAt,
+              schedule.timezone,
+              template.reportFilters ?? {},
+            )
+          : resolveReportDateRange(
+              template.dateRangeStrategy,
+              schedule.scheduleType,
+              now,
+              schedule.timezone,
+            );
       await this.executionRepository.save(
         this.executionRepository.create({
           companyId: schedule.companyId,

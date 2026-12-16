@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
 import { hasPermission } from '../../../../common/utils/permission.util';
@@ -28,6 +28,7 @@ import { PayrollAuditService } from './payroll-audit.service';
 import { EmployeeFinanceRepaymentService } from '../../employee-finance/services/employee-finance-core.services';
 import { PayrollRun } from '../entities/payroll-run.entity';
 import { PayrollPeriod } from '../entities/payroll-calendar.entities';
+import type { PayrollGradeVersionSnapshot } from './payroll-grade-timeline';
 import { PayrollMoney } from './payroll-money.util';
 import type { PayrollProration } from './payroll-proration';
 import { stableStringify } from '../../shared/hr.utils';
@@ -44,6 +45,10 @@ export type FinancePayslip = {
   currency: string;
   basicSalary: string;
   proration?: PayrollProration;
+  gradeVersions?: Pick<
+    PayrollGradeVersionSnapshot,
+    'code' | 'versionNumber' | 'step' | 'from' | 'to'
+  >[];
   grossSalary: string;
   netSalary: string;
   wageAdjustment?: NonNullable<PublishedPayslip['wageAdjustment']>;
@@ -115,10 +120,39 @@ export class PublishedPayslipService {
       dto,
       proration ?? null,
       wageAdjustment ?? null,
+      payrollRunId == null ? undefined : dto.lines,
     );
     const publish = async (manager: EntityManager) => {
       await this.assertEmployeeInScope(manager, actor, companyId, employeeId);
       const repository = manager.getRepository(PublishedPayslip);
+      const paidMonths = [
+        values.period,
+        proration?.periodEnd.slice(0, 7) ?? values.period,
+      ];
+      const otherSource =
+        payrollRunId == null
+          ? await repository
+              .createQueryBuilder('payslip')
+              .where(
+                'payslip.companyId = :companyId AND payslip.employeeId = :employeeId',
+                { companyId, employeeId },
+              )
+              .andWhere('payslip.payrollRunId IS NOT NULL')
+              .andWhere(
+                "(payslip.period = :month OR LEFT(payslip.proration ->> 'periodEnd', 7) = :month)",
+                { month: values.period },
+              )
+              .getExists()
+          : await repository.existsBy({
+              companyId,
+              employeeId,
+              period: In(paidMonths),
+              payrollRunId: IsNull(),
+            });
+      if (otherSource)
+        throw new ConflictException(
+          'This employee already has a payslip from a different payroll source for this month.',
+        );
       const inserted = await repository
         .createQueryBuilder()
         .insert()
@@ -135,7 +169,9 @@ export class PublishedPayslipService {
       const row = await repository.findOneByOrFail({
         companyId,
         employeeId,
-        period: values.period,
+        ...(payrollRunId == null
+          ? { period: values.period, payrollRunId: IsNull() }
+          : { payrollRunId }),
       });
 
       if ((inserted.raw as Array<{ id: number }>).length) {
@@ -155,14 +191,17 @@ export class PublishedPayslipService {
         finalizedSignature(row) !== finalizedSignature(values)
       ) {
         throw new ConflictException(
-          'This employee already has a different published payslip for this month.',
+          'This employee already has a different payslip for this payroll run or imported month.',
         );
       }
       return financePayslip(row);
     };
     return transaction
       ? publish(transaction)
-      : this.dataSource.transaction(publish);
+      : this.dataSource.transaction(async (manager) => {
+          await lockPayrollLifecycle(manager, companyId);
+          return publish(manager);
+        });
   }
 
   async updatePayment(
@@ -340,12 +379,11 @@ export class PublishedPayslipService {
     employeeId: number,
     period: string,
   ): Promise<FinancePayslip | null> {
-    const row = await this.payslips.findOneBy({
-      companyId,
-      employeeId,
-      period,
+    const row = await this.payslips.findOne({
+      where: { companyId, employeeId, period },
+      order: { id: 'DESC' },
     });
-    return row ? financePayslip(row) : null;
+    return row ? employeePayslip(row) : null;
   }
 
   async listForEmployee(
@@ -408,7 +446,7 @@ export class PublishedPayslipService {
       .skip((page - 1) * limit)
       .take(limit)
       .getManyAndCount();
-    return { items: rows.map(financePayslip), page, limit, total };
+    return { items: rows.map(employeePayslip), page, limit, total };
   }
 
   async findForEmployee(
@@ -418,7 +456,30 @@ export class PublishedPayslipService {
   ): Promise<FinancePayslip> {
     const row = await this.payslips.findOneBy({ companyId, employeeId, id });
     if (!row) throw new NotFoundException('Payslip not found.');
-    const payslip = financePayslip(row);
+    const payslip = employeePayslip(row);
+    if (row.payrollRunId) {
+      const [result] = await this.dataSource.query<
+        { gradeVersions?: PayrollGradeVersionSnapshot[] }[]
+      >(
+        `
+        SELECT result->'gradeVersions' AS "gradeVersions"
+        FROM payroll_runs run CROSS JOIN LATERAL jsonb_array_elements(run.results) AS result
+        WHERE run.id = $1 AND run.company_id = $2 AND run.status = 'LOCKED' AND result->>'employeeId' = $3::text
+      `,
+        [row.payrollRunId, companyId, employeeId],
+      );
+      if (result?.gradeVersions?.length) {
+        payslip.gradeVersions = result.gradeVersions.map(
+          ({ code, versionNumber, step, from, to }) => ({
+            code,
+            versionNumber,
+            step,
+            from,
+            to,
+          }),
+        );
+      }
+    }
     if (!row.wageAdjustment) return payslip;
     const { hold, releases } = row.wageAdjustment;
     const ids = [...(hold ? [hold.id] : []), ...releases.map(({ id }) => id)];
@@ -452,7 +513,10 @@ export class PublishedPayslipService {
     employeeId: number,
     year: number,
   ): Promise<FinancePayslip[]> {
-    const result = await this.listForEmployee(companyId, employeeId, { year });
+    const result = await this.listForEmployee(companyId, employeeId, {
+      year,
+      limit: 60,
+    });
     return result.items;
   }
 
@@ -475,6 +539,7 @@ function finalizedValues(
   dto: PublishPayslipDto,
   proration: PayrollProration | null,
   wageAdjustment: PublishedPayslip['wageAdjustment'],
+  internalLines?: FinanceSalaryLine[],
 ): PublishedValues {
   if (dto.confirmed_approved !== true) {
     throw new BadRequestException(
@@ -493,11 +558,14 @@ function finalizedValues(
     wageAdjustment,
     totalDeductions: PayrollMoney.add(dto.total_deductions),
     employerContributions: PayrollMoney.add(dto.employer_contributions),
-    lines: dto.lines.map(({ category, code, label, amount }) => ({
-      category,
-      code,
-      label,
-      amount: PayrollMoney.add(amount),
+    lines: (internalLines ?? dto.lines).map((line) => ({
+      category: line.category,
+      code: line.code,
+      label: line.label,
+      amount: PayrollMoney.add(line.amount),
+      ...(internalLines && 'hiddenOnPayslip' in line && line.hiddenOnPayslip
+        ? { hiddenOnPayslip: true as const }
+        : {}),
     })),
     approvalReference: dto.approval_reference,
     paymentStatus: dto.payment_status,
@@ -568,11 +636,12 @@ function finalizedSignature(values: PublishedValues) {
     values.wageAdjustment ?? null,
     values.totalDeductions,
     values.employerContributions,
-    values.lines.map(({ category, code, label, amount }) => [
+    values.lines.map(({ category, code, label, amount, hiddenOnPayslip }) => [
       category,
       code,
       label,
       amount,
+      hiddenOnPayslip === true,
     ]),
     values.approvalReference,
   ]);
@@ -637,4 +706,57 @@ function financePayslip(row: PublishedPayslip): FinancePayslip {
     paymentDate: row.paymentDate,
     publishedAt: row.publishedAt.toISOString(),
   };
+}
+
+function employeePayslip(row: PublishedPayslip): FinancePayslip {
+  return { ...financePayslip(row), lines: employeePayslipLines(row.lines) };
+}
+
+/** Keep the published totals itemized without exposing hidden component names or codes. */
+export function employeePayslipLines(
+  lines: FinanceSalaryLine[],
+): FinanceSalaryLine[] {
+  const individual: FinanceSalaryLine[] = [];
+  const other = new Map<string, FinanceSalaryLine>();
+  for (const { category, code, label, amount, hiddenOnPayslip } of lines) {
+    const bucket = hiddenOnPayslip ? hiddenPayslipBucket(category) : undefined;
+    if (!bucket) {
+      individual.push({ category, code, label, amount });
+      continue;
+    }
+    other.set(bucket.code, {
+      ...bucket,
+      amount: PayrollMoney.add(other.get(bucket.code)?.amount, amount),
+    });
+  }
+  return [...individual, ...other.values()];
+}
+
+function hiddenPayslipBucket(category: FinanceSalaryLine['category']) {
+  switch (category) {
+    case LineCategory.BONUS:
+    case LineCategory.OVERTIME:
+    case LineCategory.ALLOWANCE:
+    case LineCategory.ARREARS:
+    case LineCategory.OTHER_EARNING:
+      return {
+        category: LineCategory.OTHER_EARNING,
+        code: '__OTHER_EARNINGS',
+        label: 'Other earnings',
+      };
+    case LineCategory.NON_CASH_BENEFIT:
+      return {
+        category,
+        code: '__OTHER_BENEFITS',
+        label: 'Other non-cash benefits',
+      };
+    case LineCategory.EMPLOYER_CONTRIBUTION:
+      return {
+        category,
+        code: '__OTHER_CONTRIBUTIONS',
+        label: 'Other employer contributions',
+      };
+    default:
+      return undefined;
+  }
 }

@@ -36,6 +36,7 @@ import { IntercompanyEmploymentService } from './intercompany-employment.service
 import { EmployeeMovementsService } from './employee-movements.service';
 import { EmployeeMovementLetterService } from './services/employee-movement-letter.service';
 import { EmployeeMovementSchedulerService } from './services/employee-movement-scheduler.service';
+import { SalaryProgressionScheduleService } from './services/salary-progression-schedule.service';
 
 @Module({
   imports: [
@@ -77,6 +78,7 @@ import { EmployeeMovementSchedulerService } from './services/employee-movement-s
     IntercompanyEmploymentService,
     EmployeeMovementLetterService,
     EmployeeMovementSchedulerService,
+    SalaryProgressionScheduleService,
     PostgresAdvisoryLockService,
   ],
   exports: [EmployeeMovementsService, TypeOrmModule],
