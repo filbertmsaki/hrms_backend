@@ -254,6 +254,15 @@ describe('Payroll setup (e2e, real Postgres)', () => {
           }),
         }),
       ]);
+      const recalculated = await loadPayrollOvertimeSources(
+        runner.manager,
+        1,
+        7,
+        10,
+        '2099-01-01',
+        '2099-01-31',
+      );
+      expect(recalculated.map(({ id }) => id)).toEqual([70, 71]);
       await runner.query(
         `INSERT INTO payroll_runs VALUES (1,11,'LOCKED','[{"employeeId":7,"overtimeSources":[{"requestId":70}]}]')`,
       );

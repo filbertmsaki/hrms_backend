@@ -86,14 +86,15 @@ export async function loadPayrollOvertimeSources<Metrics>(
     FROM payable i
     WHERE NOT EXISTS (
       SELECT 1 FROM payroll_runs r CROSS JOIN LATERAL jsonb_array_elements(r.results) result
-      WHERE r.company_id=$1 AND r.status='LOCKED' AND r.period_id<>$3 AND result->>'employeeId'=($2::int)::text AND (
-        (i.request_id IS NOT NULL AND result->'overtimeSources' @> jsonb_build_array(jsonb_build_object('requestId',i.request_id)))
-        OR (i.request_id IS NULL AND result->'overtimeSources' @> jsonb_build_array(jsonb_build_object('sourcePeriodId',i.period_id,'workDate',i.work_date::text)))
-        OR (r.period_id=i.period_id AND (
+      WHERE r.company_id=$1 AND r.status='LOCKED' AND result->>'employeeId'=($2::int)::text AND (
+        (r.period_id=i.period_id AND (
           i.work_date::text < (result #>> '{proration,payableFrom}')
           OR i.work_date::text > (result #>> '{proration,payableTo}')))
-        OR (r.period_id=i.period_id AND NOT (result ? 'overtimeSources') AND (
-          result->'lines' @> '[{"category":"OVERTIME"}]'::jsonb OR result->'lines' @> '[{"code":"OVERTIME"}]'::jsonb))))
+        OR (r.period_id<>$3 AND (
+          (i.request_id IS NOT NULL AND result->'overtimeSources' @> jsonb_build_array(jsonb_build_object('requestId',i.request_id)))
+          OR (i.request_id IS NULL AND result->'overtimeSources' @> jsonb_build_array(jsonb_build_object('sourcePeriodId',i.period_id,'workDate',i.work_date::text)))
+          OR (r.period_id=i.period_id AND NOT (result ? 'overtimeSources') AND (
+            result->'lines' @> '[{"category":"OVERTIME"}]'::jsonb OR result->'lines' @> '[{"code":"OVERTIME"}]'::jsonb))))))
     ORDER BY i.work_date,i.request_id`,
     [companyId, employeeId, targetPeriodId, from, through],
   );
