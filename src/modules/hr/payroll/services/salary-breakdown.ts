@@ -195,8 +195,10 @@ export function buildSalaryBreakdown(args: {
     calculatedAmount: string,
     calculation: string,
     structureLine?: StructureLineWithComponent,
+    roundCalculated = false,
   ) => {
     const amount =
+      roundCalculated &&
       component.category === SalaryComponentCategoryEnum.EARNING &&
       args.earningRounding
         ? PayrollMoney.round(
@@ -297,6 +299,7 @@ export function buildSalaryBreakdown(args: {
         PayrollMoney.multiplyPercent(basic, rate),
         `${Number(rate)}% of basic`,
         line,
+        true,
       );
       continue;
     }
@@ -314,6 +317,7 @@ export function buildSalaryBreakdown(args: {
       amount,
       override?.amount ? 'Employee override' : 'Fixed',
       line,
+      Boolean(period && !period.fullMonth && component.prorate),
     );
   }
 

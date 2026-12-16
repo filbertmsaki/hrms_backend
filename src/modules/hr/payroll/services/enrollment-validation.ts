@@ -224,13 +224,16 @@ export function enrollmentSalaryBreakdown(input: EnrollmentValidationInput) {
   try {
     const grossBasic =
       input.periodCalculation?.basicSalary ?? input.compensation.baseSalary;
-    const basicSalary = input.earningRounding
-      ? PayrollMoney.round(
-          grossBasic,
-          input.earningRounding.precision,
-          input.earningRounding.mode,
-        )
-      : grossBasic;
+    const basicSalary =
+      input.earningRounding &&
+      input.periodCalculation &&
+      !input.periodCalculation.fullMonth
+        ? PayrollMoney.round(
+            grossBasic,
+            input.earningRounding.precision,
+            input.earningRounding.mode,
+          )
+        : grossBasic;
     return {
       basic_salary: PayrollMoney.add(basicSalary),
       as_of: input.effectiveFrom,

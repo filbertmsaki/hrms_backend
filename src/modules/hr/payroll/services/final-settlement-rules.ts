@@ -2,6 +2,17 @@ import { BadRequestException } from '@nestjs/common';
 import type { SeparationReason } from '../dto/final-settlement.dto';
 import { PayrollMoney } from './payroll-money.util';
 
+export function finalPayDeadline(
+  exitDate: string,
+  jurisdiction: 'TZ_MAINLAND' | 'TZ_ZANZIBAR',
+) {
+  if (jurisdiction === 'TZ_MAINLAND') return exitDate;
+  // Zanzibar Employment Act, 2005, section 101(5).
+  const deadline = new Date(`${exitDate}T00:00:00Z`);
+  deadline.setUTCDate(deadline.getUTCDate() + 7);
+  return deadline.toISOString().slice(0, 10);
+}
+
 export function completedServiceYears(from: string, through: string) {
   const years = Number(through.slice(0, 4)) - Number(from.slice(0, 4));
   return Math.max(0, years - Number(through.slice(5) < from.slice(5)));

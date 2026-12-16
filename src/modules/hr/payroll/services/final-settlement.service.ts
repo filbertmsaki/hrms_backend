@@ -51,6 +51,7 @@ import {
 } from './final-settlement-correction';
 import {
   completedServiceYears,
+  finalPayDeadline,
   mainlandIncompleteAnnualLeavePay,
   mainlandMonthlyNoticeMinimum,
   mainlandSeverance,
@@ -944,6 +945,10 @@ export class FinalSettlementService {
         0,
         (noticeMinimum ?? 0) - supplied + noticeLeave.overlap,
         request.notice_period_shortfall_days ?? 0,
+      );
+    if (review?.notice_shortfall_days && !dto.notice_treatment)
+      throw new BadRequestException(
+        'Record and substantiate the treatment of the reviewed Zanzibar notice shortfall.',
       );
     if (
       noticeLeave.issued_on_leave &&
