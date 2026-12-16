@@ -43,6 +43,7 @@ import type { PayrollRun } from '../entities/payroll-run.entity';
 import { PayrollSettings } from '../entities/payroll-settings.entity';
 import { SalaryComponent } from '../entities/salary-component.entity';
 import {
+  GlAccountTypeEnum,
   PayrollApprovalWorkflowTypeEnum,
   PayrollPostingEventEnum,
   PayrollPeriodStatusEnum,
@@ -257,7 +258,9 @@ export class EmployeeDeductionsService {
 
   async deductionControls(actor: AuthenticatedUser) {
     const company = await this.companyScope(actor, 'payroll:deductions-read');
-    const [controls] = await this.dataSource.query(
+    const [controls] = await this.dataSource.query<
+      { aggregate_percent: string; protected_net: string; currency: string }[]
+    >(
       `SELECT aggregate_percent::text,protected_net::text,currency FROM payroll_deduction_controls WHERE company_id=$1`,
       [company],
     );
@@ -453,13 +456,20 @@ export class EmployeeDeductionsService {
     const company = await this.companyScope(actor, 'payroll:deductions-read');
     const manager = this.dataSource.manager;
     const [payees, payables, journal, components] = await Promise.all([
-      manager.query(
+      manager.query<
+        {
+          component_code: string;
+          payee_name: string;
+          payee_reference: string;
+          due_day: number;
+        }[]
+      >(
         `SELECT component_code,payee_name,payee_reference,due_day FROM payroll_deduction_payees WHERE company_id=$1 ORDER BY component_code`,
         [company],
       ),
       deductionPayableRegister(manager, company),
       deductionCashJournal(manager, company),
-      manager.query(
+      manager.query<{ code: string; name: string }[]>(
         `SELECT c.code,c.name FROM salary_components c JOIN payroll_accounting_mappings m ON (m.company_id,m.component_id)=(c.company_id,c.id)
         JOIN payroll_gl_accounts g ON (g.company_id,g.id)=(m.company_id,m.credit_account_id)
         WHERE c.company_id=$1 AND c.category='DEDUCTION' AND c.status='ACTIVE' AND c.statutory_scheme_code IS NULL
@@ -504,7 +514,7 @@ export class EmployeeDeductionsService {
           relations: { creditAccount: true },
         });
       if (
-        mapping?.creditAccount.accountType !== 'LIABILITY' ||
+        mapping?.creditAccount.accountType !== GlAccountTypeEnum.LIABILITY ||
         mapping.creditAccount.status !== PayrollRecordStatusEnum.ACTIVE
       )
         throw new ConflictException(
@@ -934,7 +944,16 @@ export class EmployeeDeductionsService {
         [company, id],
       ),
       this.schedule(this.dataSource.manager, company, id),
-      this.dataSource.query(
+      this.dataSource.query<
+        {
+          id: number;
+          effective_from: string;
+          installment_amount: string;
+          reason: string;
+          period: string;
+          category: string;
+        }[]
+      >(
         `SELECT t.id,t.effective_from::text,t.installment_amount::text,t.reason,p.name AS period,c.name AS category
           FROM payroll_deduction_transfers t JOIN payroll_periods p ON (p.company_id,p.id)=(t.company_id,t.period_id)
           JOIN payroll_deduction_categories c ON (c.company_id,c.id)=(t.company_id,t.category_id)
@@ -1721,7 +1740,7 @@ export class EmployeeDeductionsService {
           );
         if (overlaps.length) {
           const previousIds = overlaps.map((policy) => policy.id);
-          const [used] = await manager.query(
+          const [used] = await manager.query<Record<string, number>[]>(
             `SELECT 1 FROM payroll_employee_deductions d
             JOIN payroll_deduction_allocations a ON (a.company_id,a.deduction_id)=(d.company_id,d.id)
             JOIN payroll_runs r ON (r.company_id,r.id)=(a.company_id,a.run_id)
@@ -1758,7 +1777,7 @@ export class EmployeeDeductionsService {
           );
         }
       } else {
-        const [outstanding] = await manager.query(
+        const [outstanding] = await manager.query<{ id: number }[]>(
           `SELECT d.id FROM payroll_employee_deductions d
           LEFT JOIN LATERAL (SELECT category_id FROM payroll_deduction_transfers t
             WHERE (t.company_id,t.deduction_id)=(d.company_id,d.id) AND t.effective_from <= $3
@@ -1941,7 +1960,7 @@ export class EmployeeDeductionsService {
       'payroll:deductions-adjust',
     );
     const [periods, balance] = await Promise.all([
-      manager.query(
+      manager.query<{ id: number; label: string; start_date: string }[]>(
         `SELECT p.id,(c.name || ' / ' || p.name) AS label,p.start_date::text FROM payroll_periods p
         JOIN payroll_calendars c ON (c.company_id,c.id)=(p.company_id,p.calendar_id)
         WHERE p.company_id=$1 AND c.status='ACTIVE' AND p.status IN ('SCHEDULED','OPEN','PROCESSING')

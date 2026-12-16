@@ -406,7 +406,7 @@ describe('statutory filing supporting schedules', () => {
     await workbook.xlsx.load(file.buffer as ExcelJS.Buffer);
     expect(
       workbook.getWorksheet('Contribution schedule')?.getColumn(1).values,
-    ).toEqual([, 'Payroll month', '2024-01', '2024-02']);
+    ).toEqual([undefined, 'Payroll month', '2024-01', '2024-02']);
     expect(
       workbook.getWorksheet('Filing details')?.getColumn(2).values,
     ).toEqual(expect.arrayContaining([2000, 10, '000011']));

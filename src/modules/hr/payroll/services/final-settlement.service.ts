@@ -45,6 +45,7 @@ import { resolveEarningRules } from './payroll-earning-rules';
 import {
   PayrollPeriodStatusEnum,
   SalaryComponentCategoryEnum,
+  StatutorySchemeTypeEnum,
 } from '../payroll.enums';
 import { acceptsPeriodInput } from './employee-payroll-components.service';
 import { FinalSettlementPostingService } from './final-settlement-posting.service';
@@ -813,7 +814,7 @@ export class FinalSettlementService {
       );
       validatePaymentMonthEarnings(statutory, allocations, row.calculation);
       const paye = statutory.find(
-        ({ scheme_type }) => scheme_type === 'INCOME_TAX',
+        ({ scheme_type }) => scheme_type === StatutorySchemeTypeEnum.INCOME_TAX,
       );
       if (paye) {
         const taxParts = allocations.filter(

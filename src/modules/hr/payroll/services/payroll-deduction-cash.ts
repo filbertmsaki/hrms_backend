@@ -5,6 +5,7 @@ import type {
   RecordDeductionRemittanceDto,
 } from '../dto/employee-deduction.dto';
 import type { PayrollRunResult } from '../entities/payroll-run.entity';
+import { StatutorySchemeTypeEnum } from '../payroll.enums';
 import { PayrollMoney as Money } from './payroll-money.util';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 
@@ -115,7 +116,7 @@ export async function assertDeductionPayeesCanReverse(
   runId: number | null,
   settlementId: number | null,
 ) {
-  const [paid] = await manager.query(
+  const [paid] = await manager.query<{ id: number }[]>(
     `SELECT p.id FROM payroll_deduction_payables p
     WHERE p.company_id=$1 AND p.employee_id=$2 AND (p.run_id=$3 OR p.settlement_id=$4) AND COALESCE((${paidPerPayable}),0)>0 LIMIT 1`,
     [company, employeeId, runId, settlementId],
@@ -130,7 +131,25 @@ export async function deductionPayableRegister(
   manager: EntityManager,
   company: number,
 ) {
-  return manager.query(
+  return manager.query<
+    {
+      id: number;
+      payee_name: string;
+      payee_reference: string;
+      component_code: string;
+      currency: string;
+      amount: string;
+      collected: boolean;
+      due_date: string;
+      run_id: number | null;
+      settlement_id: number | null;
+      employee_id: number;
+      employee_no: string;
+      remitted: string;
+      refunded: string;
+      outstanding: string;
+    }[]
+  >(
     `SELECT p.id,p.payee_name,p.payee_reference,p.component_code,p.currency,p.amount::text,p.collected,p.due_date::text,
        p.run_id,p.settlement_id,p.employee_id,e.employee_no,
        COALESCE((${paidPerPayable}),0)::text AS remitted,
@@ -145,7 +164,24 @@ export async function deductionCashJournal(
   manager: EntityManager,
   company: number,
 ) {
-  return manager.query(
+  return manager.query<
+    {
+      id: number;
+      reference: string;
+      paid_on: string;
+      evidence: string;
+      refund_id: number | null;
+      reverses_id: number | null;
+      reversed_by: number | null;
+      payee_name: string | null;
+      payee_reference: string | null;
+      payable_id: number | null;
+      debit_account: string;
+      credit_account: string;
+      currency: string;
+      amount: string;
+    }[]
+  >(
     `SELECT e.id,e.reference,e.paid_on::text,e.evidence,e.refund_id,e.reverses_id,
        r.id AS reversed_by,p.payee_name,p.payee_reference,j.payable_id,d.code AS debit_account,c.code AS credit_account,j.currency,j.amount::text
      FROM payroll_deduction_cash_entries e JOIN payroll_deduction_cash_journal j ON (e.company_id,e.id)=(j.company_id,j.cash_entry_id)
@@ -384,11 +420,11 @@ export async function postDeductionRefund(
       input.runId &&
       source?.calculation.report?.statutory.some(
         (line) =>
-          line.scheme_type === 'INCOME_TAX' &&
+          line.scheme_type === StatutorySchemeTypeEnum.INCOME_TAX &&
           Money.toCents(line.employee_amount) > 0n,
       )
     ) {
-      const [correction] = await manager.query(
+      const [correction] = await manager.query<{ id: number }[]>(
         `SELECT correction.id FROM payroll_statutory_corrections correction
         JOIN statutory_schemes s ON (s.company_id,s.code)=(correction.company_id,correction.scheme_code)
         WHERE correction.company_id=$1 AND correction.source_run_id=$2 AND correction.employee_id=$3

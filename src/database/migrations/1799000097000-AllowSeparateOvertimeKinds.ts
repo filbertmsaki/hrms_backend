@@ -11,8 +11,10 @@ export class AllowSeparateOvertimeKinds1799000097000 implements MigrationInterfa
 
   async down(runner: QueryRunner): Promise<void> {
     const [mixed] =
-      await runner.query(`SELECT EXISTS (SELECT 1 FROM payroll_overtime_requests WHERE status<>'REJECTED'
-      GROUP BY company_id,employee_id,work_date HAVING count(*)>1) AS exists`);
+      (await runner.query(`SELECT EXISTS (SELECT 1 FROM payroll_overtime_requests WHERE status<>'REJECTED'
+      GROUP BY company_id,employee_id,work_date HAVING count(*)>1) AS exists`)) as {
+        exists: boolean;
+      }[];
     if (mixed.exists)
       throw new Error('Separate approved overtime requests must be retained.');
     await runner.query(`

@@ -256,10 +256,8 @@ export class EmployeeAssignmentService {
 
     await this.hrAccessService.assertCanAccessEmployee(actor, existing);
 
-    const changesBranch = Object.prototype.hasOwnProperty.call(
-      dto,
-      'branch_id',
-    );
+    const changesBranch =
+      Object.getOwnPropertyDescriptor(dto, 'branch_id') !== undefined;
     const employeeResult = await this.dataSource.transaction(
       async (manager) => {
         if (changesBranch) await lockPayrollLifecycle(manager, companyId);

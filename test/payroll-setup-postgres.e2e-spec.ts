@@ -37,6 +37,11 @@ import {
 } from '../src/modules/hr/payroll/services/payroll-grade-timeline';
 import { Position } from '../src/modules/hr/positions/entities/position.entity';
 import { EmployeeGrade } from '../src/modules/hr/grades/entities/employee-grade.entity';
+import {
+  loadPayrollPolicyTimeline,
+  payrollPolicyOn,
+} from '../src/modules/hr/payroll/services/payroll-policy-timeline';
+import { loadPayrollOvertimeSources } from '../src/modules/hr/payroll/services/payroll-overtime-sources';
 
 type Scheme = {
   id: number;
@@ -197,6 +202,115 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     }
     return date.toISOString().slice(0, 10);
   };
+
+  it('keeps each effective payroll policy, including the cutover to an inactive treatment', async () => {
+    const policies = await http()
+      .get(api('/policies'))
+      .set('Authorization', maker)
+      .expect(200);
+    const original = policies.body.find(
+      (entry: { definition: { key: string } }) =>
+        entry.definition.key === 'OVERTIME',
+    ).policy;
+    const revised = await http()
+      .put(api('/policies/OVERTIME'))
+      .set('Authorization', maker)
+      .send({
+        treatment: 'NOT_PAID',
+        effective_from: '2099-01-01',
+        expected_version: original.version,
+      })
+      .expect(200);
+    await http()
+      .put(api('/policies/OVERTIME'))
+      .set('Authorization', maker)
+      .send({
+        treatment: 'NOT_PAID',
+        effective_from: '2099-06-01',
+        expected_version: revised.body.version,
+        is_active: false,
+      })
+      .expect(200);
+    const history = await loadPayrollPolicyTimeline(
+      dataSource.manager,
+      companyId,
+      ['OVERTIME'],
+      '2099-06-01',
+    );
+    expect(payrollPolicyOn(history, 'OVERTIME', '2098-12-31')?.treatment).toBe(
+      original.treatment,
+    );
+    expect(payrollPolicyOn(history, 'OVERTIME', '2099-05-31')?.treatment).toBe(
+      'NOT_PAID',
+    );
+    expect(payrollPolicyOn(history, 'OVERTIME', '2099-06-01')).toBeNull();
+  });
+
+  it('carries two frozen overtime types across calendars once even when Attendance missed the handoff', async () => {
+    const runner = dataSource.createQueryRunner();
+    await runner.connect();
+    await runner.startTransaction();
+    try {
+      await runner.query(`
+        CREATE TEMP TABLE payroll_periods (id int,company_id int,calendar_id int,status text,start_date date,end_date date);
+        CREATE TEMP TABLE payroll_runs (company_id int,period_id int,status text,results jsonb);
+        CREATE TEMP TABLE employee_payroll_enrollments (id int,company_id int,calendar_id int,employee_id int,status text,effective_from date,effective_to date);
+        CREATE TEMP TABLE attendance_periods (id int,company_id int,status text,snapshot_version int,locked_at timestamptz);
+        CREATE TEMP TABLE attendance_period_snapshots (period_id int,employee_id int,attendance_date date,version int,result jsonb);
+        CREATE TEMP TABLE attendance_payroll_inputs (attendance_period_id int,employee_id int,attendance_date date,payroll_period_id int,reference_data jsonb);
+        CREATE TEMP TABLE payroll_overtime_requests (id int,company_id int,employee_id int,work_date date,status text,requested_minutes int,pay_kind text);
+        INSERT INTO payroll_periods VALUES (10,1,4,'CLOSED','2099-01-01','2099-01-31'),(11,1,5,'OPEN','2099-02-01','2099-02-28');
+        INSERT INTO employee_payroll_enrollments VALUES (1,1,4,7,'ENDED','2099-01-01','2099-01-31');
+        INSERT INTO attendance_periods VALUES (3,1,'LOCKED',1,now());
+        INSERT INTO attendance_period_snapshots VALUES (3,7,'2099-01-20',1,
+          '{"approved_overtime_minutes":90,"payroll_metrics":{"night_work_minutes":20},"overtime_requests":[
+            {"id":70,"kind":"ORDINARY","minutes":60,"nightMinutes":0},{"id":71,"kind":"CALL_OUT","minutes":30,"nightMinutes":20}]}');
+        INSERT INTO payroll_overtime_requests VALUES
+          (70,1,7,'2099-01-20','APPROVED',60,'ORDINARY'),(71,1,7,'2099-01-20','APPROVED',30,'CALL_OUT');
+      `);
+      const first = await loadPayrollOvertimeSources(
+        runner.manager,
+        1,
+        7,
+        11,
+        '2099-02-01',
+        '2099-02-28',
+      );
+      expect(first).toEqual([
+        expect.objectContaining({
+          id: 70,
+          payKind: 'ORDINARY',
+          requestedMinutes: 60,
+          sourcePeriodId: 10,
+          awaitingHandoff: false,
+        }),
+        expect.objectContaining({
+          id: 71,
+          payKind: 'CALL_OUT',
+          requestedMinutes: 30,
+          sourcePeriodId: 10,
+          metrics: expect.objectContaining({
+            approved_night_overtime_minutes: 20,
+          }),
+        }),
+      ]);
+      await runner.query(
+        `INSERT INTO payroll_runs VALUES (1,11,'LOCKED','[{"employeeId":7,"overtimeSources":[{"requestId":70}]}]')`,
+      );
+      const second = await loadPayrollOvertimeSources(
+        runner.manager,
+        1,
+        7,
+        12,
+        '2099-03-01',
+        '2099-03-31',
+      );
+      expect(second.map(({ id }) => id)).toEqual([71]);
+    } finally {
+      await runner.rollbackTransaction();
+      await runner.release();
+    }
+  });
 
   it('seeds the Tanzania Mainland configuration with statutory items awaiting approval', async () => {
     const settings = await http()
@@ -567,13 +681,11 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     const position = await dataSource
       .getRepository(Position)
       .save({ company_id: companyId, name: 'Step position' });
-    const employmentGrade = await dataSource
-      .getRepository(EmployeeGrade)
-      .save({
-        company_id: companyId,
-        name: 'Employment scale',
-        code: 'STEP_HR',
-      });
+    const employmentGrade = await dataSource.getRepository(EmployeeGrade).save({
+      company_id: companyId,
+      name: 'Employment scale',
+      code: 'STEP_HR',
+    });
     for (const [target, id, extra] of [
       [
         'positions',
@@ -677,13 +789,11 @@ describe('Payroll setup (e2e, real Postgres)', () => {
           proposedSnapshot: {},
           snapshotHash: 'grade-impact-fixture',
         });
-        await dataSource
-          .getRepository(EmployeeMovementChange)
-          .save({
-            movementId: movement.id,
-            field: scenario.field,
-            newReferenceId: scenario.targetId,
-          });
+        await dataSource.getRepository(EmployeeMovementChange).save({
+          movementId: movement.id,
+          field: scenario.field,
+          newReferenceId: scenario.targetId,
+        });
       }
       const revisionDate = '2099-03-01';
       const nextScale = {

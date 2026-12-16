@@ -12,7 +12,6 @@ import {
   EmployeeCompensationVersionStatusEnum,
 } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { EmployeeMovementStatusEnum } from '../../employee-movements/enums/employee-movement-status.enum';
-import { Employee } from '../../employees/entities/employee.entity';
 import { EmployeeGrade } from '../../grades/entities/employee-grade.entity';
 import { Position } from '../../positions/entities/position.entity';
 import { HrAccessService } from '../../shared/hr-access.service';
@@ -170,21 +169,19 @@ export class SalaryGradeAdministrationService {
     targetType: GradeMapping['targetType'],
   ) {
     const companyId = this.access.ensureActorCompanyId(actor);
+    const targetsQuery: Promise<(Position | EmployeeGrade)[]> =
+      targetType === 'POSITION'
+        ? this.db.getRepository(Position).find({
+            where: { company_id: companyId, is_active: true },
+            order: { name: 'ASC', id: 'ASC' },
+          })
+        : this.db.getRepository(EmployeeGrade).find({
+            where: { company_id: companyId, status: 'active' },
+            order: { name: 'ASC', id: 'ASC' },
+          });
     const [catalog, targets, history] = await Promise.all([
       loadGradeCatalog(this.db.manager, companyId),
-      targetType === 'POSITION'
-        ? this.db
-            .getRepository(Position)
-            .find({
-              where: { company_id: companyId, is_active: true },
-              order: { name: 'ASC', id: 'ASC' },
-            })
-        : this.db
-            .getRepository(EmployeeGrade)
-            .find({
-              where: { company_id: companyId, status: 'active' },
-              order: { name: 'ASC', id: 'ASC' },
-            }),
+      targetsQuery,
       this.db.query<GradeMapping[]>(
         `SELECT ${gradeMappingColumns} FROM payroll_grade_mappings
         WHERE company_id = $1 AND target_type = $2 ORDER BY effective_from DESC, id DESC`,
@@ -600,13 +597,11 @@ export class SalaryGradeAdministrationService {
                 date,
               )?.gradeId === id),
         );
-        const legacy = await manager
-          .getRepository(Position)
-          .findBy({
-            company_id: companyId,
-            payroll_salary_grade_id: id,
-            is_active: true,
-          });
+        const legacy = await manager.getRepository(Position).findBy({
+          company_id: companyId,
+          payroll_salary_grade_id: id,
+          is_active: true,
+        });
         const positions = targets
           .filter(({ targetType }) => targetType === 'POSITION')
           .map(({ targetId }) => targetId);
@@ -615,21 +610,17 @@ export class SalaryGradeAdministrationService {
           .map(({ targetId }) => targetId);
         const [positionInUse, employmentGradeInUse] = await Promise.all([
           positions.length > 0 &&
-            manager
-              .getRepository(Position)
-              .existsBy({
-                company_id: companyId,
-                is_active: true,
-                id: In(positions),
-              }),
+            manager.getRepository(Position).existsBy({
+              company_id: companyId,
+              is_active: true,
+              id: In(positions),
+            }),
           employmentGrades.length > 0 &&
-            manager
-              .getRepository(EmployeeGrade)
-              .existsBy({
-                company_id: companyId,
-                status: 'active',
-                id: In(employmentGrades),
-              }),
+            manager.getRepository(EmployeeGrade).existsBy({
+              company_id: companyId,
+              status: 'active',
+              id: In(employmentGrades),
+            }),
         ]);
         if (
           positionInUse ||
@@ -1042,12 +1033,10 @@ export class SalaryGradeAdministrationService {
     companyId: number,
     id: number,
   ) {
-    const grade = await manager
-      .getRepository(SalaryGrade)
-      .findOne({
-        where: { id, companyId },
-        lock: { mode: 'pessimistic_write' },
-      });
+    const grade = await manager.getRepository(SalaryGrade).findOne({
+      where: { id, companyId },
+      lock: { mode: 'pessimistic_write' },
+    });
     if (!grade) throw new NotFoundException('Salary grade not found.');
     return grade;
   }

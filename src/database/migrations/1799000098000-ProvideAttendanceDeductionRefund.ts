@@ -18,7 +18,11 @@ export class ProvideAttendanceDeductionRefund1799000098000 implements MigrationI
     `);
   }
 
-  async down(): Promise<void> {
-    throw new Error('Attendance deduction refund components may be in use. Preserve their accounting records in a forward migration.');
+  down(): Promise<void> {
+    return Promise.reject(
+      new Error(
+        'Attendance deduction refund components may be in use. Preserve their accounting records in a forward migration.',
+      ),
+    );
   }
 }

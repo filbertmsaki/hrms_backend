@@ -12,9 +12,9 @@ export class RecordCertifiedPayrollSourceCorrections1799000094000 implements Mig
   }
 
   async down(queryRunner: QueryRunner): Promise<void> {
-    const [usage] = await queryRunner.query(
+    const [usage] = (await queryRunner.query(
       'SELECT EXISTS (SELECT 1 FROM payroll_earning_source_corrections WHERE certified_source IS NOT NULL) AS used',
-    );
+    )) as { used: boolean }[];
     if (usage.used)
       throw new Error('Certified payroll source records must be retained.');
     await queryRunner.query(`

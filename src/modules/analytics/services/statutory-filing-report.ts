@@ -233,17 +233,19 @@ export async function loadStatutoryFilingSource(
       period.bookedContributions,
     ],
   );
-  if (period.bookedContributions)
-    return rows.map(
-      ({ non_statutory_pre_tax, final_settlement_id, ...booked }) => booked,
-    );
-  return rows.map(
-    ({ period_end, non_statutory_pre_tax, final_settlement_id, ...row }) => ({
-      ...row,
-      ...(final_settlement_id != null ? { final_settlement_id } : {}),
-      ...(non_statutory_pre_tax != null ? { non_statutory_pre_tax } : {}),
-    }),
-  );
+  return rows.map((row) => {
+    const filing = { ...row };
+    if (period.bookedContributions) {
+      delete filing.non_statutory_pre_tax;
+      delete filing.final_settlement_id;
+    } else {
+      delete filing.period_end;
+      if (filing.final_settlement_id == null) delete filing.final_settlement_id;
+      if (filing.non_statutory_pre_tax == null)
+        delete filing.non_statutory_pre_tax;
+    }
+    return filing;
+  });
 }
 
 type IssueReason =

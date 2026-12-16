@@ -8,9 +8,9 @@ export class DatePayrollEarningsInputs1799000067000 implements MigrationInterfac
   }
 
   async down(runner: QueryRunner): Promise<void> {
-    const [{ used }]: { used: boolean }[] = await runner.query(
+    const [{ used }]: { used: boolean }[] = (await runner.query(
       'SELECT EXISTS (SELECT 1 FROM employee_payroll_period_inputs WHERE earned_on IS NOT NULL) AS used',
-    );
+    )) as { used: boolean }[];
     if (used)
       throw new Error(
         'Dated payroll input evidence exists. Use a forward migration.',

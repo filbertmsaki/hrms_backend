@@ -40,9 +40,9 @@ export class VersionPayrollPolicies1799000096000 implements MigrationInterface {
   }
 
   async down(runner: QueryRunner): Promise<void> {
-    const [history] = await runner.query(
+    const [history] = (await runner.query(
       'SELECT EXISTS (SELECT 1 FROM payroll_policy_revisions GROUP BY policy_id HAVING count(*) > 1) AS retained',
-    );
+    )) as { retained: boolean }[];
     if (history.retained)
       throw new Error('Payroll policy history must be retained.');
     await runner.query(

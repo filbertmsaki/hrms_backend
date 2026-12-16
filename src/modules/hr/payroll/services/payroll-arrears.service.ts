@@ -1162,7 +1162,7 @@ export class PayrollArrearsService {
         Money.toCents(rate) <= 0n
       )
         continue;
-      const existing = await manager.query(
+      const existing = await manager.query<Record<string, number>[]>(
         `SELECT 1 FROM payroll_arrears WHERE company_id=$1 AND employee_id=$2
         AND source_period_id=$3 AND earning_code=$4 AND status NOT IN ('CANCELLED','REJECTED') LIMIT 1`,
         [
@@ -2498,8 +2498,12 @@ export class PayrollArrearsService {
       entry.category !== SalaryComponentCategoryEnum.EARNING ||
       !entry.includeInGross ||
       !entry.showOnPayslip ||
-      (code === 'ATTENDANCE_REFUND' && (entry.includeInPaye || entry.includeInPension || entry.includeInSdl ||
-        entry.includeInWcf || entry.includeInConsolidatedSalary)) ||
+      (code === 'ATTENDANCE_REFUND' &&
+        (entry.includeInPaye ||
+          entry.includeInPension ||
+          entry.includeInSdl ||
+          entry.includeInWcf ||
+          entry.includeInConsolidatedSalary)) ||
       !acceptsPeriodInput(entry)
     )
       throw new BadRequestException(

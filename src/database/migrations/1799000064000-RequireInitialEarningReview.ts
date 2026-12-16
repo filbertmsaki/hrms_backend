@@ -7,9 +7,9 @@ export class RequireInitialEarningReview1799000064000 implements MigrationInterf
   }
 
   async down(runner: QueryRunner): Promise<void> {
-    const [{ used }]: { used: boolean }[] = await runner.query(
+    const [{ used }]: { used: boolean }[] = (await runner.query(
       'SELECT EXISTS (SELECT 1 FROM salary_components WHERE initial_earning_review_required) AS used',
-    );
+    )) as { used: boolean }[];
     if (used)
       throw new Error(
         'Earnings have been submitted through initial review. Use a forward migration.',

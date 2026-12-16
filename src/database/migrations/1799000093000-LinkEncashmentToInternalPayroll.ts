@@ -13,10 +13,10 @@ export class LinkEncashmentToInternalPayroll1799000093000 implements MigrationIn
   }
 
   async down(queryRunner: QueryRunner): Promise<void> {
-    const [usage] = await queryRunner.query(`SELECT EXISTS (
+    const [usage] = (await queryRunner.query(`SELECT EXISTS (
       SELECT 1 FROM leave_encashment_requests WHERE internal_payroll_period_id IS NOT NULL
       UNION ALL SELECT 1 FROM payroll_overtime_requests WHERE pay_kind='CALL_OUT'
-    ) AS used`);
+    ) AS used`)) as { used: boolean }[];
     if (usage.used)
       throw new Error(
         'Internal encashments and approved call-out details must be retained.',

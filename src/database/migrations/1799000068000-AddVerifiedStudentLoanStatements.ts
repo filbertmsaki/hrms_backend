@@ -18,9 +18,9 @@ export class AddVerifiedStudentLoanStatements1799000068000 implements MigrationI
   }
 
   async down(runner: QueryRunner) {
-    const [{ used }]: { used: boolean }[] = await runner.query(
+    const [{ used }]: { used: boolean }[] = (await runner.query(
       'SELECT EXISTS (SELECT 1 FROM payroll_student_loan_statements) AS used',
-    );
+    )) as { used: boolean }[];
     if (used)
       throw new Error(
         'Verified loan statements exist. Use a forward migration.',

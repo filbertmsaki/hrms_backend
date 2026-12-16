@@ -58,11 +58,11 @@ export class VersionSalaryGradesAndSteps1799000076000 implements MigrationInterf
   }
 
   async down(queryRunner: QueryRunner): Promise<void> {
-    const [{ in_use }] = await queryRunner.query(`
+    const [{ in_use }] = (await queryRunner.query(`
       SELECT EXISTS (SELECT 1 FROM employee_compensation_versions WHERE salary_step_number IS NOT NULL)
         OR EXISTS (SELECT 1 FROM payroll_grade_revisions WHERE effective_from <> '0001-01-01')
         OR EXISTS (SELECT 1 FROM payroll_grade_mappings WHERE effective_from <> '0001-01-01') AS in_use
-    `);
+    `)) as { in_use: boolean }[];
     if (in_use)
       throw new Error(
         'Salary grade changes or step assignments would be lost.',

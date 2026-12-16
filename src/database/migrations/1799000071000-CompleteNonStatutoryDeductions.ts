@@ -108,13 +108,13 @@ export class CompleteNonStatutoryDeductions1799000071000 implements MigrationInt
   }
 
   async down(runner: QueryRunner) {
-    const [{ used }]: { used: boolean }[] = await runner.query(`
+    const [{ used }]: { used: boolean }[] = (await runner.query(`
       SELECT EXISTS (SELECT 1 FROM payroll_deduction_cash_entries UNION ALL SELECT 1 FROM payroll_deduction_payables
         UNION ALL SELECT 1 FROM payroll_deduction_transfers UNION ALL SELECT 1 FROM payroll_deduction_obligation_links
         UNION ALL SELECT 1 FROM payroll_deduction_payees UNION ALL SELECT 1 FROM payroll_deduction_controls
         UNION ALL SELECT 1 FROM payroll_employee_deductions WHERE loss_review IS NOT NULL
         UNION ALL SELECT 1 FROM payroll_deduction_categories WHERE pre_tax_authority IS NOT NULL) AS used
-    `);
+    `)) as { used: boolean }[];
     if (used)
       throw new Error(
         'Deduction controls or ledger transactions exist. Use a forward migration.',

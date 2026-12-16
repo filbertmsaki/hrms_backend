@@ -640,7 +640,15 @@ export class StatutoryFilingExportService {
 
   async receipts(actor: AuthenticatedUser, id: string) {
     const run = await this.filingRun(actor, id);
-    return this.dataSource.query(
+    return this.dataSource.query<
+      {
+        filing_period: string;
+        scheme_code: string;
+        authority: string;
+        authority_reference: string;
+        submitted_on: string;
+      }[]
+    >(
       `SELECT filing_period, scheme_code, authority, authority_reference, submitted_on::text
       FROM analytics.statutory_filing_receipts WHERE report_id=$1 AND company_id=$2
       ORDER BY submitted_on DESC, recorded_at DESC`,

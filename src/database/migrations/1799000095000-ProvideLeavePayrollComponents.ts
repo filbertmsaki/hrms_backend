@@ -24,9 +24,11 @@ export class ProvideLeavePayrollComponents1799000095000 implements MigrationInte
     `);
   }
 
-  async down(): Promise<void> {
-    throw new Error(
-      'Leave payroll components may be in use. Preserve the accounting records in a forward migration.',
+  down(): Promise<void> {
+    return Promise.reject(
+      new Error(
+        'Leave payroll components may be in use. Preserve the accounting records in a forward migration.',
+      ),
     );
   }
 }

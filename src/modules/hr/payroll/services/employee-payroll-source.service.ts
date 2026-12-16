@@ -299,7 +299,7 @@ export class EmployeePayrollSourceService {
         existing.schemeCode === dto.scheme_code &&
         existing.membershipNumber === number;
       if (existing && !sameIdentity) {
-        const [statement] = await manager.query(
+        const [statement] = await manager.query<{ id: number }[]>(
           'SELECT id FROM payroll_student_loan_statements WHERE membership_id=$1 LIMIT 1',
           [existing.id],
         );

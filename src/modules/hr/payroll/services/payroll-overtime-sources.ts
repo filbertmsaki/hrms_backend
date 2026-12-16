@@ -52,7 +52,7 @@ export async function loadPayrollOvertimeSources<Metrics>(
       SELECT f.work_date,f.period_id,f.evidence,(item.value->>'id')::int AS request_id,
         LEAST((item.value->>'minutes')::int,GREATEST(0,(f.evidence->>'approved_overtime_minutes')::int - COALESCE((
           SELECT sum((prior.value->>'minutes')::int) FROM jsonb_array_elements(f.evidence->'overtime_requests') WITH ORDINALITY prior
-          WHERE prior.ordinality < item.ordinality),0))) AS minutes,
+          WHERE prior.ordinality < item.ordinality),0)))::int AS minutes,
         COALESCE(item.value->>'kind','ORDINARY') AS pay_kind,
         jsonb_set(COALESCE(f.evidence->'payroll_metrics','{}'::jsonb),'{approved_night_overtime_minutes}',
           COALESCE(item.value->'nightMinutes','null'::jsonb)) AS metrics

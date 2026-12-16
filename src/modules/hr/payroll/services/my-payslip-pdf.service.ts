@@ -39,6 +39,7 @@ import { PayrollRun } from '../entities/payroll-run.entity';
 import { StatutoryScheme } from '../entities/statutory.entities';
 import {
   EmployeePayrollEnrollmentStatusEnum,
+  PayrollFrequencyEnum,
   StatutorySchemeTypeEnum,
 } from '../payroll.enums';
 import type { FinancePayslip } from './published-payslip.service';
@@ -294,8 +295,8 @@ export class MyPayslipPdfService {
   ): Promise<Buffer> {
     const proration = payslip.proration;
     const submonthly =
-      proration?.frequency === 'WEEKLY' ||
-      proration?.frequency === 'FORTNIGHTLY';
+      proration?.frequency === PayrollFrequencyEnum.WEEKLY ||
+      proration?.frequency === PayrollFrequencyEnum.FORTNIGHTLY;
     const periodLabel = submonthly
       ? `${shortDate(proration.periodStart)} – ${shortDate(proration.periodEnd)}`
       : payslipPeriodLabel(payslip.period);

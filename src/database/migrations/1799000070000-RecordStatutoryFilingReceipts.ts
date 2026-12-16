@@ -18,9 +18,9 @@ export class RecordStatutoryFilingReceipts1799000070000 implements MigrationInte
   }
 
   async down(runner: QueryRunner) {
-    const [{ used }]: { used: boolean }[] = await runner.query(
+    const [{ used }]: { used: boolean }[] = (await runner.query(
       'SELECT EXISTS (SELECT 1 FROM analytics.statutory_filing_receipts) AS used',
-    );
+    )) as { used: boolean }[];
     if (used)
       throw new Error(
         'Statutory filing receipts exist. Use a forward migration.',

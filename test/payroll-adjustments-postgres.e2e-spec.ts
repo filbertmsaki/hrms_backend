@@ -1543,29 +1543,27 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
       WHERE m.company_id=$1 AND c.code='UNION'`,
       [company.id],
     );
-    const run = await manager
-      .getRepository(PayrollRun)
-      .save({
-        companyId: company.id,
-        periodId: newPeriod.id,
-        status: 'LOCKED',
-        fingerprint: 'statutory-deduction-fixture',
-        preparedBy: preparer.companyMembershipId,
-        results: [
-          {
-            ...result(),
-            netSalary: '800.00',
-            journal: [
-              {
-                componentCode: 'UNION',
-                debitAccountId: accounts.debit,
-                creditAccountId: accounts.credit,
-                amount: '200.00',
-              },
-            ],
-          },
-        ],
-      });
+    const run = await manager.getRepository(PayrollRun).save({
+      companyId: company.id,
+      periodId: newPeriod.id,
+      status: 'LOCKED',
+      fingerprint: 'statutory-deduction-fixture',
+      preparedBy: preparer.companyMembershipId,
+      results: [
+        {
+          ...result(),
+          netSalary: '800.00',
+          journal: [
+            {
+              componentCode: 'UNION',
+              debitAccountId: accounts.debit,
+              creditAccountId: accounts.credit,
+              amount: '200.00',
+            },
+          ],
+        },
+      ],
+    });
     await recovery.reserve(manager, run);
     const [payable] = await deductionPayableRegister(manager, company.id);
     expect(payable).toMatchObject({

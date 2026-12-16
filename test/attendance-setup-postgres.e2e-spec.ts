@@ -475,7 +475,7 @@ describe('Attendance setup against PostgreSQL', () => {
     expect(JSON.stringify(await setup.getStatus(companyId))).toContain(
       'SCHEDULE_SOURCE_MISSING',
     );
-    const shift = await shifts.create(companyId, shiftInput('SETUP') as never);
+    const shift = await shifts.create(companyId, null, shiftInput('SETUP'));
     await assignments.create(actor, {
       scope_type: 'COMPANY',
       shift_id: shift.id,

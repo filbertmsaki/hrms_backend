@@ -2181,7 +2181,7 @@ export class PayrollRunService {
         ...(attendancePremiumSources.length && { attendancePremiumSources }),
         ...(leaveEncashmentIds.length && { leaveEncashmentIds }),
         ...(leaveAllowanceSources.length && { leaveAllowanceSources }),
-        ...(attendancePayDays.length && { attendancePayDays }),
+        ...(attendancePayDays?.length && { attendancePayDays }),
         currency: last.currency,
         basicSalary: lines.some(({ code }) => code === 'BASIC')
           ? PayrollMoney.add(
@@ -2356,14 +2356,18 @@ export class PayrollRunService {
         ).values(),
       ],
     };
-    const fingerprintResults = results.map(
-      ({ structureVersions: _versions, gradeVersions: _grades, ...result }) =>
-        result,
-    );
+    const fingerprintResults = results.map((result) => {
+      const calculation = { ...result };
+      delete calculation.structureVersions;
+      delete calculation.gradeVersions;
+      return calculation;
+    });
     const source = {
-      results: fingerprintResults.map(
-        ({ report: _report, ...financial }) => financial,
-      ),
+      results: fingerprintResults.map((result) => {
+        const financial = { ...result };
+        delete financial.report;
+        return financial;
+      }),
       inputs: inputs.map((item) => item.id).sort((a, b) => a - b),
     };
     const priorSource = {

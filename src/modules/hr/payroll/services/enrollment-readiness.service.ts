@@ -1024,27 +1024,20 @@ export class EnrollmentReadinessService {
           earningsRounding(settings),
         )
       : null;
-    const premiums =
-      firstPeriod &&
-      applicableLines.some(
-        ({ component, calculationMethod }) =>
-          premiumMetric(component) ||
-          calculationMethod === SalaryComponentCalculationEnum.HOURLY_FORMULA ||
-          calculationMethod === SalaryComponentCalculationEnum.DAILY_RATE,
-      )
-        ? await this.attendancePremiums(
-            manager,
-            firstPeriod,
-            row,
-            options?.periodSalary ?? (compensation ? [compensation] : []),
-            applicableLines,
-            resolved,
-            options?.periodCalculation?.snapshot,
-            overtime?.nightRates,
-            employmentTypes?.on ?? (() => employmentType),
-            earningsRounding(settings),
-          )
-        : { inputs: [], problems: [], evidence: [] };
+    const premiums = firstPeriod
+      ? await this.attendancePremiums(
+          manager,
+          firstPeriod,
+          row,
+          options?.periodSalary ?? (compensation ? [compensation] : []),
+          applicableLines,
+          resolved,
+          options?.periodCalculation?.snapshot,
+          overtime?.nightRates,
+          employmentTypes?.on ?? (() => employmentType),
+          earningsRounding(settings),
+        )
+      : { inputs: [], problems: [], evidence: [] };
     const individual = await resolveEmployeePayrollComponents(
       manager,
       companyId,
@@ -2237,7 +2230,7 @@ export class EnrollmentReadinessService {
       })),
       attendancePayDays:
         unpaidAttendance && 'sources' in unpaidAttendance
-          ? unpaidAttendance.sources
+          ? (unpaidAttendance.sources ?? [])
           : [],
       leaveEncashmentIds: encashmentReady
         ? encashments.map(({ id }) => id)
@@ -2969,14 +2962,20 @@ export class EnrollmentReadinessService {
       period.startDate,
       period.endDate,
     );
+    const requiredMetrics = [
+      'night_work_minutes',
+      'holiday_work_minutes',
+      'rest_day_work_minutes',
+    ] as const;
     const metrics = [
-      ...new Set(
-        configured.flatMap(({ component }) =>
+      ...new Set([
+        ...requiredMetrics,
+        ...configured.flatMap(({ component }) =>
           initialTimeline
             .windows(component)
             .flatMap(({ component }) => premiumMetric(component) ?? []),
         ),
-      ),
+      ]),
     ];
     if (proration) {
       const [missing] = await manager.query<{ present: boolean }[]>(
@@ -3094,6 +3093,20 @@ export class EnrollmentReadinessService {
           ...line,
           component: timeline?.on(line.component, row.date) ?? line.component,
         }));
+      for (const metric of requiredMetrics) {
+        if (
+          Number(row.metrics?.[metric] ?? 0) > 0 &&
+          !activeLines.some(
+            ({ component }) =>
+              premiumMetric(component) === metric &&
+              !compensation.componentOverrides?.[component.code]?.excluded,
+          )
+        ) {
+          problems.push(
+            `Configure the approved ${metric.replace(/_minutes$/, '').replaceAll('_', ' ')} earning for ${row.date}.`,
+          );
+        }
+      }
       const special = specialDayPremium(
         activeLines,
         row.metrics,

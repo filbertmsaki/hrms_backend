@@ -26,9 +26,9 @@ export class RecordEarningSourceCorrections1799000066000 implements MigrationInt
   }
 
   async down(runner: QueryRunner): Promise<void> {
-    const [{ used }]: { used: boolean }[] = await runner.query(
+    const [{ used }]: { used: boolean }[] = (await runner.query(
       'SELECT EXISTS (SELECT 1 FROM payroll_earning_source_corrections) AS used',
-    );
+    )) as { used: boolean }[];
     if (used)
       throw new Error(
         'Payroll earning correction evidence exists. Use a forward migration.',

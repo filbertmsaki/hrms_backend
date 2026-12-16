@@ -248,7 +248,9 @@ export async function provisionPayroll(
         allowEmployeeOverride: seed.allowEmployeeOverride ?? false,
         prorate: seed.prorate ?? false,
         showOnPayslip: true,
-        statutoryTreatmentNote: attendanceRefund ? 'Restores a payroll deduction previously taken after statutory calculation.' : null,
+        statutoryTreatmentNote: attendanceRefund
+          ? 'Restores a payroll deduction previously taken after statutory calculation.'
+          : null,
         isSystem: seed.isSystem ?? false,
         status: PayrollRecordStatusEnum.ACTIVE,
         displayOrder: (index + 1) * 10,
