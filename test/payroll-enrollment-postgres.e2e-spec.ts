@@ -3016,20 +3016,26 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
           ],
         });
     try {
-      for (const jurisdiction of [null, 'TZ-ZANZIBAR']) {
-        await db.query(
-          'UPDATE leave_statutory_company_settings SET default_jurisdiction_code = $2 WHERE company_id = $1',
-          [companyId, jurisdiction],
-        );
-        const invalidJurisdiction = await prepareExit('REGULAR').expect(409);
-        expect(invalidJurisdiction.body.message).toContain(
-          'Confirm a supported statutory jurisdiction',
-        );
-      }
+      await db.query(
+        'UPDATE payroll_settings SET jurisdiction_code = $2 WHERE company_id = $1',
+        [companyId, 'UNSUPPORTED'],
+      );
+      const invalidJurisdiction = await prepareExit('REGULAR').expect(409);
+      expect(invalidJurisdiction.body.message).toContain(
+        'Set a supported payroll jurisdiction',
+      );
+      await db.query(
+        'UPDATE payroll_settings SET jurisdiction_code = $2 WHERE company_id = $1',
+        [companyId, 'TZ_ZANZIBAR'],
+      );
+      const mismatchedJurisdiction = await prepareExit('REGULAR').expect(409);
+      expect(mismatchedJurisdiction.body.message).toContain(
+        'statutory leave jurisdiction with Payroll General Settings',
+      );
     } finally {
       await db.query(
-        'UPDATE leave_statutory_company_settings SET default_jurisdiction_code = $2 WHERE company_id = $1',
-        [companyId, 'TZ-MAINLAND'],
+        'UPDATE payroll_settings SET jurisdiction_code = $2 WHERE company_id = $1',
+        [companyId, 'TZ_MAINLAND'],
       );
     }
     const actionExit = (
