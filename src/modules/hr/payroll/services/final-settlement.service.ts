@@ -34,6 +34,7 @@ import type {
   PrepareFinalSettlementDto,
 } from '../dto/final-settlement.dto';
 import { PayrollPeriod } from '../entities/payroll-calendar.entities';
+import { PayrollSettings } from '../entities/payroll-settings.entity';
 import { PayrollRun } from '../entities/payroll-run.entity';
 import { PublishedPayslip } from '../entities/published-payslip.entity';
 import { SalaryComponent } from '../entities/salary-component.entity';
@@ -49,6 +50,7 @@ import {
   subtractSettledPayroll,
 } from './final-settlement-correction';
 import {
+  completedServiceYears,
   mainlandIncompleteAnnualLeavePay,
   mainlandMonthlyNoticeMinimum,
   mainlandSeverance,
@@ -157,6 +159,11 @@ export class FinalSettlementService {
     return this.dataSource.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, companyId);
       await this.validateComponents(manager, companyId, dto.components);
+      const settings = await manager
+        .getRepository(PayrollSettings)
+        .findOneBy({ companyId });
+      const jurisdiction =
+        dto.jurisdiction_code ?? settings?.jurisdictionCode ?? 'TZ_MAINLAND';
       const [row] = await manager.query<Policy[]>(
         `INSERT INTO payroll_exit_settlement_policies (company_id,effective_from,effective_to,authority_reference,rules,prepared_by)
          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (company_id, effective_from) DO NOTHING RETURNING *`,
@@ -165,7 +172,7 @@ export class FinalSettlementService {
           dto.effective_from,
           dto.effective_to ?? null,
           dto.authority_reference.trim(),
-          dto,
+          { ...dto, jurisdiction_code: jurisdiction },
           memberId,
         ],
       );
@@ -213,6 +220,7 @@ export class FinalSettlementService {
         `SELECT p.id FROM payroll_exit_settlement_policies p
           JOIN payroll_exit_settlement_policies draft ON draft.company_id = p.company_id
           WHERE p.company_id = $1 AND draft.id = $2 AND p.id <> draft.id AND p.approved_at IS NOT NULL
+            AND COALESCE(p.rules->>'jurisdiction_code', 'TZ_MAINLAND') = COALESCE(draft.rules->>'jurisdiction_code', 'TZ_MAINLAND')
             AND daterange(p.effective_from, p.effective_to, '[]') && daterange(draft.effective_from, draft.effective_to, '[]')`,
         [companyId, id],
       );
@@ -245,6 +253,10 @@ export class FinalSettlementService {
       caseId,
     );
     await this.employeeScope(actor, request.employee, readPermission);
+    const jurisdiction = await this.payrollJurisdiction(
+      this.dataSource.manager,
+      request,
+    );
     const [versions, periods, pensionReferral, paidLeaveTypes] =
       await Promise.all([
         this.dataSource.query<FinalSettlement[]>(
@@ -274,6 +286,11 @@ export class FinalSettlementService {
       case_id: caseId,
       case_type: request.offboarding_type,
       exit_date: request.last_working_date,
+      jurisdiction,
+      latest_due_date: finalPayDeadline(
+        request.last_working_date,
+        jurisdiction,
+      ),
       periods,
       versions,
       pension_referral: pensionReferral,
@@ -730,24 +747,17 @@ export class FinalSettlementService {
     const companyId = request.company_id;
     const employeeId = request.employee_id;
     const exitDate = request.last_working_date;
-    const jurisdiction = await this.leaveStatutory.jurisdictionFor(
-      companyId,
-      {
-        id: employeeId,
-        company_id: companyId,
-        primary_branch_id:
-          request.branch_id ?? request.employee.primary_branch_id,
-      },
-      manager,
-    );
-    if (jurisdiction !== 'TZ-MAINLAND') {
-      throw new ConflictException(
-        'Confirm a supported statutory jurisdiction for this employee before calculating final settlement. This calculation uses Mainland Tanzania rules.',
-      );
-    }
-    if (dto.due_date !== exitDate)
+    const jurisdiction = await this.payrollJurisdiction(manager, request);
+    const zanzibar = jurisdiction === 'TZ_ZANZIBAR';
+    const review = zanzibar ? dto.zanzibar_review : undefined;
+    if (zanzibar && !review)
       throw new BadRequestException(
-        'Set the final dues deadline to the last working day under ELRA section 45.',
+        'Provide the reviewed Zanzibar severance, annual leave, and notice amounts with supporting evidence.',
+      );
+    const latestDue = finalPayDeadline(exitDate, jurisdiction);
+    if (dto.due_date < exitDate || dto.due_date > latestDue)
+      throw new BadRequestException(
+        `Set the final dues deadline from ${exitDate} through ${latestDue}.`,
       );
     const retirement =
       request.offboarding_type === CaseType.RETIREMENT
@@ -760,8 +770,9 @@ export class FinalSettlementService {
       manager.query<Policy[]>(
         `SELECT p.*, p.effective_from::text, p.effective_to::text FROM payroll_exit_settlement_policies p
           WHERE p.company_id = $1 AND p.approved_at IS NOT NULL AND p.effective_from <= $2
+            AND COALESCE(p.rules->>'jurisdiction_code', 'TZ_MAINLAND') = $3
             AND (p.effective_to IS NULL OR p.effective_to >= $2) ORDER BY p.effective_from DESC`,
-        [companyId, exitDate],
+        [companyId, exitDate, jurisdiction],
       ),
     ]);
     if (!period || exitDate < period.startDate || exitDate > period.endDate) {
@@ -860,18 +871,28 @@ export class FinalSettlementService {
     const monthlyBasic = baseline.proration?.monthlyBasicSalary;
     if (!monthlyBasic || baseline.currency !== 'TZS')
       throw new ConflictException(
-        'This Mainland policy requires approved monthly compensation in TZS.',
+        'This settlement requires approved monthly compensation in TZS.',
       );
-    const severance = mainlandSeverance({
-      start: request.employee.hire_date,
-      end: exitDate,
-      reason: dto.reason,
-      refusedReasonableAlternative: dto.refused_reasonable_alternative ?? false,
-      monthlyBasic,
-      ordinaryDaysPerWeek: policy.rules.ordinary_days_per_week,
-      daysPerYear: policy.rules.severance_days_per_year,
-      maximumYears: policy.rules.severance_max_years,
-    });
+    const severance = review
+      ? {
+          eligible: Money.toCents(review.severance_amount) > 0n,
+          serviceYears: completedServiceYears(
+            request.employee.hire_date,
+            exitDate,
+          ),
+          amount: review.severance_amount,
+        }
+      : mainlandSeverance({
+          start: request.employee.hire_date,
+          end: exitDate,
+          reason: dto.reason,
+          refusedReasonableAlternative:
+            dto.refused_reasonable_alternative ?? false,
+          monthlyBasic,
+          ordinaryDaysPerWeek: policy.rules.ordinary_days_per_week,
+          daysPerYear: policy.rules.severance_days_per_year,
+          maximumYears: policy.rules.severance_max_years,
+        });
     const lines: FinalSettlementSourceLine[] = [];
     const components = await this.validateComponents(
       manager,
@@ -891,14 +912,13 @@ export class FinalSettlementService {
       push({
         kind: 'SEVERANCE',
         title: 'Severance pay',
-        reference: 'ELRA section 43',
+        reference: review?.evidence_reference ?? 'ELRA section 43',
         amount: severance.amount,
       });
     const given = request.notice_date ?? exitDate;
-    const noticeMinimum = mainlandMonthlyNoticeMinimum(
-      request.employee.hire_date,
-      given,
-    );
+    const noticeMinimum = zanzibar
+      ? null
+      : mainlandMonthlyNoticeMinimum(request.employee.hire_date, given);
     const supplied = request.notice_date
       ? Math.max(
           0,
@@ -918,11 +938,13 @@ export class FinalSettlementService {
       ) SELECT count(*)::int AS overlap, coalesce(bool_or(day = $3::date), false) AS issued_on_leave FROM notice_days`,
       [companyId, employeeId, given, exitDate],
     );
-    const shortfall = Math.max(
-      0,
-      noticeMinimum - supplied + noticeLeave.overlap,
-      request.notice_period_shortfall_days ?? 0,
-    );
+    const shortfall =
+      review?.notice_shortfall_days ??
+      Math.max(
+        0,
+        (noticeMinimum ?? 0) - supplied + noticeLeave.overlap,
+        request.notice_period_shortfall_days ?? 0,
+      );
     if (
       noticeLeave.issued_on_leave &&
       dto.notice_treatment !== 'EMPLOYER_PAY' &&
@@ -937,11 +959,9 @@ export class FinalSettlementService {
         (Date.parse(period.endDate) - Date.parse(period.startDate)) /
           86_400_000,
       ) + 1;
-    const noticeFloor = Money.multiplyRatio(
-      monthlyBasic,
-      shortfall,
-      periodDays,
-    );
+    const noticeFloor = zanzibar
+      ? '0.00'
+      : Money.multiplyRatio(monthlyBasic, shortfall, periodDays);
     this.addNotice(dto, shortfall, noticeFloor, push);
 
     const references = new Set<string>();
@@ -982,7 +1002,7 @@ export class FinalSettlementService {
       historical.missing_dates.length === 0 &&
       historical.unresolved_requests.length === 0 &&
       historical.unresolved_encashments.length === 0;
-    if (historical && !verifiedHistory && !statutoryLeave) {
+    if (!review && historical && !verifiedHistory && !statutoryLeave) {
       throw new ConflictException(
         `Annual leave history needs review. ${historical.missing_dates.length} dates lack attendance or schedule evidence, ${historical.unresolved_requests.length} requests lack a daily breakdown at a cycle boundary, and ${historical.unresolved_encashments.length} prior payments lack verified leave days.`,
       );
@@ -1045,33 +1065,41 @@ export class FinalSettlementService {
       resolvedItemIds.add(item.id);
     }
 
-    const annualLeaveFloor = historical
-      ? mainlandIncompleteAnnualLeavePay(
-          monthlyBasic,
-          policy.rules.ordinary_days_per_week,
-          verifiedHistory
-            ? historical.work_days
-            : statutoryLeave!.entitled_work_days,
-          verifiedHistory
-            ? String(
-                historical.taken_days +
-                  historical.encashed_days +
-                  historical.expired_days,
-              )
-            : statutoryLeave!.used_or_prepaid_days,
-          verifiedHistory ? String(historical.carry_days) : '0.00',
-        )
-      : null;
-    if (historical && annualLeaveFloor) {
+    const annualLeaveFloor =
+      review?.annual_leave_due ??
+      (historical
+        ? mainlandIncompleteAnnualLeavePay(
+            monthlyBasic,
+            policy.rules.ordinary_days_per_week,
+            verifiedHistory
+              ? historical.work_days
+              : statutoryLeave!.entitled_work_days,
+            verifiedHistory
+              ? String(
+                  historical.taken_days +
+                    historical.encashed_days +
+                    historical.expired_days,
+                )
+              : statutoryLeave!.used_or_prepaid_days,
+            verifiedHistory ? String(historical.carry_days) : '0.00',
+          )
+        : null);
+    if (annualLeaveFloor && (historical || review)) {
       const scheduled = lines
-        .filter((line) => line.leave?.leaveTypeId === historical.leave_type_id)
+        .filter((line) =>
+          review
+            ? line.kind === 'LEAVE'
+            : line.leave?.leaveTypeId === historical?.leave_type_id,
+        )
         .reduce((amount, line) => amount + Money.toCents(line.amount), 0n);
       push({
         kind: 'LEAVE',
         title: 'Statutory annual leave adjustment',
-        reference: verifiedHistory
-          ? `ELRA-32-${historical.cycle}`
-          : statutoryLeave!.evidence_reference.trim(),
+        reference:
+          review?.evidence_reference ??
+          (verifiedHistory
+            ? `ELRA-32-${historical?.cycle}`
+            : statutoryLeave!.evidence_reference.trim()),
         amount: Money.fromCents(Money.toCents(annualLeaveFloor) - scheduled),
       });
     }
@@ -1202,6 +1230,7 @@ export class FinalSettlementService {
       resolvedItemIds: [...resolvedItemIds].sort((a, b) => a - b),
       decision: {
         form: dto,
+        jurisdiction,
         severance,
         notice_minimum: noticeMinimum,
         notice_shortfall: shortfall,
@@ -1222,6 +1251,37 @@ export class FinalSettlementService {
       },
     };
     return { policy, inputs, calculation };
+  }
+
+  private async payrollJurisdiction(
+    manager: EntityManager,
+    request: OffboardingRequest,
+  ) {
+    const companyId = request.company_id;
+    const [settings, employment] = await Promise.all([
+      manager.getRepository(PayrollSettings).findOneBy({ companyId }),
+      this.leaveStatutory.jurisdictionFor(
+        companyId,
+        {
+          id: request.employee.id,
+          company_id: companyId,
+          primary_branch_id:
+            request.branch_id ?? request.employee.primary_branch_id,
+        },
+        manager,
+      ),
+    ]);
+    const normalizedEmployment = employment?.replace('-', '_');
+    const jurisdiction = settings?.jurisdictionCode ?? normalizedEmployment;
+    if (jurisdiction !== 'TZ_MAINLAND' && jurisdiction !== 'TZ_ZANZIBAR')
+      throw new ConflictException(
+        'Set a supported payroll jurisdiction before preparing a settlement.',
+      );
+    if (normalizedEmployment && normalizedEmployment !== jurisdiction)
+      throw new ConflictException(
+        'Align the employee’s statutory leave jurisdiction with Payroll General Settings before preparing settlement.',
+      );
+    return jurisdiction;
   }
 
   private async validateRetirement(

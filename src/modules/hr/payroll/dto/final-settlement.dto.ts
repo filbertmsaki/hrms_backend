@@ -40,6 +40,10 @@ export type SeparationReason = (typeof separationReasons)[number];
 const money = /^\d{1,16}(\.\d{1,2})?$/;
 
 export class FinalSettlementPolicyDto {
+  @IsOptional()
+  @IsIn(['TZ_MAINLAND', 'TZ_ZANZIBAR'])
+  jurisdiction_code?: 'TZ_MAINLAND' | 'TZ_ZANZIBAR';
+
   @IsDateString({ strict: true })
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   effective_from: string;
@@ -81,6 +85,23 @@ export class FinalSettlementPolicyDto {
 
   @IsBoolean()
   allow_independent: boolean;
+}
+
+export class ZanzibarSettlementReviewDto {
+  @Matches(money)
+  severance_amount: string;
+
+  @Matches(money)
+  annual_leave_due: string;
+
+  @IsInt()
+  @Min(0)
+  @Max(366)
+  notice_shortfall_days: number;
+
+  @Matches(/\S/)
+  @MaxLength(160)
+  evidence_reference: string;
 }
 
 export class FinalSettlementEarningDto {
@@ -151,6 +172,11 @@ export class PrepareFinalSettlementDto {
   statutory_annual_leave?: StatutoryExitLeaveReviewDto;
 
   @IsOptional()
+  @ValidateNested()
+  @Type(() => ZanzibarSettlementReviewDto)
+  zanzibar_review?: ZanzibarSettlementReviewDto;
+
+  @IsOptional()
   @Matches(/\S/)
   @MaxLength(160)
   external_pension_reference?: string;
@@ -203,8 +229,8 @@ export class PensionReferralDto {
   @Min(0)
   expected_version: number;
 
-  @IsIn(['NSSF', 'PSSSF', 'OTHER'])
-  scheme: 'NSSF' | 'PSSSF' | 'OTHER';
+  @IsIn(['NSSF', 'PSSSF', 'ZSSF', 'OTHER'])
+  scheme: 'NSSF' | 'PSSSF' | 'ZSSF' | 'OTHER';
 
   @IsIn(['REFERRED', 'ACKNOWLEDGED', 'CLOSED'])
   status: 'REFERRED' | 'ACKNOWLEDGED' | 'CLOSED';
