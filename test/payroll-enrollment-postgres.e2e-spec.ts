@@ -1690,6 +1690,8 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       'Deduction WELFARE',
       'Recovery Summary',
       'Recovery Details',
+      'Outstanding Recovery',
+      'Recovery Schedule',
       'Employee Rewards',
     ]);
     expect(workbook.getWorksheet('Employee Rewards')?.rowCount).toBe(2);

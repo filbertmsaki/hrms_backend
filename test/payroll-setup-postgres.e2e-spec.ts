@@ -564,81 +564,6 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     });
   });
 
-  it('applies company schedule settings to inherited periods and preserves a manual date', async () => {
-    const headers = { Authorization: maker };
-    const created = await http()
-      .post(api('/calendars'))
-      .set(headers)
-      .send({
-        code: 'GENERAL-INHERITED',
-        name: 'Inherited date rules',
-        frequency: 'MONTHLY',
-        start_date: '2028-01-01',
-        end_date: '2028-02-29',
-        payment_day: 30,
-        cutoff_day: 28,
-        non_working_day_rule: 'NO_ADJUSTMENT',
-        inherit_company_days: true,
-      })
-      .expect(201);
-    const periods = api(`/calendars/${created.body.id}/periods`);
-    const before = (await http().get(periods).set(headers).expect(200)).body;
-    await http()
-      .patch(`${periods}/${before[0].id}/dates`)
-      .set(headers)
-      .send({
-        expected_version: before[0].version,
-        payment_date: '2028-01-26',
-        cutoff_date: '2028-01-19',
-        reason: 'Approved January payment schedule',
-      })
-      .expect(200);
-    const current = (
-      await http().get(api('/settings')).set(headers).expect(200)
-    ).body.settings;
-    await http()
-      .put(api('/settings'))
-      .set(headers)
-      .send({
-        expected_version: current.version,
-        country_code: current.countryCode,
-        jurisdiction_code: current.jurisdictionCode,
-        currency: current.currency,
-        payroll_frequency: 'MONTHLY',
-        financial_year_start_month: 7,
-        opening_period_start: '2028-02-01',
-        run_reference_format: 'PAY-{period}-{run}',
-        processing_lead_days: 2,
-        payment_day: 27,
-        cutoff_day: 21,
-        proration_method: current.prorationMethod,
-        decimal_precision: 1,
-        rounding_mode: 'HALF_EVEN',
-        payment_method: current.paymentMethod,
-        negative_net_salary_policy: 'REVIEW',
-        payroll_approval_required: current.payrollApprovalRequired,
-        salary_structure_approval_required:
-          current.salaryStructureApprovalRequired,
-        automatic_employee_enrollment: current.automaticEmployeeEnrollment,
-      })
-      .expect(200);
-    const after = (await http().get(periods).set(headers).expect(200)).body;
-    expect(after[0]).toMatchObject({
-      id: before[0].id,
-      paymentDate: '2028-01-26',
-      beforeOpeningPeriod: true,
-    });
-    expect(after[1]).toMatchObject({
-      id: before[1].id,
-      paymentDate: '2028-02-27',
-      cutoffDate: '2028-02-21',
-      processingDate: '2028-02-25',
-      beforeOpeningPeriod: false,
-      financialYear: { year: 2027 },
-      taxYear: { year: 2028 },
-    });
-  });
-
   it('reports enrollment assignment conflicts without blocking unrelated payroll setup', async () => {
     const calendars = await http()
       .get(api('/calendars'))
@@ -734,5 +659,79 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       .delete(api(`/statutory/schemes/${schemeId}`))
       .set('Authorization', maker)
       .expect(200);
+  });
+  it('applies company schedule settings to inherited periods and preserves a manual date', async () => {
+    const headers = { Authorization: maker };
+    const created = await http()
+      .post(api('/calendars'))
+      .set(headers)
+      .send({
+        code: 'GENERAL-INHERITED',
+        name: 'Inherited date rules',
+        frequency: 'MONTHLY',
+        start_date: '2028-01-01',
+        end_date: '2028-02-29',
+        payment_day: 30,
+        cutoff_day: 28,
+        non_working_day_rule: 'NO_ADJUSTMENT',
+        inherit_company_days: true,
+      })
+      .expect(201);
+    const periods = api(`/calendars/${created.body.id}/periods`);
+    const before = (await http().get(periods).set(headers).expect(200)).body;
+    await http()
+      .patch(`${periods}/${before[0].id}/dates`)
+      .set(headers)
+      .send({
+        expected_version: before[0].version,
+        payment_date: '2028-01-26',
+        cutoff_date: '2028-01-19',
+        reason: 'Approved January payment schedule',
+      })
+      .expect(200);
+    const current = (
+      await http().get(api('/settings')).set(headers).expect(200)
+    ).body.settings;
+    await http()
+      .put(api('/settings'))
+      .set(headers)
+      .send({
+        expected_version: current.version,
+        country_code: current.countryCode,
+        jurisdiction_code: current.jurisdictionCode,
+        currency: current.currency,
+        payroll_frequency: 'MONTHLY',
+        financial_year_start_month: 7,
+        opening_period_start: '2028-02-01',
+        run_reference_format: 'PAY-{period}-{run}',
+        processing_lead_days: 2,
+        payment_day: 27,
+        cutoff_day: 21,
+        proration_method: current.prorationMethod,
+        decimal_precision: 1,
+        rounding_mode: 'HALF_EVEN',
+        payment_method: current.paymentMethod,
+        negative_net_salary_policy: 'REVIEW',
+        payroll_approval_required: current.payrollApprovalRequired,
+        salary_structure_approval_required:
+          current.salaryStructureApprovalRequired,
+        automatic_employee_enrollment: current.automaticEmployeeEnrollment,
+      })
+      .expect(200);
+    const after = (await http().get(periods).set(headers).expect(200)).body;
+    expect(after[0]).toMatchObject({
+      id: before[0].id,
+      paymentDate: '2028-01-26',
+      beforeOpeningPeriod: true,
+    });
+    expect(after[1]).toMatchObject({
+      id: before[1].id,
+      paymentDate: '2028-02-27',
+      cutoffDate: '2028-02-21',
+      processingDate: '2028-02-25',
+      beforeOpeningPeriod: false,
+      financialYear: { year: 2027 },
+      taxYear: { year: 2028 },
+    });
   });
 });
