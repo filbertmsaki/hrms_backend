@@ -1283,7 +1283,7 @@ export class PayrollArrearsService {
           AND done.source_reference LIKE 'HR:' || source_type || ':' ||
             CASE WHEN source_type='LEAVE' THEN request_id::text ELSE work_date END || ':%'
           AND (source_type<>'LEAVE' OR done.certified_source->>'date'=work_date OR done.certified_source IS NULL)
-      ) ORDER BY period_id,employee_id,work_date LIMIT 100`,
+      ) ORDER BY period_id,employee_id,work_date`,
       [
         company,
         target.calendarId,

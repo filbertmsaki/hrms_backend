@@ -223,7 +223,10 @@ describe('Payroll setup (e2e, real Postgres)', () => {
           '{"approved_overtime_minutes":90,"payroll_metrics":{"night_work_minutes":20},"overtime_requests":[
             {"id":70,"kind":"ORDINARY","minutes":60,"nightMinutes":0},{"id":71,"kind":"CALL_OUT","minutes":30,"nightMinutes":20}]}');
         INSERT INTO payroll_overtime_requests VALUES
-          (70,1,7,'2099-01-20','APPROVED',60,'ORDINARY'),(71,1,7,'2099-01-20','APPROVED',30,'CALL_OUT');
+           (70,1,7,'2099-01-20','APPROVED',60,'ORDINARY'),(71,1,7,'2099-01-20','APPROVED',30,'CALL_OUT'),
+           (72,1,7,'2099-01-05','APPROVED',25,'ORDINARY');
+         INSERT INTO payroll_runs VALUES
+           (1,10,'LOCKED','[{"employeeId":7,"proration":{"payableFrom":"2099-01-06","payableTo":"2099-01-31"}}]');
       `);
       const first = await loadPayrollOvertimeSources(
         runner.manager,

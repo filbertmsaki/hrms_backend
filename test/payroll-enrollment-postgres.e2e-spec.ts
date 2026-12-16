@@ -3667,24 +3667,13 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       const regularPreview = await call()
         .post(`${regularPath}/calculate`)
         .set('Authorization', operator.authorization)
-        .send({ expected_version: 0 });
-      const overtimeRequests =
-        regularPreview.status === 201
-          ? []
-          : await db.getRepository(PayrollOvertimeRequest).find({
-              where: { companyId },
-              select: {
-                id: true,
-                employeeId: true,
-                workDate: true,
-                status: true,
-              },
-            });
-      expect({
-        status: regularPreview.status,
-        detail: regularPreview.body.message,
-        overtimeRequests,
-      }).toEqual({ status: 201, detail: undefined, overtimeRequests: [] });
+        .send({ expected_version: 0 })
+        .expect(({ status, body }) => {
+          expect({ status, detail: body.message }).toEqual({
+            status: 201,
+            detail: undefined,
+          });
+        });
       expect(regularPreview.body.results).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
