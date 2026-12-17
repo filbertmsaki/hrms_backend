@@ -8,7 +8,10 @@ import {
 } from 'typeorm';
 
 export type PayrollOvertimeRequestStatus =
-  'PENDING_MANAGER' | 'PENDING_HR' | 'APPROVED' | 'REJECTED';
+  | 'PENDING_MANAGER'
+  | 'PENDING_HR'
+  | 'APPROVED'
+  | 'REJECTED';
 
 @Entity('payroll_overtime_requests')
 @Index('IDX_payroll_overtime_request_company_status', ['companyId', 'status'])

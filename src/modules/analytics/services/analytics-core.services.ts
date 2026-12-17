@@ -3197,7 +3197,7 @@ export class AnalyticsExportService {
         recursive: true,
       },
     );
-    const rows = result.rows as Record<string, unknown>[];
+    const rows = result.rows;
     const fileBuffer =
       outputFormat === 'JSON'
         ? Buffer.from(JSON.stringify(rows, null, 2), 'utf8')

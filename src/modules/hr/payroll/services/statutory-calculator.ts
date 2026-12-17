@@ -29,7 +29,8 @@ export type TaxBandInput = {
 };
 
 export type SubmonthlyFrequency =
-  PayrollFrequencyEnum.WEEKLY | PayrollFrequencyEnum.FORTNIGHTLY;
+  | PayrollFrequencyEnum.WEEKLY
+  | PayrollFrequencyEnum.FORTNIGHTLY;
 
 export type StatutoryPayCycleRule = {
   frequency: SubmonthlyFrequency;

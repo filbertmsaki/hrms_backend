@@ -471,11 +471,13 @@ export async function synchronizePayrollLedger(
       resolved = await sourcePosting(manager, source);
       await validateAccounts(manager, company, resolved.lines, false);
     } catch (error) {
-      if (!(
-        error instanceof ConflictException ||
-        error instanceof BadRequestException ||
-        error instanceof NotFoundException
-      ))
+      if (
+        !(
+          error instanceof ConflictException ||
+          error instanceof BadRequestException ||
+          error instanceof NotFoundException
+        )
+      )
         throw error;
       await manager.query(
         `

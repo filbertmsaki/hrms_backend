@@ -1170,11 +1170,13 @@ export class PayrollArrearsService {
         );
       } catch (error) {
         await manager.query('ROLLBACK TO SAVEPOINT certified_leave_correction');
-        if (!(
-          error instanceof ConflictException ||
-          error instanceof BadRequestException ||
-          error instanceof NotFoundException
-        ))
+        if (
+          !(
+            error instanceof ConflictException ||
+            error instanceof BadRequestException ||
+            error instanceof NotFoundException
+          )
+        )
           throw error;
       }
       await manager.query('RELEASE SAVEPOINT certified_leave_correction');
@@ -1308,11 +1310,13 @@ export class PayrollArrearsService {
         await manager.query(
           'ROLLBACK TO SAVEPOINT certified_attendance_correction',
         );
-        if (!(
-          error instanceof ConflictException ||
-          error instanceof BadRequestException ||
-          error instanceof NotFoundException
-        ))
+        if (
+          !(
+            error instanceof ConflictException ||
+            error instanceof BadRequestException ||
+            error instanceof NotFoundException
+          )
+        )
           throw error;
       }
       await manager.query('RELEASE SAVEPOINT certified_attendance_correction');
@@ -1440,12 +1444,14 @@ export class PayrollArrearsService {
         await manager.query(
           'ROLLBACK TO SAVEPOINT attendance_deduction_replay',
         );
-        if (!(
-          error instanceof BadRequestException ||
-          error instanceof ConflictException ||
-          error instanceof ForbiddenException ||
-          error instanceof NotFoundException
-        ))
+        if (
+          !(
+            error instanceof BadRequestException ||
+            error instanceof ConflictException ||
+            error instanceof ForbiddenException ||
+            error instanceof NotFoundException
+          )
+        )
           throw error;
       }
       await manager.query('RELEASE SAVEPOINT attendance_deduction_replay');
@@ -1625,11 +1631,13 @@ export class PayrollArrearsService {
         );
       } catch (error) {
         await manager.query('ROLLBACK TO SAVEPOINT historical_overtime_replay');
-        if (!(
-          error instanceof BadRequestException ||
-          error instanceof ConflictException ||
-          error instanceof NotFoundException
-        ))
+        if (
+          !(
+            error instanceof BadRequestException ||
+            error instanceof ConflictException ||
+            error instanceof NotFoundException
+          )
+        )
           throw error;
       }
       await manager.query('RELEASE SAVEPOINT historical_overtime_replay');

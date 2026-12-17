@@ -275,7 +275,9 @@ export class PrepareFinalSettlementDto {
   @IsOptional()
   @IsIn(['EMPLOYER_PAY', 'EMPLOYEE_RECOVERY', 'REVIEWED_EXEMPTION'])
   notice_treatment?:
-    'EMPLOYER_PAY' | 'EMPLOYEE_RECOVERY' | 'REVIEWED_EXEMPTION';
+    | 'EMPLOYER_PAY'
+    | 'EMPLOYEE_RECOVERY'
+    | 'REVIEWED_EXEMPTION';
 
   @IsOptional()
   @Matches(/\S/)

@@ -66,7 +66,11 @@ export type PayePaymentRuleEvidence = {
 };
 
 type CorrectionStatus =
-  'DRAFT' | 'APPROVED' | 'REJECTED' | 'FILED' | 'RECONCILED';
+  | 'DRAFT'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'FILED'
+  | 'RECONCILED';
 
 type Correction = {
   id: number;
@@ -985,7 +989,8 @@ export class PayrollStatutoryCorrectionsService {
     source: Awaited<
       ReturnType<
         PayrollStatutoryCorrectionsService[
-          'correctionSource' | 'settlementCorrectionSource']
+          | 'correctionSource'
+          | 'settlementCorrectionSource']
       >
     >,
     dto: Omit<CreatePayrollStatutoryCorrectionDto, 'scheme_code'>,
@@ -1096,7 +1101,8 @@ export class PayrollStatutoryCorrectionsService {
     source: Awaited<
       ReturnType<
         PayrollStatutoryCorrectionsService[
-          'correctionSource' | 'settlementCorrectionSource']
+          | 'correctionSource'
+          | 'settlementCorrectionSource']
       >
     >,
   ): Promise<PayePaymentRuleEvidence[]> {

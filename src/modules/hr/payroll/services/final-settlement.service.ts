@@ -1002,7 +1002,8 @@ export class FinalSettlementService {
       const reference = dto.reference.trim().toUpperCase();
       const payeeAuthority = dto.payee_authority_reference?.trim() ?? null;
       const authorizedPayee = row.inputs.decision.authorized_payee as
-        { authority_reference: string } | undefined;
+        | { authority_reference: string }
+        | undefined;
       if (
         dto.kind === 'PAYMENT' &&
         request.offboarding_type === CaseType.DECEASED &&

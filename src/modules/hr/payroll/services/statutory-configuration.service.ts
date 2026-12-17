@@ -966,19 +966,21 @@ export class StatutoryConfigurationService {
         existing?.payCycleRules ??
         [],
       payeEarningTreatments:
-        dto.paye_earning_treatments?.map((rule): PayeEarningTreatment => ({
-          source: rule.source,
-          componentCode: rule.component_code ?? null,
-          taxablePercent: percent(rule.taxable_percent, 'Taxable share')!,
-          authorityReference: rule.authority_reference.trim(),
-          ...(rule.method && { method: rule.method }),
-          ...(rule.withholding_rate != null && {
-            withholdingRate: percent(
-              rule.withholding_rate,
-              'Separate withholding rate',
-            ),
+        dto.paye_earning_treatments?.map(
+          (rule): PayeEarningTreatment => ({
+            source: rule.source,
+            componentCode: rule.component_code ?? null,
+            taxablePercent: percent(rule.taxable_percent, 'Taxable share')!,
+            authorityReference: rule.authority_reference.trim(),
+            ...(rule.method && { method: rule.method }),
+            ...(rule.withholding_rate != null && {
+              withholdingRate: percent(
+                rule.withholding_rate,
+                'Separate withholding rate',
+              ),
+            }),
           }),
-        })) ??
+        ) ??
         existing?.payeEarningTreatments ??
         [],
       contributionFrequency: dto.contribution_frequency,

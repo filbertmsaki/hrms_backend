@@ -130,10 +130,12 @@ export class PayrollReportWorkspaceService {
       ]),
     );
     return companies
-      .map((item): ReportCompany => ({
-        ...item,
-        financial_year_start_month: monthByCompany.get(item.id) ?? 1,
-      }))
+      .map(
+        (item): ReportCompany => ({
+          ...item,
+          financial_year_start_month: monthByCompany.get(item.id) ?? 1,
+        }),
+      )
       .sort(
         (left, right) =>
           Number(right.id === actor.companyId) -
