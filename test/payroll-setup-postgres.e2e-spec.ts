@@ -215,7 +215,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
         CREATE TEMP TABLE attendance_periods (id int,company_id int,status text,snapshot_version int,locked_at timestamptz);
         CREATE TEMP TABLE attendance_period_snapshots (period_id int,employee_id int,attendance_date date,version int,result jsonb);
         CREATE TEMP TABLE attendance_payroll_inputs (attendance_period_id int,employee_id int,attendance_date date,payroll_period_id int,reference_data jsonb);
-        CREATE TEMP TABLE payroll_overtime_requests (id int,company_id int,employee_id int,work_date date,status text,requested_minutes int,pay_kind text);
+        CREATE TEMP TABLE payroll_overtime_requests (id int,company_id int,employee_id int,work_date date,status text,requested_minutes int,pay_kind text,historical_period_id int);
         INSERT INTO payroll_periods VALUES (10,1,4,'CLOSED','2099-01-16','2099-02-15'),(11,1,5,'OPEN','2099-02-01','2099-02-28');
         INSERT INTO employee_payroll_enrollments VALUES (1,1,4,7,'ENDED','2099-01-01','2099-01-31');
         INSERT INTO attendance_periods VALUES (3,1,'LOCKED',1,now());
@@ -223,8 +223,8 @@ describe('Payroll setup (e2e, real Postgres)', () => {
           '{"approved_overtime_minutes":90,"payroll_metrics":{"night_work_minutes":20},"overtime_requests":[
             {"id":70,"kind":"ORDINARY","minutes":60,"nightMinutes":0},{"id":71,"kind":"CALL_OUT","minutes":30,"nightMinutes":20}]}');
         INSERT INTO payroll_overtime_requests VALUES
-           (70,1,7,'2099-01-20','APPROVED',60,'ORDINARY'),(71,1,7,'2099-01-20','APPROVED',30,'CALL_OUT'),
-           (72,1,7,'2099-01-05','APPROVED',25,'ORDINARY');
+           (70,1,7,'2099-01-20','APPROVED',60,'ORDINARY',NULL),(71,1,7,'2099-01-20','APPROVED',30,'CALL_OUT',NULL),
+           (72,1,7,'2099-01-05','APPROVED',25,'ORDINARY',NULL),(73,1,7,'2099-01-24','APPROVED',45,'ORDINARY',10);
          INSERT INTO payroll_runs VALUES
            (1,10,'LOCKED','[{"employeeId":7,"proration":{"payableFrom":"2099-01-06","payableTo":"2099-01-31"}}]');
       `);
