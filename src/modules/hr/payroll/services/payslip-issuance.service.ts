@@ -415,7 +415,7 @@ export class PayslipIssuanceService {
       [['payroll:payslips']],
       'company',
     );
-    const [delivery] = await this.db.query(
+    const [delivery] = await this.db.query<{ id: number }[]>(
       `SELECT d.id FROM notification_deliveries d
       JOIN payroll_payslip_notices n ON n.notification_id=d.notification_id
       JOIN published_payslips p ON (p.company_id,p.id,p.issuance_revision)=(n.company_id,n.payslip_id,n.revision)

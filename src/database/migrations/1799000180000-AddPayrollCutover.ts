@@ -82,9 +82,9 @@ export class AddPayrollCutover1799000180000 implements MigrationInterface {
   }
 
   async down(q: QueryRunner) {
-    const [{ used }] = await q.query(
+    const [{ used }] = (await q.query(
       `SELECT EXISTS(SELECT 1 FROM payroll_cutover_batches) AS used`,
-    );
+    )) as { used: boolean }[];
     if (used)
       throw new Error('Preserve payroll cutover evidence before reverting.');
     await q.query(`

@@ -44,6 +44,14 @@ type Certificate = {
   source_hash: string;
   served_at: string | null;
 };
+type CertificateSummary = Omit<Certificate, 'source_hash'> & {
+  reference: string;
+  authority_reference: string;
+  evidence: unknown;
+  created_at: Date;
+  delivery_reference: string | null;
+  issued_by: number | null;
+};
 
 @Injectable()
 export class PayeCertificatesService {
@@ -190,7 +198,7 @@ export class PayeCertificatesService {
         throw new ConflictException(
           'PAYE evidence changed. Review the new totals before attaching the certificate.',
         );
-      const [record] = await manager.query<{ id: number }[]>(
+      const [record] = await manager.query<CertificateSummary[]>(
         `
         INSERT INTO payroll_paye_certificates
           (company_id,employee_id,tax_year,through,reference,authority_reference,evidence,source_hash,pdf,prepared_by)
@@ -262,7 +270,7 @@ export class PayeCertificatesService {
           [companyId, employeeId, row.tax_year],
         );
       }
-      const [updated] = await manager.query(
+      const [updated] = await manager.query<CertificateSummary[]>(
         `
         WITH changed AS (UPDATE payroll_paye_certificates SET
           issued_by=CASE WHEN $4='ISSUE' THEN $5::int ELSE NULL END,
@@ -296,7 +304,7 @@ export class PayeCertificatesService {
         employeeId,
         'payroll:arrears-approve',
       );
-      const [row] = await manager.query(
+      const [row] = await manager.query<CertificateSummary[]>(
         `WITH changed AS (UPDATE payroll_paye_certificates SET served_at=$4,delivery_reference=$5
          WHERE (company_id,employee_id,id)=($1,$2,$3) AND issued_at IS NOT NULL AND served_at IS NULL
            AND $4::date BETWEEN (issued_at AT TIME ZONE 'Africa/Dar_es_Salaam')::date AND $6::date
@@ -326,7 +334,7 @@ export class PayeCertificatesService {
       employeeId,
       'payroll:arrears-read',
     );
-    return this.db.query(
+    return this.db.query<CertificateSummary[]>(
       `SELECT ${fields} FROM payroll_paye_certificates
        WHERE (company_id,employee_id)=($1,$2) ORDER BY id DESC LIMIT 100`,
       [companyId, employeeId],
@@ -334,7 +342,12 @@ export class PayeCertificatesService {
   }
 
   selfList(companyId: number, employeeId: number) {
-    return this.db.query(
+    return this.db.query<
+      Pick<
+        CertificateSummary,
+        'id' | 'tax_year' | 'through' | 'reference' | 'issued_at'
+      >[]
+    >(
       `SELECT id,tax_year,through::text AS through,reference,issued_at
        FROM payroll_paye_certificates WHERE (company_id,employee_id)=($1,$2)
          AND issued_at IS NOT NULL AND superseded_at IS NULL ORDER BY tax_year DESC`,

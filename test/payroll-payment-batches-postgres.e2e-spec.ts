@@ -239,7 +239,7 @@ describe('Outgoing salary payment batches (real Postgres)', () => {
         recoveries: [],
         report: {
           identity: {
-            number: employee.employee_no!,
+            number: employee.employee_no,
             name: 'Employee ' + number,
             hireDate: period.startDate,
             exitDate: null,

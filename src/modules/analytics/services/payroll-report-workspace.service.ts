@@ -8,6 +8,7 @@ import { DataSource, EntityManager, In } from 'typeorm';
 import { companyPermissionDecision } from '../../../common/authorization/company-action-authorization';
 import { PAYROLL_RUN_EXPORT } from '../../../common/authorization/company-action-policy';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
+import { replaceAsciiControls } from '../../../common/utils/ascii-control.util';
 import { resolveCompanyModules } from '../../../common/utils/company-modules.util';
 import { companyMembershipAccess } from '../../companies/company-membership-access';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
@@ -36,7 +37,7 @@ const excelAmountColumns = new Set([
 ]);
 
 function csvValue(value: ReportValue) {
-  const text = String(value ?? '').replace(/[\x00-\x1f\x7f]/g, ' ');
+  const text = replaceAsciiControls(String(value ?? ''));
   const needsEscape =
     /^[\s\uFEFF]*[=+\-@]/.test(text) && !/^-?\d+(\.\d+)?$/.test(text);
   return '"' + (needsEscape ? "'" : '') + text.replace(/"/g, '""') + '"';

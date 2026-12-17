@@ -10,6 +10,7 @@ import { Cron } from '@nestjs/schedule';
 import { DataSource, EntityManager } from 'typeorm';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
+import { replaceAsciiControls } from '../../../../common/utils/ascii-control.util';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { HrAccessService } from '../../shared/hr-access.service';
 import type {
@@ -526,7 +527,7 @@ export class PayrollLedgerService {
         throw new BadRequestException(
           'Date the reversal on or after the original journal posting date.',
         );
-      const [existing] = await manager.query(
+      const [existing] = await manager.query<{ id: number }[]>(
         'SELECT id FROM payroll_ledger_journals WHERE (company_id,reverses_id)=($1,$2)',
         [company, reversing.id],
       );
@@ -858,7 +859,7 @@ export class PayrollLedgerService {
         .map((values) =>
           values
             .map((value) => {
-              const text = value.replace(/[\x00-\x1f\x7f]/g, ' ');
+              const text = replaceAsciiControls(value);
               return (
                 '"' +
                 (/^\s*[=+\-@]/.test(text) ? "'" : '') +
@@ -895,7 +896,7 @@ export class PayrollLedgerService {
       if (dto.status === 'ACKNOWLEDGED' && !external)
         throw new BadRequestException('Enter the ERP journal reference.');
       if (external) {
-        const [duplicate] = await manager.query(
+        const [duplicate] = await manager.query<{ id: number }[]>(
           'SELECT id FROM payroll_ledger_erp_deliveries WHERE (company_id,destination_id,external_reference)=($1,$2,$3) AND id<>$4',
           [companyId, row.destination_id, external, id],
         );

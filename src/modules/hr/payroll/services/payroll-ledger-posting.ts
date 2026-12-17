@@ -11,7 +11,7 @@ import { PayrollMoney as Money } from './payroll-money.util';
 export const monthOf = (date: string) => date.slice(0, 7) + '-01';
 const cents = (value: string | null | undefined): bigint =>
   Money.toCents(value);
-const money = Money.fromCents.bind(Money);
+const money = (value: bigint) => Money.fromCents(value);
 type Dimensions = {
   cost_centre?: string | null;
   branch?: string | null;

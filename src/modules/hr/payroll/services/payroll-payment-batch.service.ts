@@ -15,6 +15,10 @@ import {
 } from '../../../../common/crypto/field-encryption';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
+import {
+  containsAsciiControl,
+  replaceAsciiControls,
+} from '../../../../common/utils/ascii-control.util';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { EmployeeBankAccount } from '../../employees/entities/employee-bank-account.entity';
 import {
@@ -50,8 +54,9 @@ const maker = ['payroll:runs-process'];
 const checker = ['payroll:runs-approve', 'payroll:workflow-manage'];
 const treasury = ['payroll:payments-confirm'];
 const readers = ['payroll:runs-read', ...maker, ...checker, ...treasury];
-const cents = Money.toCents.bind(Money);
-const money = Money.fromCents.bind(Money);
+const cents = (value: string | number | null | undefined) =>
+  Money.toCents(value);
+const money = (value: bigint) => Money.fromCents(value);
 const digest = (data: string) =>
   createHash('sha256').update(data, 'utf8').digest('hex');
 const activeStates = ['RESERVED', 'PENDING', 'PARTIAL'];
@@ -148,7 +153,7 @@ type Candidate = {
 };
 
 function encodeCell(value: string, delimiter: string) {
-  if (/[\x00-\x1f\x7f]/.test(value) || /^\s*[=+\-@]/.test(value))
+  if (containsAsciiControl(value) || /^\s*[=+\-@]/.test(value))
     throw new BadRequestException(
       'The configured payment file contains an unsupported field value.',
     );
@@ -518,7 +523,7 @@ export class PayrollPaymentBatchService {
       evidence.set(event.line_id, prior);
     }
     const csvCell = (value: string | number | null) => {
-      const input = String(value ?? '').replace(/[\x00-\x1f\x7f]/g, ' ');
+      const input = replaceAsciiControls(String(value ?? ''));
       return (
         '"' +
         (/^\s*[=+\-@]/.test(input) ? "'" : '') +

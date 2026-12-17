@@ -107,8 +107,8 @@ export class PayrollAccountingService {
     if (!account) throw new NotFoundException('GL account not found.');
     assertExpectedVersion(account, dto.expected_version, 'The account');
     if (dto.code !== account.code || dto.account_type !== account.accountType) {
-      const [posted] = await this.dataSource.query(
-        'SELECT 1 FROM payroll_ledger_lines WHERE company_id=$1 AND account_id=$2 LIMIT 1',
+      const [posted] = await this.dataSource.query<{ present: number }[]>(
+        'SELECT 1 AS present FROM payroll_ledger_lines WHERE company_id=$1 AND account_id=$2 LIMIT 1',
         [companyId, id],
       );
       if (posted)

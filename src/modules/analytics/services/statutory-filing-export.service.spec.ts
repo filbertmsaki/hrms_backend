@@ -266,12 +266,10 @@ describe('statutory filing supporting schedules', () => {
       [
         Company,
         {
-          findOneByOrFail: jest
-            .fn()
-            .mockResolvedValue({
-              name: employer.name,
-              metadata: { legal: employer },
-            }),
+          findOneByOrFail: jest.fn().mockResolvedValue({
+            name: employer.name,
+            metadata: { legal: employer },
+          }),
         },
       ],
       [

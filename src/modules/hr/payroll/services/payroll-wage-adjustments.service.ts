@@ -105,7 +105,7 @@ export async function assertUnusedDirectWageReceipt(
   reference: string,
   date: string,
 ) {
-  const [receipt] = await manager.query(
+  const [receipt] = await manager.query<unknown[]>(
     `
     SELECT 1 FROM payroll_wage_release_receipts
     WHERE (company_id,employee_id,reference,paid_on)=($1,$2,upper(btrim($3)),$4)
@@ -503,7 +503,7 @@ export class PayrollWageAdjustmentsService {
           'This adjustment can no longer be changed.',
         );
       if (row.direct_release && dto.decision === 'CANCELLED') {
-        const [receipt] = await manager.query(
+        const [receipt] = await manager.query<{ id: number }[]>(
           'SELECT id FROM payroll_wage_release_receipts WHERE company_id=$1 AND release_id=$2 LIMIT 1',
           [companyId, row.id],
         );
@@ -728,7 +728,7 @@ export class PayrollWageAdjustmentsService {
         debit = original.credit_account;
         credit = original.debit_account;
       } else if (!dto.failed) {
-        const [duplicate] = await manager.query(
+        const [duplicate] = await manager.query<unknown[]>(
           `
           SELECT 1 FROM payroll_settlement_entries p
             WHERE p.company_id=$1 AND p.target='salary:'||$2::int AND p.kind='SETTLEMENT'

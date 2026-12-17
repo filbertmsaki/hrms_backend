@@ -63,8 +63,9 @@ type Remittance = Omit<CutoverRemittanceDto, 'reverses_id'> & {
   journal_id: number;
   reverses_id: number | null;
 };
-const cents = Money.toCents.bind(Money);
-const money = Money.fromCents.bind(Money);
+const cents = (value: string | number | null | undefined) =>
+  Money.toCents(value);
+const money = (value: bigint) => Money.fromCents(value);
 
 @Injectable()
 export class PayrollCutoverService {
@@ -85,13 +86,23 @@ export class PayrollCutoverService {
         source_evidence,controls,prepared_at,reviewed_at FROM payroll_cutover_batches WHERE company_id=$1 ORDER BY id DESC LIMIT 50`,
         [companyId],
       ),
-      this.db.query(
+      this.db.query<
+        {
+          id: number;
+          name: string;
+          start_date: string;
+          end_date: string;
+          calendar: string;
+        }[]
+      >(
         `SELECT p.id,p.name,p.start_date::text,p.end_date::text,c.code AS calendar
         FROM payroll_periods p JOIN payroll_calendars c ON (c.company_id,c.id)=(p.company_id,p.calendar_id)
         WHERE p.company_id=$1 AND p.status IN ('SCHEDULED','OPEN','PROCESSING') ORDER BY p.start_date,p.id LIMIT 150`,
         [companyId],
       ),
-      this.db.query(
+      this.db.query<
+        { id: number; code: string; name: string; account_type: string }[]
+      >(
         `SELECT id,code,name,account_type FROM payroll_gl_accounts WHERE company_id=$1 AND status='ACTIVE' ORDER BY code`,
         [companyId],
       ),
@@ -145,12 +156,20 @@ export class PayrollCutoverService {
     const { companyId } = this.company(actor, cutoverRead);
     return this.db.transaction('REPEATABLE READ', async (manager) => {
       const batch = await this.requireBatch(manager, companyId, id);
-      const lines = await manager.query(
+      const lines = await manager.query<
+        { id: number; source: CutoverLineDto; target_id: number | null }[]
+      >(
         `SELECT id,detail AS source,target_id FROM payroll_cutover_lines
         WHERE (company_id,batch_id)=($1,$2) ORDER BY id`,
         [companyId, id],
       );
-      const remittances = await manager.query(
+      const remittances = await manager.query<
+        (Remittance & {
+          company_id: number;
+          recorded_by: number;
+          recorded_at: Date;
+        })[]
+      >(
         `SELECT r.* FROM payroll_cutover_remittances r JOIN payroll_cutover_lines l
         ON (l.company_id,l.id)=(r.company_id,r.liability_id) WHERE (l.company_id,l.batch_id)=($1,$2) ORDER BY r.id`,
         [companyId, id],

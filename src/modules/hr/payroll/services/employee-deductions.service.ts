@@ -1161,7 +1161,7 @@ export class EmployeeDeductionsService {
             'Configure the direct recovery receipt posting rule in Payroll Settings.',
           );
         const [opening] = await manager.query<
-          { account_id: number; status: string }[]
+          { account_id: number; status: PayrollRecordStatusEnum }[]
         >(
           `
           SELECT l.account_id,a.status FROM payroll_cutover_lines l JOIN payroll_gl_accounts a

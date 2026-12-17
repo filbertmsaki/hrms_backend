@@ -11,7 +11,7 @@ import { PayrollMoney as Money } from './payroll-money.util';
 
 const cents = (value: string | null | undefined): bigint =>
   Money.toCents(value);
-const money = Money.fromCents.bind(Money);
+const money = (value: bigint) => Money.fromCents(value);
 const ytdFields = [
   'basic',
   'taxable',
