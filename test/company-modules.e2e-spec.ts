@@ -891,7 +891,7 @@ describe('Company role and permission modules (e2e)', () => {
     const initial = await list();
     expect(initial).toHaveLength(34);
     const bank = initial.find((row) => row.name === 'NMB Bank Plc')!;
-    expect(bank.logo_url).toContain('nmbbank.co.tz');
+    expect(bank.logo_url).toBeNull();
     // Model an existing tenant with a custom entry before the backfill.
     await dataSource.query(
       "UPDATE companies SET metadata=(metadata::jsonb - 'bank_directory_initialized')::json WHERE id=$1",

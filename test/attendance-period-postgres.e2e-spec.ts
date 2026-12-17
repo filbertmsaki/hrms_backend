@@ -410,6 +410,34 @@ describe('Attendance closing and import against PostgreSQL', () => {
     ).rejects.toThrow('after today');
   });
 
+  it('lists company working time rules in effective date and revision order', async () => {
+    const request = { user: actor } as Parameters<
+      WorkforceWorkingTimeController['rules']
+    >[0];
+    await expect(workingTime.rules(request)).resolves.toEqual([]);
+    const [otherCompany] = await runner.query(
+      `INSERT INTO companies (name, slug) VALUES ('Other Attendance Test', 'other-attendance-close-test') RETURNING id`,
+    );
+    await runner.query(
+      `INSERT INTO workforce_working_time_rules (company_id, effective_on, max_daily_minutes, recorded_by)
+       VALUES ($1, '2026-01-10', 480, $3), ($1, '2026-01-01', 360, $3),
+              ($1, '2026-01-10', 420, $3), ($2, '2026-01-15', 600, $3)`,
+      [actor.companyId, otherCompany.id, actor.id],
+    );
+
+    const rules = await workingTime.rules(request);
+    expect(
+      rules.map(({ effective_on, max_daily_minutes }) => [
+        effective_on,
+        max_daily_minutes,
+      ]),
+    ).toEqual([
+      ['2026-01-10', 420],
+      ['2026-01-10', 480],
+      ['2026-01-01', 360],
+    ]);
+  });
+
   it('evaluates working time from stored plan intervals and separately assigned availability', async () => {
     await runner.query(
       `INSERT INTO workforce_working_time_rules (company_id,effective_on,max_daily_minutes,max_weekly_minutes,

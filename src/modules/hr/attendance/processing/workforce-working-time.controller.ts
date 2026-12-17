@@ -123,8 +123,14 @@ export class WorkforceWorkingTimeController {
   @Permissions('attendance_policies:read')
   async rules(@Req() { user }: ActorRequest) {
     return this.dataSource.query<WorkingTimeRule[]>(
-      `SELECT *,effective_on::text FROM workforce_working_time_rules WHERE company_id=$1
-       ORDER BY effective_on DESC,id DESC`,
+      `SELECT r.id, r.company_id, r.effective_on::text AS effective_on,
+         r.max_daily_minutes, r.max_weekly_minutes, r.min_shift_rest_minutes,
+         r.min_weekly_rest_minutes, r.max_consecutive_days,
+         r.max_daily_availability_minutes, r.on_call_counts_as_work,
+         r.standby_counts_as_work, r.block_period, r.recorded_by, r.recorded_at
+       FROM workforce_working_time_rules r
+       WHERE r.company_id = $1
+       ORDER BY r.effective_on DESC, r.id DESC`,
       [user.companyId],
     );
   }
