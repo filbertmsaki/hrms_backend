@@ -24,6 +24,13 @@ type Adjustment = {
   original_net: string | null;
   posted_amount: string | null;
   paid_amount: string;
+  review_on: string | null;
+  reviewed_on: string | null;
+  release_due_on: string | null;
+  employee_notice_on: string | null;
+  employee_notice_reference: string | null;
+  direct_release: boolean;
+  policy_code: string | null;
 };
 
 type Payment = {
@@ -33,6 +40,8 @@ type Payment = {
   kind: string;
   reverses_id: number | null;
   amount: string;
+  debit_account: string | null;
+  credit_account: string | null;
 };
 
 const cents = (value: string | null | undefined) => PayrollMoney.toCents(value);
@@ -54,12 +63,15 @@ export async function wageAdjustmentWorkbook(
        COALESCE(result.data #>> '{report,identity,name}', concat_ws(' ', e.first_name, e.middle_name, e.last_name)) AS employee,
        a.currency, a.reference, a.reason, a.authority_reference, a.evidence_id, a.requested_by, a.decided_by,
        a.decided_at, a.decision_reason, a.status, a.source_hold_id, h.reference AS source_reference,
-       hp.name AS source_period, result.data ->> 'netSalary' AS original_net, a.posted_amount, a.paid_amount
+       hp.name AS source_period,result.data->>'netSalary' AS original_net,a.posted_amount,a.paid_amount,
+       a.review_on::text,a.reviewed_on::text,a.release_due_on::text,a.employee_notice_on::text,
+       a.employee_notice_reference,a.direct_release,policy.code AS policy_code
      FROM payroll_wage_adjustments a
      JOIN employees e ON e.company_id = a.company_id AND e.id = a.employee_id
      JOIN payroll_periods p ON p.company_id = a.company_id AND p.id = a.period_id
      LEFT JOIN payroll_wage_adjustments h ON h.company_id = a.company_id AND h.id = a.source_hold_id
      LEFT JOIN payroll_periods hp ON hp.company_id = h.company_id AND hp.id = h.period_id
+     LEFT JOIN payroll_wage_hold_policies policy ON (policy.company_id,policy.id)=(a.company_id,a.policy_id)
      LEFT JOIN payroll_runs run ON run.company_id = a.company_id AND run.id = COALESCE(h.run_id, a.run_id)
      LEFT JOIN LATERAL (
        SELECT data FROM jsonb_array_elements(run.results) AS items(data)
@@ -87,9 +99,16 @@ export async function wageAdjustmentWorkbook(
      )
      SELECT r.id AS adjustment_id, e.reference, e.settlement_date::text AS date, e.kind, e.reverses_id,
        LEAST(r.posted_amount, GREATEST(0, e.cumulative - r.prior_amount))
-       - LEAST(r.posted_amount, GREATEST(0, e.cumulative - e.amount - r.prior_amount)) AS amount
+       - LEAST(r.posted_amount, GREATEST(0, e.cumulative - e.amount - r.prior_amount)) AS amount,
+       NULL::varchar AS debit_account,NULL::varchar AS credit_account,e.id AS payment_id
      FROM releases r JOIN running e ON e.run_id = r.run_id AND e.target = r.target AND e.currency = r.currency
-     ORDER BY r.id, e.id`,
+     UNION ALL
+     SELECT r.release_id,r.reference,r.paid_on::text,
+       CASE WHEN r.failed THEN 'FAILED' WHEN r.reversed_id IS NOT NULL THEN 'REVERSAL' ELSE 'SETTLEMENT' END,
+       r.reversed_id,CASE WHEN r.failed THEN 0 WHEN r.reversed_id IS NOT NULL THEN -r.amount ELSE r.amount END,
+       r.debit_account,r.credit_account,r.id
+     FROM payroll_wage_release_receipts r WHERE r.company_id=$1
+     ORDER BY adjustment_id,date,payment_id`,
     [companyId],
   );
 
@@ -130,6 +149,12 @@ export async function wageAdjustmentWorkbook(
     row.decided_by,
     row.decided_at?.toISOString(),
     row.decision_reason,
+    row.policy_code,
+    row.review_on,
+    row.reviewed_on,
+    row.release_due_on,
+    row.employee_notice_on,
+    row.employee_notice_reference,
   ];
   const evidenceColumns = [
     'Reason',
@@ -140,6 +165,12 @@ export async function wageAdjustmentWorkbook(
     'Decided by',
     'Decision timestamp (UTC)',
     'Decision reason',
+    'Approved hold rule',
+    'Review due',
+    'Reviewed on',
+    'Release due',
+    'Employee notice delivered',
+    'Employee notice reference',
   ];
   const holdColumns = [
     'Employee number',
@@ -226,6 +257,7 @@ export async function wageAdjustmentWorkbook(
     'Paid',
     'Unpaid',
     ...evidenceColumns,
+    'Release route',
   ];
   const releaseCells = (row: Adjustment) => [
     row.employee_no,
@@ -239,6 +271,7 @@ export async function wageAdjustmentWorkbook(
     excelAmount(cents(row.paid_amount)),
     excelAmount(cents(row.posted_amount) - cents(row.paid_amount)),
     ...evidence(row),
+    row.direct_release ? 'Direct Treasury settlement' : 'Payroll',
   ];
   register(
     'Salary Release Register',
@@ -264,6 +297,7 @@ export async function wageAdjustmentWorkbook(
             null,
             null,
             ...evidence(row),
+            null,
           ],
     ),
   );
@@ -281,6 +315,8 @@ export async function wageAdjustmentWorkbook(
       'Result',
       'Reversed payment ID',
       'Amount applied',
+      'Debit account',
+      'Credit account',
     ],
     payments
       .filter(
@@ -300,6 +336,8 @@ export async function wageAdjustmentWorkbook(
           payment.kind,
           payment.reverses_id,
           excelAmount(cents(payment.amount)),
+          payment.debit_account,
+          payment.credit_account,
         ];
       }),
   );

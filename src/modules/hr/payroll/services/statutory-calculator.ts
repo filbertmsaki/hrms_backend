@@ -29,8 +29,7 @@ export type TaxBandInput = {
 };
 
 export type SubmonthlyFrequency =
-  | PayrollFrequencyEnum.WEEKLY
-  | PayrollFrequencyEnum.FORTNIGHTLY;
+  PayrollFrequencyEnum.WEEKLY | PayrollFrequencyEnum.FORTNIGHTLY;
 
 export type StatutoryPayCycleRule = {
   frequency: SubmonthlyFrequency;
@@ -315,6 +314,8 @@ export function statutorySkipReason(
   context: StatutoryEmployeeContext,
 ): string | null {
   const rules = scheme.eligibilityRules ?? {};
+  if (rules.employer_exemption_reference)
+    return `Employer exemption: ${rules.employer_exemption_reference}`;
   const requirePayeDetails =
     scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
     context.requirePayeCoverage;

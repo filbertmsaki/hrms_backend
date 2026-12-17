@@ -41,6 +41,7 @@ export async function loadPayrollOvertimeSources<Metrics>(
         ORDER BY e.effective_from DESC,e.id DESC,p.id DESC LIMIT 1
       ) origin ON true
       WHERE o.company_id=$1 AND o.employee_id=$2 AND o.status='APPROVED' AND o.work_date<$4
+        AND o.historical_period_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM handed i WHERE i.work_date=o.work_date)
     ), recovered AS (
       SELECT DISTINCT ON (o.work_date) o.work_date,s.result AS evidence,o.period_id
@@ -67,6 +68,7 @@ export async function loadPayrollOvertimeSources<Metrics>(
       UNION ALL
       SELECT o.work_date,$3,NULL,o.id,o.requested_minutes,o.pay_kind,NULL,true
       FROM payroll_overtime_requests o WHERE o.company_id=$1 AND o.employee_id=$2 AND o.status='APPROVED'
+        AND o.historical_period_id IS NULL
         AND o.work_date BETWEEN $4 AND $5 AND NOT EXISTS (
           SELECT 1 FROM items i WHERE i.work_date=o.work_date AND (i.request_id=o.id OR i.request_id IS NULL))
       UNION ALL

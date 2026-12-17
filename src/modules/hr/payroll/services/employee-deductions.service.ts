@@ -599,6 +599,15 @@ export class EmployeeDeductionsService {
               e.employee_no,
               concat_ws(' ', e.first_name, e.last_name) AS employee_name,
               p.name AS period_name,
+              CASE WHEN d.proposed_overpayment IS NOT NULL THEN (
+                SELECT original.net_salary::text FROM payroll_runs sr
+                JOIN published_payslips original ON original.company_id=sr.company_id AND original.employee_id=d.employee_id
+                  AND (original.payroll_run_id=sr.id OR (original.payroll_run_id IS NULL AND
+                    original.reference='RUN-' || sr.id || '-' || original.employee_id))
+                WHERE (sr.company_id,sr.period_id)=(d.company_id,d.source_period_id) AND sr.status='LOCKED'
+                  AND original.currency=d.currency AND original.payment_status='PAID'
+                  AND original.net_salary>0 AND original.wage_adjustment->>'hold' IS NULL LIMIT 1
+              ) END AS confirmed_source_net,
               (coalesce(a.payroll, 0) + coalesce(a.direct, 0) - coalesce(f.refunded, 0))::text AS collected,
               coalesce(a.direct, 0)::text AS direct,
               coalesce(a.payroll, 0)::text AS payroll_collected,
@@ -1117,6 +1126,7 @@ export class EmployeeDeductionsService {
           [company, original.id],
         );
       } else {
+        await this.verifyProposalPayment(manager, company, row);
         const [balance] = await manager.query<{ allocated: string }[]>(
           `
           SELECT allocated FROM payroll_recovery_balances WHERE company_id = $1 AND deduction_id = $2
@@ -1150,7 +1160,29 @@ export class EmployeeDeductionsService {
           throw new ConflictException(
             'Configure the direct recovery receipt posting rule in Payroll Settings.',
           );
-        journal = mapping;
+        const [opening] = await manager.query<
+          { account_id: number; status: string }[]
+        >(
+          `
+          SELECT l.account_id,a.status FROM payroll_cutover_lines l JOIN payroll_gl_accounts a
+            ON (a.company_id,a.id)=(l.company_id,l.account_id)
+          WHERE (l.company_id,l.target_id,l.kind)=($1,$2,'RECOVERY')`,
+          [company, id],
+        );
+        if (
+          opening &&
+          (opening.status !== PayrollRecordStatusEnum.ACTIVE ||
+            opening.account_id === mapping.debitAccountId)
+        )
+          throw new ConflictException(
+            'The cutover recovery needs an active receivable distinct from the cash account.',
+          );
+        journal = opening
+          ? {
+              debitAccountId: mapping.debitAccountId,
+              creditAccountId: opening.account_id,
+            }
+          : mapping;
       }
       const [saved] = await manager.query<DirectRepayment[]>(
         `
@@ -2147,12 +2179,20 @@ export class EmployeeDeductionsService {
       throw new ConflictException(
         'Choose an effective overpayment recovery policy requiring written employee consent.',
       );
+    const cash = await this.confirmedRecoveryCash(
+      manager,
+      company,
+      employeeId,
+      sourcePeriodId,
+      currency,
+    );
+    const ceiling = Money.min(cash, amount);
     const [proposal] = await manager.query<Deduction[]>(
       `
       INSERT INTO payroll_employee_deductions (
         company_id,employee_id,category_id,initial_period_id,reference,reason,currency,amount,
         prepared_by,source_period_id,source_earning_code,proposed_overpayment
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$8)
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
       ON CONFLICT DO NOTHING RETURNING *
     `,
       [
@@ -2163,10 +2203,11 @@ export class EmployeeDeductionsService {
         source?.reference ?? `SALARY-OVERPAYMENT-${sourcePeriodId}`,
         'Proposed gross earning calculation difference. Verify the actual recoverable amount and obtain consent.',
         currency,
-        amount,
+        ceiling,
         this.access.ensureActorMembershipId(actor),
         sourcePeriodId,
         source?.code ?? 'BASIC',
+        amount,
       ],
     );
     if (proposal)
@@ -2176,11 +2217,72 @@ export class EmployeeDeductionsService {
           entityType: 'EMPLOYEE_DEDUCTION',
           entityId: proposal.id,
           action: 'employee_deduction.proposed',
-          summary: { sourcePeriodId, grossDifference: amount },
+          summary: {
+            sourcePeriodId,
+            grossDifference: amount,
+            confirmedNetPayment: cash,
+            proposedMaximum: ceiling,
+          },
         },
         manager,
       );
     return proposal?.id ?? null;
+  }
+
+  private async confirmedRecoveryCash(
+    manager: EntityManager,
+    company: number,
+    employee: number,
+    originalPeriod: number,
+    currency: string,
+  ) {
+    const [paid] = await manager.query<{ amount: string }[]>(
+      `
+      SELECT s.net_salary::text AS amount FROM published_payslips s
+      JOIN payroll_runs r ON r.company_id=s.company_id AND r.status='LOCKED'
+        AND (r.id=s.payroll_run_id OR (s.payroll_run_id IS NULL AND s.reference='RUN-' || r.id || '-' || s.employee_id))
+      WHERE (r.company_id,r.period_id,s.employee_id,s.currency)=($1,$2,$3,$4)
+        AND s.payment_status='PAID' AND s.net_salary>0 AND s.wage_adjustment->>'hold' IS NULL
+    `,
+      [company, originalPeriod, employee, currency],
+    );
+    if (!paid)
+      throw new ConflictException(
+        'Verify the original positive salary payment before authorizing an overpayment recovery.',
+      );
+    return paid.amount;
+  }
+
+  private async verifyProposalPayment(
+    manager: EntityManager,
+    company: number,
+    row: Deduction,
+    amount = row.amount,
+  ) {
+    if (!row.source_period_id || !row.proposed_overpayment) return;
+    const cash = await this.confirmedRecoveryCash(
+      manager,
+      company,
+      row.employee_id,
+      row.source_period_id,
+      row.currency,
+    );
+    const [other] = await manager.query<{ amount: string }[]>(
+      `
+      SELECT COALESCE(SUM(d.amount),0)::text AS amount
+      FROM payroll_employee_deductions d
+      WHERE (d.company_id,d.employee_id,d.source_period_id,d.currency)=($1,$2,$3,$4)
+        AND d.id<>$5 AND d.proposed_overpayment IS NOT NULL
+        AND d.status IN ('SUBMITTED','APPROVED','SUSPENDED','DISPUTED')`,
+      [company, row.employee_id, row.source_period_id, row.currency, row.id],
+    );
+    if (
+      Money.toCents(amount) + Money.toCents(other.amount) >
+      Money.toCents(cash)
+    )
+      throw new ConflictException(
+        'The total recoveries for the original payroll cannot exceed its confirmed net payment.',
+      );
   }
 
   async authorizeProposal(
@@ -2222,6 +2324,7 @@ export class EmployeeDeductionsService {
         throw new BadRequestException(
           'Enter the verified recoverable amount within the proposed maximum and a valid installment.',
         );
+      await this.verifyProposalPayment(manager, company, row, dto.amount);
       const category = await this.category(manager, company, row.category_id);
       const unchanged =
         amount === Money.toCents(row.amount) &&
@@ -2350,6 +2453,7 @@ export class EmployeeDeductionsService {
         action === 'submit' ||
         (action === 'resume' && !row.approved_by)
       ) {
+        await this.verifyProposalPayment(manager, company, row);
         const category = await this.category(manager, company, row.category_id);
         await this.assertEligible(
           manager,
@@ -2387,6 +2491,8 @@ export class EmployeeDeductionsService {
           );
         }
       }
+      if (action === 'resume' && row.approved_by)
+        await this.verifyProposalPayment(manager, company, row);
       if (action === 'waive' || action === 'suspend' || action === 'reject') {
         const [reserved] = await manager.query<unknown[]>(
           `SELECT 1 FROM payroll_deduction_allocations WHERE company_id = $1 AND deduction_id = $2 AND NOT collected
@@ -2808,6 +2914,15 @@ export class EmployeeDeductionsService {
             (initial.id = $6 OR transfer.id IS NOT NULL OR d.installment_amount IS NOT NULL OR c.carry_forward)))
             AND NOT (d.id = ANY($8::int[]))
           AND d.amount > coalesce(a.allocated, 0)
+          AND (d.proposed_overpayment IS NULL OR EXISTS (
+            SELECT 1 FROM published_payslips original
+            JOIN payroll_runs source ON source.company_id=original.company_id AND source.status='LOCKED'
+              AND (source.id=original.payroll_run_id OR (original.payroll_run_id IS NULL AND
+                original.reference='RUN-' || source.id || '-' || original.employee_id))
+            WHERE (source.company_id,source.period_id,original.employee_id,original.currency)
+              =(d.company_id,d.source_period_id,d.employee_id,d.currency)
+              AND original.payment_status='PAID' AND original.net_salary>=d.amount
+              AND original.wage_adjustment->>'hold' IS NULL))
         ORDER BY c.priority, c.id, d.id`,
       [
         period.companyId,

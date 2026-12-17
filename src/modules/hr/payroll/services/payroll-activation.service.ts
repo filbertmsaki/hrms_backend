@@ -1063,6 +1063,18 @@ export class PayrollActivationService {
         warningCount: item.validation.warningCount,
         onHold: onHold(item),
         firstError: failedErrors(item.validation)[0] ?? null,
+        payeIssues: item.validation.checks
+          .filter(
+            ({ code, passed }) =>
+              !passed &&
+              [
+                'TIN',
+                'TAX_PROFILE',
+                'PAYROLL_JURISDICTION',
+                'INCOME_TAX_RULE',
+              ].includes(code),
+          )
+          .map(({ code, message, fixHref }) => ({ code, message, fixHref })),
         contractWarning:
           item.validation.checks.find((check) => check.contractWarning)
             ?.contractWarning ?? null,

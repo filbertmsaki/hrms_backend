@@ -79,9 +79,10 @@ export function mainlandSeverance(input: {
   return { eligible, serviceYears, eligibleYears, days, amount };
 }
 
-export function mainlandMonthlyNoticeMinimum(
+export function mainlandNoticeMinimum(
   hireDate: string,
   noticeDate: string,
+  wageBasis: 'DAILY' | 'WEEKLY' | 'MONTHLY',
 ) {
   const hired = new Date(`${hireDate}T00:00:00Z`);
   const nextMonth = new Date(
@@ -91,5 +92,67 @@ export function mainlandMonthlyNoticeMinimum(
     Date.UTC(nextMonth.getUTCFullYear(), nextMonth.getUTCMonth() + 1, 0),
   );
   nextMonth.setUTCDate(Math.min(hired.getUTCDate(), monthEnd.getUTCDate()));
-  return noticeDate < nextMonth.toISOString().slice(0, 10) ? 7 : 28;
+  return noticeDate < nextMonth.toISOString().slice(0, 10)
+    ? 7
+    : wageBasis === 'MONTHLY'
+      ? 28
+      : 4;
+}
+
+export function mainlandMonthlyNoticeMinimum(
+  hireDate: string,
+  noticeDate: string,
+) {
+  return mainlandNoticeMinimum(hireDate, noticeDate, 'MONTHLY');
+}
+
+/** Zanzibar Employment Act, section 121(6)–(8), for redundancy only. */
+export function zanzibarRedundancyMinimum(
+  hireDate: string,
+  exitDate: string,
+  dailyBasicWage: string,
+) {
+  if (PayrollMoney.toCents(dailyBasicWage) <= 0n)
+    throw new BadRequestException(
+      'Enter the verified positive basic daily wage for redundancy.',
+    );
+  return PayrollMoney.multiplyRatio(
+    dailyBasicWage,
+    Math.min(completedServiceYears(hireDate, exitDate), 10) * 7,
+    1,
+  );
+}
+
+export function zanzibarReviewedLeave(
+  reviewedTotal?: string,
+  eligibleDays?: string,
+  dailyPay?: string,
+) {
+  if (eligibleDays != null && dailyPay != null) {
+    if (
+      PayrollMoney.toCents(eligibleDays) > 0n &&
+      PayrollMoney.toCents(dailyPay) <= 0n
+    )
+      throw new BadRequestException(
+        'Enter positive remuneration for the verified leave days.',
+      );
+    const calculated = PayrollMoney.multiplyRatio(
+      dailyPay,
+      PayrollMoney.toCents(eligibleDays),
+      100,
+    );
+    if (
+      reviewedTotal != null &&
+      PayrollMoney.toCents(reviewedTotal) !== PayrollMoney.toCents(calculated)
+    )
+      throw new BadRequestException(
+        'The reviewed leave total must match the days and rate.',
+      );
+    return calculated;
+  }
+  if (reviewedTotal == null || eligibleDays != null || dailyPay != null)
+    throw new BadRequestException(
+      'Enter the reviewed leave total or both the verified leave days and daily remuneration.',
+    );
+  return reviewedTotal;
 }

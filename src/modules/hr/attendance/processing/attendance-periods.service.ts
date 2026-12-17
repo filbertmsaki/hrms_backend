@@ -414,6 +414,7 @@ export class AttendancePeriodsService {
              FROM payroll_overtime_requests o
              WHERE o.company_id = s.company_id AND o.employee_id = s.employee_id
                AND o.work_date = s.attendance_date AND o.status = 'APPROVED'
+               AND o.historical_period_id IS NULL
            ) overtime ON true
            WHERE s.company_id = $3 AND s.attendance_date BETWEEN $4 AND $5`,
           [
@@ -612,11 +613,13 @@ export class AttendancePeriodsService {
              AND status IN ('submitted', 'pending_department_manager', 'pending_hr', 'in_review', 'returned_for_correction')
          UNION ALL SELECT 'PENDING_OVERTIME', count(*)::integer FROM payroll_overtime_requests
            WHERE company_id = $1 AND work_date BETWEEN $2 AND $3 AND status IN ('PENDING_MANAGER', 'PENDING_HR')
+             AND historical_period_id IS NULL
          UNION ALL SELECT 'OVERTIME_NIGHT_ALLOCATION', count(*)::integer FROM summaries s
            CROSS JOIN LATERAL (SELECT count(*) AS requests,count(o.approved_night_minutes) AS verified,
              sum(o.approved_night_minutes) AS night,sum(o.requested_minutes) AS overtime
              FROM payroll_overtime_requests o WHERE o.company_id=s.company_id AND o.employee_id=s.employee_id
-               AND o.work_date=s.attendance_date AND o.status='APPROVED') split
+               AND o.work_date=s.attendance_date AND o.status='APPROVED'
+               AND o.historical_period_id IS NULL) split
            CROSS JOIN LATERAL (SELECT COALESCE((s.flags->>'nightWorkMinutes')::int,0) AS night,
              COALESCE((s.flags->>'actualWorkedMinutes')::int,s.work_minutes) AS worked) hours
            WHERE split.requests>1 AND hours.night>0 AND hours.night<hours.worked AND (
@@ -668,11 +671,13 @@ export class AttendancePeriodsService {
              SELECT SUM(o.requested_minutes) FROM payroll_overtime_requests o
                WHERE o.company_id = s.company_id AND o.employee_id = s.employee_id
                  AND o.work_date = s.attendance_date AND o.status = 'APPROVED'
+                 AND o.historical_period_id IS NULL
            ), 0))
            OR (a.result ? 'overtime_requests' AND a.result->'overtime_requests' IS DISTINCT FROM COALESCE((
              SELECT jsonb_agg(jsonb_build_object('id',o.id,'minutes',o.requested_minutes,'kind',o.pay_kind,
                'nightMinutes',o.approved_night_minutes) ORDER BY o.id) FROM payroll_overtime_requests o
              WHERE o.company_id=s.company_id AND o.employee_id=s.employee_id AND o.work_date=s.attendance_date AND o.status='APPROVED'
+               AND o.historical_period_id IS NULL
            ),'[]'::jsonb))
        ) AS changed`,
       [

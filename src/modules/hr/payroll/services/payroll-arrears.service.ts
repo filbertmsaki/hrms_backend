@@ -22,7 +22,7 @@ import {
 import { EmployeeMovement } from '../../employee-movements/entities/employee-movement.entity';
 import { EmployeeMovementTypeEnum } from '../../employee-movements/enums/employee-movement-type.enum';
 import { HrAccessService } from '../../shared/hr-access.service';
-import { buildDateOnlyRange } from '../../shared/hr.utils';
+import { addDaysToDateOnly, buildDateOnlyRange } from '../../shared/hr.utils';
 import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
 import type {
   CreatePayrollArrearsDto,
@@ -47,16 +47,26 @@ import {
   resolveEarningRules,
 } from './payroll-earning-rules';
 import { payrollBusinessDate } from './payroll-setup.helpers';
-import { SalaryStructureResolver } from './salary-structures.service';
+import { monthlySalaryShare } from './payroll-proration';
+import {
+  loadPayrollPolicyTimeline,
+  payrollPolicyOn,
+} from './payroll-policy-timeline';
+import {
+  SalaryStructureResolver,
+  type ResolvedSalaryStructure,
+} from './salary-structures.service';
 import { earningAttendanceMetric } from '../earning-attendance-source';
 import {
   PayrollApprovalWorkflowTypeEnum,
+  PayrollFrequencyEnum,
   PayrollPeriodStatusEnum,
   PayrollProrationMethodEnum,
   PayrollRecordStatusEnum,
   SalaryComponentBaseEnum,
   SalaryComponentCalculationEnum,
   SalaryComponentCategoryEnum,
+  SalaryComponentFrequencyEnum,
   StructureLineApplicabilityEnum,
 } from '../payroll.enums';
 import { acceptsPeriodInput } from './employee-payroll-components.service';
@@ -137,6 +147,7 @@ export type PayrollArrearsAllocation = {
   componentName: string;
   amount: string;
   outstandingAfter: string;
+  openingAccountId?: number;
 };
 
 const toCents: typeof Money.toCents = (value) => Money.toCents(value);
@@ -658,6 +669,30 @@ export class PayrollArrearsService {
         treatments.map(({ component_code }) => component_code),
       ))
         await this.component(manager, company, component, dto.effective_from);
+      const sourceCodes = treatments.map(({ earning_code }) => earning_code);
+      if (sourceCodes.length) {
+        const sources = await manager.getRepository(SalaryComponent).findBy({
+          companyId: company,
+          code: In(sourceCodes),
+        });
+        for (const rule of treatments) {
+          const source = sources.find(({ code }) => code === rule.earning_code);
+          const unpaidTime =
+            rule.earning_code === 'UNPAID_LEAVE' &&
+            rule.component_code === 'ATTENDANCE_REFUND' &&
+            source?.category === SalaryComponentCategoryEnum.DEDUCTION;
+          if (
+            !unpaidTime &&
+            (!source ||
+              source.category !== SalaryComponentCategoryEnum.EARNING ||
+              !source.includeInGross ||
+              source.reportGroup === 'ARREARS')
+          )
+            throw new BadRequestException(
+              `Choose an original cash earning for the ${rule.earning_code} arrears mapping.`,
+            );
+        }
+      }
       const [policy] = await manager.query<Policy[]>(
         `
         INSERT INTO payroll_arrears_policies
@@ -791,38 +826,59 @@ export class PayrollArrearsService {
     );
     return this.db.query<
       {
-        source: 'ATTENDANCE' | 'LEAVE';
+        source: 'ATTENDANCE' | 'LEAVE' | 'OVERTIME';
         employeeId: number;
         employeeNumber: string;
         requestId: number;
         sourceDate: string;
+        periodId: number;
         periodCode: string;
+        reviewReason: string;
       }[]
     >(
       `
       WITH pending AS (
-        SELECT 'ATTENDANCE' AS source,c.employee_id,c.id AS request_id,c.attendance_date AS source_date,p.id AS period_id,p.code AS period_code
+        SELECT 'ATTENDANCE' AS source,c.employee_id,c.id AS request_id,c.attendance_date AS source_date,
+          p.id AS period_id,p.code AS period_code,c.updated_at AS source_updated_at
         FROM attendance_correction_requests c
         JOIN attendance_payroll_inputs i ON i.employee_id=c.employee_id AND i.attendance_date=c.attendance_date
         JOIN payroll_periods p ON p.id=i.payroll_period_id AND p.company_id=c.company_id AND p.status='CLOSED'
         JOIN attendance_periods a ON a.id=i.attendance_period_id AND a.company_id=c.company_id AND a.status='LOCKED'
         WHERE c.company_id=$1 AND c.status='approved' AND c.metadata->>'payroll_review_required'='true'
         UNION ALL
-        SELECT 'LEAVE',l.employee_id,l.id,l.start_date,p.id,p.code
+        SELECT 'LEAVE',l.employee_id,l.id,GREATEST(l.start_date,p.start_date),p.id,p.code,l.updated_at
         FROM leave_requests l
-        JOIN payroll_periods p ON p.company_id=l.company_id AND p.status='CLOSED' AND l.start_date BETWEEN p.start_date AND p.end_date
+        JOIN payroll_periods p ON p.company_id=l.company_id AND p.status='CLOSED'
+          AND l.start_date<=p.end_date AND l.end_date>=p.start_date
         JOIN payroll_runs r ON r.period_id=p.id AND r.company_id=p.company_id AND r.status='LOCKED'
           AND r.results @> jsonb_build_array(jsonb_build_object('employeeId',l.employee_id))
         WHERE l.company_id=$1 AND l.status='cancelled' AND l.updated_at > r.created_at
+        UNION ALL
+        SELECT 'OVERTIME',o.employee_id,o.id,o.work_date,p.id,p.code,o.updated_at
+        FROM payroll_overtime_requests o
+        JOIN payroll_periods p ON (p.company_id,p.id)=(o.company_id,o.historical_period_id)
+        WHERE o.company_id=$1 AND o.status='APPROVED'
       )
       SELECT DISTINCT source,pending.employee_id AS "employeeId",employee.employee_no AS "employeeNumber",
-        request_id AS "requestId",source_date::text AS "sourceDate",period_code AS "periodCode"
+        request_id AS "requestId",source_date::text AS "sourceDate",period_code AS "periodCode",
+        period_id AS "periodId",
+        CASE source
+          WHEN 'OVERTIME' THEN 'Compare the approved hours with the locked payroll and verify any premiums.'
+          WHEN 'LEAVE' THEN 'Compare the cancelled leave with the allowance or unpaid time in this payroll period.'
+          ELSE 'Review the approved attendance correction against the locked earnings and deductions.'
+        END AS "reviewReason"
       FROM pending JOIN employees employee ON employee.id=pending.employee_id AND employee.company_id=$1
       WHERE ($2::int[] IS NULL OR pending.employee_id=ANY($2::int[])) AND NOT EXISTS (
-        SELECT 1 FROM payroll_earning_source_corrections done WHERE done.company_id=$1 AND done.employee_id=pending.employee_id
+        SELECT 1 FROM payroll_earning_source_corrections done
+        LEFT JOIN payroll_arrears a ON (a.company_id,a.id)=(done.company_id,done.arrears_id)
+        LEFT JOIN payroll_employee_deductions d ON (d.company_id,d.id)=(done.company_id,done.recovery_id)
+        WHERE done.company_id=$1 AND done.employee_id=pending.employee_id
           AND done.source_period_id=pending.period_id AND done.source_module=pending.source
+          AND done.created_at>=pending.source_updated_at
+          AND a.status IS DISTINCT FROM 'CANCELLED' AND a.status IS DISTINCT FROM 'REJECTED'
+          AND d.status IS DISTINCT FROM 'CANCELLED' AND d.status IS DISTINCT FROM 'REJECTED'
           AND done.source_reference LIKE 'HR:' || pending.source || ':' ||
-            CASE WHEN pending.source='LEAVE' THEN pending.request_id::text ELSE pending.source_date::text END || ':%'
+            CASE WHEN pending.source='ATTENDANCE' THEN pending.source_date::text ELSE pending.request_id::text END || ':%'
       ) ORDER BY "sourceDate","requestId" LIMIT 100
     `,
       [company, scope],
@@ -840,10 +896,15 @@ export class PayrollArrearsService {
       dto.employee_id,
       'payroll:arrears-prepare',
     );
-    const id = dto.source === 'LEAVE' ? dto.leave_request_id : dto.work_date;
+    const id =
+      dto.source === 'LEAVE'
+        ? dto.leave_request_id
+        : dto.source === 'OVERTIME'
+          ? dto.overtime_request_id
+          : dto.work_date;
     if (!id)
       throw new BadRequestException(
-        'Select the original leave request or attendance date.',
+        'Select the original request or attendance date.',
       );
     return this.db.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, company);
@@ -864,47 +925,84 @@ export class PayrollArrearsService {
              WHERE i.employee_id=$2 AND i.attendance_date=$3`,
               [company, dto.employee_id, id],
             )
-          : await manager.query<
+          : dto.source === 'LEAVE'
+            ? await manager.query<
+                {
+                  id: number;
+                  calendar_id: number;
+                  date: string;
+                  end_date: string;
+                  leave_code: string;
+                }[]
+              >(
+                `SELECT p.id,p.calendar_id,GREATEST(l.start_date,p.start_date)::text AS date,p.end_date::text,t.code AS leave_code
+             FROM leave_requests l JOIN leave_types t ON t.company_id=l.company_id AND t.id=l.leave_type_id
+             JOIN payroll_periods p ON p.company_id=l.company_id AND p.status='CLOSED'
+               AND l.start_date<=p.end_date AND l.end_date>=p.start_date
+             JOIN payroll_runs r ON r.company_id=p.company_id AND r.period_id=p.id AND r.status='LOCKED'
+               AND r.results @> jsonb_build_array(jsonb_build_object('employeeId',$2::int))
+             WHERE l.company_id=$1 AND l.employee_id=$2 AND l.id=$3 AND l.status IN ('approved','cancelled')`,
+                [company, dto.employee_id, id],
+              )
+            : [];
+      const selected = (
+        dto.source === 'OVERTIME'
+          ? await manager.query<
               {
                 id: number;
                 calendar_id: number;
                 date: string;
                 end_date: string;
-                leave_code: string;
+                pay_kind: 'ORDINARY' | 'CALL_OUT';
               }[]
             >(
-              `SELECT p.id,p.calendar_id,l.start_date::text AS date,p.end_date::text,t.code AS leave_code
-             FROM leave_requests l JOIN leave_types t ON t.company_id=l.company_id AND t.id=l.leave_type_id
-             JOIN payroll_periods p ON p.company_id=l.company_id AND p.status='CLOSED'
-               AND l.start_date BETWEEN p.start_date AND p.end_date
-             JOIN payroll_runs r ON r.company_id=p.company_id AND r.period_id=p.id AND r.status='LOCKED'
-               AND r.results @> jsonb_build_array(jsonb_build_object('employeeId',$2::int))
-             WHERE l.company_id=$1 AND l.employee_id=$2 AND l.id=$3 AND l.status IN ('approved','cancelled')`,
+              `
+            SELECT p.id,p.calendar_id,o.work_date::text AS date,p.end_date::text,o.pay_kind
+            FROM payroll_overtime_requests o
+            JOIN payroll_periods p ON p.company_id=o.company_id AND p.status='CLOSED'
+              AND o.work_date BETWEEN p.start_date AND p.end_date
+            JOIN payroll_runs r ON (r.company_id,r.period_id)=(p.company_id,p.id) AND r.status='LOCKED'
+            WHERE o.company_id=$1 AND o.employee_id=$2 AND o.id=$3 AND o.status='APPROVED'
+              AND (p.id=o.historical_period_id OR r.results @> jsonb_build_array(jsonb_build_object(
+                'employeeId',o.employee_id,'overtimeSources',jsonb_build_array(jsonb_build_object('requestId',o.id)))))`,
               [company, dto.employee_id, id],
-            );
-      if (!origins.length)
+            )
+          : origins
+      ).filter(
+        (origin) =>
+          dto.source_period_id == null || origin.id === dto.source_period_id,
+      );
+      if (!selected.length)
         throw new NotFoundException(
           'This source record has no closed payroll result.',
         );
-      if (origins.length > 1)
+      if (selected.length > 1)
         throw new ConflictException(
           'More than one closed payroll matches this source. Select the correct period in Arrears and Recovery.',
         );
-      const [origin] = origins;
+      const [origin] = selected;
       const earning = await findSalaryComponentOn(
         manager,
         { companyId: company, code: dto.earning_code },
         origin.date,
       );
       const deduction = dto.earning_code === 'UNPAID_LEAVE';
+      const overtimeMetric =
+        'pay_kind' in origin && origin.pay_kind === 'CALL_OUT'
+          ? 'approved_call_out_minutes'
+          : 'approved_overtime_minutes';
       const matches =
         earning &&
-        (deduction ||
+        ((deduction && dto.source !== 'OVERTIME') ||
           (dto.source === 'ATTENDANCE'
             ? earningAttendanceMetric(earning)
-            : 'leave_code' in origin &&
-              earning.calculationConfig?.leave_type_code ===
-                origin.leave_code));
+            : dto.source === 'OVERTIME'
+              ? [overtimeMetric, 'night_work_minutes'].includes(
+                  earningAttendanceMetric(earning) ?? '',
+                )
+              : 'leave_code' in origin &&
+                earning.calculationConfig?.leave_type_code ===
+                  origin.leave_code));
       if (!matches)
         throw new BadRequestException(
           'Choose an earning or unpaid-time deduction linked to this source.',
@@ -980,6 +1078,10 @@ export class PayrollArrearsService {
         corrected: dto.corrected,
         evidence_id: dto.evidence_id,
         reason: dto.reason,
+        ...(dto.source === 'OVERTIME' && {
+          earned_on: origin.date,
+          overtime_request_id: Number(id),
+        }),
         recovery_category_id:
           dto.recovery_category_id ??
           prior?.recovery_category_id ??
@@ -1068,13 +1170,11 @@ export class PayrollArrearsService {
         );
       } catch (error) {
         await manager.query('ROLLBACK TO SAVEPOINT certified_leave_correction');
-        if (
-          !(
-            error instanceof ConflictException ||
-            error instanceof BadRequestException ||
-            error instanceof NotFoundException
-          )
-        )
+        if (!(
+          error instanceof ConflictException ||
+          error instanceof BadRequestException ||
+          error instanceof NotFoundException
+        ))
           throw error;
       }
       await manager.query('RELEASE SAVEPOINT certified_leave_correction');
@@ -1208,13 +1308,11 @@ export class PayrollArrearsService {
         await manager.query(
           'ROLLBACK TO SAVEPOINT certified_attendance_correction',
         );
-        if (
-          !(
-            error instanceof ConflictException ||
-            error instanceof BadRequestException ||
-            error instanceof NotFoundException
-          )
-        )
+        if (!(
+          error instanceof ConflictException ||
+          error instanceof BadRequestException ||
+          error instanceof NotFoundException
+        ))
           throw error;
       }
       await manager.query('RELEASE SAVEPOINT certified_attendance_correction');
@@ -1342,17 +1440,199 @@ export class PayrollArrearsService {
         await manager.query(
           'ROLLBACK TO SAVEPOINT attendance_deduction_replay',
         );
-        if (
-          !(
-            error instanceof BadRequestException ||
-            error instanceof ConflictException ||
-            error instanceof ForbiddenException ||
-            error instanceof NotFoundException
-          )
-        )
+        if (!(
+          error instanceof BadRequestException ||
+          error instanceof ConflictException ||
+          error instanceof ForbiddenException ||
+          error instanceof NotFoundException
+        ))
           throw error;
       }
       await manager.query('RELEASE SAVEPOINT attendance_deduction_replay');
+    }
+  }
+
+  async prepareClosedOvertimeCorrections(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    target: PayrollPeriod,
+  ) {
+    const company = this.access.ensureActorCompanyId(actor);
+    const policy = await this.policy(manager, company, target.paymentDate);
+    if (!policy?.automatic_salary || !policy.component_treatments?.length)
+      return;
+    const scope = await this.access.getAccessibleEmployeeIds(
+      narrowActorToPermissions(actor, ['payroll:arrears-prepare']),
+    );
+    const candidates = await manager.query<
+      {
+        id: number;
+        employee: number;
+        period: number;
+        run: number;
+        day: string;
+        minutes: number;
+        result: PayrollRunResult;
+      }[]
+    >(
+      `
+      SELECT o.id,o.employee_id AS employee,p.id AS period,r.id AS run,o.work_date::text AS day,
+        o.requested_minutes AS minutes,payroll.result
+      FROM payroll_overtime_requests o
+      JOIN payroll_periods p ON (p.company_id,p.id)=(o.company_id,o.historical_period_id)
+      JOIN payroll_runs r ON (r.company_id,r.period_id)=(p.company_id,p.id) AND r.status='LOCKED'
+      JOIN attendance_payroll_inputs i ON (i.payroll_period_id,i.employee_id,i.attendance_date)=(p.id,o.employee_id,o.work_date)
+      JOIN attendance_periods a ON a.company_id=p.company_id AND a.id=i.attendance_period_id AND a.status='LOCKED'
+      JOIN attendance_period_snapshots s ON (s.period_id,s.employee_id,s.attendance_date,s.version)
+        =(a.id,i.employee_id,i.attendance_date,a.snapshot_version)
+      CROSS JOIN LATERAL jsonb_array_elements(r.results) payroll(result)
+      WHERE o.company_id=$1 AND p.calendar_id=$2 AND p.status='CLOSED' AND p.end_date<$3
+        AND o.status='APPROVED' AND o.pay_kind='ORDINARY' AND COALESCE(o.approved_night_minutes,0)=0
+        AND payroll.result->>'employeeId'=o.employee_id::text
+        AND ($4::int[] IS NULL OR o.employee_id=ANY($4::int[]))
+        AND COALESCE((s.result #>> '{payroll_metrics,holiday_work_minutes}')::int,-1)=0
+        AND COALESCE((s.result #>> '{payroll_metrics,rest_day_work_minutes}')::int,-1)=0
+        AND COALESCE((s.result #>> '{payroll_metrics,night_work_minutes}')::int,-1)=0
+        AND EXISTS (SELECT 1 FROM employee_payroll_enrollments e
+          WHERE (e.company_id,e.calendar_id,e.employee_id)=(p.company_id,p.calendar_id,o.employee_id)
+            AND e.status='ACTIVE' AND e.effective_from<=$5 AND (e.effective_to IS NULL OR e.effective_to>=$3))
+        AND NOT EXISTS (SELECT 1 FROM payroll_earning_source_corrections c
+          WHERE (c.company_id,c.overtime_request_id)=(o.company_id,o.id))
+      ORDER BY p.end_date,o.work_date,o.id LIMIT 100`,
+      [company, target.calendarId, target.startDate, scope, target.endDate],
+    );
+    if (!candidates.length) return;
+    const overtimePolicy = await loadPayrollPolicyTimeline(
+      manager,
+      company,
+      ['OVERTIME'],
+      target.endDate,
+    );
+    for (const candidate of candidates) {
+      if (
+        payrollPolicyOn(overtimePolicy, 'OVERTIME', candidate.day)
+          ?.treatment === 'NOT_PAID'
+      )
+        continue;
+      const effective = candidate.result.structureVersions?.find(
+        ({ from, to }) => from <= candidate.day && to >= candidate.day,
+      );
+      if (!effective) continue;
+      const structure = await this.structures.resolve(
+        company,
+        effective.code,
+        candidate.day,
+        manager,
+      );
+      if (structure?.structure.id !== effective.structureId) continue;
+      const overtime = structure.lines.filter(
+        ({ component }) =>
+          earningAttendanceMetric(component) === 'approved_overtime_minutes',
+      );
+      if (overtime.length > 1) continue;
+      const [line] = overtime;
+      const component =
+        line?.component ??
+        (await findSalaryComponentOn(
+          manager,
+          { companyId: company, code: 'OVERTIME' },
+          candidate.day,
+        ));
+      if (!component) continue;
+      const componentCode = policy.component_treatments.find(
+        ({ earning_code }) => earning_code === component.code,
+      )?.component_code;
+      if (
+        !componentCode ||
+        (line?.calculationMethod ?? component.calculationMethod) !==
+          SalaryComponentCalculationEnum.HOURLY_FORMULA ||
+        (line &&
+          line.applicability !== StructureLineApplicabilityEnum.ALWAYS) ||
+        component.status !== PayrollRecordStatusEnum.ACTIVE ||
+        !component.includeInGross ||
+        toCents(originalEarningAmount(candidate.result, component.code)) !== 0n
+      )
+        continue;
+      const salary = await manager
+        .getRepository(EmployeeCompensationVersion)
+        .findOneBy({
+          id: effective.compensationVersionId,
+          companyId: company,
+          employeeId: candidate.employee,
+        });
+      const multiplier = Number(component.calculationConfig?.hourly_multiplier);
+      const divisor = Number(
+        component.calculationConfig?.monthly_hours_divisor,
+      );
+      if (
+        !salary ||
+        salary.componentOverrides?.[component.code] ||
+        salary.currency !== candidate.result.currency ||
+        !Number.isFinite(multiplier) ||
+        multiplier <= 0 ||
+        !Number.isFinite(divisor) ||
+        divisor <= 0
+      )
+        continue;
+      const [prior] = await manager.query<{ exists: boolean }[]>(
+        `
+        SELECT EXISTS (SELECT 1 FROM payroll_arrears
+          WHERE (company_id,employee_id,source_period_id,earning_code)=($1,$2,$3,$4)
+            AND status NOT IN ('REJECTED','CANCELLED')) AS exists`,
+        [company, candidate.employee, candidate.period, component.code],
+      );
+      if (prior.exists) continue;
+      const amount = Money.format(
+        new Decimal(salary.baseSalary)
+          .times(multiplier)
+          .times(candidate.minutes)
+          .div(divisor)
+          .div(60),
+        candidate.result.proration?.historicalBasis?.rounding,
+      );
+      if (toCents(amount) <= 0n) continue;
+      await manager.query('SAVEPOINT historical_overtime_replay');
+      try {
+        await this.reconcileWithManager(
+          manager,
+          actor,
+          company,
+          {
+            employee_id: candidate.employee,
+            source_period_id: candidate.period,
+            start_period_id: target.id,
+            source_module: 'OVERTIME',
+            source_reference: `HR:OVERTIME:${candidate.id}:CERTIFIED`,
+            earning_code: component.code,
+            component_code: componentCode,
+            corrected: amount,
+            earned_on: candidate.day,
+            overtime_request_id: candidate.id,
+            reason: `Approved historical overtime request ${candidate.id} compared with the locked payroll and attendance.`,
+          },
+          {
+            requestId: candidate.id,
+            runId: candidate.run,
+            status: 'approved',
+            date: candidate.day,
+            overtime: {
+              minutes: candidate.minutes,
+              salaryId: salary.id,
+              multiplier,
+              divisor,
+            },
+          },
+        );
+      } catch (error) {
+        await manager.query('ROLLBACK TO SAVEPOINT historical_overtime_replay');
+        if (!(
+          error instanceof BadRequestException ||
+          error instanceof ConflictException ||
+          error instanceof NotFoundException
+        ))
+          throw error;
+      }
+      await manager.query('RELEASE SAVEPOINT historical_overtime_replay');
     }
   }
 
@@ -1362,12 +1642,19 @@ export class PayrollArrearsService {
     company: number,
     dto: Omit<ReconcileEarningSourceDto, 'evidence_id'> & {
       evidence_id?: number;
+      overtime_request_id?: number;
     },
     certifiedSource?: {
       requestId: number;
       runId: number;
       status: 'cancelled' | 'approved';
       date?: string;
+      overtime?: {
+        minutes: number;
+        salaryId: number;
+        multiplier: number;
+        divisor: number;
+      };
     },
   ) {
     const reference = dto.source_reference.trim().toUpperCase();
@@ -1384,6 +1671,7 @@ export class PayrollArrearsService {
         id: number;
         target_period_id: number;
         corrected_amount: string;
+        earned_on: string | null;
         evidence_id: number;
         arrears_component_code: string;
         recovery_category_id: number | null;
@@ -1391,13 +1679,14 @@ export class PayrollArrearsService {
         recovery_id: number | null;
       }[]
     >(
-      `SELECT * FROM payroll_earning_source_corrections WHERE company_id=$1 AND employee_id=$2 AND source_period_id=$3
+      `SELECT *, earned_on::text AS earned_on FROM payroll_earning_source_corrections WHERE company_id=$1 AND employee_id=$2 AND source_period_id=$3
         AND source_module=$4 AND source_reference=$5 AND earning_code=$6`,
       sourceKey,
     );
     if (existing) {
       if (
         existing.target_period_id !== dto.start_period_id ||
+        existing.earned_on !== (dto.earned_on ?? null) ||
         toCents(existing.corrected_amount) !== toCents(dto.corrected) ||
         existing.evidence_id !== (dto.evidence_id ?? null) ||
         existing.arrears_component_code !== dto.component_code ||
@@ -1424,10 +1713,18 @@ export class PayrollArrearsService {
       dto.source_period_id,
       dto.employee_id,
     );
+    if (
+      dto.earned_on &&
+      (dto.earned_on < source.period.startDate ||
+        dto.earned_on > source.period.endDate)
+    )
+      throw new BadRequestException(
+        'Choose an earning date within the original payroll period.',
+      );
     const component = await findSalaryComponentOn(
       manager,
       { companyId: company, code: dto.earning_code },
-      source.period.startDate,
+      dto.earned_on ?? source.period.startDate,
     );
     const deduction =
       dto.earning_code === 'UNPAID_LEAVE' &&
@@ -1466,10 +1763,8 @@ export class PayrollArrearsService {
                 EXISTS (SELECT 1 FROM payroll_employee_deductions d WHERE d.company_id=$1 AND d.employee_id=$2
                   AND d.source_period_id=$3 AND d.source_earning_code=$4 AND d.status NOT IN ('REJECTED','CANCELLED')) AS recovery_exists
          FROM payroll_arrears a LEFT JOIN LATERAL (
-           SELECT SUM(x.amount) AS paid FROM payroll_arrears_allocations x
-           JOIN published_payslips slip ON slip.company_id=x.company_id AND slip.payroll_run_id=x.run_id AND slip.employee_id=a.employee_id
-             AND (slip.payment_status='PAID' OR (slip.net_salary=0 AND slip.wage_adjustment IS NULL))
-           WHERE x.company_id=a.company_id AND x.arrears_id=a.id
+           SELECT SUM(x.amount) AS paid FROM payroll_arrears_allocation_status x
+           WHERE x.company_id=a.company_id AND x.arrears_id=a.id AND x.paid
          ) p ON true
          WHERE a.company_id=$1 AND a.employee_id=$2 AND a.source_period_id=$3 AND a.earning_code=$4
            AND a.status NOT IN ('REJECTED','CANCELLED')`,
@@ -1551,8 +1846,8 @@ export class PayrollArrearsService {
       { id: number; arrears_id: number | null; recovery_id: number | null }[]
     >(
       `INSERT INTO payroll_earning_source_corrections (company_id, employee_id, source_period_id, source_module, source_reference, earning_code,
-          target_period_id, corrected_amount, evidence_id, arrears_component_code, recovery_category_id, previous_amount, arrears_id, recovery_id, prepared_by, certified_source)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id, arrears_id, recovery_id`,
+          target_period_id, corrected_amount, evidence_id, arrears_component_code, recovery_category_id, previous_amount, arrears_id, recovery_id, prepared_by, certified_source, earned_on, overtime_request_id)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id, arrears_id, recovery_id`,
       [
         ...sourceKey,
         target.id,
@@ -1565,6 +1860,8 @@ export class PayrollArrearsService {
         recoveryId,
         this.access.ensureActorMembershipId(actor),
         certifiedSource ?? null,
+        dto.earned_on ?? null,
+        dto.overtime_request_id ?? null,
       ],
     );
     await this.audit.log(
@@ -1577,6 +1874,7 @@ export class PayrollArrearsService {
         summary: {
           reference,
           sourcePeriodId: source.period.id,
+          earnedOn: dto.earned_on ?? null,
           arrearsId,
           recoveryId,
         },
@@ -1760,11 +2058,7 @@ export class PayrollArrearsService {
         true,
       );
       if (row) created.push(row);
-      if (
-        !split &&
-        source.result.compensationVersionIds.length === 1 &&
-        Money.toCents(corrected) > Money.toCents(source.result.basicSalary)
-      ) {
+      if (!split && source.result.compensationVersionIds.length === 1) {
         const adjustments = await this.generateBasicLinkedAllowances(
           manager,
           actor,
@@ -1774,6 +2068,11 @@ export class PayrollArrearsService {
           corrected,
           reference,
           policy,
+          salary,
+          () => {
+            if (!requiresReview.includes(candidate.id))
+              requiresReview.push(candidate.id);
+          },
         );
         created.push(...adjustments);
       }
@@ -1794,6 +2093,8 @@ export class PayrollArrearsService {
     basic: string,
     reference: string,
     policy: Policy,
+    salary: EmployeeCompensationVersion,
+    needsReview: () => void,
   ) {
     const treatments = new Map(
       (policy.component_treatments ?? []).map(
@@ -1816,6 +2117,92 @@ export class PayrollArrearsService {
       manager,
       source.period.startDate,
     );
+    const snapshot = source.result.proration;
+    const wholeMonth =
+      snapshot &&
+      !snapshot.frequency &&
+      snapshot.payableFrom === source.period.startDate &&
+      snapshot.payableTo === source.period.endDate;
+    if (
+      salary.salaryStructureCode &&
+      salary.salaryStructureCode !== original.salaryStructureCode
+    ) {
+      if (!wholeMonth) {
+        needsReview();
+        return [];
+      }
+      const replacement = await this.structures.resolve(
+        companyId,
+        salary.salaryStructureCode,
+        source.period.endDate,
+        manager,
+        source.period.startDate,
+      );
+      if (!resolved || !replacement) {
+        needsReview();
+        return [];
+      }
+      const originalStructure = source.result.structureVersions?.find(
+        ({ from, to }) =>
+          from <= source.period.startDate && to >= source.period.endDate,
+      );
+      if (originalStructure?.structureId !== resolved.structure.id) {
+        needsReview();
+        return [];
+      }
+      const adjustments: Arrears[] = [];
+      for (const [code, componentCode] of treatments) {
+        if (code === 'BASIC') continue;
+        const before = resolved.lines.find(
+          ({ component }) => component.code === code,
+        );
+        const after = replacement.lines.find(
+          ({ component }) => component.code === code,
+        );
+        if (!before && !after) continue;
+        const locked = originalEarningAmount(source.result, code);
+        const expected = fixedStructureAllowance(before, original, code);
+        const corrected = fixedStructureAllowance(after, salary, code);
+        if (
+          expected == null ||
+          corrected == null ||
+          toCents(expected) !== toCents(locked) ||
+          toCents(corrected) < toCents(locked)
+        ) {
+          needsReview();
+          continue;
+        }
+        if (toCents(corrected) === toCents(locked)) continue;
+        await this.component(
+          manager,
+          companyId,
+          componentCode,
+          target.startDate,
+        );
+        const row = await this.insert(
+          manager,
+          actor,
+          companyId,
+          {
+            employee_id: source.result.employeeId,
+            source_period_id: source.period.id,
+            start_period_id: target.id,
+            source_module: 'ALLOWANCE',
+            source_reference: reference,
+            earning_code: code,
+            component_code: componentCode,
+            corrected,
+            reason:
+              'Approved salary structure compared with its locked fixed allowance.',
+          },
+          source,
+          true,
+        );
+        if (row) adjustments.push(row);
+      }
+      return adjustments;
+    }
+    if (toCents(basic) === toCents(source.result.basicSalary)) return [];
     const adjustments: Arrears[] = [];
     for (const line of resolved?.lines ?? []) {
       const { component } = line;
@@ -2204,15 +2591,17 @@ export class PayrollArrearsService {
         outstanding: string;
         source_period: string;
         planned: string | null;
+        opening_account_id: number | null;
       })[]
     >(
       `
       SELECT a.*, original.start_date::text AS source_period,
              (a.amount - COALESCE(t.posted, 0))::text AS outstanding,
-             planned.amount::text AS planned
+             planned.amount::text AS planned, opening.account_id AS opening_account_id
       FROM payroll_arrears a
       JOIN payroll_periods original ON (original.company_id, original.id) = (a.company_id, a.source_period_id)
       JOIN payroll_periods start ON (start.company_id, start.id) = (a.company_id, a.start_period_id)
+      LEFT JOIN payroll_cutover_lines opening ON (opening.company_id,opening.target_id,opening.kind)=(a.company_id,a.id,'ARREARS')
       LEFT JOIN LATERAL (
         SELECT sum(amount) AS posted FROM payroll_arrears_allocation_status
         WHERE (company_id, arrears_id) = (a.company_id,a.id)
@@ -2271,6 +2660,9 @@ export class PayrollArrearsService {
         componentName: component.name,
         amount,
         outstandingAfter: fromCents(toCents(row.outstanding) - toCents(amount)),
+        ...(row.opening_account_id && {
+          openingAccountId: row.opening_account_id,
+        }),
       });
     }
     return result;
@@ -2603,6 +2995,26 @@ export class PayrollArrearsService {
   }
 }
 
+function fixedStructureAllowance(
+  line: ResolvedSalaryStructure['lines'][number] | undefined,
+  salary: EmployeeCompensationVersion,
+  code: string,
+) {
+  if (!line) return '0.00';
+  const { component } = line;
+  if (
+    !component.includeInGross ||
+    component.category !== SalaryComponentCategoryEnum.EARNING ||
+    component.frequency !== SalaryComponentFrequencyEnum.MONTHLY ||
+    line.calculationMethod !== SalaryComponentCalculationEnum.FIXED_AMOUNT ||
+    line.applicability !== StructureLineApplicabilityEnum.ALWAYS ||
+    line.applicableEmploymentType ||
+    salary.componentOverrides?.[code]
+  )
+    return null;
+  return line.amount ?? component.defaultAmount ?? '0.00';
+}
+
 function originalEarningAmount(result: PayrollRunResult, earningCode: string) {
   if (earningCode === 'BASIC') return result.basicSalary;
   if (earningCode === 'UNPAID_LEAVE')
@@ -2643,12 +3055,87 @@ export function correctedBasicEntitlement(
   const coversPayable =
     salary.effectiveFrom <= snapshot.payableFrom &&
     (!salary.effectiveTo || salary.effectiveTo >= snapshot.payableTo);
+  const submonthly =
+    snapshot.frequency === PayrollFrequencyEnum.WEEKLY ||
+    snapshot.frequency === PayrollFrequencyEnum.FORTNIGHTLY;
   const fullMonth =
+    !submonthly &&
     snapshot.payableFrom === snapshot.periodStart &&
     snapshot.payableTo === snapshot.periodEnd;
   const divisor = fullMonth
     ? snapshot.eligibleDays
     : Math.max(snapshot.divisor, snapshot.eligibleDays);
+  if (snapshot.historicalBasis) {
+    const {
+      workingDates,
+      salary: segments,
+      rounding,
+    } = snapshot.historicalBasis;
+    const dates =
+      workingDates ??
+      buildDateOnlyRange(snapshot.payableFrom, snapshot.payableTo);
+    const accrue = (splits: typeof segments) => {
+      if (submonthly)
+        return Money.add(
+          ...splits.map(({ monthly, from, to }) =>
+            monthlySalaryShare(monthly, from, to, rounding),
+          ),
+        );
+      const cents = splits.reduce(
+        (total, { monthly, from, to }) =>
+          total +
+          toCents(monthly) *
+            BigInt(dates.filter((date) => date >= from && date <= to).length),
+        0n,
+      );
+      return Money.multiplyRatio(fromCents(cents), 1, divisor);
+    };
+    if (
+      dates.length !== snapshot.eligibleDays ||
+      toCents(accrue(segments)) !== toCents(result.basicSalary)
+    )
+      return null;
+    const corrected = segments.flatMap((segment) => {
+      const from =
+        segment.from > salary.effectiveFrom
+          ? segment.from
+          : salary.effectiveFrom;
+      const to =
+        salary.effectiveTo && salary.effectiveTo < segment.to
+          ? salary.effectiveTo
+          : segment.to;
+      if (from > to) return [segment];
+      return [
+        ...(segment.from < from
+          ? [{ ...segment, to: addDaysToDateOnly(from, -1) }]
+          : []),
+        { from, to, monthly: salary.baseSalary },
+        ...(segment.to > to
+          ? [{ ...segment, from: addDaysToDateOnly(to, 1) }]
+          : []),
+      ];
+    });
+    return { corrected: accrue(corrected), split: !coversPayable };
+  }
+  if (submonthly)
+    return coversPayable &&
+      result.compensationVersionIds.length === 1 &&
+      toCents(
+        monthlySalaryShare(
+          snapshot.monthlyBasicSalary,
+          snapshot.payableFrom,
+          snapshot.payableTo,
+        ),
+      ) === toCents(result.basicSalary)
+      ? {
+          corrected: monthlySalaryShare(
+            salary.baseSalary,
+            snapshot.payableFrom,
+            snapshot.payableTo,
+          ),
+          split: false,
+        }
+      : null;
   if (coversPayable)
     return {
       corrected: Money.multiplyRatio(

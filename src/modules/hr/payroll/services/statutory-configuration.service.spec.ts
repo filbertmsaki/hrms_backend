@@ -442,9 +442,37 @@ describe('PAYE coverage', () => {
       ...pending,
       status: StatutoryVersionStatusEnum.APPROVED,
     };
+    const zhsf = {
+      ...baseScheme,
+      id: 10,
+      code: 'ZHSF',
+      schemeType: StatutorySchemeTypeEnum.HEALTH_INSURANCE,
+    };
+    const sdl = {
+      ...baseScheme,
+      id: 11,
+      code: 'SDL_ZNZ',
+      schemeType: StatutorySchemeTypeEnum.EMPLOYER_LEVY,
+    };
+    const settings = { jurisdictionCode: 'TZ_ZANZIBAR' } as PayrollSettings;
+    const missing = statutoryReadiness(
+      settings,
+      [zssf, resident] as StatutoryScheme[],
+      [
+        { ...approved, schemeId: zssf.id },
+        approved,
+      ] as StatutorySchemeVersion[],
+      '2027-02-01',
+    );
+    expect(missing.issues).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('ZHSF'),
+        expect.stringContaining('SDL_ZNZ'),
+      ]),
+    );
     const result = statutoryReadiness(
-      { jurisdictionCode: 'TZ_ZANZIBAR' } as PayrollSettings,
-      [zssf, resident, nonResident] as StatutoryScheme[],
+      settings,
+      [zssf, resident, nonResident, zhsf, sdl] as StatutoryScheme[],
       [
         { ...approved, schemeId: zssf.id },
         approved,
@@ -453,6 +481,8 @@ describe('PAYE coverage', () => {
           schemeId: nonResident.id,
           status: StatutoryVersionStatusEnum.DRAFT,
         },
+        { ...approved, schemeId: zhsf.id },
+        { ...approved, schemeId: sdl.id },
       ] as StatutorySchemeVersion[],
       '2027-02-01',
     );
@@ -461,6 +491,8 @@ describe('PAYE coverage', () => {
     expect(result.readyVersions.map(({ scheme }) => scheme.code)).toEqual([
       'ZSSF',
       'ZNZ_RESIDENT',
+      'ZHSF',
+      'SDL_ZNZ',
     ]);
   });
 

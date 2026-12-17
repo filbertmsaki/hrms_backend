@@ -7,7 +7,14 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'node:crypto';
-import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  In,
+  IsNull,
+  Not,
+  Repository,
+} from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
 import { hasPermission } from '../../../../common/utils/permission.util';
@@ -34,6 +41,16 @@ import type { PayrollProration } from './payroll-proration';
 import { stableStringify } from '../../shared/hr.utils';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 import { lockPayrollLifecycle } from './payroll-change-window';
+import { assertNoPaymentBatchReservation } from './payroll-payment-reservation';
+import { MyPayslipPdfService } from './my-payslip-pdf.service';
+import { PayslipIssuanceService } from './payslip-issuance.service';
+import type {
+  PayslipRunFacts,
+  PayslipTemplate,
+  PayslipYtd,
+} from './payslip-issuance.types';
+import { payrollYear } from './payroll-period-settings';
+import { addDaysToDateOnly } from '../../shared/hr.utils';
 
 export type { FinanceSalaryLine } from '../entities/published-payslip.entity';
 
@@ -63,6 +80,19 @@ export type FinancePayslip = {
   paymentStatus: PublishedPayslipPaymentStatus;
   paymentDate: string | null;
   publishedAt: string;
+  statementStart?: string;
+  statementEnd?: string;
+  scheduledPaymentDate?: string;
+  releasedAt?: string;
+  issuanceRevision?: number;
+  template?: PayslipTemplate;
+  frozenPresentation?: boolean;
+  employeeDisplay?: {
+    name: string;
+    department: string | null;
+    branch: string | null;
+  };
+  ytd?: PayslipYtd[];
 };
 
 const DEDUCTION_CATEGORIES = new Set<LineCategory>([
@@ -102,6 +132,8 @@ export class PublishedPayslipService {
     @InjectRepository(PublishedPayslip)
     private readonly payslips: Repository<PublishedPayslip>,
     private readonly repayments: EmployeeFinanceRepaymentService,
+    private readonly issuance: PayslipIssuanceService,
+    private readonly pdf: MyPayslipPdfService,
   ) {}
 
   async publish(
@@ -111,6 +143,7 @@ export class PublishedPayslipService {
     proration?: PayrollProration,
     wageAdjustment?: NonNullable<PublishedPayslip['wageAdjustment']>,
     payrollRunId?: number,
+    facts?: PayslipRunFacts,
   ): Promise<FinancePayslip> {
     const companyId = this.hrAccess.ensureActorCompanyId(actor);
     const publishedByCompanyUserId =
@@ -153,6 +186,56 @@ export class PublishedPayslipService {
         throw new ConflictException(
           'This employee already has a payslip from a different payroll source for this month.',
         );
+      const sourceIdentity = {
+        companyId,
+        employeeId,
+        ...(payrollRunId == null
+          ? { period: values.period, payrollRunId: IsNull() }
+          : { payrollRunId }),
+      };
+      const existing =
+        payrollRunId == null
+          ? await repository.findOneBy(sourceIdentity)
+          : null;
+      if (existing) {
+        if (finalizedSignature(existing) !== finalizedSignature(values))
+          throw new ConflictException(
+            'This employee already has a different payslip for this payroll run or imported month.',
+          );
+        return financePayslip(existing);
+      }
+      const policy = await this.issuance.policy(manager, companyId);
+      const now = new Date();
+      const statementStart =
+        facts?.start ?? proration?.periodStart ?? `${values.period}-01`;
+      const statementEnd =
+        facts?.end ?? proration?.periodEnd ?? this.monthEnd(values.period);
+      const [{ overlap }] = await manager.query<{ overlap: boolean }[]>(
+        `
+        SELECT EXISTS(SELECT 1 FROM payroll_cutover_lines l
+          JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+          WHERE (l.company_id,l.employee_id,l.currency)=($1,$2,$3) AND l.kind='YTD' AND b.status='POSTED'
+          AND l.source_on>=$4 AND (l.detail->>'coverage_from')::date<=$5) AS overlap`,
+        [companyId, employeeId, values.currency, statementStart, statementEnd],
+      );
+      if (overlap)
+        throw new ConflictException(
+          'This statement overlaps approved opening payroll balances.',
+        );
+      const presentation = await this.pdf.capture(
+        manager,
+        companyId,
+        employeeId,
+        values.period,
+        policy,
+        facts,
+      );
+      const [settings] = facts?.financialYearStartMonth
+        ? []
+        : await manager.query<{ month: number }[]>(
+            'SELECT financial_year_start_month AS month FROM payroll_settings WHERE company_id=$1',
+            [companyId],
+          );
       const inserted = await repository
         .createQueryBuilder()
         .insert()
@@ -162,27 +245,53 @@ export class PublishedPayslipService {
           employeeId,
           payrollRunId: payrollRunId ?? null,
           publishedByCompanyUserId,
+          statementStart,
+          statementEnd,
+          scheduledPaymentDate: facts?.scheduledPaymentDate ?? null,
+          taxableSalary: facts?.result.report?.taxableIncome ?? null,
+          financialYearStartMonth:
+            facts?.financialYearStartMonth ?? settings?.month ?? 1,
+          presentationSnapshot: presentation,
+          releaseMode: policy.releaseMode,
+          releaseAt: policy.releaseMode === 'ON_LOCK' ? now : null,
+          releaseActorId:
+            policy.releaseMode === 'ON_LOCK' ? publishedByCompanyUserId : null,
+          releaseOn:
+            policy.releaseMode === 'SCHEDULED'
+              ? addDaysToDateOnly(
+                  payrollBusinessDate(),
+                  policy.releaseDelayDays,
+                )
+              : null,
         })
         .orIgnore()
         .returning(['id'])
         .execute();
-      const row = await repository.findOneByOrFail({
-        companyId,
-        employeeId,
-        ...(payrollRunId == null
-          ? { period: values.period, payrollRunId: IsNull() }
-          : { payrollRunId }),
-      });
+      const row = await repository.findOneByOrFail(sourceIdentity);
 
       if ((inserted.raw as Array<{ id: number }>).length) {
+        if (row.releaseAt)
+          await this.issuance.queueNotice(
+            manager,
+            companyId,
+            row.id,
+            row.issuanceRevision,
+            policy,
+          );
         await this.audit.log(
           {
             actor,
             companyId,
-            action: 'payroll.payslip.published',
+            action: row.releaseAt
+              ? 'payroll.payslip.published'
+              : 'payroll.payslip.prepared',
             entityType: 'PUBLISHED_PAYSLIP',
             entityId: row.id,
-            summary: { period: row.period },
+            summary: {
+              period: row.period,
+              releaseMode: row.releaseMode,
+              releaseOn: row.releaseOn,
+            },
           },
           manager,
         );
@@ -241,6 +350,13 @@ export class PublishedPayslipService {
         throw new ConflictException(
           'Record and verify settlement evidence in the payroll period reconciliation.',
         );
+      if (run && result)
+        await assertNoPaymentBatchReservation(
+          manager,
+          companyId,
+          run.id,
+          row.employeeId,
+        );
       if (hrOnly && !result)
         throw new ForbiddenException(
           'Payroll workflow management only covers payments from locked internal runs.',
@@ -292,7 +408,15 @@ export class PublishedPayslipService {
       row.paymentStatus = dto.payment_status;
       row.paymentDate = date;
       row.paymentReference = dto.payment_reference;
-      const saved = await repository.save(row);
+      await repository.update(
+        { companyId, id: row.id },
+        {
+          paymentStatus: row.paymentStatus,
+          paymentDate: row.paymentDate,
+          paymentReference: row.paymentReference,
+        },
+      );
+      const saved = row;
       await this.audit.log(
         {
           actor,
@@ -345,7 +469,14 @@ export class PublishedPayslipService {
     row.paymentDate =
       status === PublishedPayslipPaymentStatus.PAID ? date : null;
     row.paymentReference = reference;
-    await manager.getRepository(PublishedPayslip).save(row);
+    await manager.getRepository(PublishedPayslip).update(
+      { companyId: run.companyId, id: row.id },
+      {
+        paymentStatus: row.paymentStatus,
+        paymentDate: row.paymentDate,
+        paymentReference: row.paymentReference,
+      },
+    );
   }
 
   async postInternalRunRecoveries(
@@ -379,11 +510,12 @@ export class PublishedPayslipService {
     employeeId: number,
     period: string,
   ): Promise<FinancePayslip | null> {
-    const row = await this.payslips.findOne({
-      where: { companyId, employeeId, period },
-      order: { id: 'DESC' },
+    const result = await this.listForEmployee(companyId, employeeId, {
+      from: `${period}-01`,
+      to: this.monthEnd(period),
+      limit: 1,
     });
-    return row ? employeePayslip(row) : null;
+    return result.items[0] ?? null;
   }
 
   async listForEmployee(
@@ -396,38 +528,67 @@ export class PublishedPayslipService {
     limit: number;
     total: number;
   }> {
+    const qb = this.employeeList(companyId, employeeId, query);
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 12;
+    const [rows, total] = await qb
+      .skip((page - 1) * limit)
+      .take(limit)
+      .getManyAndCount();
+    return { items: rows.map(employeePayslip), page, limit, total };
+  }
+
+  async employeeHistory(
+    companyId: number,
+    employeeId: number,
+    from: string,
+    to: string,
+  ) {
+    const rows = await this.employeeList(companyId, employeeId, {})
+      .andWhere(
+        "COALESCE(payslip.statementEnd,((payslip.period||'-01')::date+interval '1 month - 1 day')::date) BETWEEN :from AND :to",
+        { from, to },
+      )
+      .getMany();
+    return rows.map(employeePayslip);
+  }
+
+  private employeeList(
+    companyId: number,
+    employeeId: number,
+    query: PayslipQueryDto,
+  ) {
     if (query.from && query.to && query.from > query.to) {
       throw new BadRequestException(
         'The end date must be on or after the start date.',
       );
     }
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 12;
     const qb = this.payslips
       .createQueryBuilder('payslip')
       .where('payslip.companyId = :companyId', { companyId })
-      .andWhere('payslip.employeeId = :employeeId', { employeeId });
+      .andWhere('payslip.employeeId = :employeeId', { employeeId })
+      .andWhere('payslip.releaseAt IS NOT NULL');
+    const start =
+      "COALESCE(payslip.statementStart,(payslip.period||'-01')::date)";
+    const end =
+      "COALESCE(payslip.statementEnd,((payslip.period||'-01')::date+interval '1 month - 1 day')::date)";
 
     if (query.year !== undefined) {
-      qb.andWhere('payslip.period BETWEEN :yearStart AND :yearEnd', {
-        yearStart: `${query.year}-01`,
-        yearEnd: `${query.year}-12`,
+      qb.andWhere(`${end} BETWEEN :yearStart AND :yearEnd`, {
+        yearStart: `${query.year}-01-01`,
+        yearEnd: `${query.year}-12-31`,
       });
     }
     if (query.month !== undefined) {
-      qb.andWhere('SUBSTRING(payslip.period, 6, 2) = :month', {
-        month: String(query.month).padStart(2, '0'),
+      qb.andWhere(`EXTRACT(MONTH FROM ${end}) = :month`, {
+        month: query.month,
       });
     }
     if (query.from) {
-      qb.andWhere('payslip.period >= :fromPeriod', {
-        fromPeriod: query.from.slice(0, 7),
-      });
+      qb.andWhere(`${end} >= :fromDate`, { fromDate: query.from });
     }
     if (query.to) {
-      qb.andWhere('payslip.period <= :toPeriod', {
-        toPeriod: query.to.slice(0, 7),
-      });
+      qb.andWhere(`${start} <= :toDate`, { toDate: query.to });
     }
     if (query.payment_status) {
       qb.andWhere('payslip.paymentStatus = :paymentStatus', {
@@ -441,12 +602,7 @@ export class PublishedPayslipService {
       );
     }
 
-    const [rows, total] = await qb
-      .orderBy('payslip.period', 'DESC')
-      .skip((page - 1) * limit)
-      .take(limit)
-      .getManyAndCount();
-    return { items: rows.map(employeePayslip), page, limit, total };
+    return qb.orderBy(end, 'DESC').addOrderBy('payslip.id', 'DESC');
   }
 
   async findForEmployee(
@@ -454,10 +610,82 @@ export class PublishedPayslipService {
     employeeId: number,
     id: number,
   ): Promise<FinancePayslip> {
-    const row = await this.payslips.findOneBy({ companyId, employeeId, id });
+    const row = await this.releasedRow(companyId, employeeId, id);
+    return this.employeeDetail(row);
+  }
+
+  async downloadForEmployee(
+    companyId: number,
+    employeeId: number,
+    id: number,
+    password?: string,
+  ) {
+    const row = await this.releasedRow(companyId, employeeId, id);
+    const protectedPdf =
+      row.presentationSnapshot?.template.protectPdf ??
+      (await this.issuance.policy(this.dataSource.manager, companyId))
+        .protectPdf;
+    if (protectedPdf && !password)
+      throw new ConflictException('This payslip requires your PDF password.');
+    if (protectedPdf && password)
+      await this.issuance.verifyPassword(companyId, employeeId, password);
+    const payslip = await this.employeeDetail(row);
+    const [context, adjustments] = await Promise.all([
+      row.presentationSnapshot
+        ? this.pdf.frozenContext(companyId, row.presentationSnapshot)
+        : this.pdf.context(companyId, employeeId, row.period),
+      row.presentationSnapshot?.adjustments ??
+        this.pdf.adjustments(companyId, employeeId, payslip),
+    ]);
+    return {
+      payslip,
+      buffer: await this.pdf.render(
+        payslip,
+        context,
+        adjustments,
+        protectedPdf ? password : undefined,
+      ),
+    };
+  }
+
+  private async releasedRow(companyId: number, employeeId: number, id: number) {
+    const row = await this.payslips.findOneBy({
+      companyId,
+      employeeId,
+      id,
+      releaseAt: Not(IsNull()),
+    });
     if (!row) throw new NotFoundException('Payslip not found.');
+    return row;
+  }
+
+  private async employeeDetail(row: PublishedPayslip) {
+    const { companyId, employeeId } = row;
     const payslip = employeePayslip(row);
-    if (row.payrollRunId) {
+    payslip.ytd = await this.yearToDate(row);
+    if (!row.presentationSnapshot) {
+      const policy = await this.issuance.policy(
+        this.dataSource.manager,
+        companyId,
+      );
+      payslip.template = {
+        ...policy,
+        title: 'Payslip',
+        layout: 'DETAILED',
+        footer: null,
+      };
+    }
+    if (row.presentationSnapshot?.gradeVersions?.length) {
+      payslip.gradeVersions = row.presentationSnapshot.gradeVersions.map(
+        ({ code, versionNumber, step, from, to }) => ({
+          code,
+          versionNumber,
+          step,
+          from,
+          to,
+        }),
+      );
+    } else if (row.payrollRunId) {
       const [result] = await this.dataSource.query<
         { gradeVersions?: PayrollGradeVersionSnapshot[] }[]
       >(
@@ -513,11 +741,59 @@ export class PublishedPayslipService {
     employeeId: number,
     year: number,
   ): Promise<FinancePayslip[]> {
-    const result = await this.listForEmployee(companyId, employeeId, {
-      year,
-      limit: 60,
-    });
-    return result.items;
+    return this.employeeHistory(
+      companyId,
+      employeeId,
+      `${year}-01-01`,
+      `${year}-12-31`,
+    );
+  }
+
+  private monthEnd(month: string) {
+    const [year, number] = month.split('-').map(Number);
+    return new Date(Date.UTC(year, number, 0)).toISOString().slice(0, 10);
+  }
+
+  private yearToDate(row: PublishedPayslip) {
+    const through = row.statementEnd ?? this.monthEnd(row.period);
+    const calendar = payrollYear(through, 1);
+    const financial = payrollYear(through, row.financialYearStartMonth ?? 1);
+    return this.dataSource.query<PayslipYtd[]>(
+      `
+      WITH windows(basis,starts) AS (VALUES ('CALENDAR',$4::date),('FINANCIAL',$5::date)), entries AS (
+        SELECT id,COALESCE(statement_end,((period||'-01')::date+interval '1 month - 1 day')::date) AS ends,
+          gross_salary,taxable_salary,net_salary,lines,false AS opening,NULL::numeric AS opening_paye,NULL::numeric AS opening_contributions
+        FROM published_payslips
+        WHERE (company_id,employee_id,currency)=($1,$2,$3) AND release_at IS NOT NULL
+        UNION ALL
+        SELECT l.id,l.source_on,l.amount,(l.detail#>>'{ytd,taxable}')::numeric,(l.detail#>>'{ytd,net}')::numeric,
+          '[]'::jsonb,true,(l.detail#>>'{ytd,paye}')::numeric,(l.detail#>>'{ytd,employee_contributions}')::numeric
+        FROM payroll_cutover_lines l JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+        WHERE (l.company_id,l.employee_id,l.currency)=($1,$2,$3) AND l.kind='YTD' AND b.status='POSTED' AND b.cutover_on<=$6
+      )
+      SELECT w.basis,w.starts::text AS "from",$6::date::text AS through,
+        COUNT(e.id) FILTER(WHERE NOT opening)::int AS statements,COUNT(e.id) FILTER(WHERE opening)::int AS "openingEntries",
+        COALESCE(SUM(e.gross_salary),0)::text AS gross,
+        CASE WHEN COUNT(e.id)=COUNT(e.taxable_salary) THEN SUM(e.taxable_salary)::text END AS taxable,
+        (COALESCE(SUM(t.paye),0)+COALESCE(SUM(e.opening_paye),0))::text AS paye,
+        (COALESCE(SUM(t.contributions),0)+COALESCE(SUM(e.opening_contributions),0))::text AS "employeeContributions",
+        COALESCE(SUM(e.net_salary),0)::text AS net
+      FROM windows w LEFT JOIN entries e ON e.ends>=w.starts AND e.ends<=$6::date
+      LEFT JOIN LATERAL (
+        SELECT SUM((line->>'amount')::numeric) FILTER (WHERE line->>'category'='PAYE') AS paye,
+          SUM((line->>'amount')::numeric) FILTER (WHERE line->>'category' IN ('PENSION','HEALTH_INSURANCE','OTHER_STATUTORY')) AS contributions
+        FROM jsonb_array_elements(e.lines) line
+      ) t ON true GROUP BY w.basis,w.starts ORDER BY w.basis
+    `,
+      [
+        row.companyId,
+        row.employeeId,
+        row.currency,
+        calendar.from,
+        financial.from,
+        through,
+      ],
+    );
   }
 
   private async assertEmployeeInScope(
@@ -691,6 +967,12 @@ function financePayslip(row: PublishedPayslip): FinancePayslip {
     currency: row.currency,
     basicSalary: row.basicSalary,
     ...(row.proration ? { proration: row.proration } : {}),
+    statementStart: row.statementStart ?? undefined,
+    statementEnd: row.statementEnd ?? undefined,
+    scheduledPaymentDate: row.scheduledPaymentDate ?? undefined,
+    releasedAt: row.releaseAt?.toISOString(),
+    issuanceRevision: row.issuanceRevision,
+    frozenPresentation: Boolean(row.presentationSnapshot),
     grossSalary: row.grossSalary,
     netSalary: row.netSalary,
     ...(row.wageAdjustment && { wageAdjustment: row.wageAdjustment }),
@@ -709,7 +991,26 @@ function financePayslip(row: PublishedPayslip): FinancePayslip {
 }
 
 function employeePayslip(row: PublishedPayslip): FinancePayslip {
-  return { ...financePayslip(row), lines: employeePayslipLines(row.lines) };
+  const snapshot = row.presentationSnapshot;
+  return {
+    ...financePayslip(row),
+    lines: employeePayslipLines(row.lines),
+    ...(snapshot && {
+      template: {
+        version: snapshot.template.version,
+        title: snapshot.template.title,
+        layout: snapshot.template.layout,
+        footer: snapshot.template.footer,
+        protectPdf: snapshot.template.protectPdf,
+        showPaymentDetails: snapshot.template.showPaymentDetails,
+      },
+      employeeDisplay: {
+        name: snapshot.employee.name,
+        department: snapshot.employee.department,
+        branch: snapshot.employee.branch,
+      },
+    }),
+  };
 }
 
 /** Keep the published totals itemized without exposing hidden component names or codes. */

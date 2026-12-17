@@ -25,7 +25,10 @@ import type {
   PayrollStatutoryCorrectionQueryDto,
   SubmitHistoricalPayeDto,
 } from '../dto/payroll-statutory-correction.dto';
-import { PayrollRun } from '../entities/payroll-run.entity';
+import {
+  PayrollRun,
+  type PayrollRunResult,
+} from '../entities/payroll-run.entity';
 import { EmployeePayrollEnrollment } from '../entities/employee-payroll-enrollment.entities';
 import {
   PayrollCalendar,
@@ -46,6 +49,7 @@ import { lockPayrollLifecycle } from './payroll-change-window';
 import { PayrollMoney } from './payroll-money.util';
 import { payrollBusinessDate } from './payroll-setup.helpers';
 import { employeeBranchPayrollJurisdiction } from './payroll-paye-jurisdiction';
+import { loadSalaryStructureEmploymentTypes } from './salary-structures.service';
 import { loadEffectiveStatutorySchemes } from './statutory-configuration.service';
 import {
   isSubmonthly,
@@ -54,17 +58,22 @@ import {
 import { payeTransferFingerprint } from './paye-approved-inputs';
 import { statutorySkipReason } from './statutory-calculator';
 
+export type PayePaymentRuleEvidence = {
+  date: string;
+  scheme_code: string;
+  version_id: number;
+  version_number: number;
+};
+
 type CorrectionStatus =
-  | 'DRAFT'
-  | 'APPROVED'
-  | 'REJECTED'
-  | 'FILED'
-  | 'RECONCILED';
+  'DRAFT' | 'APPROVED' | 'REJECTED' | 'FILED' | 'RECONCILED';
 
 type Correction = {
   id: number;
   employee_id: number;
-  source_run_id: number;
+  source_run_id: number | null;
+  source_settlement_id: number | null;
+  earning_source_correction_id: number | null;
   scheme_code: string;
   jurisdiction: string;
   currency: string;
@@ -142,11 +151,12 @@ export class PayrollStatutoryCorrectionsService {
           (c.corrected_employee - c.prior_employee)::text AS employee_difference,
           (c.corrected_employer - c.prior_employer)::text AS employer_difference
        FROM payroll_statutory_corrections c
-       JOIN payroll_runs r ON (r.company_id,r.id) = (c.company_id,c.source_run_id)
-       JOIN payroll_periods p ON (p.company_id,p.id) = (r.company_id,r.period_id)
+       LEFT JOIN payroll_runs r ON (r.company_id,r.id) = (c.company_id,c.source_run_id)
+       LEFT JOIN payroll_exit_settlements s ON (s.company_id,s.id) = (c.company_id,c.source_settlement_id)
+       JOIN payroll_periods p ON (p.company_id,p.id) = (c.company_id,COALESCE(r.period_id,s.period_id))
        JOIN employees e ON (e.company_id,e.id) = (c.company_id,c.employee_id)
        WHERE c.company_id = $1 AND ($2::int[] IS NULL OR c.employee_id = ANY($2))
-         AND ($3::int IS NULL OR r.period_id = $3)
+         AND ($3::int IS NULL OR p.id = $3)
        ORDER BY c.id DESC LIMIT 200`,
       [company, employees, filters.original_period_id ?? null],
     );
@@ -159,6 +169,15 @@ export class PayrollStatutoryCorrectionsService {
     const company = this.access.ensureActorCompanyId(actor);
     return this.db.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, company);
+      if (dto.settlement_id) {
+        const source = await this.settlementCorrectionSource(
+          manager,
+          actor,
+          company,
+          dto,
+        );
+        return this.saveDraft(manager, actor, source, dto);
+      }
       const source = await this.correctionSource(
         manager,
         actor,
@@ -190,6 +209,48 @@ export class PayrollStatutoryCorrectionsService {
     );
   }
 
+  async earningCorrectionOptions(
+    actor: AuthenticatedUser,
+    employeeId: number,
+    periodId: number,
+  ) {
+    const company = this.access.ensureActorCompanyId(actor);
+    await this.employee(
+      this.db.manager,
+      actor,
+      company,
+      employeeId,
+      'payroll:arrears-prepare',
+    );
+    return this.linkableEarningCorrections(
+      this.db.manager,
+      company,
+      employeeId,
+      periodId,
+    );
+  }
+
+  private linkableEarningCorrections(
+    manager: EntityManager,
+    company: number,
+    employeeId: number,
+    periodId: number,
+    id?: number,
+  ) {
+    return manager.query<{ id: number; label: string }[]>(
+      `
+      SELECT c.id, concat_ws(' · ',c.earning_code,a.source_reference,d.reference) AS label
+      FROM payroll_earning_source_corrections c
+      LEFT JOIN payroll_arrears a ON (a.company_id,a.id)=(c.company_id,c.arrears_id)
+      LEFT JOIN payroll_employee_deductions d ON (d.company_id,d.id)=(c.company_id,c.recovery_id)
+      WHERE (c.company_id,c.employee_id,c.source_period_id)=($1,$2,$3)
+        AND ($4::int IS NULL OR c.id=$4)
+        AND (a.status='APPROVED' OR (d.approved_by IS NOT NULL AND d.status IN ('APPROVED','SUSPENDED','DISPUTED')))
+      ORDER BY c.id DESC LIMIT 100`,
+      [company, employeeId, periodId, id ?? null],
+    );
+  }
+
   async previewPaye(actor: AuthenticatedUser, dto: HistoricalPayeSourceDto) {
     const company = this.access.ensureActorCompanyId(actor);
     return this.db.transaction(async (manager) => {
@@ -197,6 +258,28 @@ export class PayrollStatutoryCorrectionsService {
       const source = await this.correctionSource(manager, actor, company, dto);
       return this.calculatePaye(manager, source, dto.adjustments);
     });
+  }
+
+  async paidPayeSettlements(actor: AuthenticatedUser, employeeId: number) {
+    const company = this.access.ensureActorCompanyId(actor);
+    await this.employee(
+      this.db.manager,
+      actor,
+      company,
+      employeeId,
+      'payroll:arrears-prepare',
+    );
+    return this.db.query<
+      { id: number; period_id: number; label: string; scheme_code: string }[]
+    >(
+      `SELECT s.id,s.period_id,concat_ws(' · ',s.reference,s.exit_date::text) AS label,line->>'scheme_code' AS scheme_code
+       FROM payroll_exit_settlements s
+       CROSS JOIN LATERAL jsonb_array_elements(s.calculation #> '{report,statutory}') line
+       WHERE s.company_id=$1 AND s.employee_id=$2 AND s.status='PAID'
+         AND s.route<>'REGULAR' AND s.run_id IS NULL AND line->>'scheme_type'='INCOME_TAX'
+       ORDER BY s.exit_date DESC,s.id DESC LIMIT 100`,
+      [company, employeeId],
+    );
   }
 
   async payeInputs(actor: AuthenticatedUser, employeeId: number) {
@@ -726,10 +809,75 @@ export class PayrollStatutoryCorrectionsService {
       result,
       original,
       scheme,
+      companyId: company,
+      runId: run.id,
+      settlementId: null,
       previousId: previous?.id ?? null,
       previousAdjustments: previous?.paye_calculation?.adjustments ?? [],
       beforeEmployee: previous?.corrected_employee ?? original.employee_amount,
       beforeEmployer: previous?.corrected_employer ?? original.employer_amount,
+    };
+  }
+
+  private async settlementCorrectionSource(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    companyId: number,
+    dto: CreatePayrollStatutoryCorrectionDto,
+  ) {
+    await this.employee(
+      manager,
+      actor,
+      companyId,
+      dto.employee_id,
+      'payroll:arrears-prepare',
+    );
+    const [settlement] = await manager.query<
+      { id: number; calculation: PayrollRunResult }[]
+    >(
+      `SELECT id,calculation FROM payroll_exit_settlements
+       WHERE (company_id,id,employee_id,period_id)=($1,$2,$3,$4)
+         AND status='PAID' AND route<>'REGULAR' AND run_id IS NULL FOR UPDATE`,
+      [companyId, dto.settlement_id, dto.employee_id, dto.original_period_id],
+    );
+    const result = settlement?.calculation;
+    const matches = result?.report?.statutory?.filter(
+      (line) => line.scheme_type === StatutorySchemeTypeEnum.INCOME_TAX,
+    );
+    const original = matches?.[0];
+    if (
+      !result ||
+      matches?.length !== 1 ||
+      !original ||
+      original.scheme_code !== dto.scheme_code
+    )
+      throw new NotFoundException(
+        'Choose the PAYE line of a paid independent settlement.',
+      );
+    const scheme = await manager.getRepository(StatutoryScheme).findOneBy({
+      companyId,
+      code: original.scheme_code,
+    });
+    if (!scheme || scheme.schemeType !== StatutorySchemeTypeEnum.INCOME_TAX)
+      throw new ConflictException('The original PAYE scheme is unavailable.');
+    const [prior] = await manager.query<
+      Pick<Correction, 'corrected_employee' | 'corrected_employer'>[]
+    >(
+      `SELECT corrected_employee,corrected_employer FROM payroll_statutory_corrections
+       WHERE (company_id,source_settlement_id,employee_id,scheme_code)=($1,$2,$3,$4)
+         AND status='RECONCILED' ORDER BY id DESC LIMIT 1`,
+      [companyId, settlement.id, dto.employee_id, original.scheme_code],
+    );
+    return {
+      companyId,
+      runId: null,
+      settlementId: settlement.id,
+      result,
+      original,
+      scheme,
+      previousAdjustments: [],
+      beforeEmployee: prior?.corrected_employee ?? original.employee_amount,
+      beforeEmployer: prior?.corrected_employer ?? original.employer_amount,
     };
   }
 
@@ -835,18 +983,57 @@ export class PayrollStatutoryCorrectionsService {
     manager: EntityManager,
     actor: AuthenticatedUser,
     source: Awaited<
-      ReturnType<PayrollStatutoryCorrectionsService['correctionSource']>
+      ReturnType<
+        PayrollStatutoryCorrectionsService[
+          'correctionSource' | 'settlementCorrectionSource']
+      >
     >,
     dto: Omit<CreatePayrollStatutoryCorrectionDto, 'scheme_code'>,
     calculation?: HistoricalPayeCalculation,
   ) {
-    const { run, result, original, scheme, beforeEmployee, beforeEmployer } =
-      source;
+    const {
+      companyId,
+      runId,
+      settlementId,
+      result,
+      original,
+      scheme,
+      beforeEmployee,
+      beforeEmployer,
+    } = source;
+    const earningCorrectionId = dto.earning_source_correction_id;
+    if (
+      earningCorrectionId &&
+      !(
+        await this.linkableEarningCorrections(
+          manager,
+          companyId,
+          dto.employee_id,
+          dto.original_period_id,
+          earningCorrectionId,
+        )
+      ).length
+    )
+      throw new BadRequestException(
+        'Select an approved earning correction for this employee and original payroll period.',
+      );
+    if (
+      scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
+      PayrollMoney.toCents(dto.corrected_employer) !==
+        PayrollMoney.toCents(beforeEmployer)
+    )
+      throw new BadRequestException(
+        'PAYE corrections must preserve the employer amount.',
+      );
+    const paymentRules = dto.use_actual_payment_rules
+      ? await this.paymentRuleEvidence(manager, source)
+      : null;
     if (
       PayrollMoney.toCents(dto.corrected_employee) ===
         PayrollMoney.toCents(beforeEmployee) &&
       PayrollMoney.toCents(dto.corrected_employer) ===
         PayrollMoney.toCents(beforeEmployer) &&
+      !paymentRules &&
       (calculation?.adjustments?.length ?? 0) <=
         source.previousAdjustments.length
     )
@@ -856,13 +1043,13 @@ export class PayrollStatutoryCorrectionsService {
     const [created] = await manager.query<Correction[]>(
       `INSERT INTO payroll_statutory_corrections (company_id,employee_id,source_run_id,scheme_code,
          jurisdiction,currency,prior_employee,prior_employer,corrected_employee,corrected_employer,
-         reference,authority_reference,reason,prepared_by,paye_calculation)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+         reference,authority_reference,reason,prepared_by,paye_calculation,source_settlement_id,payment_rule_evidence,earning_source_correction_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18)
        ON CONFLICT DO NOTHING RETURNING *`,
       [
-        run.companyId,
+        companyId,
         dto.employee_id,
-        run.id,
+        runId,
         original.scheme_code,
         scheme.jurisdictionCode,
         result.currency,
@@ -875,6 +1062,9 @@ export class PayrollStatutoryCorrectionsService {
         dto.reason.trim(),
         this.access.ensureActorMembershipId(actor),
         calculation ?? null,
+        settlementId,
+        paymentRules ? JSON.stringify(paymentRules) : null,
+        earningCorrectionId ?? null,
       ],
     );
     if (!created)
@@ -888,7 +1078,10 @@ export class PayrollStatutoryCorrectionsService {
         entityId: created.id,
         action: 'payroll.statutory_correction.created',
         summary: {
-          sourceRunId: run.id,
+          sourceRunId: runId,
+          sourceSettlementId: settlementId,
+          earningSourceCorrectionId: earningCorrectionId ?? null,
+          ...(paymentRules && { paymentRules }),
           reason: dto.reason.trim(),
           ...(calculation && { payeVersionId: calculation.version_id }),
         },
@@ -896,6 +1089,108 @@ export class PayrollStatutoryCorrectionsService {
       manager,
     );
     return created;
+  }
+
+  private async paymentRuleEvidence(
+    manager: EntityManager,
+    source: Awaited<
+      ReturnType<
+        PayrollStatutoryCorrectionsService[
+          'correctionSource' | 'settlementCorrectionSource']
+      >
+    >,
+  ): Promise<PayePaymentRuleEvidence[]> {
+    const { companyId, runId, settlementId, result, scheme } = source;
+    if (scheme.schemeType !== StatutorySchemeTypeEnum.INCOME_TAX)
+      throw new BadRequestException(
+        'Actual-payment rule evidence is available for PAYE.',
+      );
+    const payments = settlementId
+      ? await manager.query<{ date: string; amount: string }[]>(
+          `SELECT p.paid_on::text AS date,p.amount::text FROM payroll_exit_settlement_payments p
+           WHERE p.company_id=$1 AND p.settlement_id=$2 AND p.kind='PAYMENT'
+             AND NOT EXISTS (SELECT 1 FROM payroll_exit_settlement_payments r
+               WHERE (r.company_id,r.settlement_id,r.reverses_id)=(p.company_id,p.settlement_id,p.id)
+                 AND r.kind='REVERSAL')`,
+          [companyId, settlementId],
+        )
+      : await manager.query<{ date: string; amount: string }[]>(
+          `SELECT p.settlement_date::text AS date,p.amount::text FROM payroll_verified_wage_payments p
+           WHERE p.company_id=$1 AND p.run_id=$2 AND p.target=$3 AND p.currency=$4`,
+          [companyId, runId, `salary:${result.employeeId}`, result.currency],
+        );
+    if (
+      !payments.length ||
+      PayrollMoney.add(...payments.map(({ amount }) => amount)) !==
+        result.netSalary
+    )
+      throw new ConflictException(
+        'Verify the complete salary payment before reviewing actual PAYE rules.',
+      );
+    const dates = [...new Set(payments.map(({ date }) => date))].sort();
+    const employee = await manager.getRepository(Employee).findOneByOrFail({
+      company_id: companyId,
+      id: result.employeeId,
+    });
+    const settings = await manager
+      .getRepository(PayrollSettings)
+      .findOneBy({ companyId });
+    const taxes = await manager
+      .getRepository(EmployeeTaxDetails)
+      .findBy({ companyId, employeeId: result.employeeId });
+    const employmentTypes = await loadSalaryStructureEmploymentTypes(
+      manager,
+      employee,
+    );
+    const evidence: PayePaymentRuleEvidence[] = [];
+    for (const date of dates) {
+      const branch = await employeeBranchPayrollJurisdiction(
+        manager,
+        employee,
+        date,
+      );
+      if (branch.problem) throw new ConflictException(branch.problem);
+      const profile = taxes.filter((record) =>
+        coversEmployeeDate(record.effectiveFrom, record.effectiveTo, date),
+      );
+      const rules = await loadEffectiveStatutorySchemes(
+        manager,
+        companyId,
+        date,
+        scheme.jurisdictionCode,
+        branch.jurisdiction,
+      );
+      const matches = rules.filter(
+        (rule) =>
+          rule.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
+          !statutorySkipReason(rule, {
+            memberships: [],
+            loanBeneficiary: false,
+            employmentType: employmentTypes.on(date)?.toUpperCase(),
+            employerSector: settings?.employerSector,
+            requirePayeCoverage: true,
+            taxResidencyCode: profile[0]?.taxResidencyCode,
+            employmentTaxCategory: profile[0]?.employmentTaxCategory,
+          }),
+      );
+      const rule = matches[0];
+      if (
+        profile.length !== 1 ||
+        matches.length !== 1 ||
+        !rule.versionId ||
+        !rule.versionNumber
+      )
+        throw new ConflictException(
+          `Verify the employee tax profile and approve exactly one PAYE rule for ${date}.`,
+        );
+      evidence.push({
+        date,
+        scheme_code: rule.schemeCode,
+        version_id: rule.versionId,
+        version_number: rule.versionNumber,
+      });
+    }
+    return evidence;
   }
 
   async decide(

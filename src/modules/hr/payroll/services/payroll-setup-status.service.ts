@@ -670,6 +670,9 @@ export function statutoryReadiness(
   if (settings?.jurisdictionCode === 'TZ_MAINLAND') {
     requiredCodes.add('SDL');
     requiredCodes.add('WCF');
+  } else if (settings?.jurisdictionCode === 'TZ_ZANZIBAR') {
+    requiredCodes.add('ZHSF');
+    requiredCodes.add('SDL_ZNZ');
   }
 
   for (const code of requiredCodes) {
@@ -714,6 +717,7 @@ export function statutoryReadiness(
       );
     } else if (
       frequency &&
+      !applicable[0].eligibilityRules?.employer_exemption_reference &&
       !applicable[0].payCycleRules?.some((rule) => rule.frequency === frequency)
     ) {
       (isPaye || isPension ? warnings : issues).push(

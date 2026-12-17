@@ -119,11 +119,53 @@ export const NOTIFICATION_SOURCES = {
     dateKind: DATE_ONLY,
     select: payrollSource('payment_date'),
   },
+  'hr.payroll.processing_due': {
+    name: 'Payroll processing date',
+    module: 'payroll',
+    entityType: 'PAYROLL_PERIOD',
+    route: payrollPeriodRoute,
+    allowedAudiences: FINANCE,
+    permission: 'payroll:periods-read',
+    dateKind: DATE_ONLY,
+    select: `SELECT p.id::text source_id, dates.due::text due, NULL::int employee_id,
+      NULL::int owner_id, dates.due::text revision
+      FROM payroll_periods p JOIN payroll_settings s ON s.company_id=p.company_id
+      CROSS JOIN LATERAL (SELECT COALESCE(p.processing_date_override,
+        GREATEST(p.cutoff_date,p.payment_date-s.processing_lead_days)) AS due) dates
+      WHERE p.company_id=$1 AND p.status IN ('SCHEDULED','OPEN','PROCESSING')
+        AND (s.opening_period_start IS NULL OR p.start_date>=s.opening_period_start)
+        AND NOT EXISTS (SELECT 1 FROM payroll_runs r WHERE (r.company_id,r.period_id)=(p.company_id,p.id)
+          AND r.status IN ('APPROVED','LOCKED'))`,
+  },
+  'hr.payroll.bank_rejected': {
+    name: 'Salary transfer rejected by bank',
+    module: 'payroll',
+    entityType: 'PAYROLL_PAYMENT_EVENT',
+    route: payrollPeriodRoute,
+    allowedAudiences: FINANCE,
+    permission: 'payroll:payments-confirm',
+    dateKind: INSTANT,
+    select: payrollBankException('REJECTED'),
+  },
+  'hr.payroll.bank_returned': {
+    name: 'Salary transfer returned by bank',
+    module: 'payroll',
+    entityType: 'PAYROLL_PAYMENT_EVENT',
+    route: payrollPeriodRoute,
+    allowedAudiences: FINANCE,
+    permission: 'payroll:payments-confirm',
+    dateKind: INSTANT,
+    select: payrollBankException('RETURNED'),
+  },
   'hr.payroll.statutory_remittance_due': {
     name: 'Statutory payroll remittance deadline',
     module: 'payroll',
     entityType: 'PAYROLL_REMITTANCE',
-    route: payrollPeriodRoute,
+    route: (id) =>
+      id.startsWith('OPENING:')
+        ? '/dashboard/payroll/cutover?batch=' +
+          encodeURIComponent(id.split(':')[1])
+        : payrollPeriodRoute(id),
     allowedAudiences: FINANCE,
     permission: 'payroll:payments-confirm',
     dateKind: DATE_ONLY,
@@ -154,7 +196,13 @@ export const NOTIFICATION_SOURCES = {
       SELECT sum(entry.amount) FROM payroll_settlement_entries entry
       WHERE entry.company_id = liability.company_id AND entry.run_id = liability.id
         AND entry.target = liability.target AND entry.currency = liability.currency
-    ), 0)`,
+    ), 0)
+    UNION ALL
+    SELECT concat_ws(':','OPENING',b.id,l.id),l.detail->>'due_on',NULL::int,NULL::int,l.detail->>'due_on'
+    FROM payroll_cutover_lines l JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+    WHERE l.company_id=$1 AND b.status='POSTED' AND l.kind='STATUTORY' AND l.amount>COALESCE((
+      SELECT SUM(CASE WHEN r.reverses_id IS NULL THEN r.amount ELSE -r.amount END) FROM payroll_cutover_remittances r
+      WHERE (r.company_id,r.liability_id)=(l.company_id,l.id)),0)`,
   },
   'hr.performance.self_assessment_due': {
     name: 'Performance self-assessment deadline',
@@ -515,7 +563,9 @@ function actionSource(column: 'opened_at' | 'due_at'): string {
 function payrollSource(column: 'cutoff_date' | 'payment_date'): string {
   return `SELECT p.id::text source_id, p.${column}::text due, NULL::int employee_id,
     NULL::int owner_id, p.${column}::text revision
-    FROM payroll_periods p WHERE p.company_id = $1 AND p.status NOT IN ('CANCELLED', 'CLOSED')`;
+    FROM payroll_periods p WHERE p.company_id = $1 AND p.status NOT IN ('CANCELLED', 'CLOSED')
+    AND NOT EXISTS (SELECT 1 FROM payroll_settings s WHERE s.company_id=p.company_id AND s.opening_period_start>p.start_date)
+    ${column === 'cutoff_date' ? "AND p.status<>'LOCKED'" : ''}`;
 }
 
 function payrollPeriodRoute(sourceId: string): string {
@@ -523,6 +573,17 @@ function payrollPeriodRoute(sourceId: string): string {
     '/dashboard/payroll/activation?tab=periods&period=' +
     encodeURIComponent(sourceId.split(':', 1)[0])
   );
+}
+
+function payrollBankException(kind: 'REJECTED' | 'RETURNED'): string {
+  return `SELECT concat_ws(':',r.period_id,b.id) source_id,
+    to_char(e.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') due,
+    NULL::int employee_id,NULL::int owner_id,b.id::text revision,p.code::text reference
+    FROM payroll_payment_batch_events b
+    JOIN payroll_settlement_entries e ON (e.company_id,e.id)=(b.company_id,b.settlement_id)
+    JOIN payroll_runs r ON (r.company_id,r.id)=(e.company_id,e.run_id)
+    JOIN payroll_periods p ON (p.company_id,p.id)=(r.company_id,r.period_id)
+    WHERE b.company_id=$1 AND b.kind='${kind}'`;
 }
 
 function evaluationSource(

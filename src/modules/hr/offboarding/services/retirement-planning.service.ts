@@ -41,6 +41,12 @@ export class RetirementPolicyDto {
   @Max(120)
   normal_age_years: number;
 
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(119)
+  early_age_years?: number;
+
   @IsInt()
   @Min(1)
   @Max(730)
@@ -100,10 +106,17 @@ export class RetirementPlanningService {
         'The retirement policy ends before it starts.',
       );
     }
+    if (
+      dto.early_age_years != null &&
+      dto.early_age_years >= dto.normal_age_years
+    )
+      throw new BadRequestException(
+        'The earliest retirement age must precede the normal retirement age.',
+      );
     const [row] = await this.dataSource.query<RetirementPolicy[]>(
       `INSERT INTO offboarding_retirement_policies
-         (company_id, effective_from, effective_to, normal_age_years, notice_days, authority_reference, prepared_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (company_id, effective_from) DO NOTHING RETURNING *`,
+         (company_id, effective_from, effective_to, normal_age_years, notice_days, authority_reference, prepared_by, early_age_years)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (company_id, effective_from) DO NOTHING RETURNING *`,
       [
         company,
         dto.effective_from,
@@ -112,6 +125,7 @@ export class RetirementPlanningService {
         dto.notice_days,
         dto.authority_reference.trim(),
         member,
+        dto.early_age_years ?? null,
       ],
     );
     if (!row)

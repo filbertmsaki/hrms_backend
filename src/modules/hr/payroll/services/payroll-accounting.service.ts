@@ -106,6 +106,16 @@ export class PayrollAccountingService {
     const account = await this.accountRepository.findOneBy({ id, companyId });
     if (!account) throw new NotFoundException('GL account not found.');
     assertExpectedVersion(account, dto.expected_version, 'The account');
+    if (dto.code !== account.code || dto.account_type !== account.accountType) {
+      const [posted] = await this.dataSource.query(
+        'SELECT 1 FROM payroll_ledger_lines WHERE company_id=$1 AND account_id=$2 LIMIT 1',
+        [companyId, id],
+      );
+      if (posted)
+        throw new ConflictException(
+          'Keep the existing code and type for an account with posted payroll journals. Create a new account for a different code or type.',
+        );
+    }
     if (dto.code !== account.code) {
       if (await this.accountRepository.existsBy({ companyId, code: dto.code }))
         throw new ConflictException(`GL account ${dto.code} already exists.`);

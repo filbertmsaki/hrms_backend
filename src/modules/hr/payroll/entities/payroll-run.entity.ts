@@ -114,6 +114,14 @@ export type PayrollRunResult = {
   basicSalary: string;
   proration?: PayrollProration;
   organizationalAllocations?: import('../services/payroll-organization-allocation').PayrollOrganizationAllocation[];
+  accountingDimensions?: {
+    branch: string | null;
+    department: string | null;
+    costCentre: string | null;
+    branchId?: number | null;
+    departmentId?: number | null;
+    costCentreId?: number | null;
+  };
   grossSalary: string;
   totalDeductions: string;
   netSalary: string;

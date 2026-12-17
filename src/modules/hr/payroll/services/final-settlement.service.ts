@@ -13,6 +13,12 @@ import { narrowActorToPermissions } from '../../../../common/utils/access-grants
 import { EmployeeFinanceExitRecovery } from '../../employee-finance/entities/employee-finance-account.entities';
 import { EmployeeFinanceExitRecoveryService } from '../../employee-finance/services/employee-finance-core.services';
 import { Employee } from '../../employees/entities/employee.entity';
+import {
+  EmploymentContract,
+  EmploymentContractStatus,
+} from '../../contracts/entities/employment-contract.entity';
+import { Document } from '../../documents/entities/document.entity';
+import { DocumentEntityTypeEnum } from '../../documents/enums/document-entity-type.enum';
 import { LeaveStatutoryService } from '../../leave/services/leave-statutory.service';
 import { LeaveExitHistoryService } from '../../leave/services/leave-exit-history.service';
 import { LeaveType } from '../../leave/entities/leave-type.entity';
@@ -30,6 +36,7 @@ import type {
   FinalSettlementDecisionDto,
   FinalSettlementPaymentDto,
   FinalSettlementPolicyDto,
+  ExitServiceCertificateDeliveryDto,
   PensionReferralDto,
   PrepareFinalSettlementDto,
 } from '../dto/final-settlement.dto';
@@ -39,8 +46,12 @@ import {
 } from '../entities/payroll-calendar.entities';
 import { PayrollSettings } from '../entities/payroll-settings.entity';
 import { PayrollRun } from '../entities/payroll-run.entity';
-import { PublishedPayslip } from '../entities/published-payslip.entity';
+import {
+  PublishedPayslip,
+  PublishedPayslipLineCategory,
+} from '../entities/published-payslip.entity';
 import { SalaryComponent } from '../entities/salary-component.entity';
+import { StatutoryScheme } from '../entities/statutory.entities';
 import { resolveEarningRules } from './payroll-earning-rules';
 import {
   PayrollPeriodStatusEnum,
@@ -58,8 +69,10 @@ import {
   completedServiceYears,
   finalPayDeadline,
   mainlandIncompleteAnnualLeavePay,
-  mainlandMonthlyNoticeMinimum,
+  mainlandNoticeMinimum,
   mainlandSeverance,
+  zanzibarRedundancyMinimum,
+  zanzibarReviewedLeave,
 } from './final-settlement-rules';
 import {
   finalEarnings,
@@ -77,11 +90,18 @@ import type { ReviewPaymentMonthsDto } from '../dto/payroll-run.dto';
 import {
   assertPaymentMonthReviewWindow,
   type PaymentMonthAllocation,
+  type PaymentMonthCorrectionAmounts,
   validatePaymentMonthAllocations,
   validatePaymentMonthEarnings,
+  paymentMonthReviewMatches,
   paymentMonthSpecial,
 } from './payroll-payment-month-review';
 import { employeeBranchPayrollJurisdiction } from './payroll-paye-jurisdiction';
+import type { PayePaymentRuleEvidence } from './payroll-statutory-corrections.service';
+import { loadEffectiveStatutorySchemes } from './statutory-configuration.service';
+import { payrollBusinessDate } from './payroll-setup.helpers';
+import { assertNoPaymentBatchReservation } from './payroll-payment-reservation';
+import { assertUnusedDirectWageReceipt } from './payroll-wage-adjustments.service';
 
 type Policy = {
   id: number;
@@ -107,6 +127,11 @@ type Payment = {
   evidence: string;
   reverses_id: number | null;
   recorded_by?: number;
+  payee_authority_reference?: string | null;
+};
+
+type CertificateDelivery = ExitServiceCertificateDeliveryDto & {
+  recorded_at: Date;
 };
 
 const preparePermission = 'payroll:exit-settlement-prepare';
@@ -188,7 +213,7 @@ export class FinalSettlementService {
         dto.jurisdiction_code ?? settings?.jurisdictionCode ?? 'TZ_MAINLAND';
       const [row] = await manager.query<Policy[]>(
         `INSERT INTO payroll_exit_settlement_policies (company_id,effective_from,effective_to,authority_reference,rules,prepared_by)
-         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (company_id, effective_from) DO NOTHING RETURNING *`,
+         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING *`,
         [
           companyId,
           dto.effective_from,
@@ -200,7 +225,7 @@ export class FinalSettlementService {
       );
       if (!row)
         throw new ConflictException(
-          'A settlement policy already starts on that date.',
+          'A settlement policy already starts on that date for this jurisdiction.',
         );
       await this.audit.log(
         {
@@ -280,17 +305,23 @@ export class FinalSettlementService {
       this.dataSource.manager,
       request,
     );
-    const [versions, periods, pensionReferral, paidLeaveTypes] =
-      await Promise.all([
-        this.dataSource.query<FinalSettlement[]>(
-          `SELECT *, exit_date::text, due_date::text FROM payroll_exit_settlements
+    const [
+      versions,
+      periods,
+      pensionReferral,
+      paidLeaveTypes,
+      documents,
+      heldWages,
+    ] = await Promise.all([
+      this.dataSource.query<FinalSettlement[]>(
+        `SELECT *, exit_date::text, due_date::text FROM payroll_exit_settlements
           WHERE company_id = $1 AND case_id = $2 ORDER BY revision DESC`,
-          [companyId, caseId],
-        ),
-        this.dataSource.query<
-          { id: number; label: string; payment_date: string }[]
-        >(
-          `SELECT p.id, concat_ws(' · ', c.name, p.name) AS label, p.payment_date::text
+        [companyId, caseId],
+      ),
+      this.dataSource.query<
+        { id: number; label: string; payment_date: string }[]
+      >(
+        `SELECT p.id, concat_ws(' · ', c.name, p.name) AS label, p.payment_date::text
            FROM payroll_periods p JOIN payroll_calendars c ON c.id = p.calendar_id AND c.company_id = p.company_id
           WHERE p.company_id = $1 AND $2::date BETWEEN p.start_date AND p.end_date
             AND EXISTS (
@@ -301,17 +332,53 @@ export class FinalSettlementService {
                 AND (enrollment.effective_to IS NULL OR enrollment.effective_to >= $2::date)
             )
           ORDER BY c.name, p.id`,
-          [companyId, request.last_working_date, request.employee.id],
-        ),
-        request.offboarding_type === CaseType.RETIREMENT
-          ? this.pensionReferral(this.dataSource.manager, companyId, caseId)
-          : null,
-        this.dataSource.getRepository(LeaveType).find({
-          where: { company_id: companyId, is_paid: true },
-          select: { id: true, name: true },
-          order: { name: 'ASC' },
-        }),
-      ]);
+        [companyId, request.last_working_date, request.employee.id],
+      ),
+      request.offboarding_type === CaseType.RETIREMENT
+        ? this.pensionReferral(this.dataSource.manager, companyId, caseId)
+        : null,
+      this.dataSource.getRepository(LeaveType).find({
+        where: { company_id: companyId, is_paid: true },
+        select: { id: true, name: true },
+        order: { name: 'ASC' },
+      }),
+      this.dataSource.query<
+        { id: number; title: string; document_type: string }[]
+      >(
+        `
+          SELECT id,title,document_type FROM documents
+          WHERE company_id=$1 AND entity_id=$2 AND entity_type='offboarding_request'
+            AND (left(document_type, 8)='PENSION_' OR document_type='SIGNED_SERVICE_CERTIFICATE')
+          ORDER BY id DESC LIMIT 100`,
+        [companyId, caseId],
+      ),
+      this.dataSource.query<
+        {
+          id: number;
+          period_id: number;
+          period: string;
+          reference: string;
+          currency: string;
+          outstanding: string;
+        }[]
+      >(
+        `
+          SELECT h.id,h.period_id,p.name AS period,h.reference,h.currency,
+            (h.posted_amount-released.total)::text AS outstanding
+          FROM payroll_wage_adjustments h JOIN payroll_periods p ON (p.company_id,p.id)=(h.company_id,h.period_id)
+          CROSS JOIN LATERAL (
+            SELECT COALESCE(SUM(r.paid_amount),0) AS total FROM payroll_wage_adjustments r
+            WHERE (r.company_id,r.source_hold_id)=(h.company_id,h.id)
+          ) released
+          WHERE (h.company_id,h.employee_id)=($1,$2) AND h.source_hold_id IS NULL AND h.run_id IS NOT NULL
+            AND p.start_date<=$3 AND h.posted_amount>released.total ORDER BY p.start_date,h.id
+        `,
+        [companyId, request.employee_id, request.last_working_date],
+      ),
+    ]);
+    const payments = versions.length
+      ? await this.payments(this.dataSource.manager, versions[0])
+      : [];
     return {
       case_id: caseId,
       case_type: request.offboarding_type,
@@ -324,11 +391,137 @@ export class FinalSettlementService {
       periods,
       versions,
       pension_referral: pensionReferral,
+      service_certificate_delivery: await this.certificateDelivery(
+        this.dataSource.manager,
+        companyId,
+        caseId,
+      ),
       paid_leave_types: paidLeaveTypes,
-      payments: versions.length
-        ? await this.payments(this.dataSource.manager, versions[0])
-        : [],
+      documents,
+      outstanding_held_wages: heldWages,
+      payments,
+      statutory_readiness: versions.length
+        ? await this.statutoryReadiness(
+            this.dataSource.manager,
+            versions[0],
+            payments,
+          )
+        : null,
     };
+  }
+
+  private async statutoryReadiness(
+    manager: EntityManager,
+    row: FinalSettlement,
+    payments: Payment[],
+  ) {
+    const liabilities = (row.calculation.report?.statutory ?? []).filter(
+      ({ scheme_type, generates_liability }) =>
+        generates_liability !== false &&
+        ['INCOME_TAX', 'PENSION'].includes(scheme_type),
+    );
+    if (!liabilities.length) return 'NO_WITHHOLDING_LINES';
+    if (row.status !== 'PAID') return 'PAYMENT_PENDING';
+    const reversed = new Set(
+      payments
+        .filter(({ kind }) => kind === 'REVERSAL')
+        .map(({ reverses_id }) => reverses_id),
+    );
+    const active = payments.filter(
+      ({ kind, id }) => kind === 'PAYMENT' && !reversed.has(id),
+    );
+    const months = new Set(active.map(({ paid_on }) => paid_on.slice(0, 7)));
+    if (!active.length) return 'PAYMENT_EVIDENCE_REQUIRED';
+    const regular = row.route === 'REGULAR';
+    const [state] = await manager.query<
+      {
+        scheduled: string;
+        active_review: number[] | null;
+        allocations: PaymentMonthAllocation[] | null;
+        reconciled: Record<string, PaymentMonthCorrectionAmounts> | null;
+        provisional: boolean;
+      }[]
+    >(
+      `
+      SELECT p.payment_date::text AS scheduled,
+        COALESCE(exit_review.payment_ids,run_review.settlement_ids) AS active_review,
+        COALESCE(exit_review.allocations,run_review.allocations) AS allocations,
+        amended.amounts AS reconciled,
+        EXISTS (SELECT 1 FROM payroll_statutory_corrections c
+          WHERE c.company_id=$1 AND c.employee_id=$4 AND c.currency=$6 AND c.status IN ('DRAFT','APPROVED','FILED')
+            AND (c.source_settlement_id=$2 OR c.source_run_id=$3)) AS provisional
+      FROM payroll_periods p
+      LEFT JOIN payroll_exit_payment_month_reviews exit_review
+        ON exit_review.company_id=$1 AND exit_review.settlement_id=$2 AND exit_review.withdrawn_at IS NULL
+      LEFT JOIN payroll_payment_month_reviews run_review
+        ON run_review.company_id=$1 AND run_review.run_id=$3 AND run_review.employee_id=$4 AND run_review.withdrawn_at IS NULL
+      LEFT JOIN LATERAL (
+        SELECT jsonb_object_agg(scheme_code,jsonb_build_object(
+          'employee',employee,'employer',employer,'calculation',calculation)) AS amounts
+        FROM (
+          SELECT DISTINCT ON (scheme_code) scheme_code,corrected_employee::text AS employee,corrected_employer::text AS employer,
+            CASE WHEN c.source_run_id IS NOT NULL THEN c.paye_calculation END AS calculation
+          FROM payroll_statutory_corrections c WHERE c.company_id=$1 AND c.employee_id=$4 AND c.currency=$6
+            AND (c.source_settlement_id=$2 OR c.source_run_id=$3) AND c.status='RECONCILED'
+          ORDER BY scheme_code,id DESC
+        ) latest
+      ) amended ON true
+      WHERE (p.company_id,p.id)=($1,$5)`,
+      [
+        row.company_id,
+        row.id,
+        row.run_id,
+        row.employee_id,
+        row.period_id,
+        row.currency,
+      ],
+    );
+    const reviewedIds = state?.active_review;
+    if (reviewedIds) {
+      const earnings = {
+        basic_pay: row.calculation.basicSalary,
+        gross_pay: row.calculation.grossSalary,
+        non_cash_benefits: Money.add(
+          ...row.calculation.lines
+            .filter(
+              ({ category }) =>
+                category === PublishedPayslipLineCategory.NON_CASH_BENEFIT,
+            )
+            .map(({ amount }) => amount),
+        ),
+        non_statutory_pre_tax: row.calculation.report?.nonStatutoryPreTax,
+      };
+      if (
+        reviewedIds.length !== active.length ||
+        active.some(({ id }) => !reviewedIds.includes(id)) ||
+        liabilities.some(
+          (line) =>
+            !paymentMonthReviewMatches(
+              line,
+              state.allocations ?? [],
+              state.reconciled?.[line.scheme_code],
+              months,
+              earnings,
+            ),
+        )
+      )
+        return 'WITHHOLDING_REVIEW_REQUIRED';
+    }
+    const scheduled = regular
+      ? (state?.scheduled ?? row.due_date)
+      : row.due_date;
+    if (
+      !state?.active_review &&
+      (months.size > 1 ||
+        (!regular && !months.has(scheduled.slice(0, 7))) ||
+        liabilities.some(
+          ({ pay_cycle }) =>
+            pay_cycle && !months.has(pay_cycle.contribution_month),
+        ))
+    )
+      return 'WITHHOLDING_REVIEW_REQUIRED';
+    if (state?.provisional) return 'STATUTORY_CORRECTION_OPEN';
+    return 'READY_FOR_STATUTORY_REPORTING';
   }
 
   async recordPensionReferral(
@@ -338,6 +531,7 @@ export class FinalSettlementService {
   ) {
     const companyId = this.access.ensureActorCompanyId(actor);
     return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
       const request = await this.findCase(manager, companyId, caseId, true);
       await this.employeeScope(actor, request.employee, preparePermission);
       this.assertNotSelf(actor, request.employee);
@@ -362,7 +556,7 @@ export class FinalSettlementService {
             : 'REFERRED';
       if (
         previous?.status === 'CLOSED' ||
-        dto.status !== next ||
+        (dto.status !== next && dto.status !== previous?.status) ||
         (previous &&
           (dto.scheme !== previous.scheme ||
             dto.reference.trim() !== previous.reference))
@@ -371,11 +565,87 @@ export class FinalSettlementService {
           'Use the next referral status and the original pension scheme reference.',
         );
       }
+      const eventOn = dto.event_on ?? payrollBusinessDate();
+      if (
+        eventOn > payrollBusinessDate() ||
+        (previous?.event_on && eventOn < previous.event_on)
+      )
+        throw new BadRequestException(
+          'Record the referral event in chronological order through today.',
+        );
+      if (
+        dto.follow_up_on &&
+        (dto.follow_up_on < eventOn || dto.status === 'CLOSED')
+      )
+        throw new BadRequestException(
+          'Use a follow-up on or after an open referral event.',
+        );
+      if (!previous && !dto.document_ids?.length)
+        throw new BadRequestException(
+          'Link the submitted pension claim and supporting case evidence.',
+        );
+      if (!previous && dto.scheme !== 'OTHER') {
+        const [membership] = await manager.query<{ id: number }[]>(
+          `
+          SELECT id FROM employee_statutory_memberships
+          WHERE (company_id,employee_id,scheme_code)=($1,$2,$3)
+            AND verified_at IS NOT NULL AND NULLIF(btrim(membership_number),'') IS NOT NULL
+            AND effective_from<=$4 AND (effective_to IS NULL OR effective_to>=$4)
+          LIMIT 1`,
+          [
+            companyId,
+            request.employee_id,
+            dto.scheme,
+            request.last_working_date,
+          ],
+        );
+        if (!membership)
+          throw new ConflictException(
+            'Verify the stated pension membership for the employee on the retirement date.',
+          );
+      }
+      const fundReference =
+        dto.fund_reference?.trim() ?? previous?.fund_reference ?? null;
+      if (dto.status !== 'REFERRED' && !fundReference)
+        throw new BadRequestException(
+          'Record the reference from the pension fund.',
+        );
+      if ((dto.status === 'CLOSED') !== Boolean(dto.outcome))
+        throw new BadRequestException(
+          'Record a fund outcome when closing the referral.',
+        );
+      const documentIds = [
+        ...new Set([
+          ...(previous?.document_ids ?? []),
+          ...(dto.document_ids ?? []),
+        ]),
+      ];
+      if (dto.document_ids?.length) {
+        const documents = await this.requireCaseDocuments(
+          manager,
+          companyId,
+          caseId,
+          dto.document_ids,
+        );
+        if (
+          documents.some(
+            ({ document_type }) => !document_type?.startsWith('PENSION_'),
+          )
+        )
+          throw new BadRequestException(
+            'Use pension claim documents for this referral.',
+          );
+      }
       const referral = {
         scheme: dto.scheme,
         status: dto.status,
         reference: dto.reference.trim(),
         note: dto.note.trim(),
+        event_on: eventOn,
+        follow_up_on: dto.follow_up_on ?? null,
+        fund_reference: fundReference,
+        outcome: dto.outcome ?? null,
+        document_ids: documentIds,
       };
       await this.audit.log(
         {
@@ -406,13 +676,116 @@ export class FinalSettlementService {
     });
     if (!latest || !latest.summary) return null;
     return {
-      ...(latest.summary as Pick<
-        PensionReferralDto,
-        'scheme' | 'status' | 'reference' | 'note'
-      >),
+      ...(latest.summary as Omit<PensionReferralDto, 'expected_version'>),
       version: latest.id,
       recorded_at: latest.createdAt,
     };
+  }
+
+  private async requireCaseDocuments(
+    manager: EntityManager,
+    companyId: number,
+    caseId: number,
+    ids: number[],
+  ) {
+    const documents = await manager.getRepository(Document).findBy({
+      company_id: companyId,
+      entity_type: DocumentEntityTypeEnum.OFFBOARDING_REQUEST,
+      entity_id: caseId,
+      id: In(ids),
+    });
+    if (documents.length !== ids.length)
+      throw new BadRequestException(
+        'Attach documents from this employee’s offboarding case.',
+      );
+    return documents;
+  }
+
+  async recordCertificateDelivery(
+    actor: AuthenticatedUser,
+    caseId: number,
+    dto: ExitServiceCertificateDeliveryDto,
+  ) {
+    const companyId = this.access.ensureActorCompanyId(actor);
+    return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const request = await this.findCase(manager, companyId, caseId, true);
+      await this.employeeScope(actor, request.employee, approvePermission);
+      this.assertNotSelf(actor, request.employee);
+      if (
+        ![...openCases, CaseStatus.COMPLETED].includes(request.status) ||
+        dto.delivered_on < request.last_working_date ||
+        dto.delivered_on < dto.signed_on ||
+        dto.delivered_on > payrollBusinessDate()
+      )
+        throw new BadRequestException(
+          'Record the signed certificate and its delivery on or after the last working day.',
+        );
+      const [document] = await this.requireCaseDocuments(
+        manager,
+        companyId,
+        caseId,
+        [dto.document_id],
+      );
+      if (
+        document.document_type !== 'SIGNED_SERVICE_CERTIFICATE' ||
+        document.mime_type !== 'application/pdf'
+      )
+        throw new BadRequestException(
+          'Upload the signed certificate PDF under Signed service certificate in the offboarding case.',
+        );
+      if (
+        document.uploaded_by_company_user_id ===
+        this.access.ensureActorMembershipId(actor)
+      )
+        throw new ForbiddenException(
+          'An independent reviewer must verify the signed certificate and delivery evidence.',
+        );
+      const previous = await this.certificateDelivery(
+        manager,
+        companyId,
+        caseId,
+      );
+      if (previous?.document_id === dto.document_id)
+        throw new ConflictException(
+          'Delivery is already recorded for this signed certificate.',
+        );
+      await this.audit.log(
+        {
+          actor,
+          entityType: 'EXIT_SERVICE_CERTIFICATE',
+          entityId: caseId,
+          action: 'final_settlement.service_certificate_delivered',
+          summary: {
+            ...dto,
+            delivery_reference: dto.delivery_reference.trim(),
+          },
+        },
+        manager,
+      );
+      return this.certificateDelivery(manager, companyId, caseId);
+    });
+  }
+
+  private async certificateDelivery(
+    manager: EntityManager,
+    companyId: number,
+    caseId: number,
+  ) {
+    const record = await manager.getRepository(PayrollAuditLog).findOne({
+      where: {
+        companyId,
+        entityType: 'EXIT_SERVICE_CERTIFICATE',
+        entityId: String(caseId),
+      },
+      order: { id: 'DESC' },
+    });
+    return record?.summary
+      ? ({
+          ...(record.summary as unknown as ExitServiceCertificateDeliveryDto),
+          recorded_at: record.createdAt,
+        } satisfies CertificateDelivery)
+      : null;
   }
 
   async prepare(
@@ -558,6 +931,14 @@ export class FinalSettlementService {
         }
       }
       if (status === 'APPROVED') {
+        const prior = row.inputs.decision.prior_payroll;
+        if (prior && Money.toCents(prior.transferred) > 0n)
+          await assertNoPaymentBatchReservation(
+            manager,
+            companyId,
+            prior.run_id,
+            row.employee_id,
+          );
         await this.posting.reserve(manager, actor, row);
       }
       await manager.query(
@@ -619,6 +1000,18 @@ export class FinalSettlementService {
       }
       const amount = Money.toCents(dto.amount);
       const reference = dto.reference.trim().toUpperCase();
+      const payeeAuthority = dto.payee_authority_reference?.trim() ?? null;
+      const authorizedPayee = row.inputs.decision.authorized_payee as
+        { authority_reference: string } | undefined;
+      if (
+        dto.kind === 'PAYMENT' &&
+        request.offboarding_type === CaseType.DECEASED &&
+        (!authorizedPayee?.authority_reference ||
+          authorizedPayee.authority_reference !== payeeAuthority)
+      )
+        throw new ConflictException(
+          'Match the bank evidence to the approved payee authority before reconciling payment.',
+        );
       const history = await this.payments(manager, row);
       const recorded = history.find((item) => item.reference === reference);
       if (recorded) {
@@ -627,6 +1020,7 @@ export class FinalSettlementService {
           Money.toCents(recorded.amount) === amount &&
           recorded.paid_on === dto.paid_on &&
           recorded.evidence === dto.evidence.trim() &&
+          (recorded.payee_authority_reference ?? null) === payeeAuthority &&
           recorded.reverses_id === (dto.reverses_id ?? null)
         ) {
           return { settlement: row, payments: history };
@@ -638,6 +1032,14 @@ export class FinalSettlementService {
       if (!['APPROVED', 'IN_PAYMENT', 'PAID'].includes(row.status))
         throw new ConflictException(
           'Approve the settlement before recording payments.',
+        );
+      if (dto.kind === 'PAYMENT')
+        await assertUnusedDirectWageReceipt(
+          manager,
+          companyId,
+          row.employee_id,
+          reference,
+          dto.paid_on,
         );
       if (dto.kind === 'PAYMENT' && row.inputs.decision.prior_payroll) {
         const prior = row.inputs.decision.prior_payroll;
@@ -668,6 +1070,16 @@ export class FinalSettlementService {
       );
       let delta = amount;
       if (dto.kind === 'REVERSAL') {
+        const [{ used }] = await manager.query<{ used: boolean }[]>(
+          `SELECT EXISTS (SELECT 1 FROM payroll_statutory_corrections
+             WHERE (company_id,source_settlement_id)=($1,$2)
+               AND status IN ('APPROVED','FILED','RECONCILED')) AS used`,
+          [companyId, row.id],
+        );
+        if (used)
+          throw new ConflictException(
+            'Resolve the approved PAYE correction before reversing this final settlement payment.',
+          );
         await this.deductions.assertCollectionCanReverse(
           manager,
           companyId,
@@ -706,8 +1118,9 @@ export class FinalSettlementService {
             [],
         );
       const [saved] = await manager.query<Payment[]>(
-        `INSERT INTO payroll_exit_settlement_payments (company_id,settlement_id,kind,amount,paid_on,reference,evidence,recorded_by,reverses_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (company_id, reference) DO NOTHING RETURNING id`,
+        `INSERT INTO payroll_exit_settlement_payments
+           (company_id,settlement_id,kind,amount,paid_on,reference,evidence,recorded_by,reverses_id,payee_authority_reference)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (company_id, reference) DO NOTHING RETURNING id`,
         [
           companyId,
           row.id,
@@ -718,6 +1131,7 @@ export class FinalSettlementService {
           dto.evidence.trim(),
           memberId,
           dto.reverses_id ?? null,
+          payeeAuthority,
         ],
       );
       if (!saved)
@@ -735,6 +1149,8 @@ export class FinalSettlementService {
       await this.log(manager, actor, id, `payment_${dto.kind.toLowerCase()}`, {
         amount: dto.amount,
         reference,
+        late: dto.kind === 'PAYMENT' && dto.paid_on > row.due_date,
+        ...(payeeAuthority && { payee_authority_reference: payeeAuthority }),
       });
       return {
         settlement: await this.requireSettlement(
@@ -799,11 +1215,38 @@ export class FinalSettlementService {
           .sort()
           .map((date) => [date.slice(0, 7), date]),
       );
-      const statutory = (row.calculation.report?.statutory ?? []).filter(
-        (line) =>
-          line.generates_liability !== false &&
-          ['INCOME_TAX', 'PENSION'].includes(line.scheme_type),
+      const corrections = await manager.query<
+        {
+          scheme_code: string;
+          employee: string;
+          employer: string;
+          payment_rule_evidence: PayePaymentRuleEvidence[] | null;
+        }[]
+      >(
+        `SELECT DISTINCT ON (scheme_code) scheme_code,corrected_employee::text AS employee,
+                corrected_employer::text AS employer,payment_rule_evidence
+         FROM payroll_statutory_corrections WHERE (company_id,source_settlement_id,employee_id)=($1,$2,$3)
+           AND currency=$4 AND status='RECONCILED' ORDER BY scheme_code,id DESC`,
+        [companyId, row.id, row.employee_id, row.currency],
       );
+      const statutory = (row.calculation.report?.statutory ?? [])
+        .filter(
+          (line) =>
+            line.generates_liability !== false &&
+            ['INCOME_TAX', 'PENSION'].includes(line.scheme_type),
+        )
+        .map((line) => {
+          const correction = corrections.find(
+            ({ scheme_code }) => scheme_code === line.scheme_code,
+          );
+          return correction
+            ? {
+                ...line,
+                employee_amount: correction.employee,
+                employer_amount: correction.employer,
+              }
+            : line;
+        });
       const allocations = dto.allocations;
       validatePaymentMonthAllocations(
         statutory,
@@ -816,6 +1259,7 @@ export class FinalSettlementService {
       const paye = statutory.find(
         ({ scheme_type }) => scheme_type === StatutorySchemeTypeEnum.INCOME_TAX,
       );
+      const confirmedRules = new Map<string, PayePaymentRuleEvidence>();
       if (paye) {
         const taxParts = allocations.filter(
           ({ scheme_code }) => scheme_code === paye.scheme_code,
@@ -830,6 +1274,40 @@ export class FinalSettlementService {
           throw new ConflictException(
             'Allocate PAYE, basic pay and gross pay across all verified payment months.',
           );
+        if (paye.version_id != null) {
+          const original = await manager
+            .getRepository(StatutoryScheme)
+            .findOneBy({
+              companyId,
+              code: paye.scheme_code,
+            });
+          const evidence = corrections.find(
+            ({ scheme_code }) => scheme_code === paye.scheme_code,
+          )?.payment_rule_evidence;
+          for (const date of new Set(payments.map(({ paid_on }) => paid_on))) {
+            const assessed = evidence?.find((item) => item.date === date);
+            if (date === row.due_date && !assessed) continue;
+            const effective = await loadEffectiveStatutorySchemes(
+              manager,
+              companyId,
+              date,
+              original?.jurisdictionCode,
+            );
+            const current = effective.find(
+              ({ schemeCode }) =>
+                schemeCode === (assessed?.scheme_code ?? paye.scheme_code),
+            );
+            if (!assessed && current?.versionId === paye.version_id) continue;
+            if (
+              !assessed ||
+              (current && current.versionId !== assessed.version_id)
+            )
+              throw new ConflictException(
+                `Reconcile a PAYE correction with the approved actual payment rule for ${date} before confirming the withholding month.`,
+              );
+            confirmedRules.set(date, assessed);
+          }
+        }
       }
       await assertPaymentMonthReviewWindow(
         manager,
@@ -844,14 +1322,20 @@ export class FinalSettlementService {
         const line = statutory.find(
           ({ scheme_code }) => scheme_code === part.scheme_code,
         )!;
+        const date = dates.get(part.month)!;
+        const assessed = confirmedRules.get(date);
         return {
-          date: dates.get(part.month)!,
+          date,
           basic_pay: part.basic_pay,
           gross_pay: part.gross_pay,
           non_cash_benefits: part.non_cash_benefits,
           non_statutory_pre_tax: part.non_statutory_pre_tax,
           line: {
             ...line,
+            ...(assessed?.scheme_code === line.scheme_code && {
+              version_id: assessed.version_id,
+              version_number: assessed.version_number,
+            }),
             paye_special: paymentMonthSpecial(
               line,
               part,
@@ -940,7 +1424,7 @@ export class FinalSettlementService {
       );
     const retirement =
       request.offboarding_type === CaseType.RETIREMENT
-        ? await this.validateRetirement(manager, request, dto.reason)
+        ? await this.validateRetirement(manager, request, dto)
         : null;
     const [period, policies] = await Promise.all([
       manager
@@ -976,13 +1460,14 @@ export class FinalSettlementService {
     }
     const policy = policies[0];
     if (
-      !policy ||
+      policies.length !== 1 ||
       (dto.route === 'INDEPENDENT' && !policy.rules.allow_independent)
     ) {
       throw new ConflictException(
-        'The selected route requires an approved company settlement policy.',
+        'The selected route requires one approved company settlement policy for the exit jurisdiction.',
       );
     }
+    this.validateReviewedEntitlements(request, dto, policy.rules);
     const [linked, calendar] = await Promise.all([
       manager
         .getRepository(PayrollRun)
@@ -1072,26 +1557,51 @@ export class FinalSettlementService {
       throw new ConflictException(
         'This settlement requires approved monthly compensation in TZS.',
       );
-    const severance = review
-      ? {
-          eligible: Money.toCents(review.severance_amount) > 0n,
-          serviceYears: completedServiceYears(
-            request.employee.hire_date,
-            exitDate,
-          ),
-          amount: review.severance_amount,
-        }
-      : mainlandSeverance({
-          start: request.employee.hire_date,
-          end: exitDate,
-          reason: dto.reason,
-          refusedReasonableAlternative:
-            dto.refused_reasonable_alternative ?? false,
-          monthlyBasic,
-          ordinaryDaysPerWeek: policy.rules.ordinary_days_per_week,
-          daysPerYear: policy.rules.severance_days_per_year,
-          maximumYears: policy.rules.severance_max_years,
-        });
+    let reviewedSeverance = review?.severance_amount;
+    if (
+      review &&
+      dto.reason === 'REDUNDANCY' &&
+      policy.rules.calculate_zanzibar_redundancy_severance
+    ) {
+      const minimum = zanzibarRedundancyMinimum(
+        request.employee.hire_date,
+        exitDate,
+        review.daily_basic_wage ?? '0.00',
+      );
+      if (
+        reviewedSeverance != null &&
+        Money.toCents(reviewedSeverance) < Money.toCents(minimum)
+      )
+        throw new BadRequestException(
+          'The reviewed redundancy severance falls below the calculated minimum.',
+        );
+      reviewedSeverance ??= minimum;
+    }
+    if (review && reviewedSeverance == null)
+      throw new BadRequestException(
+        'Enter the reviewed Zanzibar severance amount.',
+      );
+    const severance =
+      reviewedSeverance != null
+        ? {
+            eligible: Money.toCents(reviewedSeverance) > 0n,
+            serviceYears: completedServiceYears(
+              request.employee.hire_date,
+              exitDate,
+            ),
+            amount: reviewedSeverance,
+          }
+        : mainlandSeverance({
+            start: request.employee.hire_date,
+            end: exitDate,
+            reason: dto.reason,
+            refusedReasonableAlternative:
+              dto.refused_reasonable_alternative ?? false,
+            monthlyBasic,
+            ordinaryDaysPerWeek: policy.rules.ordinary_days_per_week,
+            daysPerYear: policy.rules.severance_days_per_year,
+            maximumYears: policy.rules.severance_max_years,
+          });
     const lines: FinalSettlementSourceLine[] = [];
     const components = await this.validateComponents(
       manager,
@@ -1116,9 +1626,15 @@ export class FinalSettlementService {
         amount: severance.amount,
       });
     const given = request.notice_date ?? exitDate;
-    const noticeMinimum = zanzibar
+    const wageBasis = zanzibar
       ? null
-      : mainlandMonthlyNoticeMinimum(request.employee.hire_date, given);
+      : await this.noticeWageBasis(manager, request, period, dto);
+    const noticeMinimum = zanzibar
+      ? (review?.verified_notice_days ?? null)
+      : Math.max(
+          mainlandNoticeMinimum(request.employee.hire_date, given, wageBasis!),
+          dto.agreed_notice_days ?? 0,
+        );
     const supplied = request.notice_date
       ? Math.max(
           0,
@@ -1138,14 +1654,29 @@ export class FinalSettlementService {
       ) SELECT count(*)::int AS overlap, coalesce(bool_or(day = $3::date), false) AS issued_on_leave FROM notice_days`,
       [companyId, employeeId, given, exitDate],
     );
-    const shortfall =
-      review?.notice_shortfall_days ??
-      Math.max(
-        0,
-        (noticeMinimum ?? 0) - supplied + noticeLeave.overlap,
-        request.notice_period_shortfall_days ?? 0,
+    const calculatedShortfall = Math.max(
+      0,
+      (noticeMinimum ?? 0) - supplied + noticeLeave.overlap,
+      request.notice_period_shortfall_days ?? 0,
+    );
+    if (
+      review &&
+      review.notice_shortfall_days == null &&
+      review.verified_notice_days == null
+    )
+      throw new BadRequestException(
+        'Enter the reviewed Zanzibar notice term or the verified shortfall.',
       );
-    if (review?.notice_shortfall_days && !dto.notice_treatment)
+    if (
+      review?.notice_shortfall_days != null &&
+      review.verified_notice_days != null &&
+      review.notice_shortfall_days !== calculatedShortfall
+    )
+      throw new BadRequestException(
+        'The reviewed shortfall must match the verified notice term and days served.',
+      );
+    const shortfall = review?.notice_shortfall_days ?? calculatedShortfall;
+    if (review && shortfall && !dto.notice_treatment)
       throw new BadRequestException(
         'Record and substantiate the treatment of the reviewed Zanzibar notice shortfall.',
       );
@@ -1271,9 +1802,13 @@ export class FinalSettlementService {
       resolvedItemIds.add(item.id);
     }
 
-    const annualLeaveFloor =
-      review?.annual_leave_due ??
-      (historical
+    const annualLeaveFloor = review
+      ? zanzibarReviewedLeave(
+          review.annual_leave_due,
+          review.annual_leave_days_due,
+          review.annual_leave_daily_pay,
+        )
+      : historical
         ? mainlandIncompleteAnnualLeavePay(
             monthlyBasic,
             policy.rules.ordinary_days_per_week,
@@ -1289,7 +1824,7 @@ export class FinalSettlementService {
               : statutoryLeave!.used_or_prepaid_days,
             verifiedHistory ? String(historical.carry_days) : '0.00',
           )
-        : null);
+        : null;
     if (annualLeaveFloor && (historical || review)) {
       const scheduled = lines
         .filter((line) =>
@@ -1440,6 +1975,7 @@ export class FinalSettlementService {
         jurisdiction,
         severance,
         notice_minimum: noticeMinimum,
+        notice_wage_basis: wageBasis,
         notice_shortfall: shortfall,
         notice_leave_overlap: noticeLeave.overlap,
         statutory_annual_leave_floor: annualLeaveFloor,
@@ -1455,6 +1991,13 @@ export class FinalSettlementService {
         retirement,
         prior_payroll: priorPayroll,
         policy_authority: policy.authority_reference,
+        ...(dto.authorized_payee && {
+          authorized_payee: {
+            name: dto.authorized_payee.name.trim(),
+            authority_reference:
+              dto.authorized_payee.authority_reference.trim(),
+          },
+        }),
       },
     };
     return { policy, inputs, calculation };
@@ -1510,12 +2053,13 @@ export class FinalSettlementService {
   private async validateRetirement(
     manager: EntityManager,
     request: OffboardingRequest,
-    reason: string,
+    dto: PrepareFinalSettlementDto,
   ) {
     const [eligibility] = await manager.query<
-      { policy_id: number; normal_date: string }[]
+      { policy_id: number; normal_date: string; early_date: string | null }[]
     >(
-      `SELECT p.id AS policy_id, ((e.date_of_birth + make_interval(years => p.normal_age_years))::date)::text AS normal_date
+      `SELECT p.id AS policy_id, ((e.date_of_birth + make_interval(years => p.normal_age_years))::date)::text AS normal_date,
+          ((e.date_of_birth + make_interval(years => p.early_age_years))::date)::text AS early_date
          FROM offboarding_retirement_policies p JOIN employees e ON e.company_id = p.company_id AND e.id = $2
         WHERE p.company_id = $1 AND p.approved_at IS NOT NULL AND p.effective_from <= $3::date
           AND (p.effective_to IS NULL OR p.effective_to >= $3::date) AND e.date_of_birth IS NOT NULL`,
@@ -1526,7 +2070,7 @@ export class FinalSettlementService {
         'Verify the employee birth date and approve a retirement policy covering the separation date.',
       );
     if (
-      reason === 'RETIREMENT_NORMAL' &&
+      dto.reason === 'RETIREMENT_NORMAL' &&
       request.last_working_date < eligibility.normal_date
     ) {
       throw new BadRequestException(
@@ -1534,14 +2078,120 @@ export class FinalSettlementService {
       );
     }
     if (
-      reason === 'RETIREMENT_EARLY' &&
-      request.last_working_date >= eligibility.normal_date
+      ['RETIREMENT_EARLY', 'RETIREMENT_VOLUNTARY'].includes(dto.reason) &&
+      (!eligibility.early_date ||
+        request.last_working_date < eligibility.early_date ||
+        request.last_working_date >= eligibility.normal_date)
     ) {
       throw new BadRequestException(
-        'Early retirement must be dated before the normal retirement date.',
+        'The exit must fall in the early or voluntary retirement window in the approved company policy.',
       );
     }
-    return eligibility;
+    if (dto.reason !== 'RETIREMENT_NORMAL' && !dto.retirement_evidence?.trim())
+      throw new BadRequestException(
+        'Provide the approved eligibility evidence for this retirement type.',
+      );
+    return {
+      ...eligibility,
+      evidence_reference: dto.retirement_evidence?.trim() ?? null,
+    };
+  }
+
+  private async noticeWageBasis(
+    manager: EntityManager,
+    request: OffboardingRequest,
+    period: PayrollPeriod,
+    dto: PrepareFinalSettlementDto,
+  ) {
+    const [contract] = await manager
+      .getRepository(EmploymentContract)
+      .find({
+        where: {
+          companyId: request.company_id,
+          employeeId: request.employee_id,
+          status: EmploymentContractStatus.SIGNED,
+        },
+        order: { startDate: 'DESC', id: 'DESC' },
+        select: {
+          id: true,
+          payFrequency: true,
+          startDate: true,
+          endDate: true,
+        },
+      })
+      .then((rows) =>
+        rows.filter(
+          ({ startDate, endDate }) =>
+            startDate <= request.last_working_date &&
+            (!endDate || endDate >= request.last_working_date),
+        ),
+      );
+    const frequency = contract?.payFrequency?.trim().toUpperCase();
+    const signedBasis =
+      frequency === 'DAILY' || frequency === 'WEEKLY' || frequency === 'MONTHLY'
+        ? frequency
+        : undefined;
+    if (
+      dto.notice_wage_basis &&
+      signedBasis &&
+      dto.notice_wage_basis !== signedBasis
+    )
+      throw new BadRequestException(
+        'The reviewed notice wage basis differs from the effective signed contract.',
+      );
+    if (dto.agreed_notice_days != null && !dto.notice_evidence?.trim())
+      throw new BadRequestException(
+        'Record the agreement supporting the contractual notice period.',
+      );
+    if (signedBasis || dto.notice_wage_basis)
+      return signedBasis ?? dto.notice_wage_basis;
+    const calendar = await manager
+      .getRepository(PayrollCalendar)
+      .findOneByOrFail({
+        companyId: request.company_id,
+        id: period.calendarId,
+      });
+    if (isSubmonthly(calendar.frequency))
+      throw new ConflictException(
+        'Verify the employment wage basis for notice on this pay calendar.',
+      );
+    return 'MONTHLY' as const;
+  }
+
+  private validateReviewedEntitlements(
+    request: OffboardingRequest,
+    dto: PrepareFinalSettlementDto,
+    policy: FinalSettlementPolicyDto,
+  ) {
+    const review = dto.entitlement_review;
+    if (policy.require_entitlement_review && !review)
+      throw new BadRequestException(
+        'Record the verified decision for transport and employer gratuity.',
+      );
+    if (review) {
+      for (const [kind, expected] of [
+        ['TRANSPORT', review.transport],
+        ['GRATUITY', review.employer_gratuity],
+      ] as const) {
+        const hasAmount =
+          dto.earnings?.some(
+            (line) => line.kind === kind && Money.toCents(line.amount) > 0n,
+          ) ?? false;
+        if (hasAmount !== (expected === 'DUE'))
+          throw new BadRequestException(
+            `The ${kind.toLowerCase()} earning must match the approved entitlement decision.`,
+          );
+      }
+    }
+    if (request.offboarding_type === CaseType.DECEASED) {
+      if (dto.route === 'REGULAR' || !dto.authorized_payee)
+        throw new BadRequestException(
+          'Use a separate payment with the verified recipient and estate or beneficiary authority.',
+        );
+    } else if (dto.authorized_payee)
+      throw new BadRequestException(
+        'A separate legally authorized payee is available on deceased separation cases.',
+      );
   }
 
   private addNotice(

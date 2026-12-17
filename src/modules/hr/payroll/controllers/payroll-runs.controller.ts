@@ -41,7 +41,10 @@ import { PayrollRunService } from '../services/payroll-run.service';
 import { PayrollWageAdjustmentsService } from '../services/payroll-wage-adjustments.service';
 import {
   DecidePayrollWageAdjustmentDto,
+  DirectWageReleaseReceiptDto,
   RequestPayrollWageAdjustmentDto,
+  WageHoldNoticeDto,
+  WageHoldPolicyDto,
 } from '../dto/payroll-wage-adjustment.dto';
 
 type Authed = Request & { user: AuthenticatedUser };
@@ -55,11 +58,37 @@ export class PayrollRunsController {
     private readonly wages: PayrollWageAdjustmentsService,
   ) {}
 
+  @Get('wage-hold-policies')
+  @PermissionsAny(
+    'payroll:runs-read',
+    'payroll:inputs',
+    'payroll:inputs-approve',
+  )
+  listWageHoldPolicies(@Req() req: Authed) {
+    return this.wages.policies(req.user);
+  }
+
+  @Post('wage-hold-policies')
+  @Permissions('payroll:inputs')
+  createWageHoldPolicy(@Req() req: Authed, @Body() dto: WageHoldPolicyDto) {
+    return this.wages.createPolicy(req.user, dto);
+  }
+
+  @Post('wage-hold-policies/:id/approve')
+  @Permissions('payroll:inputs-approve')
+  approveWageHoldPolicy(
+    @Req() req: Authed,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.wages.approvePolicy(req.user, id);
+  }
+
   @Get('periods/:periodId/wage-adjustments')
   @PermissionsAny(
     'payroll:runs-read',
     'payroll:inputs',
     'payroll:inputs-approve',
+    'payroll:payments-confirm',
   )
   @Header('Cache-Control', 'private, no-store')
   listWageAdjustments(
@@ -104,6 +133,39 @@ export class PayrollRunsController {
     @Body() dto: DecidePayrollWageAdjustmentDto,
   ) {
     return this.wages.decide(req.user, periodId, id, dto);
+  }
+
+  @Post('periods/:periodId/wage-adjustments/:id/notice')
+  @Permissions('payroll:inputs-approve')
+  recordWageHoldNotice(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: WageHoldNoticeDto,
+  ) {
+    return this.wages.recordNotice(req.user, periodId, id, dto);
+  }
+
+  @Post('periods/:periodId/wage-adjustments/:id/review')
+  @Permissions('payroll:inputs-approve')
+  recordWageHoldReview(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: WageHoldNoticeDto,
+  ) {
+    return this.wages.recordNotice(req.user, periodId, id, dto, true);
+  }
+
+  @Post('periods/:periodId/wage-adjustments/:id/receipts')
+  @Permissions('payroll:payments-confirm')
+  recordDirectWageReleaseReceipt(
+    @Req() req: Authed,
+    @Param('periodId', ParseIntPipe) periodId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DirectWageReleaseReceiptDto,
+  ) {
+    return this.wages.recordDirectReceipt(req.user, periodId, id, dto);
   }
 
   @Get('periods/:periodId')

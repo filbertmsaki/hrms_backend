@@ -106,6 +106,7 @@ const contributionAuthorities = {
   ZHSF: Scheme.HEALTH_INSURANCE,
   HESLB: Scheme.STUDENT_LOAN,
   SDL: Scheme.EMPLOYER_LEVY,
+  SDL_ZNZ: Scheme.EMPLOYER_LEVY,
   WCF: Scheme.WORKERS_COMPENSATION,
 } as const;
 
@@ -557,6 +558,10 @@ export class StatutoryFilingExportService {
       'company',
     );
     const { scheme_code, fund } = dto;
+    if ((scheme_code === 'SDL_ZNZ') !== (fund === 'SDL_ZNZ'))
+      throw new BadRequestException(
+        'Select Zanzibar SDL for the Zanzibar levy scheme.',
+      );
     const registration_number = dto.registration_number.trim();
     if (!registration_number)
       throw new BadRequestException(
@@ -638,6 +643,75 @@ export class StatutoryFilingExportService {
     return run;
   }
 
+  private async archivedPaye(run: StatutoryReportRun, month: string) {
+    const [file] = await this.dataSource.query<
+      { filename: string; file_bytes: Buffer; file_hash: string }[]
+    >(
+      `SELECT filename,file_bytes,file_hash FROM analytics.paye_filing_workbooks
+       WHERE (company_id,report_id,filing_month)=($1,$2,$3)`,
+      [run.companyId, run.id, month],
+    );
+    if (!file) return null;
+    if (digest(file.file_bytes) !== file.file_hash)
+      throw new ConflictException(
+        'The archived PAYE workbook failed its integrity check.',
+      );
+    return { filename: file.filename, buffer: file.file_bytes };
+  }
+
+  private filingFileKey(
+    run: StatutoryReportRun,
+    selection: string,
+    dto: StatutoryFilingExportDto,
+  ) {
+    return [
+      run.companyId,
+      run.id,
+      selection,
+      dto.kind === 'PAYE' ? '' : (dto.scheme_code ?? ''),
+      dto.layout ?? 'SUPPORTING',
+    ];
+  }
+
+  private async archivedFile(key: (string | number)[]) {
+    const [file] = await this.dataSource.query<
+      { id: string; filename: string; file_bytes: Buffer; file_hash: string }[]
+    >(
+      `
+      SELECT id,filename,file_bytes,file_hash FROM analytics.payroll_filing_files
+      WHERE (company_id,report_id,filing_period,scheme_code,layout)=($1,$2,$3,$4,$5)
+    `,
+      key,
+    );
+    if (!file) return null;
+    if (digest(file.file_bytes) !== file.file_hash)
+      throw new ConflictException(
+        'The archived filing workbook failed its integrity check.',
+      );
+    return { id: file.id, filename: file.filename, buffer: file.file_bytes };
+  }
+
+  private async archiveFile(
+    key: (string | number)[],
+    file: { filename: string; buffer: Buffer },
+  ) {
+    const [saved] = await this.dataSource.query<{ id: string }[]>(
+      `
+      INSERT INTO analytics.payroll_filing_files(company_id,report_id,filing_period,scheme_code,layout,filename,file_hash,file_bytes)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING id
+    `,
+      [...key, file.filename, digest(file.buffer), file.buffer],
+    );
+    const result = saved
+      ? { ...file, id: saved.id }
+      : await this.archivedFile(key);
+    if (!result)
+      throw new ConflictException(
+        'The filing workbook could not be archived. Retry the export.',
+      );
+    return result;
+  }
+
   async receipts(actor: AuthenticatedUser, id: string) {
     const run = await this.filingRun(actor, id);
     return this.dataSource.query<
@@ -647,11 +721,15 @@ export class StatutoryFilingExportService {
         authority: string;
         authority_reference: string;
         submitted_on: string;
+        outcome: string;
+        outcome_evidence: string | null;
+        file_hash: string | null;
       }[]
     >(
-      `SELECT filing_period, scheme_code, authority, authority_reference, submitted_on::text
-      FROM analytics.statutory_filing_receipts WHERE report_id=$1 AND company_id=$2
-      ORDER BY submitted_on DESC, recorded_at DESC`,
+      `SELECT r.filing_period,r.scheme_code,r.authority,r.authority_reference,r.submitted_on::text,
+        r.outcome,r.outcome_evidence,f.file_hash
+      FROM analytics.statutory_filing_receipts r LEFT JOIN analytics.payroll_filing_files f ON f.id=r.filing_file_id
+      WHERE (r.report_id,r.company_id)=($1,$2) ORDER BY r.submitted_on DESC,r.recorded_at DESC`,
       [id, run.companyId],
     );
   }
@@ -689,6 +767,7 @@ export class StatutoryFilingExportService {
     const reference = dto.authority_reference.trim();
     if (
       !authority ||
+      (schemeCode === 'SDL_ZNZ' && authority !== 'SDL_ZNZ') ||
       (dto.year && authority !== 'WCF') ||
       !reference ||
       dto.submitted_on > payrollBusinessDate()
@@ -697,41 +776,105 @@ export class StatutoryFilingExportService {
         'Enter an authority registration, a receipt reference and a submission date through today.',
       );
     }
-    const [saved] = await this.dataSource.query<{ submitted_on: string }[]>(
+    const outcome = dto.outcome ?? 'SUBMITTED';
+    const outcomeEvidence = dto.outcome_evidence?.trim() || null;
+    if (outcome !== 'SUBMITTED' && !outcomeEvidence)
+      throw new BadRequestException(
+        'Enter the authority evidence for the filing outcome.',
+      );
+    const key = this.filingFileKey(run, selection, dto);
+    let file = dto.outcome ? await this.archivedFile(key) : null;
+    if (
+      !file &&
+      dto.outcome &&
+      dto.kind === 'PAYE' &&
+      dto.layout === 'TEMPLATE'
+    ) {
+      const legacy = await this.archivedPaye(run, selection);
+      if (legacy) file = await this.archiveFile(key, legacy);
+    }
+    if (dto.outcome && !file)
+      throw new ConflictException(
+        'Download the selected filing workbook before recording its outcome.',
+      );
+    const receiptValues = [
+      id,
+      run.companyId,
+      selection,
+      schemeCode,
+      authority,
+      reference,
+      dto.submitted_on,
+      membershipId,
+      file?.id ?? null,
+      outcome,
+      outcomeEvidence,
+    ];
+    let [saved] = await this.dataSource.query<{ submitted_on: string }[]>(
       `INSERT INTO analytics.statutory_filing_receipts
-      (report_id, company_id, filing_period, scheme_code, authority, authority_reference, submitted_on, recorded_by)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING submitted_on::text`,
-      [
-        id,
-        run.companyId,
-        selection,
-        schemeCode,
-        authority,
-        reference,
-        dto.submitted_on,
-        membershipId,
-      ],
+      (report_id,company_id,filing_period,scheme_code,authority,authority_reference,submitted_on,recorded_by,filing_file_id,outcome,outcome_evidence)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING submitted_on::text`,
+      receiptValues,
     );
+    if (!saved && outcome !== 'SUBMITTED') {
+      [saved] = await this.dataSource.query<{ submitted_on: string }[]>(
+        `
+        UPDATE analytics.statutory_filing_receipts SET
+          outcome=$10,outcome_evidence=$11,filing_file_id=$9,recorded_by=$8,recorded_at=now()
+        WHERE (report_id,company_id,filing_period,scheme_code,authority,authority_reference,submitted_on)=($1,$2,$3,$4,$5,$6,$7)
+          AND outcome='SUBMITTED' AND (filing_file_id IS NULL OR filing_file_id=$9)
+        RETURNING submitted_on::text
+      `,
+        receiptValues,
+      );
+    }
     if (!saved) {
       const [existing] = await this.dataSource.query<
-        { submitted_on: string }[]
+        {
+          submitted_on: string;
+          outcome: string;
+          outcome_evidence: string | null;
+          filing_file_id: string | null;
+        }[]
       >(
-        `SELECT submitted_on::text
+        `SELECT submitted_on::text,outcome,outcome_evidence,filing_file_id
         FROM analytics.statutory_filing_receipts WHERE report_id=$1 AND company_id=$2 AND filing_period=$3
           AND scheme_code=$4 AND authority=$5 AND authority_reference=$6`,
         [id, run.companyId, selection, schemeCode, authority, reference],
       );
-      if (existing?.submitted_on !== dto.submitted_on)
+      if (
+        existing?.submitted_on !== dto.submitted_on ||
+        (dto.outcome &&
+          (existing.outcome !== outcome ||
+            existing.outcome_evidence !== outcomeEvidence ||
+            existing.filing_file_id !== file?.id))
+      )
         throw new ConflictException(
           'This authority receipt is already recorded with other filing details.',
         );
     }
+    await this.audit.log({
+      actor,
+      action: 'analytics.statutory_report.filing_receipt_recorded',
+      resourceType: 'STATUTORY_REPORT',
+      resourceCode: authority,
+      sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
+      metadata: {
+        runId: id,
+        filingPeriod: selection,
+        outcome,
+        filingFileId: file?.id,
+      },
+    });
     return {
       filing_period: selection,
       scheme_code: schemeCode,
       authority,
       authority_reference: reference,
       submitted_on: dto.submitted_on,
+      outcome,
+      outcome_evidence: outcomeEvidence,
+      file_hash: file ? digest(file.buffer) : null,
     };
   }
 
@@ -743,6 +886,31 @@ export class StatutoryFilingExportService {
     const run = await this.filingRun(actor, id);
     const { companyId } = run;
     const { selection, from, to } = filingSelection(run, dto);
+    const archivePayeTemplate =
+      dto.kind === 'PAYE' &&
+      dto.layout === 'TEMPLATE' &&
+      ['PAYE', 'PAYE_PENSION'].includes(run.reportCode);
+    const key = this.filingFileKey(run, selection, dto);
+    if (dto.archive) {
+      const archived =
+        (await this.archivedFile(key)) ??
+        (archivePayeTemplate ? await this.archivedPaye(run, selection) : null);
+      if (!archived)
+        throw new NotFoundException(
+          'No workbook has been archived for this filing selection.',
+        );
+      await this.audit.log({
+        actor,
+        action: archivePayeTemplate
+          ? 'analytics.statutory_report.paye_archive_downloaded'
+          : 'analytics.statutory_report.filing_archive_downloaded',
+        resourceType: 'STATUTORY_REPORT',
+        resourceCode: run.reportCode,
+        sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
+        metadata: { runId: id, filingPeriod: selection },
+      });
+      return { filename: archived.filename, buffer: archived.buffer };
+    }
     const period = statutoryFilingPeriod({
       report_code: run.reportCode,
       date_from: run.periodFrom,
@@ -768,6 +936,16 @@ export class StatutoryFilingExportService {
       throw new ConflictException(
         'Payroll payment evidence or statutory corrections changed. Generate the statutory report again.',
       );
+    const priorArchive = await this.archivedFile(key);
+    if (priorArchive)
+      return { filename: priorArchive.filename, buffer: priorArchive.buffer };
+    if (archivePayeTemplate) {
+      const archived = await this.archivedPaye(run, selection);
+      if (archived) {
+        const saved = await this.archiveFile(key, archived);
+        return { filename: saved.filename, buffer: saved.buffer };
+      }
+    }
     const pension = dto.kind === 'PENSION';
     const lines = filingLines(run, dto, from, to);
     if (!lines.length)
@@ -803,6 +981,10 @@ export class StatutoryFilingExportService {
       dto.kind !== 'PAYE'
         ? employer.registrations[dto.scheme_code ?? '']
         : undefined;
+    if (dto.scheme_code === 'SDL_ZNZ' && registration?.fund !== 'SDL_ZNZ')
+      throw new ConflictException(
+        'Verify and save the employer registration for Zanzibar SDL.',
+      );
     if (
       dto.kind !== 'PAYE' &&
       (!registration ||
@@ -953,8 +1135,48 @@ export class StatutoryFilingExportService {
               ],
         })
       : createFilingWorkbook({ ...details, rows, kind: dto.kind });
+    const offCycle =
+      dto.kind === 'CONTRIBUTION'
+        ? lines.filter((line) => line.final_settlement_id != null)
+        : [];
+    if (offCycle.length) {
+      const worksheet = workbook.addWorksheet('Independent Final Settlements');
+      worksheet.columns = [
+        { header: 'Settlement ID', width: 18 },
+        { header: 'Employee number', width: 20 },
+        { header: 'Contribution date', width: 20 },
+        { header: 'Scheme', width: 18 },
+        { header: 'Eligible pay', width: 18, style: { numFmt: '#,##0.00' } },
+        {
+          header: 'Employee contribution',
+          width: 25,
+          style: { numFmt: '#,##0.00' },
+        },
+        {
+          header: 'Employer contribution',
+          width: 25,
+          style: { numFmt: '#,##0.00' },
+        },
+        { header: 'Verified payment IDs', width: 26 },
+      ];
+      worksheet.getRow(1).font = { bold: true };
+      for (const line of offCycle) {
+        worksheet.addRow([
+          line.final_settlement_id,
+          line.employee_number,
+          line.contribution_date,
+          line.scheme_code,
+          excelAmount(Money.toCents(line.eligible_pay)),
+          excelAmount(Money.toCents(line.employee_amount)),
+          excelAmount(Money.toCents(line.employer_amount)),
+          line.settlement_ids.join(', '),
+        ]);
+      }
+    }
     const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
     const authority = registration?.fund ?? 'TRA-PAYE';
+    const filename = `${authority}-${selection}-${useTemplate ? 'filing-template' : 'supporting-schedule'}.xlsx`;
+    const file = await this.archiveFile(key, { filename, buffer });
     await this.audit.log({
       actor,
       action: 'analytics.statutory_report.filing_exported',
@@ -966,13 +1188,10 @@ export class StatutoryFilingExportService {
         filingPeriod: selection,
         schemeCode: dto.scheme_code,
         records: rows.length,
-        fileHash: digest(buffer),
+        fileHash: digest(file.buffer),
         layout: useTemplate ? 'TEMPLATE_XLSX' : 'SUPPORTING_XLSX',
       },
     });
-    return {
-      buffer,
-      filename: `${authority}-${selection}-${useTemplate ? 'filing-template' : 'supporting-schedule'}.xlsx`,
-    };
+    return { filename: file.filename, buffer: file.buffer };
   }
 }

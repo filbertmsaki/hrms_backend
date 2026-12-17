@@ -22,6 +22,7 @@ import {
   PublishedPayslipPaymentStatus,
 } from '../src/modules/hr/payroll/entities/published-payslip.entity';
 import { payrollBusinessDate } from '../src/modules/hr/payroll/services/payroll-setup.helpers';
+import { PayslipIssuanceService } from '../src/modules/hr/payroll/services/payslip-issuance.service';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
 import { User } from '../src/modules/users/entities/user.entity';
 import { createE2eApp } from './helpers/create-e2e-app';
@@ -40,6 +41,7 @@ describe('My finance payroll and record ownership (real Postgres)', () => {
   let withoutPayrollGrant: typeof actor;
   let withoutEmployeeProfile: typeof actor;
   let scopedPublisher: typeof actor;
+  let payslipReviewer: typeof actor;
   let companyId: number;
   let otherCompanyId: number;
   let statementId: number;
@@ -59,6 +61,7 @@ describe('My finance payroll and record ownership (real Postgres)', () => {
     grants: string[],
     passwordHash: string,
     hasEmployeeProfile = true,
+    explicitCompanyGrants = false,
   ) {
     const email = `my-finance-${label}-${suffix}@example.test`;
     const user = await db.getRepository(User).save({
@@ -88,6 +91,7 @@ describe('My finance payroll and record ownership (real Postgres)', () => {
       permissions.map((permission) => ({
         company_user_id: membership.id,
         permission_id: permission.id,
+        ...(explicitCompanyGrants && { scope_type: 'company' as const }),
       })),
     );
     const employee = hasEmployeeProfile
@@ -174,11 +178,15 @@ describe('My finance payroll and record ownership (real Postgres)', () => {
         loans,
         'data_scope:company',
         'payroll:payslips',
+        'payroll:config',
+        'payroll:runs-approve',
         'payroll:payments-confirm',
         'employee_finance:accounts-read',
         'employee_finance:applications-read',
       ],
       passwordHash,
+      true,
+      true,
     );
     colleague = await signIn(
       companyId,
@@ -216,6 +224,14 @@ describe('My finance payroll and record ownership (real Postgres)', () => {
       'scoped',
       ['payroll:payslips', 'payroll:payments-confirm', 'data_scope:self'],
       passwordHash,
+    );
+    payslipReviewer = await signIn(
+      companyId,
+      'review',
+      ['payroll:runs-approve'],
+      passwordHash,
+      true,
+      true,
     );
 
     ownPayslip = await publishedSlip(
@@ -691,13 +707,353 @@ describe('My finance payroll and record ownership (real Postgres)', () => {
       .findOneByOrFail({ id, companyId });
     expect(reconciled.paymentReference).toBe(paid.payment_reference);
 
-    await call()
+    const employeeView = await call()
       .get(`${base}/payslips/${id}`)
       .set('Authorization', colleague.authorization)
-      .expect(200, settled.body);
+      .expect(200);
+    expect(employeeView.body).toMatchObject(settled.body);
     await call()
       .get(`${base}/payslips/${id}`)
       .set('Authorization', actor.authorization)
       .expect(404);
+  });
+
+  it('freezes a prepared statement, releases it once, protects its PDF, and records an independently reviewed reissue', async () => {
+    const issuance = '/api/payroll/payslip-issuance';
+    const employee = actor;
+    const policy = {
+      version: 0,
+      title: 'Fictional salary statement',
+      layout: 'COMPACT',
+      footer: 'Fictional employer footer',
+      show_payment_details: false,
+      protect_pdf: true,
+      release_mode: 'MANUAL',
+      release_delay_days: 0,
+      notify_email: false,
+      notify_sms: false,
+    };
+    await call()
+      .put(`${issuance}/policy`)
+      .set('Authorization', actor.authorization)
+      .send(policy)
+      .expect(200);
+    await call()
+      .post(`${issuance}/policy/preview`)
+      .set('Authorization', actor.authorization)
+      .send(policy)
+      .expect('Content-Type', /application\/pdf/)
+      .expect(201);
+    const published = (
+      await call()
+        .post('/api/payroll/payslips/published')
+        .set('Authorization', actor.authorization)
+        .send({
+          employee_id: employee.employeeId,
+          reference: 'ISSUE-MARCH-FIXTURE',
+          approval_reference: 'Fictional approved imports',
+          confirmed_approved: true,
+          period: '2027-03',
+          currency: 'TZS',
+          basic_salary: '1000.00',
+          gross_salary: '1000.00',
+          net_salary: '900.00',
+          total_deductions: '100.00',
+          employer_contributions: '50.00',
+          payment_status: 'PENDING',
+          lines: [
+            {
+              category: 'BASIC',
+              code: 'BASIC',
+              label: 'Basic pay',
+              amount: '1000.00',
+            },
+            {
+              category: 'PAYE',
+              code: 'PAYE',
+              label: 'Payroll tax',
+              amount: '100.00',
+            },
+            {
+              category: 'EMPLOYER_CONTRIBUTION',
+              code: 'PENSION_ER',
+              label: 'Employer pension',
+              amount: '50.00',
+            },
+          ],
+        })
+        .expect(201)
+    ).body;
+    const id = published.id as number;
+    const selfPath = `${base}/payslips/${id}`;
+    await call()
+      .get(selfPath)
+      .set('Authorization', employee.authorization)
+      .expect(404);
+    await call()
+      .get(`${selfPath}/download`)
+      .set('Authorization', employee.authorization)
+      .expect(404);
+    const hidden = await call()
+      .get(`${base}/payroll/history?year=2027`)
+      .set('Authorization', employee.authorization)
+      .expect(200);
+    expect(hidden.body.statements).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id })]),
+    );
+    await db
+      .getRepository(Employee)
+      .update(employee.employeeId, { first_name: 'Changed after preparation' });
+    await call()
+      .post(`${issuance}/statements/${id}/release`)
+      .set('Authorization', outsider.authorization)
+      .send({ evidence: 'Cannot release another company statement' })
+      .expect(403);
+    await call()
+      .post(`${issuance}/statements/${id}/release`)
+      .set('Authorization', actor.authorization)
+      .send({
+        evidence: 'Finance release calendar',
+        release_on: payrollBusinessDate(),
+      })
+      .expect(201);
+    await call()
+      .get(selfPath)
+      .set('Authorization', employee.authorization)
+      .expect(404);
+    await app.get(PayslipIssuanceService).processDue();
+    await app.get(PayslipIssuanceService).processDue();
+    const released = (
+      await call()
+        .get(selfPath)
+        .set('Authorization', employee.authorization)
+        .expect(200)
+    ).body;
+    expect(released).toMatchObject({
+      frozenPresentation: true,
+      issuanceRevision: 1,
+      employeeDisplay: { name: 'Finance current' },
+      template: { title: policy.title, protectPdf: true },
+      ytd: expect.arrayContaining([
+        expect.objectContaining({
+          basis: 'CALENDAR',
+          statements: 3,
+          net: '4000900.00',
+          through: '2027-03-31',
+        }),
+      ]),
+    });
+    expect(
+      await db.query(
+        `SELECT count(*)::int AS notices FROM notifications
+      WHERE (company_id,receiver_company_user_id,dedupe_key)=($1,$2,$3)`,
+        [companyId, employee.membershipId, `payroll-payslip:${id}:1`],
+      ),
+    ).toEqual([{ notices: 1 }]);
+    const [delivery] = await db.query<{ id: number }[]>(
+      `SELECT d.id FROM notification_deliveries d
+      JOIN payroll_payslip_notices n ON n.notification_id=d.notification_id
+      WHERE (n.payslip_id,n.revision)=($1,1) AND d.channel='IN_APP'`,
+      [id],
+    );
+    const retry = `${issuance}/statements/${id}/deliveries/${delivery.id}/retry`;
+    await call()
+      .post(retry)
+      .set('Authorization', actor.authorization)
+      .expect(400);
+    await db.query(
+      `UPDATE notification_deliveries SET status='PERMANENT_FAILURE' WHERE id=$1`,
+      [delivery.id],
+    );
+    await call()
+      .post(retry)
+      .set('Authorization', outsider.authorization)
+      .expect(403);
+    await call()
+      .post(retry)
+      .set('Authorization', actor.authorization)
+      .expect(201, { scheduled: true });
+    await call()
+      .post(retry)
+      .set('Authorization', actor.authorization)
+      .expect(400);
+    expect(
+      await db.query(
+        `SELECT count(*)::int AS notices FROM notifications
+      WHERE (company_id,dedupe_key)=($1,$2)`,
+        [companyId, `payroll-payslip:${id}:1`],
+      ),
+    ).toEqual([{ notices: 1 }]);
+    await call()
+      .get(`${selfPath}/download`)
+      .set('Authorization', employee.authorization)
+      .expect(409);
+    const passwordResponse = await call()
+      .post(`${base}/payslips/pdf-password/reset`)
+      .set('Authorization', employee.authorization)
+      .expect(201);
+    expect(passwordResponse.headers['cache-control']).toContain('no-store');
+    const password = passwordResponse.body.password as string;
+    await call()
+      .post(`${selfPath}/download`)
+      .set('Authorization', employee.authorization)
+      .send({ password: 'Z'.repeat(24) })
+      .expect(403);
+    await call()
+      .post(`${selfPath}/download`)
+      .set('Authorization', colleague.authorization)
+      .send({ password })
+      .expect(404);
+    const file = await call()
+      .post(`${selfPath}/download`)
+      .set('Authorization', employee.authorization)
+      .send({ password })
+      .expect('Content-Type', /application\/pdf/)
+      .expect(201);
+    expect((file.body as Buffer).toString('latin1')).toContain('/Encrypt');
+    expect((file.body as Buffer).toString('latin1')).toContain('/AESV3');
+    const draft = (
+      await call()
+        .post(`${issuance}/statements/${id}/reissues`)
+        .set('Authorization', actor.authorization)
+        .send({
+          expected_revision: 1,
+          use_current_template: false,
+          department: 'Verified department',
+          evidence: 'Corrected personnel record',
+        })
+        .expect(201)
+    ).body;
+    const decision = `${issuance}/statements/${id}/reissues/${draft.id as number}/decision`;
+    await call()
+      .post(decision)
+      .set('Authorization', actor.authorization)
+      .send({ decision: 'APPROVED', evidence: 'Cannot self-approve' })
+      .expect(403);
+    await call()
+      .post(decision)
+      .set('Authorization', payslipReviewer.authorization)
+      .send({
+        decision: 'APPROVED',
+        evidence: 'Independent review of corrected department',
+      })
+      .expect(201, { decision: 'APPROVED', revision: 2 });
+    const reissued = (
+      await call()
+        .get(selfPath)
+        .set('Authorization', employee.authorization)
+        .expect(200)
+    ).body;
+    expect(reissued).toMatchObject({
+      netSalary: '900.00',
+      issuanceRevision: 2,
+      employeeDisplay: { department: 'Verified department' },
+      ytd: released.ytd,
+    });
+    const [history] = await db.query<{ original: string; proposed: string }[]>(
+      `SELECT original_presentation#>>'{employee,department}' AS original,
+      proposed_presentation#>>'{employee,department}' AS proposed FROM payroll_payslip_reissues WHERE id=$1`,
+      [draft.id],
+    );
+    expect(history).toEqual({
+      original: null,
+      proposed: 'Verified department',
+    });
+  }, 120_000);
+
+  it('uses each statement end date and currency for calendar and financial YTD', async () => {
+    const statementForYear = async (
+      period: string,
+      start: string,
+      end: string,
+      reference: string,
+      currency = 'TZS',
+      released = true,
+    ) => {
+      const statement = await publishedSlip(
+        companyId,
+        actor,
+        period,
+        reference,
+        'PENDING',
+      );
+      await db.getRepository(PublishedPayslip).update(statement.id, {
+        currency,
+        statementStart: start,
+        statementEnd: end,
+        financialYearStartMonth: 7,
+        releaseAt: released ? new Date() : null,
+        taxableSalary: '2200000.00',
+      });
+      return statement;
+    };
+
+    await statementForYear('2028-06', '2028-06-01', '2028-06-30', 'YTD-JUNE');
+    const firstWeek = await statementForYear(
+      '2028-07',
+      '2028-07-01',
+      '2028-07-07',
+      'YTD-WEEK',
+    );
+    await statementForYear(
+      '2028-08',
+      '2028-08-01',
+      '2028-08-14',
+      'YTD-FOREIGN',
+      'USD',
+    );
+    const fortnight = await statementForYear(
+      '2028-09',
+      '2028-09-01',
+      '2028-09-14',
+      'YTD-FORTNIGHT',
+    );
+    await statementForYear(
+      '2028-10',
+      '2028-10-01',
+      '2028-10-14',
+      'YTD-UNRELEASED',
+      'TZS',
+      false,
+    );
+    const summary = async (id: number) =>
+      (
+        await call()
+          .get(`${base}/payslips/${id}`)
+          .set('Authorization', actor.authorization)
+          .expect(200)
+      ).body.ytd;
+
+    expect(await summary(firstWeek.id)).toMatchObject([
+      {
+        basis: 'CALENDAR',
+        from: '2028-01-01',
+        through: '2028-07-07',
+        statements: 2,
+        gross: '5600000.00',
+        taxable: '4400000.00',
+      },
+      {
+        basis: 'FINANCIAL',
+        from: '2028-07-01',
+        through: '2028-07-07',
+        statements: 1,
+        net: '2000000.00',
+      },
+    ]);
+    expect(await summary(fortnight.id)).toMatchObject([
+      {
+        basis: 'CALENDAR',
+        through: '2028-09-14',
+        statements: 3,
+        net: '6000000.00',
+      },
+      {
+        basis: 'FINANCIAL',
+        through: '2028-09-14',
+        statements: 2,
+        net: '4000000.00',
+      },
+    ]);
   });
 });

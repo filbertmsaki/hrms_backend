@@ -156,11 +156,13 @@ export function createHrA4Document(info: {
   subject: string;
   /** Overrides, e.g. a deeper bottom margin for a contract initials band. */
   margins?: Partial<typeof HR_DOC_A4_MARGINS>;
+  protection?: { userPassword: string; ownerPassword: string };
 }): HrDocHandle {
   const doc = new PDFDocument({
     size: 'A4',
     margins: { ...HR_DOC_A4_MARGINS, ...info.margins },
     bufferPages: true,
+    ...(info.protection && { pdfVersion: '1.7ext3', ...info.protection }),
     info: { Title: info.title, Author: info.author, Subject: info.subject },
   });
   const chunks: Buffer[] = [];

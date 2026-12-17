@@ -3,12 +3,14 @@ import type { DataSource } from 'typeorm';
 import { StatutorySchemeTypeEnum as Scheme } from '../../hr/payroll/payroll.enums';
 import { PayrollMoney as Money } from '../../hr/payroll/services/payroll-money.util';
 import {
-  paymentMonthSpecialMatches,
+  paymentMonthReviewMatches,
   VERIFIED_TRANSFERRED_WAGE_PAYMENTS,
   type PaymentMonthAllocation,
+  type PaymentMonthCorrectionAmounts,
 } from '../../hr/payroll/services/payroll-payment-month-review';
 import { statutoryPayrollYear } from '../../hr/payroll/services/payroll-period-settings';
 import { payrollBusinessDate } from '../../hr/payroll/services/payroll-setup.helpers';
+import type { PayePaymentRuleEvidence } from '../../hr/payroll/services/payroll-statutory-corrections.service';
 import type { StatutoryLine } from '../../hr/payroll/services/statutory-calculator';
 import type { StatutoryReportRunDto } from '../dto/analytics.dto';
 
@@ -87,21 +89,10 @@ export function statutoryFilingPeriod(
 }
 
 type FilingPeriod = ReturnType<typeof statutoryFilingPeriod>;
-type Payment = { id: number; date: string; amount: string };
-type Correction = {
+type Payment = { id: number; date: string; amount: string; release?: boolean };
+type Correction = PaymentMonthCorrectionAmounts & {
   id: number;
-  employee: string;
-  employer: string;
-  calculation?: {
-    adjustments?: unknown[];
-    eligible_base: string;
-    assessed_base: string;
-    basic_pay_delta?: string;
-    gross_pay_delta?: string;
-    non_cash_benefits_delta?: string;
-    pre_tax_deductions_delta?: string;
-    separate_assessment?: StatutoryLine['paye_special'];
-  };
+  payment_rules?: PayePaymentRuleEvidence[];
 };
 
 export type FilingSource = {
@@ -131,19 +122,14 @@ export async function loadStatutoryFilingSource(
   source: Pick<DataSource, 'query'>,
   companyId: number,
   period: FilingPeriod,
+  employeeId?: number,
 ) {
   const rows = await source.query<FilingSource[]>(
     `WITH payments AS MATERIALIZED (
-       SELECT entry.id, entry.run_id, entry.target, entry.currency, entry.settlement_date, entry.amount
-         FROM payroll_settlement_entries entry
-        WHERE NOT $5::boolean AND entry.company_id = $1 AND entry.kind = 'SETTLEMENT' AND entry.target LIKE 'salary:%'
-          AND NOT EXISTS (
-            SELECT 1 FROM payroll_settlement_entries reversal
-             WHERE reversal.company_id = $1 AND reversal.run_id = entry.run_id
-               AND reversal.reverses_id = entry.id AND reversal.kind = 'REVERSAL'
-          )
+       SELECT id,run_id,target,currency,settlement_date,amount,from_release
+         FROM payroll_verified_wage_payments WHERE NOT $5::boolean AND company_id=$1
        UNION ALL
-       SELECT id, run_id, target, currency, settlement_date, amount
+       SELECT id, run_id, target, currency, settlement_date, amount, true
        FROM (${VERIFIED_TRANSFERRED_WAGE_PAYMENTS}) transferred WHERE NOT $5::boolean
      ), candidate_runs AS (
        SELECT run.id, run.period_id, run.company_id, run.report_context, run.results, period.payment_date, period.end_date
@@ -155,7 +141,8 @@ export async function loadStatutoryFilingSource(
               OR EXISTS (SELECT 1 FROM payments p WHERE p.run_id = run.id AND p.settlement_date BETWEEN $2::date AND $3::date)) END)
      ), employee_payments AS (
        SELECT p.run_id, p.target, p.currency,
-              jsonb_agg(jsonb_build_object('id', p.id, 'date', p.settlement_date::text, 'amount', p.amount::text)
+              jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id', p.id, 'date', p.settlement_date::text,
+                'amount', p.amount::text,'release',CASE WHEN p.from_release THEN true END))
                 ORDER BY p.settlement_date, p.id) AS items,
               bool_or(p.settlement_date BETWEEN $2::date AND $3::date) AS in_range
          FROM payments p JOIN candidate_runs run ON run.id = p.run_id
@@ -171,7 +158,7 @@ export async function loadStatutoryFilingSource(
             (SELECT COALESCE(SUM((earning ->> 'amount')::numeric), 0)::text
                FROM jsonb_array_elements(result.lines) AS earning
               WHERE earning ->> 'category' = 'NON_CASH_BENEFIT') AS non_cash_benefits,
-            result.currency, COALESCE(result."wageAdjustment" ->> 'payable', result."netSalary") AS payable,
+            result.currency, result."netSalary" AS payable,
             result.report -> 'statutory' AS statutory,
             COALESCE(payment.items, '[]'::jsonb) AS payments,
             review.id AS review_id, review.allocations, review.settlement_ids, correction.amounts AS corrections,
@@ -186,31 +173,48 @@ export async function loadStatutoryFilingSource(
        LEFT JOIN payroll_payment_month_reviews review ON (review.company_id, review.run_id, review.employee_id)
          = (run.company_id, run.id, result."employeeId") AND review.withdrawn_at IS NULL AND NOT $5::boolean
        LEFT JOIN LATERAL (
-         SELECT jsonb_object_agg(scheme_code, jsonb_build_object('id', id, 'employee', employee, 'employer', employer, 'calculation', paye_calculation)) AS amounts
+         SELECT jsonb_object_agg(scheme_code, jsonb_build_object('id', id, 'employee', employee, 'employer', employer, 'calculation', paye_calculation)
+           || CASE WHEN payment_rule_evidence IS NULL THEN '{}'::jsonb
+                ELSE jsonb_build_object('payment_rules', payment_rule_evidence) END) AS amounts
            FROM (
              SELECT DISTINCT ON (scheme_code) id, scheme_code, corrected_employee::text AS employee,
-                    corrected_employer::text AS employer, paye_calculation
+                    corrected_employer::text AS employer, paye_calculation, payment_rule_evidence
                FROM payroll_statutory_corrections
               WHERE company_id = run.company_id AND source_run_id = run.id AND employee_id = result."employeeId"
                 AND currency = result.currency AND status = 'RECONCILED'
               ORDER BY scheme_code, id DESC
            ) latest
        ) correction ON true
-      WHERE $5::boolean OR payment.in_range OR (run.payment_date BETWEEN $2::date AND LEAST($3::date, $4::date)
-        AND (payment.items IS NULL OR (payment.items -> 0 ->> 'date')::date <= LEAST($3::date, $4::date)))
+      WHERE ($6::int IS NULL OR result."employeeId"=$6)
+        AND ($5::boolean OR payment.in_range OR (run.payment_date BETWEEN $2::date AND LEAST($3::date, $4::date)
+        AND (payment.items IS NULL OR (payment.items -> 0 ->> 'date')::date <= LEAST($3::date, $4::date))))
        UNION ALL
-       SELECT NULL::int, s.id, s.period_id, s.due_date::text, p.end_date::text,
+       SELECT NULL::int, s.id, s.period_id, s.due_date::text,
+              CASE WHEN $5::boolean THEN s.exit_date ELSE p.end_date END::text,
               s.employee_id, s.calculation #>> '{report,identity,number}', s.calculation #>> '{report,identity,name}',
               s.calculation ->> 'basicSalary', s.calculation ->> 'grossSalary',
               (SELECT COALESCE(SUM((earning ->> 'amount')::numeric),0)::text
                  FROM jsonb_array_elements(s.calculation -> 'lines') earning WHERE earning ->> 'category' = 'NON_CASH_BENEFIT'),
               s.currency, s.net_amount::text, s.calculation #> '{report,statutory}',
-              COALESCE(payment.items,'[]'::jsonb), review.id, review.allocations, review.payment_ids, NULL::jsonb,
+              COALESCE(payment.items,'[]'::jsonb), review.id, review.allocations, review.payment_ids, correction.amounts,
               s.calculation #>> '{report,nonStatutoryPreTax}'
        FROM payroll_exit_settlements s
        JOIN payroll_periods p ON (p.company_id,p.id)=(s.company_id,s.period_id)
        LEFT JOIN payroll_exit_payment_month_reviews review ON (review.company_id,review.settlement_id)=(s.company_id,s.id)
          AND review.withdrawn_at IS NULL
+       LEFT JOIN LATERAL (
+         SELECT jsonb_object_agg(scheme_code, jsonb_build_object('id', id, 'employee', employee, 'employer', employer)
+           || CASE WHEN payment_rule_evidence IS NULL THEN '{}'::jsonb
+                ELSE jsonb_build_object('payment_rules', payment_rule_evidence) END) AS amounts
+         FROM (
+           SELECT DISTINCT ON (scheme_code) id, scheme_code, corrected_employee::text AS employee,
+                  corrected_employer::text AS employer, payment_rule_evidence
+           FROM payroll_statutory_corrections
+           WHERE (company_id,source_settlement_id,employee_id)=(s.company_id,s.id,s.employee_id)
+             AND currency=s.currency AND status='RECONCILED'
+           ORDER BY scheme_code,id DESC
+         ) latest
+       ) correction ON true
        LEFT JOIN LATERAL (
          SELECT jsonb_agg(jsonb_build_object('id',entry.id,'date',entry.paid_on::text,'amount',entry.amount::text)
            ORDER BY entry.paid_on,entry.id) AS items,
@@ -221,9 +225,12 @@ export async function loadStatutoryFilingSource(
              WHERE (reversal.company_id,reversal.settlement_id,reversal.reverses_id)=(entry.company_id,entry.settlement_id,entry.id)
                AND reversal.kind='REVERSAL')
        ) payment ON true
-       WHERE NOT $5::boolean AND s.company_id=$1 AND s.route <> 'REGULAR' AND s.run_id IS NULL
+       WHERE s.company_id=$1 AND ($6::int IS NULL OR s.employee_id=$6) AND s.route <> 'REGULAR' AND s.run_id IS NULL
          AND s.status IN ('APPROVED','IN_PAYMENT','PAID') AND s.approved_at IS NOT NULL
-         AND (payment.in_range OR (payment.items IS NULL AND s.due_date BETWEEN $2::date AND LEAST($3::date,$4::date)))
+         AND (CASE WHEN $5::boolean THEN
+           s.status = 'PAID' AND s.exit_date BETWEEN $2::date AND $3::date
+           ELSE payment.in_range OR (payment.items IS NULL AND s.due_date BETWEEN $2::date AND LEAST($3::date,$4::date))
+         END)
        ORDER BY run_id, final_settlement_id, employee_id`,
     [
       companyId,
@@ -231,19 +238,19 @@ export async function loadStatutoryFilingSource(
       period.dateTo,
       period.today,
       period.bookedContributions,
+      employeeId ?? null,
     ],
   );
   return rows.map((row) => {
     const filing = { ...row };
     if (period.bookedContributions) {
       delete filing.non_statutory_pre_tax;
-      delete filing.final_settlement_id;
     } else {
       delete filing.period_end;
-      if (filing.final_settlement_id == null) delete filing.final_settlement_id;
       if (filing.non_statutory_pre_tax == null)
         delete filing.non_statutory_pre_tax;
     }
+    if (filing.final_settlement_id == null) delete filing.final_settlement_id;
     return filing;
   });
 }
@@ -280,6 +287,7 @@ export type FilingLine = {
   settlement_ids: number[];
   review_id: number | null;
   correction_id: number | null;
+  payment_rule_evidence?: Correction['payment_rules'];
 };
 
 function groupTotals(lines: FilingLine[], monthly: boolean) {
@@ -430,7 +438,9 @@ export function statutoryFilingSnapshot(
           contribution_month: date.slice(0, 7),
           contribution_date: date,
           pension_scheme_codes: [],
-          settlement_ids: [],
+          settlement_ids: row.final_settlement_id
+            ? row.payments.map(({ id }) => id)
+            : [],
           review_id: null,
           correction_id: correction?.id ?? null,
         });
@@ -452,7 +462,8 @@ export function statutoryFilingSnapshot(
     }
     const requiresReview =
       paymentsByMonth.size > 1 ||
-      ((row.final_settlement_id || row.payments.some(({ id }) => id < 0)) &&
+      ((row.final_settlement_id ||
+        row.payments.some(({ id, release }) => id < 0 || release)) &&
         !paymentsByMonth.has(scheduled_payment_date.slice(0, 7))) ||
       schemes.some(
         (line) =>
@@ -490,62 +501,23 @@ export function statutoryFilingSnapshot(
             },
           };
         });
+    const paidMonths = new Set(paymentsByMonth.keys());
     if (
       row.review_id &&
       (row.settlement_ids?.length !== row.payments.length ||
         row.payments.some(
           (payment) => !row.settlement_ids?.includes(payment.id),
         ) ||
-        schemes.some((line) => {
-          const parts = allocations.filter(
-            (allocation) => allocation.line.scheme_code === line.scheme_code,
-          );
-          const correction = row.corrections?.[line.scheme_code];
-          const assessed = correction?.calculation?.adjustments?.length
-            ? correction.calculation
-            : undefined;
-          const special = assessed?.separate_assessment ?? line.paye_special;
-          return (
-            !parts.length ||
-            Money.add(...parts.map((part) => part.line.employee_amount)) !==
-              Money.add(correction?.employee ?? line.employee_amount) ||
-            Money.add(...parts.map((part) => part.line.employer_amount)) !==
-              Money.add(correction?.employer ?? line.employer_amount) ||
-            (assessed &&
-              Money.add(
-                ...parts.map(
-                  (part) =>
-                    part.line.pay_cycle?.eligible_base ?? part.line.base_amount,
-                ),
-              ) !==
-                Money.add(
-                  line.pay_cycle
-                    ? assessed.eligible_base
-                    : assessed.assessed_base,
-                )) ||
-            !paymentMonthSpecialMatches(parts, special) ||
-            (assessed &&
-              paymentsByMonth.size > 1 &&
-              (Money.add(...parts.map((part) => part.basic_pay)) !==
-                Money.add(row.basic_pay, assessed.basic_pay_delta) ||
-                Money.add(...parts.map((part) => part.gross_pay)) !==
-                  Money.add(row.gross_pay, assessed.gross_pay_delta) ||
-                Money.add(...parts.map((part) => part.non_cash_benefits)) !==
-                  Money.add(
-                    row.non_cash_benefits,
-                    assessed.non_cash_benefits_delta,
-                  ) ||
-                Money.add(
-                  ...parts.map((part) => part.non_statutory_pre_tax),
-                ) !==
-                  Money.add(
-                    row.non_statutory_pre_tax,
-                    assessed.pre_tax_deductions_delta,
-                  ))) ||
-            (line.scheme_type === Scheme.INCOME_TAX &&
-              parts.some((part) => !paymentsByMonth.has(part.date.slice(0, 7))))
-          );
-        }))
+        schemes.some(
+          (line) =>
+            !paymentMonthReviewMatches(
+              line,
+              allocations,
+              row.corrections?.[line.scheme_code],
+              paidMonths,
+              row,
+            ),
+        ))
     ) {
       issue('PAYMENT_MONTH_REVIEW_OUTDATED');
       continue;
@@ -581,6 +553,11 @@ export function statutoryFilingSnapshot(
       const assessed = calculation?.adjustments?.length
         ? calculation
         : undefined;
+      const paymentRules = row.corrections?.[
+        line.scheme_code
+      ]?.payment_rules?.filter(
+        (rule) => rule.date.slice(0, 7) === paymentDate.slice(0, 7),
+      );
       lines.push({
         ...identity,
         employee_name: row.employee_name ?? null,
@@ -667,6 +644,7 @@ export function statutoryFilingSnapshot(
           .map(({ id }) => id),
         review_id: row.review_id,
         correction_id: row.corrections?.[line.scheme_code]?.id ?? null,
+        ...(paymentRules?.length && { payment_rule_evidence: paymentRules }),
       });
     }
   }

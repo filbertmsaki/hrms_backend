@@ -86,6 +86,15 @@ export function salaryComponentProblems(input: ComponentRuleInput) {
   const method = input.calculation_method;
   const attendance = input.calculation_config?.attendance_metric;
   if (
+    input.calculation_config?.period_input_source &&
+    (!earning ||
+      method !== SalaryComponentCalculationEnum.VARIABLE ||
+      input.allow_employee_override)
+  )
+    problems.push(
+      'A payroll input source requires a variable earning without employee overrides.',
+    );
+  if (
     attendance &&
     (!earning ||
       method !==

@@ -1,6 +1,7 @@
 import type { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { EmploymentTypeEnum } from '../../employees/enums/employment-type.enum';
 import type { SalaryComponent } from '../entities/salary-component.entity';
+import type { PayrollRunResult } from '../entities/payroll-run.entity';
 import {
   PayrollFrequencyEnum,
   PayrollProrationMethodEnum as Method,
@@ -13,6 +14,7 @@ import {
   calculatePayrollProration,
   periodPayableDates,
 } from './payroll-proration';
+import { correctedBasicEntitlement } from './payroll-arrears.service';
 import {
   buildSalaryBreakdown,
   type StructureLineWithComponent,
@@ -27,6 +29,45 @@ const salary = (
   ({ effectiveFrom, effectiveTo, baseSalary }) as EmployeeCompensationVersion;
 
 describe('payroll proration', () => {
+  it('replays a partial historical salary change across the original working dates and salary versions', () => {
+    const from = '2026-05-04';
+    const to = '2026-05-08';
+    const original = calculatePayrollProration(
+      { startDate: from, endDate: to },
+      { from, to },
+      null,
+      [salary(from, '1000', '2026-05-05'), salary('2026-05-06', '2000')],
+      Method.WORKING_DAYS,
+      (day) => (day === '2026-05-06' ? 'Company holiday' : null),
+    );
+    const run = {
+      currency: 'TZS',
+      basicSalary: original.basicSalary,
+      proration: original.snapshot,
+      compensationVersionIds: [1, 2],
+    } as PayrollRunResult;
+    const change = {
+      currency: 'TZS',
+      baseSalary: '3000',
+      effectiveFrom: '2026-05-05',
+      effectiveTo: '2026-05-07',
+    };
+    expect(original.basicSalary).toBe('1500.00');
+    expect(correctedBasicEntitlement(run, change)).toEqual({
+      corrected: '2250.00',
+      split: true,
+    });
+    expect(
+      correctedBasicEntitlement(
+        {
+          ...run,
+          proration: { ...original.snapshot, historicalBasis: undefined },
+        },
+        change,
+      ),
+    ).toBeNull();
+  });
+
   it.each([
     [
       PayrollFrequencyEnum.MONTHLY,

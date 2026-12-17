@@ -28,6 +28,28 @@ export type PaymentMonthReview = {
 
 type StatutoryAmounts = { employee: string; employer: string };
 
+type AssessedAmounts = {
+  adjustments?: unknown[];
+  eligible_base: string;
+  assessed_base: string;
+  basic_pay_delta?: string;
+  gross_pay_delta?: string;
+  non_cash_benefits_delta?: string;
+  pre_tax_deductions_delta?: string;
+  separate_assessment?: StatutoryLine['paye_special'];
+};
+
+export type PaymentMonthCorrectionAmounts = StatutoryAmounts & {
+  calculation?: AssessedAmounts | null;
+};
+
+type PaymentMonthEarnings = {
+  basic_pay?: string | null;
+  gross_pay?: string | null;
+  non_cash_benefits?: string | null;
+  non_statutory_pre_tax?: string | null;
+};
+
 // A transferred wage remains part of its original locked run. Preserve each
 // verified exit payment date so Finance can allocate withholding if it spans
 // months. Show the transferred principal once, once all exit cash is verified.
@@ -279,6 +301,68 @@ export function paymentMonthSpecialMatches(
       Money.add(expected?.withholding) &&
     Money.add(...parts.map(({ line }) => line.paye_special?.taxable_base)) ===
       Money.add(expected?.taxable_base)
+  );
+}
+
+export function paymentMonthReviewMatches(
+  original: StatutoryLine,
+  allocations: readonly PaymentMonthAllocation[],
+  correction: PaymentMonthCorrectionAmounts | undefined,
+  paidMonths: ReadonlySet<string>,
+  earnings: PaymentMonthEarnings,
+) {
+  const parts = allocations.filter(
+    ({ line }) => line.scheme_code === original.scheme_code,
+  );
+  const assessed = correction?.calculation?.adjustments?.length
+    ? correction.calculation
+    : undefined;
+  if (
+    !parts.length ||
+    Money.add(...parts.map(({ line }) => line.employee_amount)) !==
+      Money.add(correction?.employee ?? original.employee_amount) ||
+    Money.add(...parts.map(({ line }) => line.employer_amount)) !==
+      Money.add(correction?.employer ?? original.employer_amount) ||
+    !paymentMonthSpecialMatches(
+      parts,
+      assessed?.separate_assessment ?? original.paye_special,
+    ) ||
+    (original.scheme_type === StatutorySchemeTypeEnum.INCOME_TAX &&
+      parts.some(({ date }) => !paidMonths.has(date.slice(0, 7))))
+  )
+    return false;
+  if (!assessed) return true;
+
+  const eligibleBase = Money.add(
+    ...parts.map(
+      ({ line }) => line.pay_cycle?.eligible_base ?? line.base_amount,
+    ),
+  );
+  if (
+    eligibleBase !==
+    Money.add(
+      original.pay_cycle ? assessed.eligible_base : assessed.assessed_base,
+    )
+  )
+    return false;
+  return (
+    paidMonths.size <= 1 ||
+    (Money.add(...parts.map(({ basic_pay }) => basic_pay)) ===
+      Money.add(earnings.basic_pay, assessed.basic_pay_delta) &&
+      Money.add(...parts.map(({ gross_pay }) => gross_pay)) ===
+        Money.add(earnings.gross_pay, assessed.gross_pay_delta) &&
+      Money.add(...parts.map(({ non_cash_benefits }) => non_cash_benefits)) ===
+        Money.add(
+          earnings.non_cash_benefits,
+          assessed.non_cash_benefits_delta,
+        ) &&
+      Money.add(
+        ...parts.map(({ non_statutory_pre_tax }) => non_statutory_pre_tax),
+      ) ===
+        Money.add(
+          earnings.non_statutory_pre_tax,
+          assessed.pre_tax_deductions_delta,
+        ))
   );
 }
 

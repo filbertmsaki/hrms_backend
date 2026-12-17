@@ -22,6 +22,7 @@ import {
 import { PublishedPayslip } from '../src/modules/hr/payroll/entities/published-payslip.entity';
 import { PayrollPeriodStatusEnum } from '../src/modules/hr/payroll/payroll.enums';
 import { generateMonthlyPeriods } from '../src/modules/hr/payroll/services/payroll-period-generator';
+import { payrollBusinessDate } from '../src/modules/hr/payroll/services/payroll-setup.helpers';
 import { PayrollWageAdjustmentsService } from '../src/modules/hr/payroll/services/payroll-wage-adjustments.service';
 import { capturePriorPayroll } from '../src/modules/hr/payroll/services/final-settlement-correction';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
@@ -47,8 +48,33 @@ describe('Payroll wage holds and releases (real Postgres)', () => {
 
   afterAll(async () => {
     if (db?.isInitialized && companies.length) {
+      await db.transaction(async (manager) => {
+        await manager.query(
+          'ALTER TABLE payroll_wage_release_receipts DISABLE TRIGGER payroll_wage_release_receipt_immutable',
+        );
+        await manager.query(
+          'DELETE FROM payroll_wage_release_receipts WHERE company_id=ANY($1::int[])',
+          [companies],
+        );
+        await manager.query(
+          'ALTER TABLE payroll_wage_release_receipts ENABLE TRIGGER payroll_wage_release_receipt_immutable',
+        );
+        await manager.query(
+          'ALTER TABLE payroll_arrears_allocations DISABLE TRIGGER payroll_arrears_allocation_immutable',
+        );
+        await manager.query(
+          'DELETE FROM payroll_arrears_allocations WHERE company_id=ANY($1::int[])',
+          [companies],
+        );
+        await manager.query(
+          'ALTER TABLE payroll_arrears_allocations ENABLE TRIGGER payroll_arrears_allocation_immutable',
+        );
+      });
       for (const table of [
         'payroll_wage_adjustments',
+        'payroll_wage_hold_policies',
+        'payroll_arrears',
+        'payroll_arrears_policies',
         'payroll_settlement_entries',
         'published_payslips',
         'payroll_runs',
@@ -198,11 +224,11 @@ describe('Payroll wage holds and releases (real Postgres)', () => {
       .getRepository(PayrollCalendar)
       .findOneByOrFail({ companyId: company.id });
     await db.getRepository(PayrollPeriod).delete({ companyId: company.id });
-    const [november, december, january] = await db
+    const [october, november, december, january] = await db
       .getRepository(PayrollPeriod)
       .save(
         generateMonthlyPeriods({
-          startDate: '2025-11-01',
+          startDate: '2025-10-01',
           endDate: '2026-01-31',
           cutoffDay: 20,
           paymentDay: 25,
@@ -213,6 +239,60 @@ describe('Payroll wage holds and releases (real Postgres)', () => {
           status: PayrollPeriodStatusEnum.OPEN,
         })),
       );
+    await db
+      .getRepository(PayrollPeriod)
+      .update(october.id, { status: PayrollPeriodStatusEnum.CLOSED });
+    const syntheticLimit =
+      (Date.parse(payrollBusinessDate()) - Date.parse(november.paymentDate)) /
+      86400000;
+    const policyPath = '/api/payroll/runs/wage-hold-policies';
+    const rule = (
+      await call()
+        .post(policyPath)
+        .set('Authorization', maker.authorization)
+        .send({
+          jurisdiction: 'TZ_MAINLAND',
+          code: 'FIXTURE_ORDER',
+          effective_from: '2025-11-01',
+          authority_reference: 'Fictional authority for verified payment delay',
+          max_percent: '50.00',
+          max_days: syntheticLimit,
+          evidence_required: false,
+          allow_arrears: true,
+        })
+        .expect(201)
+    ).body;
+    const approvePolicy = (authorization: string) =>
+      call()
+        .post(policyPath + '/' + rule.id + '/approve')
+        .set('Authorization', authorization);
+    await approvePolicy(maker.authorization).expect(403);
+    await approvePolicy(finance.authorization).expect(201);
+    const [arrearsPolicy] = await db.query(
+      `
+      INSERT INTO payroll_arrears_policies
+        (company_id,jurisdiction,effective_from,automatic_salary,treatment_reference,configured_by)
+      VALUES ($1,'TZ_MAINLAND','2025-10-01',false,'Fixture treatment',$2) RETURNING id
+    `,
+      [company.id, maker.membershipId],
+    );
+    const [arrears] = await db.query(
+      `
+      INSERT INTO payroll_arrears (company_id,employee_id,source_period_id,start_period_id,source_module,
+        source_reference,earning_code,component_code,currency,original,corrected,previously_adjusted,amount,
+        reason,status,prepared_by,decided_by)
+      VALUES ($1,$2,$3,$4,'COMPENSATION','FIXTURE-ARREARS','BASIC','ARREARS','TZS',
+        0,200000,0,200000,'Synthetic arrears','APPROVED',$5,$6) RETURNING id
+    `,
+      [
+        company.id,
+        employee.id,
+        october.id,
+        november.id,
+        maker.membershipId,
+        finance.membershipId,
+      ],
+    );
     const list = (period: PayrollPeriod, authorization = maker.authorization) =>
       call()
         .get(`${endpoint(period)}/wage-adjustments`)
@@ -222,6 +302,7 @@ describe('Payroll wage holds and releases (real Postgres)', () => {
       reference: string,
       value: string,
       sourceHold?: number,
+      direct = false,
     ) =>
       call()
         .post(`${endpoint(period)}/wage-adjustments`)
@@ -229,6 +310,14 @@ describe('Payroll wage holds and releases (real Postgres)', () => {
         .send({
           employee_id: employee.id,
           source_hold_id: sourceHold,
+          ...(sourceHold
+            ? { direct_release: direct }
+            : {
+                policy_id: rule.id,
+                review_on: '2025-11-26',
+                release_due_on: payrollBusinessDate(),
+                protect_arrears: true,
+              }),
           mode: 'AMOUNT',
           value,
           currency: 'TZS',
@@ -278,6 +367,22 @@ describe('Payroll wage holds and releases (real Postgres)', () => {
           ],
           recoveries: [],
           journal: [],
+          ...(period.id === november.id && {
+            arrears: [
+              {
+                arrearsId: arrears.id,
+                policyId: arrearsPolicy.id,
+                sourcePeriodId: october.id,
+                sourcePeriod: october.name,
+                sourceModule: 'COMPENSATION',
+                reference: 'FIXTURE-ARREARS',
+                componentCode: 'ARREARS',
+                componentName: 'Salary arrears',
+                amount: '200000.00',
+                outstandingAfter: '0.00',
+              },
+            ],
+          }),
         };
         await wages.apply(manager, period, [result]);
         const repository = manager.getRepository(PayrollRun);
@@ -307,6 +412,14 @@ describe('Payroll wage holds and releases (real Postgres)', () => {
         });
         result.publishedPayslipId = payslip.id;
         await wages.post(manager, run);
+        if (result.arrears?.length)
+          await manager.query(
+            `
+            INSERT INTO payroll_arrears_allocations(company_id,arrears_id,run_id,policy_id,amount)
+            VALUES ($1,$2,$3,$4,'200000.00')
+          `,
+            [company.id, arrears.id, run.id, arrearsPolicy.id],
+          );
         await repository.save(run);
         await manager
           .getRepository(PayrollPeriod)
@@ -339,13 +452,35 @@ describe('Payroll wage holds and releases (real Postgres)', () => {
     await list(november, outsider.authorization).expect(404);
     await approve(november, hold.id, maker.authorization).expect(403);
     await approve(november, hold.id).expect(201);
+    await expect(post(november)).rejects.toThrow('employee notice');
+    await call()
+      .post(endpoint(november) + '/wage-adjustments/' + hold.id + '/notice')
+      .set('Authorization', finance.authorization)
+      .send({
+        delivered_on: '2025-11-24',
+        reference: 'Fictional delivery receipt',
+      })
+      .expect(201);
     const original = await post(november);
     expect(original.results[0]).toMatchObject({
       netSalary: '1000000.00',
       totalDeductions: '200000.00',
-      wageAdjustment: { payable: '600000.00' },
+      wageAdjustment: {
+        payable: '600000.00',
+        hold: {
+          protectedArrears: '200000.00',
+          releaseDueOn: payrollBusinessDate(),
+        },
+      },
     });
+    const arrearsStatus = () =>
+      db.query(
+        'SELECT paid FROM payroll_arrears_allocation_status WHERE company_id=$1 AND arrears_id=$2',
+        [company.id, arrears.id],
+      );
+    expect(await arrearsStatus()).toEqual([{ paid: false }]);
     await payment(november, 'NOV-PAYMENT', '600000.00').expect(201);
+    expect(await arrearsStatus()).toEqual([{ paid: true }]);
     expect(
       (await payslipDetail(original).expect(200)).body.wagePayment,
     ).toEqual({
@@ -451,7 +586,7 @@ describe('Payroll wage holds and releases (real Postgres)', () => {
     );
     await payment(december, 'DEC-REISSUE', '250000.00').expect(201);
     const finalRelease = (
-      await adjust(january, 'JAN-RELEASE', '150000.00', hold.id).expect(201)
+      await adjust(january, 'JAN-RELEASE', '100000.00', hold.id).expect(201)
     ).body as { id: number };
     await approve(january, finalRelease.id).expect(201);
     for (const [period, run] of [
@@ -483,19 +618,19 @@ describe('Payroll wage holds and releases (real Postgres)', () => {
       netSalary: '0.00',
       totalDeductions: '0.00',
       wageAdjustment: {
-        payable: '150000.00',
+        payable: '100000.00',
         releases: [
           { holdReference: 'NOV-HOLD', originalPeriod: november.name },
         ],
       },
     });
-    await payment(january, 'JAN-PAYMENT', '150000.00').expect(201);
+    await payment(january, 'JAN-PAYMENT', '100000.00').expect(201);
     expect(
       (await payslipDetail(releaseOnly).expect(200)).body.wagePayment,
     ).toEqual({
-      confirmedPayroll: '150000.00',
+      confirmedPayroll: '100000.00',
       heldBalance: null,
-      confirmedReleases: { [finalRelease.id]: '150000.00' },
+      confirmedReleases: { [finalRelease.id]: '100000.00' },
     });
     await call()
       .get(
@@ -509,6 +644,66 @@ describe('Payroll wage holds and releases (real Postgres)', () => {
       .set('Authorization', treasury.authorization)
       .send({ expected_version: releaseOnly.version })
       .expect(201);
+    const directRelease = (
+      await adjust(
+        november,
+        'DIRECT-RELEASE',
+        '50000.00',
+        hold.id,
+        true,
+      ).expect(201)
+    ).body;
+    await approve(november, directRelease.id).expect(201);
+    const directReceipt = (
+      reference: string,
+      extra = {},
+      authorization = treasury.authorization,
+    ) =>
+      call()
+        .post(
+          endpoint(november) +
+            '/wage-adjustments/' +
+            directRelease.id +
+            '/receipts',
+        )
+        .set('Authorization', authorization)
+        .send({
+          paid_on: payrollBusinessDate(),
+          amount: '50000.00',
+          reference,
+          evidence: 'Synthetic Treasury receipt',
+          ...extra,
+        });
+    await directReceipt('DIRECT-DENIED', {}, finance.authorization).expect(403);
+    await directReceipt('DIRECT-FAILED', { failed: true }).expect(201);
+    expect(
+      (await directReceipt('DIRECT-RECEIPT').expect(201)).body.paid_amount,
+    ).toBe('50000.00');
+    await directReceipt('DIRECT-RECEIPT').expect(201);
+    const activeReceipts = await db.query(
+      'SELECT id FROM payroll_wage_release_receipts WHERE company_id=$1 AND reference=$2',
+      [company.id, 'DIRECT-RECEIPT'],
+    );
+    expect(
+      (
+        await directReceipt('DIRECT-REVERSED', {
+          reverses_id: activeReceipts[0].id,
+        }).expect(201)
+      ).body.paid_amount,
+    ).toBe('0.00');
+    expect(
+      (await directReceipt('DIRECT-REISSUE').expect(201)).body.paid_amount,
+    ).toBe('50000.00');
+    const attributed = await db.query(
+      'SELECT reference,amount::text,from_release FROM payroll_verified_wage_payments WHERE company_id=$1 AND run_id=$2 ORDER BY settlement_date,id',
+      [company.id, original.id],
+    );
+    expect(attributed).toEqual([
+      { reference: 'NOV-PAYMENT', amount: '600000.00', from_release: false },
+      { reference: 'DEC-REISSUE', amount: '250000.00', from_release: true },
+      { reference: 'JAN-PAYMENT', amount: '100000.00', from_release: true },
+      { reference: 'DIRECT-REISSUE', amount: '50000.00', from_release: true },
+    ]);
     expect(
       (await payslipDetail(original).expect(200)).body.wagePayment,
     ).toEqual({

@@ -193,6 +193,7 @@ export enum GlAccountTypeEnum {
   LIABILITY = 'LIABILITY',
   ASSET = 'ASSET',
   BANK = 'BANK',
+  EQUITY = 'EQUITY',
 }
 
 /** Postings that are not a salary component. */

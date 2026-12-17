@@ -153,6 +153,11 @@ export class GenerateSalaryArrearsDto {
 
 export class ReconcileEarningSourceDto extends CreatePayrollArrearsDto {
   @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  earned_on?: string;
+
+  @IsOptional()
   @IsInt()
   @Min(1)
   recovery_category_id?: number;
@@ -163,8 +168,18 @@ export class ReconcileHistoricalHrSourceDto {
   @Min(1)
   employee_id: number;
 
-  @IsIn(['ATTENDANCE', 'LEAVE'])
-  source: 'ATTENDANCE' | 'LEAVE';
+  @IsIn(['ATTENDANCE', 'LEAVE', 'OVERTIME'])
+  source: 'ATTENDANCE' | 'LEAVE' | 'OVERTIME';
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  source_period_id?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  overtime_request_id?: number;
 
   @IsOptional()
   @IsInt()

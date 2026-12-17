@@ -42,13 +42,16 @@ export function employeeStatutoryReadiness(
   );
   const healthIssues = [
     ...healthMemberships
-      .filter(
-        (item) =>
-          !verified(item) ||
-          (health.find((scheme) => scheme.schemeCode === item.schemeCode)
-            ?.membershipNumberRequired &&
-            !item.membershipNumber),
-      )
+      .filter((item) => {
+        const scheme = health.find(
+          ({ schemeCode }) => schemeCode === item.schemeCode,
+        );
+        return (
+          !scheme?.eligibilityRules?.employer_exemption_reference &&
+          (!verified(item) ||
+            (scheme?.membershipNumberRequired && !item.membershipNumber))
+        );
+      })
       .map((item) => item.schemeCode),
     ...health
       .filter(

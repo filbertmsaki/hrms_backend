@@ -573,6 +573,11 @@ export class StatutoryPayCycleRuleDto {
 
 export class StatutoryEligibilityRulesDto {
   @IsOptional()
+  @Matches(/\S/)
+  @MaxLength(255)
+  employer_exemption_reference?: string | null;
+
+  @IsOptional()
   @IsInt()
   @Min(1)
   minimum_employer_headcount?: number | null;
@@ -849,6 +854,11 @@ import {
 } from '../benefit-valuation';
 
 export class SalaryComponentCalculationConfigDto {
+  @IsOptional()
+  @Transform(toCode)
+  @Matches(/^[A-Z0-9][A-Z0-9_-]{0,19}$/)
+  period_input_source?: string | null;
+
   @IsOptional()
   @IsIn(benefitValuationKinds)
   benefit_valuation?: BenefitValuationKind | null;

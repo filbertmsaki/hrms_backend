@@ -1,5 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
-import { DataSource, In, LessThanOrEqual } from 'typeorm';
+import { DataSource, type EntityManager, In, LessThanOrEqual } from 'typeorm';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   HR_DOC_GRID,
   HR_DOC_NOT_RECORDED,
@@ -44,6 +45,14 @@ import {
 } from '../payroll.enums';
 import type { FinancePayslip } from './published-payslip.service';
 import { PayrollMoney } from './payroll-money.util';
+import {
+  defaultPayslipPolicy,
+  payslipAdjustments,
+  type PayslipAdjustment,
+  type PayslipPolicy,
+  type PayslipPresentation,
+  type PayslipRunFacts,
+} from './payslip-issuance.types';
 
 const DEFAULT_TIMEZONE = 'Africa/Dar_es_Salaam';
 
@@ -95,13 +104,6 @@ const DEDUCTION_CATEGORIES = new Set<string>([
 const ROW_H = 16;
 const AMOUNT_W = 84;
 
-type PayslipAdjustment = {
-  kind: 'Arrears' | 'Recovery';
-  label: string;
-  amount: string;
-  remaining: string;
-};
-
 /** "1234567.5" → "1,234,567.50" (exact string arithmetic, no float). */
 export function payslipAmount(amount: string): string {
   const negative = amount.trim().startsWith('-');
@@ -151,7 +153,7 @@ function orNot(value: string | null | undefined): string {
 function maskAccount(number: string | null | undefined): string | null {
   const digits = (number ?? '').replace(/\s+/g, '');
   if (!digits) return null;
-  return digits.length <= 4 ? digits : `**** ${digits.slice(-4)}`;
+  return digits.length <= 4 ? '****' : `**** ${digits.slice(-4)}`;
 }
 
 function monthBounds(period: string) {
@@ -179,11 +181,13 @@ export class MyPayslipPdfService {
     employeeId: number,
     period: string,
     now = new Date(),
+    manager = this.dataSource.manager,
+    dates?: { start: string; end: string },
   ): Promise<PayslipPdfContext> {
-    const manager = this.dataSource.manager;
-    const { start, end } = monthBounds(period);
-    const [company, employee, enrollments, memberships] = await Promise.all([
-      manager.getRepository(Company).findOneBy({ id: companyId }),
+    const { start, end } = dates ?? monthBounds(period);
+    const loadCompany = () =>
+      manager.getRepository(Company).findOneBy({ id: companyId });
+    const loadEmployee = () =>
       manager.getRepository(Employee).findOne({
         where: { id: employeeId, company_id: companyId },
         relations: {
@@ -192,7 +196,8 @@ export class MyPayslipPdfService {
           primary_branch: true,
           identifications: true,
         },
-      }),
+      });
+    const loadEnrollments = () =>
       manager.getRepository(EmployeePayrollEnrollment).find({
         where: {
           companyId,
@@ -205,12 +210,26 @@ export class MyPayslipPdfService {
         },
         relations: { bankAccount: true },
         order: { effectiveFrom: 'DESC' },
-      }),
+      });
+    const loadMemberships = () =>
       manager.getRepository(EmployeeStatutoryMembership).find({
         where: { companyId, employeeId, effectiveFrom: LessThanOrEqual(end) },
         order: { effectiveFrom: 'DESC' },
-      }),
-    ]);
+      });
+    const [company, employee, enrollments, memberships] = manager.queryRunner
+      ?.isTransactionActive
+      ? ([
+          await loadCompany(),
+          await loadEmployee(),
+          await loadEnrollments(),
+          await loadMemberships(),
+        ] as const)
+      : await Promise.all([
+          loadCompany(),
+          loadEmployee(),
+          loadEnrollments(),
+          loadMemberships(),
+        ]);
 
     const brand = brandingFromCompanyMetadata(
       company?.name ?? 'Employer',
@@ -251,7 +270,8 @@ export class MyPayslipPdfService {
       const member = current.find(
         (m) => pensionCodes.has(m.schemeCode) && m.membershipNumber,
       );
-      if (member) pension = `${member.schemeCode} · ${member.membershipNumber}`;
+      if (member)
+        pension = `${member.schemeCode} · ${maskAccount(member.membershipNumber) ?? 'On record'}`;
     }
 
     const tin = employee?.identifications?.find(
@@ -279,7 +299,7 @@ export class MyPayslipPdfService {
         department: employee?.primary_department?.name ?? null,
         branch: employee?.primary_branch?.name ?? null,
         hireDate: employee?.hire_date ?? null,
-        taxId: tin?.identification_number ?? null,
+        taxId: maskAccount(tin?.identification_number),
         pension,
         paymentMethod: enrollment ? humanize(enrollment.paymentMethod) : null,
         bankAccount,
@@ -288,28 +308,113 @@ export class MyPayslipPdfService {
     };
   }
 
+  async capture(
+    manager: EntityManager,
+    companyId: number,
+    employeeId: number,
+    period: string,
+    template: PayslipPolicy,
+    facts?: PayslipRunFacts,
+  ): Promise<PayslipPresentation> {
+    const context = await this.context(
+      companyId,
+      employeeId,
+      period,
+      new Date(),
+      manager,
+      facts,
+    );
+    const { logo, generatedAt, ...metadata } = context;
+    const logoDigest = logo
+      ? createHash('sha256').update(logo).digest('hex')
+      : null;
+    if (logoDigest) {
+      await manager.query(
+        `INSERT INTO payroll_payslip_logos(company_id,digest,bytes)
+        VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,
+        [companyId, logoDigest, logo],
+      );
+    }
+    const result = facts?.result;
+    const identity = result?.report?.identity;
+    const dimensions = result?.accountingDimensions;
+    return {
+      ...metadata,
+      logoDigest,
+      capturedAt: generatedAt.toISOString(),
+      template,
+      employee: {
+        ...metadata.employee,
+        ...(identity && {
+          name: identity.name,
+          employeeNo: identity.number,
+          hireDate: identity.hireDate,
+        }),
+        ...(dimensions && {
+          branch: dimensions.branch,
+          department: dimensions.department,
+        }),
+      },
+      adjustments: payslipAdjustments(result),
+      gradeVersions: result?.gradeVersions,
+    };
+  }
+
+  async frozenContext(
+    companyId: number,
+    presentation: PayslipPresentation,
+  ): Promise<PayslipPdfContext> {
+    const [logo] = presentation.logoDigest
+      ? await this.dataSource.query<{ bytes: Buffer }[]>(
+          'SELECT bytes FROM payroll_payslip_logos WHERE (company_id,digest)=($1,$2)',
+          [companyId, presentation.logoDigest],
+        )
+      : [];
+    return {
+      branding: presentation.branding,
+      employee: presentation.employee,
+      timezone: presentation.timezone,
+      generatedAt: new Date(presentation.capturedAt),
+      logo: logo?.bytes ?? null,
+    };
+  }
+
   async render(
     payslip: FinancePayslip,
     context: PayslipPdfContext,
     adjustments: PayslipAdjustment[] = [],
+    password?: string,
   ): Promise<Buffer> {
+    const template = payslip.template ?? defaultPayslipPolicy;
     const proration = payslip.proration;
     const submonthly =
       proration?.frequency === PayrollFrequencyEnum.WEEKLY ||
       proration?.frequency === PayrollFrequencyEnum.FORTNIGHTLY;
-    const periodLabel = submonthly
-      ? `${shortDate(proration.periodStart)} – ${shortDate(proration.periodEnd)}`
-      : payslipPeriodLabel(payslip.period);
+    const periodLabel =
+      payslip.statementStart && payslip.statementEnd
+        ? `${shortDate(payslip.statementStart)} – ${shortDate(payslip.statementEnd)}`
+        : submonthly
+          ? `${shortDate(proration.periodStart)} – ${shortDate(proration.periodEnd)}`
+          : payslipPeriodLabel(payslip.period);
     const { doc, finished } = createHrA4Document({
-      title: `Payslip ${periodLabel} – ${payslip.reference}`,
+      title: `${template.title} ${periodLabel} – ${payslip.reference}`,
       author: context.branding.companyName,
-      subject: `Payslip for ${context.employee.name}, ${periodLabel}`,
+      subject: template.title,
+      ...(password && {
+        protection: {
+          userPassword: password,
+          ownerPassword: randomBytes(32).toString('hex'),
+        },
+      }),
     });
 
     const meta: Array<[string, string]> = [
       ['Reference', payslip.reference],
       ['Pay period', periodLabel],
       ['Status', paymentStatusLabel(payslip.paymentStatus)],
+      ...(payslip.issuanceRevision && payslip.issuanceRevision > 1
+        ? [['Issue', String(payslip.issuanceRevision)] as [string, string]]
+        : []),
     ];
     if (payslip.paymentDate)
       meta.push(['Pay date', shortDate(payslip.paymentDate) ?? '']);
@@ -317,7 +422,7 @@ export class MyPayslipPdfService {
       doc,
       { ...context.branding, logo: context.logo },
       meta,
-      'Payslip',
+      template.title,
     );
 
     let section = 0;
@@ -330,22 +435,30 @@ export class MyPayslipPdfService {
         { label: 'Employee name', value: e.name, strong: true },
         { label: 'Employee number', value: orNot(e.employeeNo), strong: true },
       ],
-      [
-        { label: 'Position', value: orNot(e.position) },
-        { label: 'Department', value: orNot(e.department) },
-      ],
-      [
-        { label: 'Branch / office', value: orNot(e.branch) },
-        { label: 'Date of joining', value: orNot(shortDate(e.hireDate)) },
-      ],
-      [
-        { label: 'TIN', value: orNot(e.taxId) },
-        { label: 'Pension no.', value: orNot(e.pension) },
-      ],
-      [
-        { label: 'Payment method', value: orNot(e.paymentMethod) },
-        { label: 'Bank account', value: orNot(e.bankAccount) },
-      ],
+      ...(template.layout === 'COMPACT'
+        ? []
+        : ([
+            [
+              { label: 'Position', value: orNot(e.position) },
+              { label: 'Department', value: orNot(e.department) },
+            ],
+            [
+              { label: 'Branch / office', value: orNot(e.branch) },
+              { label: 'Date of joining', value: orNot(shortDate(e.hireDate)) },
+            ],
+            [
+              { label: 'TIN', value: orNot(e.taxId) },
+              { label: 'Pension no.', value: orNot(e.pension) },
+            ],
+          ] as HrGridRow[])),
+      ...(template.showPaymentDetails
+        ? ([
+            [
+              { label: 'Payment method', value: orNot(e.paymentMethod) },
+              { label: 'Bank account', value: orNot(e.bankAccount) },
+            ],
+          ] as HrGridRow[])
+        : []),
     ];
     drawHrGridSection(doc, next('Employee Information'), employeeRows);
 
@@ -440,7 +553,12 @@ export class MyPayslipPdfService {
             ...(hold
               ? [
                   {
-                    label: `Salary held (${hold.reference})`,
+                    label: [
+                      `Salary held (${hold.reference})`,
+                      hold.releaseDueOn && `Release due ${hold.releaseDueOn}`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · '),
                     amount: hold.amount,
                   },
                 ]
@@ -570,6 +688,30 @@ export class MyPayslipPdfService {
       );
     }
 
+    for (const total of payslip.ytd ?? []) {
+      this.amountTable(
+        doc,
+        next(
+          `${total.basis === 'FINANCIAL' ? 'Financial' : 'Calendar'} year to date (${payslip.currency})`,
+        ),
+        [
+          {
+            title: `${shortDate(total.from)} to ${shortDate(total.through)}${total.openingEntries ? ' • Includes opening balances' : ''}`,
+            rows: [
+              { label: 'Gross pay', amount: total.gross },
+              { label: 'Taxable pay', amount: total.taxable },
+              { label: 'PAYE', amount: total.paye },
+              {
+                label: 'Employee contributions',
+                amount: total.employeeContributions,
+              },
+            ],
+            total: { label: 'Net pay', amount: total.net },
+          },
+        ],
+      );
+    }
+    if (template.footer) drawHrNote(doc, template.footer);
     drawHrNote(
       doc,
       'This payslip is computer-generated from the approved payroll and is valid without a signature. It is confidential to the employee named above; report any discrepancy to Human Resources.',
@@ -578,7 +720,9 @@ export class MyPayslipPdfService {
     drawHrFooters(doc, {
       companyName: context.branding.companyName,
       referenceLabel: `Payslip reference: ${payslip.reference}`,
-      generatedLabel: `Generated ${formatHrGeneratedAt(context.generatedAt, context.timezone)}`,
+      generatedLabel: payslip.releasedAt
+        ? `Released ${formatHrGeneratedAt(new Date(payslip.releasedAt), context.timezone)}`
+        : `Generated ${formatHrGeneratedAt(context.generatedAt, context.timezone)}`,
     });
     doc.end();
     return finished;
@@ -587,7 +731,8 @@ export class MyPayslipPdfService {
   async adjustments(
     companyId: number,
     employeeId: number,
-    payslip: FinancePayslip,
+    payslip: Pick<FinancePayslip, 'id' | 'reference' | 'payrollRunId'>,
+    manager = this.dataSource.manager,
   ): Promise<PayslipAdjustment[]> {
     const reference = /^RUN-(\d+)-(\d+)$/.exec(payslip.reference);
     const runId =
@@ -596,7 +741,7 @@ export class MyPayslipPdfService {
         ? Number(reference[1])
         : null);
     if (runId === null) return [];
-    const run = await this.dataSource.getRepository(PayrollRun).findOne({
+    const run = await manager.getRepository(PayrollRun).findOne({
       where: { companyId, id: runId, status: 'LOCKED' },
       select: { id: true, results: true },
     });
@@ -604,27 +749,7 @@ export class MyPayslipPdfService {
       (row) =>
         row.employeeId === employeeId && row.publishedPayslipId === payslip.id,
     );
-    if (!result) return [];
-    return [
-      ...(result.arrears ?? []).map((entry) => ({
-        kind: 'Arrears' as const,
-        label: `#${entry.arrearsId} · ${entry.componentName} · ${entry.sourcePeriod}`,
-        amount: entry.amount,
-        remaining: entry.outstandingAfter,
-      })),
-      ...(result.employeeDeductions ?? []).flatMap((entry) =>
-        entry.outstandingAfter === undefined
-          ? []
-          : [
-              {
-                kind: 'Recovery' as const,
-                label: `#${entry.deductionId} · ${entry.name}`,
-                amount: entry.amount,
-                remaining: entry.outstandingAfter,
-              },
-            ],
-      ),
-    ];
+    return payslipAdjustments(result);
   }
 
   /**

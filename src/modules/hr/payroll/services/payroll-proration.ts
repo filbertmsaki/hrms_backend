@@ -25,6 +25,11 @@ export type PayrollProration = {
   divisor: number;
   percentage: string;
   frequency?: PayrollFrequencyEnum;
+  historicalBasis?: {
+    workingDates?: string[];
+    salary: Array<{ from: string; to: string; monthly: string }>;
+    rounding?: PayrollEarningsRounding;
+  };
 };
 
 /** Round cumulative earnings at each date boundary, retaining contractual cents at month-end. */
@@ -199,6 +204,21 @@ export function calculatePayrollProration(
     eligibleDays,
     divisor,
     percentage: PayrollMoney.multiplyRatio('100', eligibleDays, salaryDivisor),
+    ...(eligibleDays > 0 && {
+      historicalBasis: {
+        ...(method === Method.WORKING_DAYS && {
+          workingDates: days.filter(
+            (date) => date >= payableFrom && date <= payableTo,
+          ),
+        }),
+        salary: segments.map(({ from, to, version }) => ({
+          from,
+          to,
+          monthly: PayrollMoney.add(version.baseSalary),
+        })),
+        ...(earningRounding && { rounding: earningRounding }),
+      },
+    }),
   };
   return {
     snapshot,

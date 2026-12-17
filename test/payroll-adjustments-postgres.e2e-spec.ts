@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { DataSource, EntityManager, type QueryRunner } from 'typeorm';
+import { DataSource, EntityManager, In, type QueryRunner } from 'typeorm';
 import { AppDataSource } from '../src/database/data-source';
 import type { AuthenticatedUser } from '../src/common/interfaces/authenticated-user.interface';
 import { Company } from '../src/modules/companies/entities/company.entity';
@@ -7,6 +7,7 @@ import { CompanyUser } from '../src/modules/companies/entities/company-user.enti
 import { provisionPayroll } from '../src/modules/companies/templates/payroll';
 import { User } from '../src/modules/users/entities/user.entity';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
+import { AttendanceDailySummary } from '../src/modules/hr/attendance/processing/entities/attendance-daily-summary.entity';
 import { EmploymentStatusEnum } from '../src/modules/hr/employees/enums/employment-status.enum';
 import {
   EmployeeCompensationVersion,
@@ -32,6 +33,8 @@ import { DocumentEntityTypeEnum } from '../src/modules/hr/documents/enums/docume
 import {
   PayrollPeriodStatusEnum,
   PayrollProrationMethodEnum,
+  EmployeePayrollEnrollmentStatusEnum,
+  SalaryStructureStatusEnum,
   StatutoryCalculationBaseEnum,
   StatutorySchemeTypeEnum,
 } from '../src/modules/hr/payroll/payroll.enums';
@@ -55,6 +58,14 @@ import { PayrollStatutoryCorrectionsService } from '../src/modules/hr/payroll/se
 import { PayrollAdjustmentJobsService } from '../src/modules/hr/payroll/services/payroll-adjustment-jobs.service';
 import { FinalSettlementPostingService } from '../src/modules/hr/payroll/services/final-settlement-posting.service';
 import { PayrollRunService } from '../src/modules/hr/payroll/services/payroll-run.service';
+import { EmployeePayrollEnrollment } from '../src/modules/hr/payroll/entities/employee-payroll-enrollment.entities';
+import { PayrollOvertimeRequest } from '../src/modules/hr/payroll/entities/payroll-overtime-request.entity';
+import { PayrollPolicy } from '../src/modules/hr/payroll/entities/payroll-policy.entity';
+import {
+  OVERTIME_HR_REVIEW,
+  PayrollOvertimeRequestService,
+} from '../src/modules/hr/payroll/services/payroll-overtime-request.service';
+import { loadPayrollOvertimeSources } from '../src/modules/hr/payroll/services/payroll-overtime-sources';
 import type { FinalSettlement } from '../src/modules/hr/payroll/services/final-settlement-source';
 import { Workbook } from 'exceljs';
 
@@ -720,6 +731,7 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
       start_period_id: periods[3].id,
       source_module: 'PAYROLL' as const,
       source_reference: 'VERIFIED-BASIC-01',
+      earned_on: periods[0].startDate,
       earning_code: 'BASIC',
       component_code: 'ARREARS',
       corrected: '1500250.00',
@@ -737,6 +749,27 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
     expect(await arrears.reconcileEarningSource(preparer, correction)).toEqual(
       reconciled,
     );
+    await expect(
+      arrears.reconcileEarningSource(preparer, {
+        ...correction,
+        earned_on: periods[0].endDate,
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      arrears.reconcileEarningSource(preparer, {
+        ...correction,
+        source_reference: 'OUTSIDE-ORIGINAL-PERIOD',
+        earned_on: periods[1].startDate,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(
+      await manager.query(
+        'SELECT earned_on::text, target_period_id FROM payroll_earning_source_corrections WHERE id=$1',
+        [reconciled.id],
+      ),
+    ).toEqual([
+      { earned_on: periods[0].startDate, target_period_id: periods[3].id },
+    ]);
     await expect(
       arrears.reconcileEarningSource(preparer, {
         ...correction,
@@ -762,6 +795,7 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
     const recoveryInput = {
       ...correction,
       source_period_id: periods[1].id,
+      earned_on: periods[1].startDate,
       source_reference: 'VERIFIED-BASIC-02',
       corrected: '1499750.00',
       recovery_category_id: category.id,
@@ -784,6 +818,19 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
       [company.id, proposed.recovery_id],
     );
     expect(recoveryDraft).toEqual({ status: 'DRAFT', consent_received: false });
+    await manager.query(
+      `
+      UPDATE published_payslips SET payment_status='PENDING', payment_date=NULL, payment_reference=NULL
+      WHERE company_id=$1 AND employee_id=$2 AND period=$3`,
+      [company.id, employee.id, periods[1].startDate.slice(0, 7)],
+    );
+    await expect(
+      recovery.authorizeProposal(preparer, proposed.recovery_id!, {
+        expected_version: 1,
+        amount: '200.00',
+        evidence_id: correction.evidence_id,
+      }),
+    ).rejects.toMatchObject({ status: 409 });
   });
 
   it('transfers a verified attendance correction to the next available payroll without replacing the snapshot', async () => {
@@ -898,6 +945,279 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
     expect(
       await arrears.reconcileHistoricalHrSource(preparer, leaveInput),
     ).toEqual(leaveReceipt);
+  });
+
+  it('detects a fixed allowance from a replacement structure when basic salary stays the same', async () => {
+    const original = periods[0];
+    const target = periods[3];
+    const originalStructure = await manager
+      .getRepository(SalaryStructure)
+      .findOneByOrFail({
+        companyId: company.id,
+        code: 'STR001',
+      });
+    await manager
+      .getRepository(SalaryStructure)
+      .update(
+        { companyId: company.id, code: In(['STR001', 'STR003']) },
+        { status: SalaryStructureStatusEnum.ACTIVE },
+      );
+    const originalSalary = await manager
+      .getRepository(EmployeeCompensationVersion)
+      .save({
+        companyId: company.id,
+        employeeId: employee.id,
+        salaryStructureCode: originalStructure.code,
+        effectiveFrom: '2025-01-01',
+        effectiveTo: '2025-12-31',
+        baseSalary: '1500000.00',
+        currency: 'TZS',
+        status: EmployeeCompensationVersionStatusEnum.SUPERSEDED,
+      });
+    const approvedSalary = await manager
+      .getRepository(EmployeeCompensationVersion)
+      .save({
+        companyId: company.id,
+        employeeId: employee.id,
+        salaryStructureCode: 'STR003',
+        effectiveFrom: original.startDate,
+        effectiveTo: original.endDate,
+        baseSalary: '1500000.00',
+        currency: 'TZS',
+        status: EmployeeCompensationVersionStatusEnum.ACTIVE,
+        approvedByCompanyUserId: approver.companyMembershipId,
+      });
+    const locked = await manager.getRepository(PayrollRun).findOneByOrFail({
+      companyId: company.id,
+      periodId: original.id,
+      status: 'LOCKED',
+    });
+    locked.results[0].compensationVersionIds = [originalSalary.id];
+    locked.results[0].structureVersions = [
+      {
+        structureId: originalStructure.id,
+        code: originalStructure.code,
+        compensationVersionId: originalSalary.id,
+        versionNumber: originalStructure.versionNumber,
+        from: original.startDate,
+        to: original.endDate,
+      },
+    ];
+    await manager
+      .getRepository(PayrollRun)
+      .update(locked.id, { results: locked.results });
+    await arrears.createPolicy(preparer, {
+      effective_from: target.startDate,
+      automatic_salary: true,
+      treatment_reference: 'Fixture fixed allowance',
+      component_treatments: [
+        {
+          earning_code: 'BASIC',
+          component_code: 'ARREARS',
+          authority_reference: 'Fixture salary',
+        },
+        {
+          earning_code: 'TRANSPORT',
+          component_code: 'ARREARS',
+          authority_reference: 'Fixture transport',
+        },
+      ],
+    });
+    const input = {
+      compensation_id: approvedSalary.id,
+      start_period_id: target.id,
+      component_code: 'ARREARS',
+    };
+    expect((await arrears.generate(preparer, input)).created).toEqual([
+      expect.objectContaining({
+        earning_code: 'TRANSPORT',
+        original: '0.00',
+        amount: '150000.00',
+      }),
+    ]);
+    expect((await arrears.generate(preparer, input)).created).toEqual([]);
+  });
+
+  it('queues approved late overtime and generates one historical arrears case from frozen evidence', async () => {
+    const original = periods[0];
+    const target = periods[3];
+    const workDate = '2026-01-16';
+    const structure = await manager
+      .getRepository(SalaryStructure)
+      .findOneByOrFail({
+        companyId: company.id,
+        code: 'STR001',
+      });
+    await manager
+      .getRepository(SalaryStructure)
+      .update(structure.id, { status: SalaryStructureStatusEnum.ACTIVE });
+    const salary = await manager
+      .getRepository(EmployeeCompensationVersion)
+      .save({
+        companyId: company.id,
+        employeeId: employee.id,
+        salaryStructureCode: structure.code,
+        effectiveFrom: original.startDate,
+        baseSalary: '1500000.00',
+        currency: 'TZS',
+        status: EmployeeCompensationVersionStatusEnum.ACTIVE,
+      });
+    await manager.getRepository(EmployeePayrollEnrollment).save({
+      companyId: company.id,
+      employeeId: employee.id,
+      calendarId: original.calendarId,
+      paymentMethod: 'CASH',
+      salaryStructureCode: structure.code,
+      effectiveFrom: original.startDate,
+      compensationVersionId: salary.id,
+      status: EmployeePayrollEnrollmentStatusEnum.ACTIVE,
+    });
+    const source = await manager.getRepository(PayrollRun).findOneByOrFail({
+      companyId: company.id,
+      periodId: original.id,
+      status: 'LOCKED',
+    });
+    source.results[0].structureVersions = [
+      {
+        structureId: structure.id,
+        code: structure.code,
+        compensationVersionId: salary.id,
+        versionNumber: structure.versionNumber,
+        from: original.startDate,
+        to: original.endDate,
+      },
+    ];
+    await manager
+      .getRepository(PayrollRun)
+      .update(source.id, { results: source.results });
+    await arrears.createPolicy(preparer, {
+      effective_from: target.startDate,
+      automatic_salary: true,
+      treatment_reference: 'Fixture historical overtime treatment',
+      component_treatments: [
+        {
+          earning_code: 'OVERTIME',
+          component_code: 'ARREARS',
+          authority_reference: 'Fixture rule',
+        },
+      ],
+    });
+    const frozen = {
+      overtime_minutes: 180,
+      approved_overtime_minutes: 0,
+      payroll_metrics: {
+        holiday_work_minutes: 0,
+        night_work_minutes: 0,
+        rest_day_work_minutes: 0,
+      },
+    };
+    await manager.getRepository(AttendanceDailySummary).save({
+      companyId: company.id,
+      employeeId: employee.id,
+      attendanceDate: workDate,
+      scheduleSource: 'PUBLISHED',
+      attendanceStatus: 'PRESENT',
+      workMinutes: 660,
+      overtimeMinutes: 180,
+      flags: { overtimeRequiresApproval: true },
+    });
+    await manager.query(
+      `
+      WITH locked AS (
+        INSERT INTO attendance_periods (company_id,start_date,end_date,status,snapshot_version,approved_by,approved_at,locked_at)
+        VALUES ($1,$2,$2,'LOCKED',1,$5,now(),now()) RETURNING id
+      ), snapshot AS (
+        INSERT INTO attendance_period_snapshots (period_id,version,employee_id,attendance_date,result)
+        SELECT id,1,$3,$2,$6::jsonb FROM locked RETURNING period_id,version,employee_id,attendance_date,result
+      ) INSERT INTO attendance_payroll_inputs
+        (attendance_period_id,snapshot_version,payroll_period_id,employee_id,attendance_date,reference_data,imported_by)
+        SELECT period_id,version,$4,employee_id,attendance_date,result,$5 FROM snapshot`,
+      [
+        company.id,
+        workDate,
+        employee.id,
+        original.id,
+        approver.companyMembershipId,
+        JSON.stringify(frozen),
+      ],
+    );
+    const request = await manager.getRepository(PayrollOvertimeRequest).save({
+      companyId: company.id,
+      employeeId: employee.id,
+      workDate,
+      requestedMinutes: 120,
+      reason: 'Fixture late overtime',
+      status: 'PENDING_HR',
+    });
+    const overtime = new PayrollOvertimeRequestService(
+      access as never,
+      new PayrollAuditService(
+        manager.getRepository(PayrollAuditLog),
+        access as never,
+      ),
+      manager.getRepository(PayrollOvertimeRequest),
+      manager.getRepository(Employee),
+      manager.getRepository(AttendanceDailySummary),
+      manager.getRepository(PayrollPolicy),
+    );
+    const reviewed = await overtime.decideHr(
+      {
+        ...approver,
+        permissions: [...approver.permissions, OVERTIME_HR_REVIEW],
+      },
+      request.id,
+      true,
+      {},
+    );
+    expect(reviewed).toMatchObject({
+      status: 'APPROVED',
+      historicalPeriodId: original.id,
+    });
+    expect(await arrears.historicalReview(preparer)).toEqual([
+      expect.objectContaining({
+        source: 'OVERTIME',
+        requestId: request.id,
+        periodId: original.id,
+      }),
+    ]);
+    expect(
+      await loadPayrollOvertimeSources(
+        manager,
+        company.id,
+        employee.id,
+        target.id,
+        target.startDate,
+        target.endDate,
+      ),
+    ).toEqual([]);
+    await arrears.prepareClosedOvertimeCorrections(manager, preparer, target);
+    await arrears.prepareClosedOvertimeCorrections(manager, preparer, target);
+    const cases = await arrears.list(preparer, {});
+    expect(cases).toEqual([
+      expect.objectContaining({
+        source_module: 'OVERTIME',
+        status: 'SUBMITTED',
+        amount: '23076.92',
+      }),
+    ]);
+    await expect(arrears.historicalReview(preparer)).resolves.toEqual([]);
+    await arrears.decide(approver, cases[0].id, {
+      action: 'APPROVE',
+      expected_version: 1,
+      reason: 'Verified attendance',
+    });
+    expect(await arrears.due(manager, target, employee.id, 'TZS')).toEqual([
+      expect.objectContaining({
+        amount: '23076.92',
+        sourcePeriodId: original.id,
+      }),
+    ]);
+    expect(
+      await manager.query(
+        'SELECT result FROM attendance_period_snapshots WHERE employee_id=$1',
+        [employee.id],
+      ),
+    ).toEqual([{ result: frozen }]);
   });
 
   it('aggregates loss and damage deductions separately and offsets direct repayments and reversals', async () => {
@@ -1175,9 +1495,39 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
       }),
     ).toMatchObject({ status: 'APPROVED' });
 
+    const [earning] = await manager.query<{ id: number }[]>(
+      `
+      INSERT INTO payroll_earning_source_corrections (company_id,employee_id,source_period_id,target_period_id,source_module,
+        source_reference,earning_code,arrears_component_code,evidence_id,corrected_amount,previous_amount,arrears_id,prepared_by)
+      VALUES ($1,$2,$3,$4,'PAYROLL','FIXTURE-WORKFLOW','BASIC','ARREARS',$5,1510000,1500000,$6,$7) RETURNING id`,
+      [
+        company.id,
+        employee.id,
+        periods[0].id,
+        periods[3].id,
+        document.id,
+        item.id,
+        preparer.companyMembershipId,
+      ],
+    );
+    expect(
+      await corrections.earningCorrectionOptions(
+        preparer,
+        employee.id,
+        periods[0].id,
+      ),
+    ).toMatchObject([{ id: earning.id }]);
+    expect(
+      await corrections.earningCorrectionOptions(
+        preparer,
+        employee.id,
+        periods[1].id,
+      ),
+    ).toEqual([]);
     const correction = await corrections.create(preparer, {
       employee_id: employee.id,
       original_period_id: periods[0].id,
+      earning_source_correction_id: earning.id,
       scheme_code: 'PAYE',
       corrected_employee: '295000.00',
       corrected_employer: '0.00',
@@ -1227,6 +1577,7 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
       expect.objectContaining({
         employee_difference: '-5000.00',
         filing_reference: 'FILE-REF',
+        earning_source_correction_id: earning.id,
       }),
     ]);
     expect(

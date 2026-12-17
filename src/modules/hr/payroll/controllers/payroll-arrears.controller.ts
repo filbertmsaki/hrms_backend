@@ -117,6 +117,31 @@ export class PayrollArrearsController {
     return this.corrections.previewPaye(req.user, dto);
   }
 
+  @Get('statutory-corrections/paye/settlements')
+  @Header('Cache-Control', 'private, no-store')
+  @Permissions('payroll:arrears-prepare')
+  paidPayeSettlements(
+    @Req() req: Authed,
+    @Query('employee_id', ParseIntPipe) employeeId: number,
+  ) {
+    return this.corrections.paidPayeSettlements(req.user, employeeId);
+  }
+
+  @Get('statutory-corrections/earning-options')
+  @Header('Cache-Control', 'private, no-store')
+  @Permissions('payroll:arrears-prepare')
+  earningCorrectionOptions(
+    @Req() req: Authed,
+    @Query('employee_id', ParseIntPipe) employeeId: number,
+    @Query('original_period_id', ParseIntPipe) periodId: number,
+  ) {
+    return this.corrections.earningCorrectionOptions(
+      req.user,
+      employeeId,
+      periodId,
+    );
+  }
+
   @Post('statutory-corrections/paye')
   @Permissions('payroll:arrears-prepare')
   submitHistoricalPaye(

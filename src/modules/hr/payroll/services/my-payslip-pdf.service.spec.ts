@@ -8,6 +8,10 @@ import {
   payslipPeriodLabel,
 } from './my-payslip-pdf.service';
 import type { FinancePayslip } from './published-payslip.service';
+import {
+  defaultPayslipPolicy,
+  payslipAdjustments,
+} from './payslip-issuance.types';
 
 function extractPdfText(pdf: Buffer): { pages: number; text: string } {
   const raw = pdf.toString('latin1');
@@ -143,6 +147,79 @@ describe('MyPayslipPdfService', () => {
     expect(payslipAmount('-1000')).toBe('-1,000.00');
     expect(payslipAmount('999.00')).toBe('999.00');
     expect(payslipPeriodLabel('2026-11')).toBe('November 2026');
+  });
+
+  it('keeps submonthly dates and YTD in a compact statement while omitting the bank details', async () => {
+    for (const end of ['2026-11-07', '2026-11-14']) {
+      const pdf = await service.render(
+        {
+          ...payslip,
+          statementStart: '2026-11-01',
+          statementEnd: end,
+          issuanceRevision: 2,
+          template: {
+            ...defaultPayslipPolicy,
+            title: 'Finance statement',
+            layout: 'COMPACT',
+            showPaymentDetails: false,
+          },
+          ytd: [
+            {
+              basis: 'CALENDAR',
+              from: '2026-01-01',
+              through: end,
+              statements: 20,
+              gross: '8500000.00',
+              taxable: null,
+              paye: '1200000.00',
+              employeeContributions: '850000.00',
+              net: '6450000.00',
+            },
+          ],
+        },
+        context,
+      );
+      const { text } = extractPdfText(pdf);
+      expect(text).toMatch(/Finance statement/i);
+      expect(text).toContain(`${Number(end.slice(-2))} Nov 2026`);
+      expect(text).toMatch(/Calendar year to date/i);
+      expect(text).toContain('6,450,000.00');
+      expect(text).not.toContain('4321');
+    }
+  });
+
+  it('aggregates hidden payroll adjustment amounts without exposing the original labels', () => {
+    const entries = payslipAdjustments({
+      lines: [
+        {
+          category: 'ARREARS',
+          code: 'HOUSE',
+          label: 'Private allowance',
+          amount: '50.00',
+          hiddenOnPayslip: true,
+        },
+      ],
+      arrears: [20, 30].map((value, index) => ({
+        arrearsId: index + 1,
+        policyId: 1,
+        sourcePeriodId: 2,
+        sourcePeriod: '2026-10',
+        sourceModule: 'PAYROLL',
+        reference: 'Fixture',
+        componentCode: 'HOUSE',
+        componentName: 'Private allowance',
+        amount: `${value}.00`,
+        outstandingAfter: '5.00',
+      })),
+    });
+    expect(entries).toEqual([
+      {
+        kind: 'Arrears',
+        label: 'Other arrears adjustments',
+        amount: '50.00',
+        remaining: '10.00',
+      },
+    ]);
   });
 
   it('renders the standard A4 payslip on one page', async () => {

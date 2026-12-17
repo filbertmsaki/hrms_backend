@@ -1,6 +1,9 @@
 import 'reflect-metadata';
 import { INestApplication } from '@nestjs/common';
 import ExcelJS from 'exceljs';
+import { PDFDocument } from 'pdf-lib';
+import { Document } from '../src/modules/hr/documents/entities/document.entity';
+import { DocumentEntityTypeEnum } from '../src/modules/hr/documents/enums/document-entity-type.enum';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { DataSource, In } from 'typeorm';
@@ -100,6 +103,7 @@ import {
 import {
   PayrollApproverTypeEnum,
   PayrollPeriodStatusEnum,
+  PayrollRecordStatusEnum,
   EmployeePayrollEnrollmentStatusEnum,
   SalaryComponentCalculationEnum,
   SalaryComponentCategoryEnum,
@@ -160,6 +164,18 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         [companyId],
       );
       await db.query(
+        'DELETE FROM analytics.paye_filing_workbooks WHERE company_id=$1',
+        [companyId],
+      );
+      await db.query(
+        'DELETE FROM analytics.statutory_filing_receipts WHERE company_id=$1',
+        [companyId],
+      );
+      await db.query(
+        'DELETE FROM analytics.payroll_filing_files WHERE company_id=$1',
+        [companyId],
+      );
+      await db.query(
         'DELETE FROM analytics.statutory_report_runs WHERE company_id=$1',
         [companyId],
       );
@@ -188,6 +204,8 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         );
       });
       for (const table of [
+        'payroll_paye_certificates',
+        'payroll_statutory_corrections',
         'engagement_reward_recoveries',
         'engagement_cases',
         'payroll_deduction_refunds',
@@ -195,6 +213,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         'payroll_exit_settlement_payments',
         'payroll_exit_settlements',
         'payroll_exit_settlement_policies',
+        'documents',
         'offboarding_retirement_policies',
         'payroll_deduction_allocations',
         'payroll_employee_deductions',
@@ -344,6 +363,8 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       'maker',
       [
         'engagement:configure',
+        'payroll:arrears-read',
+        'payroll:arrears-prepare',
         'engagement:nominate',
         'engagement:schedule',
         'payroll:exit-settlement-read',
@@ -401,6 +422,8 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       'finance',
       [
         'engagement:finance',
+        'payroll:arrears-read',
+        'payroll:arrears-approve',
         'engagement:reward-export',
         'payroll:deductions-read',
         'payroll:exit-settlement-read',
@@ -1216,11 +1239,50 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       source_reference: 'APPROVED-BA-01',
       earned_on: `${year}-01-16`,
     };
-    const importEarnings = (entries: (typeof sourceEntry)[]) =>
+    const importEarnings = (
+      entries: (typeof sourceEntry)[],
+      source = 'REWARDS',
+    ) =>
       call()
         .post(importPath)
         .set('Authorization', maker.authorization)
-        .send({ source: 'REWARDS', entries });
+        .send({ source, entries });
+    const commission = await componentRepository.save({
+      companyId,
+      code: 'SOURCE_COMMISSION',
+      name: 'Source-owned commission',
+      category: SalaryComponentCategoryEnum.EARNING,
+      calculationMethod: SalaryComponentCalculationEnum.VARIABLE,
+      calculationConfig: { period_input_source: 'SALES' },
+      status: PayrollRecordStatusEnum.ACTIVE,
+      frequency: SalaryComponentFrequencyEnum.ONE_OFF,
+      includeInGross: true,
+    });
+    const ownedEntry = {
+      ...sourceEntry,
+      component_code: commission.code,
+      source_reference: 'SALES-OWNED-01',
+    };
+    await importEarnings([ownedEntry]).expect(400);
+    await call()
+      .post(inputs)
+      .set('Authorization', maker.authorization)
+      .send({
+        period_id: periods[0].id,
+        component_code: commission.code,
+        amount: ownedEntry.amount,
+        reason: 'Duplicate manual commission',
+      })
+      .expect(400);
+    const owned = await importEarnings([ownedEntry], 'SALES').expect(201);
+    await call()
+      .post(`${inputs}/${owned.body.created[0]}/cancel`)
+      .set('Authorization', maker.authorization)
+      .send({ expected_version: 1 })
+      .expect(201);
+    await componentRepository.update(commission.id, {
+      status: PayrollRecordStatusEnum.INACTIVE,
+    });
     await importEarnings([
       sourceEntry,
       { ...sourceEntry, component_code: 'BASIC', source_reference: 'INVALID' },
@@ -2250,6 +2312,13 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         },
       ]);
       expect(payslip.body.netSalary).toBe(payrollResult.netSalary);
+      expect(payslip.body).toMatchObject({
+        statementStart: start,
+        statementEnd: `${year}-01-31`,
+        releasedAt: expect.any(String),
+        frozenPresentation: true,
+        issuanceRevision: 1,
+      });
       await call()
         .get(`${payslipPath}/download`)
         .set('Authorization', payslipViewer.authorization)
@@ -2337,13 +2406,27 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     await call()
       .post(receiptPath)
       .set('Authorization', finance.authorization)
-      .send(receipt)
+      .send({ ...receipt, outcome: 'SUBMITTED' })
       .expect(201);
     await call()
       .post(receiptPath)
       .set('Authorization', finance.authorization)
-      .send(receipt)
+      .send({
+        ...receipt,
+        outcome: 'ACCEPTED',
+        outcome_evidence: 'Synthetic authority portal acceptance',
+      })
       .expect(201);
+    await call()
+      .get(`${reports}/${contributionReport.id}/export`)
+      .set('Authorization', finance.authorization)
+      .query({
+        kind: 'CONTRIBUTION',
+        month: `${year}-01`,
+        scheme_code: 'WCF',
+        archive: 'yes',
+      })
+      .expect(200);
     expect(
       (
         await call()
@@ -2356,6 +2439,9 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         authority: 'WCF',
         authority_reference: receipt.authority_reference,
         filing_period: `${year}-01`,
+        outcome: 'ACCEPTED',
+        outcome_evidence: 'Synthetic authority portal acceptance',
+        file_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
       }),
     ]);
     const salaryTarget = `salary:${employeeId}`;
@@ -3555,6 +3641,28 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         .set('Authorization', authorization);
     await policyApproval(maker.authorization).expect(403);
     await policyApproval(finance.authorization).expect(201);
+    const zanzibarPolicy = await call()
+      .post(exitPolicies)
+      .set('Authorization', maker.authorization)
+      .send({
+        effective_from: start,
+        effective_to: end,
+        jurisdiction_code: 'TZ_ZANZIBAR',
+        authority_reference: 'Synthetic Zanzibar company review',
+        ordinary_days_per_week: 5,
+        severance_days_per_year: 7,
+        severance_max_years: 10,
+        protected_net: '300000.00',
+        recovery_max_percent: '15.0000',
+        allow_independent: true,
+        calculate_zanzibar_redundancy_severance: true,
+        components: { SEVERANCE: 'EXIT_SEVERANCE', LEAVE: 'EXIT_LEAVE' },
+      })
+      .expect(201);
+    await call()
+      .post(`${exitPolicies}/${zanzibarPolicy.body.id}/approve`)
+      .set('Authorization', finance.authorization)
+      .expect(201);
     const exitPath = `/api/offboarding/requests/${exit.id}/final-settlement`;
     const prepareExit = (route: string) =>
       call()
@@ -3795,12 +3903,38 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         201,
       );
       expect(partial.body.settlement.status).toBe('IN_PAYMENT');
+      const exitContributionReport = async () => {
+        const response = await call()
+          .post(`${reports}/run`)
+          .set('Authorization', finance.authorization)
+          .send({ report_code: 'CONTRIBUTIONS', tax_year: year, month: 2 })
+          .expect(201);
+        return response.body;
+      };
+      expect((await exitContributionReport()).snapshot.lines).not.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ final_settlement_id: approved.id }),
+        ]),
+      );
       await payment(`SPLIT-A-${suffix}`, '100000.00').expect(201);
       const rest = PayrollMoney.fromCents(
         PayrollMoney.toCents(approved.net_amount) - 10000000n,
       );
       const paid = await payment(`SPLIT-B-${suffix}`, rest).expect(201);
       expect(paid.body.settlement.status).toBe('PAID');
+      const independentContributions = await exitContributionReport();
+      expect(independentContributions.snapshot.lines).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            final_settlement_id: approved.id,
+            run_id: null,
+            scheme_code: 'WCF',
+            settlement_ids: paid.body.payments.map(
+              ({ id }: { id: number }) => id,
+            ),
+          }),
+        ]),
+      );
       const reversal = await payment(
         `REVERSAL-${suffix}`,
         rest,
@@ -3808,6 +3942,20 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         paid.body.payments[1].id,
       ).expect(201);
       expect(reversal.body.settlement.status).toBe('IN_PAYMENT');
+      expect((await exitContributionReport()).snapshot.lines).not.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ final_settlement_id: approved.id }),
+        ]),
+      );
+      await call()
+        .get(`${reports}/${independentContributions.id}/export`)
+        .set('Authorization', finance.authorization)
+        .query({
+          kind: 'CONTRIBUTION',
+          month: `${year}-02`,
+          scheme_code: 'WCF',
+        })
+        .expect(409);
       const retry = await payment(`REISSUE-${suffix}`, rest).expect(201);
       expect(retry.body.settlement.status).toBe('PAID');
       const refundPath = `${casesPath}/${collectedCase.id}/refunds`;
@@ -3857,6 +4005,197 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
         'REVERSAL',
         retry.body.payments.at(-1).id,
       ).expect(409);
+      const correctionPath = '/api/payroll/statutory-corrections';
+      const eligibleSettlements = await call()
+        .get(`${correctionPath}/paye/settlements`)
+        .set('Authorization', maker.authorization)
+        .query({ employee_id: employeeId })
+        .expect(200);
+      const sourceSettlement = eligibleSettlements.body.find(
+        ({ id }: { id: number }) => id === approved.id,
+      );
+      expect(sourceSettlement).toBeDefined();
+      const originalPaye = approved.calculation.report.statutory.find(
+        ({ scheme_type }: { scheme_type: string }) =>
+          scheme_type === 'INCOME_TAX',
+      );
+      const correctedPaye = PayrollMoney.add(
+        originalPaye.employee_amount,
+        '1.00',
+      );
+      const draft = (
+        await call()
+          .post(correctionPath)
+          .set('Authorization', maker.authorization)
+          .send({
+            employee_id: employeeId,
+            original_period_id: sourceSettlement.period_id,
+            settlement_id: approved.id,
+            scheme_code: sourceSettlement.scheme_code,
+            corrected_employee: correctedPaye,
+            corrected_employer: originalPaye.employer_amount,
+            use_actual_payment_rules: true,
+            reference: `EXIT-PAYE-${suffix}`,
+            authority_reference: 'SYNTHETIC-TR-1',
+            reason: 'Verified payment-date assessment in fixture',
+          })
+          .expect(201)
+      ).body;
+      expect(draft).toMatchObject({
+        source_run_id: null,
+        source_settlement_id: approved.id,
+        status: 'DRAFT',
+        payment_rule_evidence: [
+          expect.objectContaining({ date: `${year}-02-20` }),
+        ],
+      });
+      expect(
+        (
+          await call()
+            .get(exitPath)
+            .set('Authorization', finance.authorization)
+            .expect(200)
+        ).body,
+      ).toMatchObject({ statutory_readiness: 'STATUTORY_CORRECTION_OPEN' });
+      const actOnCorrection = (
+        action: string,
+        expected_version: number,
+        extra = {},
+      ) =>
+        call()
+          .post(`${correctionPath}/${draft.id}/decision`)
+          .set('Authorization', finance.authorization)
+          .send({
+            action,
+            expected_version,
+            reason: 'Verified statutory correction',
+            ...extra,
+          });
+      await actOnCorrection('APPROVE', 1).expect(201);
+      const statutoryEvidence = {
+        date: `${year}-02-24`,
+        evidence_reference: 'SYNTHETIC-TRA-RECEIPT',
+      };
+      await actOnCorrection('FILE', 2, statutoryEvidence).expect(201);
+      await actOnCorrection('RECONCILE', 3, {
+        ...statutoryEvidence,
+        employee_difference: '1.00',
+        employer_difference: '0.00',
+      }).expect(201);
+      const exitPayeReport = await call()
+        .post(`${reports}/run`)
+        .set('Authorization', finance.authorization)
+        .send({ report_code: 'PAYE', tax_year: year, month: 2 })
+        .expect(201);
+      expect(exitPayeReport.body.snapshot.lines).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            final_settlement_id: approved.id,
+            employee_amount: correctedPaye,
+            correction_id: draft.id,
+            payment_rule_evidence: draft.payment_rule_evidence,
+          }),
+        ]),
+      );
+      expect(
+        (
+          await call()
+            .get(exitPath)
+            .set('Authorization', finance.authorization)
+            .expect(200)
+        ).body,
+      ).toMatchObject({ statutory_readiness: 'READY_FOR_STATUTORY_REPORTING' });
+      const signedService = await db.getRepository(Document).save({
+        company_id: companyId,
+        entity_id: exit.id,
+        entity_type: DocumentEntityTypeEnum.OFFBOARDING_REQUEST,
+        document_type: 'SIGNED_SERVICE_CERTIFICATE',
+        title: 'Synthetic signed certificate of service',
+        file_name: 'synthetic-service.pdf',
+        original_file_name: 'synthetic-service.pdf',
+        mime_type: 'application/pdf',
+        file_path: 'test/synthetic-service.pdf',
+        uploaded_by_company_user_id: maker.companyUserId,
+      });
+      const delivery = {
+        document_id: signedService.id,
+        signed_on: exitDate,
+        delivered_on: `${year}-02-23`,
+        delivery_reference: 'Synthetic employee acknowledgment',
+      };
+      await call()
+        .post(`${exitPath}/service-certificate-delivery`)
+        .set('Authorization', finance.authorization)
+        .send(delivery)
+        .expect(201);
+      await call()
+        .post(`${exitPath}/service-certificate-delivery`)
+        .set('Authorization', finance.authorization)
+        .send(delivery)
+        .expect(409);
+      expect(
+        (
+          await call()
+            .get(exitPath)
+            .set('Authorization', finance.authorization)
+            .expect(200)
+        ).body.service_certificate_delivery,
+      ).toMatchObject(delivery);
+      const certificatePath = `/api/payroll/paye-certificates/employees/${employeeId}`;
+      const employeeRepo = db.getRepository(Employee);
+      const beforeExit = await employeeRepo.findOneByOrFail({ id: employeeId });
+      await employeeRepo.update(employeeId, { exit_date: exitDate });
+      try {
+        const preview = await call()
+          .post(`${certificatePath}/preview`)
+          .set('Authorization', maker.authorization)
+          .send({ year })
+          .expect(201);
+        expect(preview.body).toMatchObject({
+          through: `${year}-02-24`,
+          currency: 'TZS',
+        });
+        const document = await PDFDocument.create();
+        document.addPage();
+        const certificate = await call()
+          .post(certificatePath)
+          .set('Authorization', maker.authorization)
+          .send({
+            year,
+            reference: `CERT-${suffix}`,
+            authority_reference: 'Synthetic certificate form',
+            evidence_hash: preview.body.evidence_hash,
+            pdf_base64: await document.saveAsBase64(),
+          })
+          .expect(201);
+        const path = `${certificatePath}/${certificate.body.id}`;
+        await call()
+          .post(`${path}/decision`)
+          .set('Authorization', finance.authorization)
+          .send({ action: 'ISSUE' })
+          .expect(201);
+        const delivery = () =>
+          call()
+            .post(`${path}/delivery`)
+            .set('Authorization', finance.authorization)
+            .send({
+              served_on: `${year}-02-24`,
+              reference: 'Synthetic delivery evidence',
+            });
+        expect((await delivery().expect(201)).body.served_at).toBe(
+          `${year}-02-24`,
+        );
+        await delivery().expect(409);
+        await call()
+          .get(`${path}/download`)
+          .set('Authorization', finance.authorization)
+          .expect('Content-Type', /application\/pdf/)
+          .expect(200);
+      } finally {
+        await employeeRepo.update(employeeId, {
+          exit_date: beforeExit.exit_date,
+        });
+      }
       expect(
         await db.getRepository(LeaveBalanceTransaction).countBy({
           company_id: companyId,
@@ -3877,7 +4216,11 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .expect(200);
     expect(register.body).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ case_id: exit.id, status: 'PAID' }),
+        expect.objectContaining({
+          case_id: exit.id,
+          status: 'PAID',
+          timing_status: 'PAID_LATE',
+        }),
       ]),
     );
     const options = await call()
@@ -3947,6 +4290,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       .send({
         effective_from: start,
         normal_age_years: 60,
+        early_age_years: 55,
         notice_days: 180,
         authority_reference: 'Fixture employer retirement policy 60',
       })
@@ -3993,6 +4337,41 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       status: OffboardingRequestStatusEnum.APPROVED,
     });
     const priorPath = `/api/offboarding/requests/${priorExit.id}/final-settlement`;
+    const membership = db.getRepository(EmployeeStatutoryMembership);
+    const existingPensionMembership = (
+      await membership.findBy({
+        companyId,
+        employeeId: hire.id,
+        schemeCode: 'NSSF',
+      })
+    ).find(
+      ({ effectiveFrom, effectiveTo }) =>
+        effectiveFrom <= priorExitDate &&
+        (!effectiveTo || effectiveTo >= priorExitDate),
+    );
+    await membership.save({
+      ...existingPensionMembership,
+      companyId,
+      employeeId: hire.id,
+      schemeCode: 'NSSF',
+      effectiveFrom: existingPensionMembership?.effectiveFrom ?? start,
+      membershipNumber: 'NSSF-SYNTHETIC-1234',
+      verifiedAt: new Date(),
+      verifiedByCompanyUserId: finance.companyUserId,
+      verificationReference: 'Fixture NSSF verification',
+    });
+    const claim = await db.getRepository(Document).save({
+      company_id: companyId,
+      entity_id: priorExit.id,
+      entity_type: DocumentEntityTypeEnum.OFFBOARDING_REQUEST,
+      document_type: 'PENSION_CLAIM',
+      title: 'Synthetic pension claim',
+      file_name: 'synthetic-claim.pdf',
+      original_file_name: 'synthetic-claim.pdf',
+      mime_type: 'application/pdf',
+      file_path: 'test/synthetic-claim.pdf',
+      uploaded_by_company_user_id: maker.companyUserId,
+    });
     const referral = (status: string, expected_version: number) =>
       call()
         .post(`${priorPath}/pension-referral`)
@@ -4003,6 +4382,12 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
           status,
           expected_version,
           note: 'Synthetic pension referral evidence.',
+          ...(status === 'REFERRED'
+            ? { document_ids: [claim.id], follow_up_on: priorExitDate }
+            : {}),
+          ...(status === 'ACKNOWLEDGED'
+            ? { fund_reference: 'NSSF-SYNTHETIC-ACK' }
+            : {}),
         });
     await referral('CLOSED', 0).expect(409);
     const referred = (await referral('REFERRED', 0).expect(201)).body;
@@ -4117,7 +4502,22 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     expect(retirementWorkspace.body.pension_referral).toMatchObject({
       scheme: 'NSSF',
       status: 'ACKNOWLEDGED',
+      fund_reference: 'NSSF-SYNTHETIC-ACK',
+      document_ids: [claim.id],
     });
+    await call()
+      .post(`${priorPath}/pension-referral`)
+      .set('Authorization', maker.authorization)
+      .send({
+        scheme: 'NSSF',
+        reference: 'NSSF-FIXTURE-2027-31',
+        status: 'CLOSED',
+        expected_version: retirementWorkspace.body.pension_referral.version,
+        note: 'Synthetic fund award evidence.',
+        fund_reference: 'NSSF-SYNTHETIC-AWARD',
+        outcome: 'ACCEPTED',
+      })
+      .expect(201);
     expect(correction.body.calculation).toMatchObject({
       basicSalary: '0.00',
       grossSalary: PayrollMoney.add(
@@ -4231,5 +4631,5 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
     } finally {
       correctionDate.mockRestore();
     }
-  }, 180_000);
+  }, 300_000);
 });

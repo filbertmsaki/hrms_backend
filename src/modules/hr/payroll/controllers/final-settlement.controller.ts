@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Param,
   ParseIntPipe,
   Post,
@@ -20,6 +21,7 @@ import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import {
+  ExitServiceCertificateDeliveryDto,
   FinalSettlementDecisionDto,
   FinalSettlementPaymentDto,
   FinalSettlementPolicyDto,
@@ -72,6 +74,18 @@ export class FinalSettlementController {
     @Body() dto: PensionReferralDto,
   ) {
     return this.settlements.recordPensionReferral(req.user, caseId, dto);
+  }
+
+  @Post(
+    'offboarding/requests/:caseId/final-settlement/service-certificate-delivery',
+  )
+  @Permissions('payroll:exit-settlement-approve')
+  certificateDelivery(
+    @Req() req: Authed,
+    @Param('caseId', ParseIntPipe) caseId: number,
+    @Body() dto: ExitServiceCertificateDeliveryDto,
+  ) {
+    return this.settlements.recordCertificateDelivery(req.user, caseId, dto);
   }
 
   @Post('offboarding/requests/:caseId/final-settlement')
@@ -180,6 +194,7 @@ export class FinalSettlementController {
 
   @Get('payroll/my-final-settlements')
   @Permissions('payroll:payslips-self')
+  @Header('Cache-Control', 'private, no-store')
   selfStatements(@Req() req: Authed) {
     return this.reports.selfStatements(req.user);
   }
@@ -192,6 +207,7 @@ export class FinalSettlementController {
     @Res() res: Response,
   ) {
     const pdf = await this.reports.selfStatement(req.user, id);
+    res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader(
       'Content-Disposition',

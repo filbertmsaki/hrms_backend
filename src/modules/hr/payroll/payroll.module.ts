@@ -26,7 +26,12 @@ import { PayrollActivationController } from './controllers/payroll-activation.co
 import { PayrollOvertimeRequestsController } from './controllers/payroll-overtime-requests.controller';
 import { PayrollSetupController } from './controllers/payroll-setup.controller';
 import { PayrollRunsController } from './controllers/payroll-runs.controller';
+import { PayrollPaymentBatchController } from './controllers/payroll-payment-batch.controller';
+import { PayrollLedgerController } from './controllers/payroll-ledger.controller';
+import { PayrollCutoverController } from './controllers/payroll-cutover.controller';
+import { PayrollCutoverService } from './services/payroll-cutover.service';
 import { PublishedPayslipsController } from './controllers/published-payslip.controller';
+import { PayslipIssuanceController } from './controllers/payslip-issuance.controller';
 import {
   EmployeePayrollEnrollment,
   EmployeePayrollEnrollmentApproval,
@@ -86,6 +91,8 @@ import { PayrollOvertimeRequestService } from './services/payroll-overtime-reque
 import { PayrollRunService } from './services/payroll-run.service';
 import { PayrollProcessingScheduleService } from './services/payroll-processing-schedule.service';
 import { PayrollSettlementService } from './services/payroll-settlement.service';
+import { PayrollPaymentBatchService } from './services/payroll-payment-batch.service';
+import { PayrollLedgerService } from './services/payroll-ledger.service';
 import { PayrollWageAdjustmentsService } from './services/payroll-wage-adjustments.service';
 import { PayrollArrearsService } from './services/payroll-arrears.service';
 import { PayrollAdjustmentJobsService } from './services/payroll-adjustment-jobs.service';
@@ -100,12 +107,15 @@ import { FinalSettlementController } from './controllers/final-settlement.contro
 import { PayrollSettingsService } from './services/payroll-settings.service';
 import { PayrollSetupStatusService } from './services/payroll-setup-status.service';
 import { PublishedPayslipService } from './services/published-payslip.service';
+import { PayslipIssuanceService } from './services/payslip-issuance.service';
 import { SalaryCatalogService } from './services/salary-catalog.service';
 import {
   SalaryStructureResolver,
   SalaryStructuresService,
 } from './services/salary-structures.service';
 import { StatutoryConfigurationService } from './services/statutory-configuration.service';
+import { PayeCertificatesService } from './services/paye-certificates.service';
+import { PayeCertificatesController } from './controllers/paye-certificates.controller';
 
 /** Every entity the payroll module owns. */
 export const PAYROLL_ENTITIES = [
@@ -174,7 +184,12 @@ export const PAYROLL_ENTITIES = [
     PayrollActivationController,
     MyFinancePayrollController,
     PublishedPayslipsController,
+    PayslipIssuanceController,
     PayrollRunsController,
+    PayrollPaymentBatchController,
+    PayrollCutoverController,
+    PayrollLedgerController,
+    PayeCertificatesController,
   ],
   providers: [
     EmployeePayrollSourceService,
@@ -199,14 +214,19 @@ export const PAYROLL_ENTITIES = [
     PayrollAdjustmentOverviewService,
     PayrollAdjustmentRemindersService,
     PayrollStatutoryCorrectionsService,
+    PayeCertificatesService,
     EnrollmentReadinessService,
     PayrollActivationService,
     MyFinanceOverviewService,
     MyPayslipPdfService,
     PublishedPayslipService,
+    PayslipIssuanceService,
     PayrollRunService,
     PayrollProcessingScheduleService,
     PayrollSettlementService,
+    PayrollPaymentBatchService,
+    PayrollCutoverService,
+    PayrollLedgerService,
     PayrollWageAdjustmentsService,
     FinalSettlementPostingService,
     FinalSettlementService,

@@ -607,6 +607,15 @@ export class StatutoryConfigurationService {
         .findOneBy({ id: version.schemeId, companyId });
       if (!scheme) throw new NotFoundException('Statutory scheme not found.');
       const isPaye = scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX;
+      if (
+        version.eligibilityRules?.employer_exemption_reference &&
+        (isPaye ||
+          scheme.schemeType === StatutorySchemeTypeEnum.PENSION ||
+          scheme.schemeType === StatutorySchemeTypeEnum.STUDENT_LOAN)
+      )
+        throw new BadRequestException(
+          'An employer exemption is available for health, levy and workers compensation schemes.',
+        );
       await this.validatePayeEarningTreatments(
         manager,
         companyId,
@@ -957,21 +966,19 @@ export class StatutoryConfigurationService {
         existing?.payCycleRules ??
         [],
       payeEarningTreatments:
-        dto.paye_earning_treatments?.map(
-          (rule): PayeEarningTreatment => ({
-            source: rule.source,
-            componentCode: rule.component_code ?? null,
-            taxablePercent: percent(rule.taxable_percent, 'Taxable share')!,
-            authorityReference: rule.authority_reference.trim(),
-            ...(rule.method && { method: rule.method }),
-            ...(rule.withholding_rate != null && {
-              withholdingRate: percent(
-                rule.withholding_rate,
-                'Separate withholding rate',
-              ),
-            }),
+        dto.paye_earning_treatments?.map((rule): PayeEarningTreatment => ({
+          source: rule.source,
+          componentCode: rule.component_code ?? null,
+          taxablePercent: percent(rule.taxable_percent, 'Taxable share')!,
+          authorityReference: rule.authority_reference.trim(),
+          ...(rule.method && { method: rule.method }),
+          ...(rule.withholding_rate != null && {
+            withholdingRate: percent(
+              rule.withholding_rate,
+              'Separate withholding rate',
+            ),
           }),
-        ) ??
+        })) ??
         existing?.payeEarningTreatments ??
         [],
       contributionFrequency: dto.contribution_frequency,
@@ -1248,7 +1255,17 @@ export function versionProblems(
     | 'employerRate'
     | 'applicability'
   > &
-    Partial<Pick<StatutorySchemeVersion, 'payCycleRules' | 'legalReference'>>,
+    Partial<
+      Pick<
+        StatutorySchemeVersion,
+        | 'payCycleRules'
+        | 'legalReference'
+        | 'eligibilityRules'
+        | 'generatesLiability'
+        | 'deductBeforePaye'
+        | 'membershipNumberRequired'
+      >
+    >,
   bands: Pick<
     StatutoryTaxBand,
     'lowerBound' | 'upperBound' | 'fixedAmount' | 'rate'
@@ -1256,6 +1273,18 @@ export function versionProblems(
   taxBandOptions?: TaxBandValidationOptions,
 ) {
   const problems: string[] = [];
+  if (
+    version.eligibilityRules?.employer_exemption_reference &&
+    (Number(version.employeeRate) !== 0 ||
+      Number(version.employerRate) !== 0 ||
+      bands.length > 0 ||
+      version.generatesLiability ||
+      version.deductBeforePaye ||
+      version.membershipNumberRequired)
+  )
+    problems.push(
+      'An employer exemption requires zero rates and no membership deduction or remittance.',
+    );
   if (
     version.calculationMethod === StatutoryCalculationMethodEnum.PROGRESSIVE
   ) {

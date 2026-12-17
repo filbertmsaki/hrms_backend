@@ -36,6 +36,7 @@ export type SalaryComponentCalculationConfig = {
   leave_type_code?: string | null;
   annual_amount?: string | null;
   benefit_valuation?: BenefitValuationKind | null;
+  period_input_source?: string | null;
 };
 
 /**

@@ -8,10 +8,7 @@ import {
 } from 'typeorm';
 
 export type PayrollOvertimeRequestStatus =
-  | 'PENDING_MANAGER'
-  | 'PENDING_HR'
-  | 'APPROVED'
-  | 'REJECTED';
+  'PENDING_MANAGER' | 'PENDING_HR' | 'APPROVED' | 'REJECTED';
 
 @Entity('payroll_overtime_requests')
 @Index('IDX_payroll_overtime_request_company_status', ['companyId', 'status'])
@@ -29,6 +26,9 @@ export class PayrollOvertimeRequest {
 
   @Column({ name: 'employee_id' })
   employeeId: number;
+
+  @Column({ name: 'historical_period_id', type: 'integer', nullable: true })
+  historicalPeriodId: number | null;
 
   @Column({ name: 'manager_employee_id', type: 'int', nullable: true })
   managerEmployeeId: number | null;

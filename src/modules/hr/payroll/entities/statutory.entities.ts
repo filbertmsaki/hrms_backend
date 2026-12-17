@@ -89,6 +89,7 @@ export class StatutoryScheme {
 
 /** Eligibility rules checked during enrollment and calculation. */
 export type StatutoryEligibilityRules = {
+  employer_exemption_reference?: string | null;
   /** Employer obligation applies only at or above this headcount (SDL). */
   minimum_employer_headcount?: number | null;
   /** Restrict to these employment types (e.g. PERMANENT, CONTRACT). */

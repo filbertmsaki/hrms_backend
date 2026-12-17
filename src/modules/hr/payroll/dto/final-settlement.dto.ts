@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -85,19 +86,58 @@ export class FinalSettlementPolicyDto {
 
   @IsBoolean()
   allow_independent: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  require_entitlement_review?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  calculate_zanzibar_redundancy_severance?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  require_service_certificate_delivery?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(30)
+  payment_reminder_days?: number;
 }
 
 export class ZanzibarSettlementReviewDto {
+  @IsOptional()
   @Matches(money)
-  severance_amount: string;
+  severance_amount?: string;
 
+  @IsOptional()
   @Matches(money)
-  annual_leave_due: string;
+  daily_basic_wage?: string;
 
+  @IsOptional()
+  @Matches(money)
+  annual_leave_due?: string;
+
+  @IsOptional()
+  @Matches(/^\d{1,3}(\.\d{1,2})?$/)
+  annual_leave_days_due?: string;
+
+  @IsOptional()
+  @Matches(money)
+  annual_leave_daily_pay?: string;
+
+  @IsOptional()
   @IsInt()
   @Min(0)
-  @Max(366)
-  notice_shortfall_days: number;
+  @Max(730)
+  notice_shortfall_days?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(730)
+  verified_notice_days?: number;
 
   @Matches(/\S/)
   @MaxLength(160)
@@ -142,6 +182,28 @@ export class StatutoryExitLeaveReviewDto {
   evidence_reference: string;
 }
 
+export class ExitEntitlementReviewDto {
+  @IsIn(['DUE', 'NOT_DUE'])
+  transport: 'DUE' | 'NOT_DUE';
+
+  @IsIn(['DUE', 'NOT_DUE'])
+  employer_gratuity: 'DUE' | 'NOT_DUE';
+
+  @Matches(/\S/)
+  @MaxLength(320)
+  evidence_reference: string;
+}
+
+export class ExitPayeeDto {
+  @Matches(/\S/)
+  @MaxLength(160)
+  name: string;
+
+  @Matches(/\S/)
+  @MaxLength(160)
+  authority_reference: string;
+}
+
 export class PrepareFinalSettlementDto {
   @IsInt()
   @Min(1)
@@ -160,6 +222,31 @@ export class PrepareFinalSettlementDto {
   @Matches(/\S/)
   @MaxLength(320)
   employment_evidence: string;
+
+  @IsOptional()
+  @IsIn(['DAILY', 'WEEKLY', 'MONTHLY'])
+  notice_wage_basis?: 'DAILY' | 'WEEKLY' | 'MONTHLY';
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(730)
+  agreed_notice_days?: number;
+
+  @IsOptional()
+  @Matches(/\S/)
+  @MaxLength(320)
+  retirement_evidence?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ExitEntitlementReviewDto)
+  entitlement_review?: ExitEntitlementReviewDto;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ExitPayeeDto)
+  authorized_payee?: ExitPayeeDto;
 
   @IsOptional()
   @Matches(/\S/)
@@ -188,9 +275,7 @@ export class PrepareFinalSettlementDto {
   @IsOptional()
   @IsIn(['EMPLOYER_PAY', 'EMPLOYEE_RECOVERY', 'REVIEWED_EXEMPTION'])
   notice_treatment?:
-    | 'EMPLOYER_PAY'
-    | 'EMPLOYEE_RECOVERY'
-    | 'REVIEWED_EXEMPTION';
+    'EMPLOYER_PAY' | 'EMPLOYEE_RECOVERY' | 'REVIEWED_EXEMPTION';
 
   @IsOptional()
   @Matches(/\S/)
@@ -242,6 +327,33 @@ export class PensionReferralDto {
   @Matches(/\S/)
   @MaxLength(300)
   note: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  event_on?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  follow_up_on?: string;
+
+  @IsOptional()
+  @Matches(/\S/)
+  @MaxLength(160)
+  fund_reference?: string;
+
+  @IsOptional()
+  @IsIn(['ACCEPTED', 'RETURNED', 'DECLINED', 'WITHDRAWN'])
+  outcome?: 'ACCEPTED' | 'RETURNED' | 'DECLINED' | 'WITHDRAWN';
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ArrayUnique()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  document_ids?: number[];
 }
 
 export class FinalSettlementPaymentDto {
@@ -267,4 +379,27 @@ export class FinalSettlementPaymentDto {
   @IsInt()
   @Min(1)
   reverses_id?: number;
+
+  @IsOptional()
+  @Matches(/\S/)
+  @MaxLength(160)
+  payee_authority_reference?: string;
+}
+
+export class ExitServiceCertificateDeliveryDto {
+  @IsInt()
+  @Min(1)
+  document_id: number;
+
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  signed_on: string;
+
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  delivered_on: string;
+
+  @Matches(/\S/)
+  @MaxLength(300)
+  delivery_reference: string;
 }

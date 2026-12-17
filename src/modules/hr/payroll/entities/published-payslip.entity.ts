@@ -15,6 +15,10 @@ import { Employee } from '../../employees/entities/employee.entity';
 import type { PayrollProration } from '../services/payroll-proration';
 import type { WageAdjustmentSnapshot } from '../services/payroll-wage-adjustments.service';
 import { PayrollRun } from './payroll-run.entity';
+import type {
+  PayslipPresentation,
+  PayslipReleaseMode,
+} from '../services/payslip-issuance.types';
 
 export const PublishedPayslipLineCategory = {
   BASIC: 'BASIC',
@@ -176,6 +180,59 @@ export class PublishedPayslip {
 
   @CreateDateColumn({ name: 'published_at', type: 'timestamptz' })
   publishedAt: Date;
+
+  @Column({ name: 'statement_start', type: 'date', nullable: true })
+  statementStart: string | null;
+
+  @Column({ name: 'statement_end', type: 'date', nullable: true })
+  statementEnd: string | null;
+
+  @Column({ name: 'scheduled_payment_date', type: 'date', nullable: true })
+  scheduledPaymentDate: string | null;
+
+  @Column({
+    name: 'taxable_salary',
+    type: 'numeric',
+    precision: 18,
+    scale: 2,
+    nullable: true,
+  })
+  taxableSalary: string | null;
+
+  @Column({
+    name: 'financial_year_start_month',
+    type: 'smallint',
+    nullable: true,
+  })
+  financialYearStartMonth: number | null;
+
+  @Column({ name: 'presentation_snapshot', type: 'jsonb', nullable: true })
+  presentationSnapshot: PayslipPresentation | null;
+
+  @Column({
+    name: 'release_at',
+    type: 'timestamptz',
+    nullable: true,
+    default: () => 'now()',
+  })
+  releaseAt: Date | null;
+
+  @Column({ name: 'release_on', type: 'date', nullable: true })
+  releaseOn: string | null;
+
+  @Column({
+    name: 'release_mode',
+    type: 'varchar',
+    length: 12,
+    default: 'ON_LOCK',
+  })
+  releaseMode: PayslipReleaseMode;
+
+  @Column({ name: 'release_actor_id', type: 'int', nullable: true })
+  releaseActorId: number | null;
+
+  @Column({ name: 'issuance_revision', type: 'int', default: 1 })
+  issuanceRevision: number;
 
   @ManyToOne(() => Company, { onDelete: 'CASCADE' })
   @JoinColumn({

@@ -234,6 +234,8 @@ export function subtractSettledPayroll(
   }
   return {
     ...current,
+    // The correction books the delta to the exit assignment. The cumulative allocation includes prior payroll.
+    organizationalAllocations: undefined,
     netSalary,
     basicSalary: difference(current.basicSalary, prior.basicSalary),
     grossSalary: difference(current.grossSalary, prior.grossSalary),

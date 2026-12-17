@@ -77,8 +77,11 @@ describe('cross-month salary payments', () => {
   it('records payment evidence and marks the payslip paid on the actual bank date', async () => {
     const query = jest
       .fn()
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ id: 91 }]);
+      .mockImplementation(async (sql: string) =>
+        sql.includes('INSERT INTO payroll_settlement_entries')
+          ? [{ id: 91 }]
+          : [],
+      );
     const manager = { query } as unknown as EntityManager;
     const actor = {} as AuthenticatedUser;
     const result = {
@@ -135,7 +138,7 @@ describe('cross-month salary payments', () => {
       '2026-07-02',
       'BANK-91',
     );
-    expect(query).toHaveBeenLastCalledWith(
+    expect(query).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO payroll_settlement_entries'),
       expect.arrayContaining(['2026-07-02']),
     );

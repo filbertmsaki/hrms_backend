@@ -484,6 +484,35 @@ describe('OffboardingService', () => {
       (callback: (manager: EntityManager) => unknown) => callback(manager),
     );
 
+    let gate = {
+      required: true,
+      paid: false,
+      certificate_required: true,
+      certificate_delivered: false,
+      held_wages_outstanding: false,
+    };
+    jest
+      .mocked(manager.query)
+      .mockImplementation(async (statement: string) =>
+        statement.includes('WITH settlement AS') ? [gate] : [],
+      );
+    await expect(service.finalizeOffboarding(10, 77, actor)).rejects.toThrow(
+      'Complete payment reconciliation',
+    );
+    gate = { ...gate, paid: true };
+    await expect(service.finalizeOffboarding(10, 77, actor)).rejects.toThrow(
+      'Record signed service certificate delivery',
+    );
+    expect(employeeRepo.save).not.toHaveBeenCalled();
+    gate = {
+      ...gate,
+      certificate_delivered: true,
+      held_wages_outstanding: true,
+    };
+    await expect(service.finalizeOffboarding(10, 77, actor)).rejects.toThrow(
+      'Reconcile the outstanding held wages',
+    );
+    gate = { ...gate, held_wages_outstanding: false };
     await service.finalizeOffboarding(10, 77, actor);
 
     expect(manager.query).toHaveBeenCalledWith(

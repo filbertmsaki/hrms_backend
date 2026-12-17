@@ -121,6 +121,7 @@ import {
 import { PayrollAuditService } from './payroll-audit.service';
 import { PayrollArrearsService } from './payroll-arrears.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
+import { synchronizePayrollLedger } from './payroll-ledger-posting';
 import {
   DEFAULT_PAYROLL_REFERENCE_FORMAT,
   payrollRunReference,
@@ -725,6 +726,11 @@ export class PayrollRunService {
           actor,
           period,
         );
+        await this.arrears.prepareClosedOvertimeCorrections(
+          manager,
+          actor,
+          period,
+        );
       }
       const { results, fingerprint, reportContext } =
         await this.calculateResults(manager, actor, period);
@@ -987,6 +993,18 @@ export class PayrollRunService {
             result.proration,
             result.wageAdjustment,
             run.id,
+            {
+              start: period.startDate,
+              end: period.endDate,
+              scheduledPaymentDate: period.paymentDate,
+              financialYearStartMonth: run.reportContext?.settings
+                ?.financialYear
+                ? Number(
+                    run.reportContext.settings.financialYear.from.slice(5, 7),
+                  )
+                : undefined,
+              result,
+            },
           );
           result.publishedPayslipId = published.id;
           if (result.leaveEncashmentIds?.length)
@@ -1037,6 +1055,10 @@ export class PayrollRunService {
         );
         await manager.getRepository(PayrollPeriod).save(period);
         const saved = await manager.getRepository(PayrollRun).save(run);
+        await synchronizePayrollLedger(manager, run.companyId, 20, {
+          kind: 'RUN',
+          key: String(saved.id),
+        });
         await this.auditRun(manager, actor, saved, 'locked', {
           approval_levels: levels,
           authority,
@@ -1255,6 +1277,9 @@ export class PayrollRunService {
     dto: import('../dto/payroll-run.dto').ImportApprovedEarningsDto,
   ) {
     const companyId = this.access.ensureActorCompanyId(actor);
+    const source = dto.source.toUpperCase();
+    if (source === 'MANUAL' || source === 'HRMS_REWARD')
+      throw new BadRequestException('Use an external earnings source code.');
     const employeeIds = [
       ...new Set(dto.entries.map(({ employee_id }) => employee_id)),
     ];
@@ -1268,7 +1293,7 @@ export class PayrollRunService {
       const created: number[] = [];
       const existing: number[] = [];
       for (const entry of dto.entries) {
-        const reference = `IMPORT:${dto.source.toUpperCase()}:${entry.source_reference.toUpperCase()}`;
+        const reference = `IMPORT:${source}:${entry.source_reference.toUpperCase()}`;
         const prior = await repository.findOneBy({ companyId, reference });
         if (prior) {
           if (
@@ -1386,11 +1411,15 @@ export class PayrollRunService {
           'Use the approved earnings import for this source reference.',
         );
       }
-      if (!transactionManager && reference?.startsWith('HRMS-REWARD-')) {
+      if (
+        !transactionManager &&
+        reference?.toUpperCase().startsWith('HRMS-REWARD-')
+      ) {
         throw new BadRequestException(
           'Reward input references are assigned by the employee reward workflow.',
         );
       }
+      assertEarningInputSource(component, reference);
       const deduction =
         component.category === SalaryComponentCategoryEnum.DEDUCTION;
       if (
@@ -1615,6 +1644,7 @@ export class PayrollRunService {
           throw new ConflictException(
             'The component is no longer eligible for period inputs.',
           );
+        assertEarningInputSource(component, row.reference);
         if (takesDailyInput(component)) {
           periodInputAmount(component, {
             amount: row.amount,
@@ -2134,34 +2164,75 @@ export class PayrollRunService {
           ? [{ accountId: item.accountId, amount: item.amount }]
           : [],
       );
-      const journal = lines.map((line) => {
+      const journal = lines.flatMap((line) => {
         const mapping = componentMappings.get(line.code);
         if (!mapping)
           throw new ConflictException(
             `Configure the GL mapping for ${line.code}.`,
           );
-        return {
+        const entry = {
           componentCode: line.code,
           debitAccountId: mapping.debitAccountId,
           creditAccountId: mapping.creditAccountId,
           amount: line.amount,
         };
+        if (line.category !== Line.ARREARS) return [entry];
+        const opening = cumulativeArrears.filter(
+          (item) => item.componentCode === line.code && item.openingAccountId,
+        );
+        if (!opening.length) return [entry];
+        const unaccrued =
+          PayrollMoney.toCents(line.amount) -
+          opening.reduce(
+            (total, item) => total + PayrollMoney.toCents(item.amount),
+            0n,
+          );
+        if (unaccrued < 0n)
+          throw new ConflictException(
+            'Opening arrears exceed the calculated earning.',
+          );
+        return [
+          ...(unaccrued > 0n
+            ? [{ ...entry, amount: PayrollMoney.fromCents(unaccrued) }]
+            : []),
+          ...opening.flatMap((item) =>
+            item.openingAccountId &&
+            item.openingAccountId !== entry.creditAccountId
+              ? [
+                  {
+                    ...entry,
+                    debitAccountId: item.openingAccountId,
+                    amount: item.amount,
+                  },
+                ]
+              : [],
+          ),
+        ];
       });
       const employerContributions = PayrollMoney.add(
         ...lines
           .filter((line) => line.category === Line.EMPLOYER_CONTRIBUTION)
           .map((line) => line.amount),
       );
-      const organizationalAllocations = preview
-        ? undefined
-        : allocatePayrollOrganization(
-            organizationHistory.filter(
-              (assignment) => assignment.employee_id === row.employeeId,
-            ),
-            calculation,
-            validation.preview.grossPay,
-            employerContributions,
-          );
+      const accountingHistory = organizationHistory.filter(
+        (assignment) => assignment.employee_id === row.employeeId,
+      );
+      const dimensionAtEnd = (kind: 'branch' | 'department' | 'costCentre') =>
+        accountingHistory.find(
+          (item) =>
+            item.kind === kind &&
+            item.starts <= calculation.snapshot.payableTo &&
+            (!item.ends || item.ends >= calculation.snapshot.payableTo),
+        );
+      const branch = dimensionAtEnd('branch');
+      const department = dimensionAtEnd('department');
+      const costCentre = dimensionAtEnd('costCentre');
+      const organizationalAllocations = allocatePayrollOrganization(
+        accountingHistory,
+        calculation,
+        validation.preview.grossPay,
+        employerContributions,
+      );
       const employeeRewards = rewardAllocations.filter(
         ({ employeeId }) => employeeId === row.employeeId,
       );
@@ -2183,6 +2254,14 @@ export class PayrollRunService {
         ...(leaveAllowanceSources.length && { leaveAllowanceSources }),
         ...(attendancePayDays?.length && { attendancePayDays }),
         currency: last.currency,
+        accountingDimensions: {
+          branch: branch?.label ?? null,
+          department: department?.label ?? null,
+          costCentre: costCentre?.label ?? row.costCenter ?? null,
+          branchId: branch?.dimension_id ?? null,
+          departmentId: department?.dimension_id ?? null,
+          costCentreId: costCentre?.dimension_id ?? null,
+        },
         basicSalary: lines.some(({ code }) => code === 'BASIC')
           ? PayrollMoney.add(
               ...lines
@@ -2274,14 +2353,6 @@ export class PayrollRunService {
       );
     }
     if (!preview) await this.wages.apply(manager, period, results);
-    if (
-      results.some(
-        (result) => result.arrears?.length && result.wageAdjustment?.hold,
-      )
-    )
-      throw new ConflictException(
-        'Resolve the wage hold before settling arrears in the same payroll.',
-      );
     if (!results.length)
       throw new ConflictException(
         'No enrollment has payable days or approved wage releases for this period.',
@@ -2394,6 +2465,17 @@ export class PayrollRunService {
         reportContext: previousReportContext,
         fingerprints,
       }),
+      previousProrationFingerprint: enrollmentFingerprint({
+        ...source,
+        results: fingerprintResults.map((result) => {
+          if (!result.proration) return result;
+          const proration = { ...result.proration };
+          delete proration.historicalBasis;
+          return { ...result, proration };
+        }),
+        reportContext,
+        fingerprints,
+      }),
       financialFingerprint: enrollmentFingerprint({ ...source, fingerprints }),
       priorFingerprint: enrollmentFingerprint({ ...priorSource, fingerprints }),
       legacyFingerprint: enrollmentFingerprint({
@@ -2414,12 +2496,15 @@ export class PayrollRunService {
       reportContext,
       fingerprint,
       previousReportFingerprint,
+      previousProrationFingerprint,
       financialFingerprint,
       priorFingerprint,
       legacyFingerprint,
     } = await this.calculateResults(manager, actor, period);
     if (
       fingerprint !== run.fingerprint &&
+      (run.results.some(({ proration }) => proration?.historicalBasis) ||
+        run.fingerprint !== previousProrationFingerprint) &&
       (run.reportContext?.settings ||
         run.fingerprint !== previousReportFingerprint) &&
       (run.reportContext?.source === 'CALCULATION' ||
@@ -2831,6 +2916,23 @@ function toPayslipLine(
       ? {}
       : { earningRuleId: item.earningRuleId }),
   };
+}
+
+function assertEarningInputSource(
+  component: SalaryComponent,
+  reference: string | null,
+) {
+  const required = component.calculationConfig?.period_input_source;
+  if (!required) return;
+  const source = reference?.startsWith('IMPORT:')
+    ? reference.split(':')[1]
+    : reference?.startsWith('HRMS-REWARD-')
+      ? 'HRMS_REWARD'
+      : 'MANUAL';
+  if (source !== required)
+    throw new BadRequestException(
+      `${component.code} accepts period inputs from ${required} only.`,
+    );
 }
 
 function managedAdjustmentComponent(component: SalaryComponent) {

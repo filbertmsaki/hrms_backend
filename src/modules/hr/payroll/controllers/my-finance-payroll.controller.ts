@@ -1,10 +1,12 @@
 import {
+  Body,
   Controller,
   ForbiddenException,
   Get,
   Header,
   Param,
   ParseIntPipe,
+  Post,
   Query,
   Req,
   StreamableFile,
@@ -12,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { IsIn, IsOptional, Matches } from 'class-validator';
 import type { Request } from 'express';
 import { Permissions } from '../../../../common/decorators/permissions.decorator';
@@ -21,8 +24,11 @@ import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-u
 import { HrAccessService } from '../../shared/hr-access.service';
 import { PayslipQueryDto } from '../dto/published-payslip.dto';
 import { MyFinanceOverviewService } from '../services/my-finance-overview.service';
-import { MyPayslipPdfService } from '../services/my-payslip-pdf.service';
+import { PayslipDownloadPasswordDto } from '../dto/payslip-issuance.dto';
+import { PayslipIssuanceService } from '../services/payslip-issuance.service';
 import { PublishedPayslipService } from '../services/published-payslip.service';
+import { PayeCertificatesService } from '../services/paye-certificates.service';
+import { payeCertificatePdf } from './paye-certificates.controller';
 
 type AuthedRequest = Request & { user: AuthenticatedUser };
 const NO_STORE = 'private, no-store';
@@ -46,8 +52,9 @@ export class MyFinancePayrollController {
   constructor(
     private readonly access: HrAccessService,
     private readonly payslips: PublishedPayslipService,
-    private readonly pdf: MyPayslipPdfService,
+    private readonly issuance: PayslipIssuanceService,
     private readonly overviewService: MyFinanceOverviewService,
+    private readonly certificates: PayeCertificatesService,
   ) {}
 
   @Get('payslips')
@@ -70,21 +77,48 @@ export class MyFinancePayrollController {
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
   ) {
+    return this.payslipFile(req.user, id);
+  }
+
+  @Post('payslips/pdf-password/reset')
+  @Header('Cache-Control', NO_STORE)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  resetPayslipPassword(@Req() req: AuthedRequest) {
     const { companyId, employeeId } = this.employeeContext(req.user);
-    const payslip = await this.payslips.findForEmployee(
+    return this.issuance.resetPassword(companyId, employeeId);
+  }
+
+  @Post('payslips/:id/download')
+  @Header('Cache-Control', NO_STORE)
+  @Throttle({ default: { limit: 12, ttl: 60000 } })
+  downloadProtected(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: PayslipDownloadPasswordDto,
+  ) {
+    return this.payslipFile(req.user, id, dto.password);
+  }
+
+  private async payslipFile(
+    actor: AuthenticatedUser,
+    id: number,
+    password?: string,
+  ) {
+    const { companyId, employeeId } = this.employeeContext(actor);
+    const { payslip, buffer } = await this.payslips.downloadForEmployee(
       companyId,
       employeeId,
       id,
+      password,
     );
-    const [context, adjustments] = await Promise.all([
-      this.pdf.context(companyId, employeeId, payslip.period),
-      this.pdf.adjustments(companyId, employeeId, payslip),
-    ]);
-    const pdf = await this.pdf.render(payslip, context, adjustments);
-    return new StreamableFile(pdf, {
+    const revision =
+      payslip.issuanceRevision && payslip.issuanceRevision > 1
+        ? `-r${payslip.issuanceRevision}`
+        : '';
+    return new StreamableFile(buffer, {
       type: 'application/pdf',
-      disposition: `attachment; filename="payslip-${payslip.period}-${payslip.id}.pdf"`,
-      length: pdf.length,
+      disposition: `attachment; filename="payslip-${payslip.period}-${payslip.id}${revision}.pdf"`,
+      length: buffer.length,
     });
   }
 
@@ -104,6 +138,26 @@ export class MyFinancePayrollController {
       employeeId,
       query.year,
       query.basis,
+    );
+  }
+
+  @Get('paye-certificates')
+  @Header('Cache-Control', NO_STORE)
+  listPayeCertificates(@Req() req: AuthedRequest) {
+    const { companyId, employeeId } = this.employeeContext(req.user);
+    return this.certificates.selfList(companyId, employeeId);
+  }
+
+  @Get('paye-certificates/:id/download')
+  @Header('Cache-Control', NO_STORE)
+  async downloadPayeCertificate(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    const { companyId, employeeId } = this.employeeContext(req.user);
+    return payeCertificatePdf(
+      id,
+      await this.certificates.pdf(companyId, employeeId, id, true),
     );
   }
 

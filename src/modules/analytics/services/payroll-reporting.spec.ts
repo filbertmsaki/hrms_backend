@@ -137,8 +137,8 @@ describe('company payroll reporting', () => {
       dataSource.query.mock.calls[2],
       dataSource.query.mock.calls[4],
     ]) {
-      expect(call[0]).toContain("run.status = 'LOCKED'");
-      expect(call[0]).toContain('EXTRACT(YEAR FROM period.payment_date)');
+      expect(call[0]).toContain('FROM analytics.payroll_register');
+      expect(call[0]).toContain('EXTRACT(YEAR FROM p.scheduled_payment_date)');
       expect(call[1].slice(0, 3)).toEqual([9, '2026-07-01', '2027-06-30']);
     }
     await expect(

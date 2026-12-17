@@ -10,6 +10,7 @@ import {
   Length,
   Matches,
   Max,
+  MaxLength,
   Min,
 } from 'class-validator';
 
@@ -158,6 +159,14 @@ export class SaveAnalyticsReportDto extends AnalyticsCustomReportDto {
 }
 
 export class UpdateSavedAnalyticsReportDto {
+  @IsOptional()
+  @IsDateString({ strict: true })
+  date_from?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  date_to?: string;
+
   @IsOptional()
   @IsString()
   name?: string;
@@ -315,6 +324,10 @@ export class StatutoryReportHistoryQueryDto {
 
 export class StatutoryFilingExportDto {
   @IsOptional()
+  @IsIn(['yes'])
+  archive?: 'yes';
+
+  @IsOptional()
   @Matches(/^\d{4}-(0[1-9]|1[0-2])$/)
   month?: string;
 
@@ -343,8 +356,27 @@ export class StatutoryFundRegistrationDto {
   @Length(1, 30)
   scheme_code: string;
 
-  @IsIn(['NSSF', 'PSSSF', 'ZSSF', 'NHIF', 'ZHSF', 'HESLB', 'SDL', 'WCF'])
-  fund: 'NSSF' | 'PSSSF' | 'ZSSF' | 'NHIF' | 'ZHSF' | 'HESLB' | 'SDL' | 'WCF';
+  @IsIn([
+    'NSSF',
+    'PSSSF',
+    'ZSSF',
+    'NHIF',
+    'ZHSF',
+    'HESLB',
+    'SDL',
+    'SDL_ZNZ',
+    'WCF',
+  ])
+  fund:
+    | 'NSSF'
+    | 'PSSSF'
+    | 'ZSSF'
+    | 'NHIF'
+    | 'ZHSF'
+    | 'HESLB'
+    | 'SDL'
+    | 'SDL_ZNZ'
+    | 'WCF';
 
   @Matches(/^[\w./ -]{1,80}$/)
   registration_number: string;
@@ -359,6 +391,15 @@ export class StatutoryFundRegistrationDto {
 }
 
 export class StatutoryFilingReceiptDto extends StatutoryFilingExportDto {
+  @IsOptional()
+  @IsIn(['SUBMITTED', 'ACCEPTED', 'REJECTED'])
+  outcome?: 'SUBMITTED' | 'ACCEPTED' | 'REJECTED';
+
+  @IsOptional()
+  @Matches(/\S/)
+  @MaxLength(300)
+  outcome_evidence?: string;
+
   @IsDateString({ strict: true })
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   submitted_on: string;

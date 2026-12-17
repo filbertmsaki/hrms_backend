@@ -137,12 +137,13 @@ export class MyFinanceOverviewService {
       `${year}-${String(month).padStart(2, '0')}-01`,
       month,
     );
-    const [statements, compensation] = await Promise.all([
-      this.payslips.listForEmployee(companyId, employeeId, {
-        from: window.from,
-        to: window.to,
-        limit: 60,
-      }),
+    const [statements, compensation, opening] = await Promise.all([
+      this.payslips.employeeHistory(
+        companyId,
+        employeeId,
+        window.from,
+        window.to,
+      ),
       this.dataSource
         .getRepository(EmployeeCompensationVersion)
         .createQueryBuilder('compensation')
@@ -166,10 +167,35 @@ export class MyFinanceOverviewService {
         .orderBy('compensation.effectiveFrom', 'DESC')
         .addOrderBy('compensation.id', 'DESC')
         .getMany(),
+      this.dataSource.query<
+        {
+          currency: string;
+          entries: number;
+          gross: string;
+          net: string;
+          deductions: string;
+          employerContributions: string;
+        }[]
+      >(
+        `
+        SELECT l.currency,COUNT(*)::int AS entries,SUM(l.amount)::text AS gross,
+          SUM((l.detail#>>'{ytd,net}')::numeric)::text AS net,SUM((l.detail#>>'{ytd,deductions}')::numeric)::text AS deductions,
+          SUM((l.detail#>>'{ytd,employer_contributions}')::numeric)::text AS "employerContributions"
+        FROM payroll_cutover_lines l JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+        WHERE (l.company_id,l.employee_id)=($1,$2) AND l.kind='YTD' AND b.status='POSTED' AND l.source_on BETWEEN $3 AND $4
+        GROUP BY l.currency ORDER BY l.currency`,
+        [
+          companyId,
+          employeeId,
+          window.from,
+          window.to < today ? window.to : today,
+        ],
+      ),
     ]);
     return {
       year,
-      statements: statements.items,
+      statements,
+      ...(opening.length > 0 && { opening }),
       ...(basis === 'financial' && { from: window.from, to: window.to }),
       adjustments: compensation.map((row) => ({
         effectiveFrom: row.effectiveFrom,

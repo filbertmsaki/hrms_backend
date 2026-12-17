@@ -55,6 +55,8 @@ type Statutory = Identity & {
   authority_reference: string;
   filing_reference: string | null;
   reconciliation_reference: string | null;
+  earning_source_correction_id: number | null;
+  final_settlement_reference: string | null;
 };
 
 type ReceiptJournal = Identity & {
@@ -153,13 +155,15 @@ export async function loadPayrollAdjustmentReport(
     manager.query<Statutory[]>(
       `SELECT c.reference, e.employee_no, concat_ws(' ',e.first_name,e.last_name) AS employee_name,
           c.currency, p.name AS period, c.jurisdiction, c.scheme_code, c.status, c.authority_reference,
-          c.filing_reference, c.reconciliation_reference,
+          c.filing_reference, c.reconciliation_reference, c.earning_source_correction_id,
+          s.reference AS final_settlement_reference,
           (c.corrected_employee - c.prior_employee)::text AS employee_difference,
           (c.corrected_employer - c.prior_employer)::text AS employer_difference
        FROM payroll_statutory_corrections c
        JOIN employees e ON (e.company_id,e.id) = (c.company_id,c.employee_id)
-       JOIN payroll_runs r ON (r.company_id,r.id) = (c.company_id,c.source_run_id)
-       JOIN payroll_periods p ON (p.company_id,p.id) = (r.company_id,r.period_id)
+       LEFT JOIN payroll_runs r ON (r.company_id,r.id) = (c.company_id,c.source_run_id)
+       LEFT JOIN payroll_exit_settlements s ON (s.company_id,s.id) = (c.company_id,c.source_settlement_id)
+       JOIN payroll_periods p ON (p.company_id,p.id) = (c.company_id,COALESCE(r.period_id,s.period_id))
        WHERE c.company_id = $1 AND p.end_date <= $2 AND c.status IN ('APPROVED','FILED','RECONCILED')
        ORDER BY p.end_date,e.employee_no,c.id`,
       params.slice(0, 2),
@@ -317,6 +321,8 @@ export function addPayrollAdjustmentReport(
       'Reconciliation Reference',
       'Employee Difference',
       'Employer Difference',
+      'Earning Source Correction ID',
+      'Final Settlement Reference',
     ],
     report.statutory.map((r) => [
       ...identity(r),
@@ -330,6 +336,8 @@ export function addPayrollAdjustmentReport(
       r.reconciliation_reference,
       cents(r.employee_difference),
       cents(r.employer_difference),
+      r.earning_source_correction_id,
+      r.final_settlement_reference,
     ]),
   );
   writeSheet(

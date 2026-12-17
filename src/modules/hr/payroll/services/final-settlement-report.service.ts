@@ -20,6 +20,7 @@ import type {
 import { PayrollAuditService } from './payroll-audit.service';
 import { PayrollMoney as Money } from './payroll-money.util';
 import { excelPayrollAmount } from './payroll-run-report-schedules';
+import { payrollBusinessDate } from './payroll-setup.helpers';
 
 type ReportFilters = Record<string, string>;
 type RegisterRow = {
@@ -36,6 +37,13 @@ type RegisterRow = {
   status: string;
   exit_date: string;
   due_date: string;
+  timing_status:
+    | 'OVERDUE'
+    | 'DUE_SOON'
+    | 'PAID_LATE'
+    | 'PAID_ON_TIME'
+    | 'SCHEDULED'
+    | 'CLOSED';
   currency: string;
   gross: string;
   deductions: string;
@@ -120,6 +128,7 @@ export class FinalSettlementReportService {
               concat_ws(' ', e.first_name, e.last_name) AS employee_name,
               s.inputs #>> '{decision,form,reason}' AS reason, c.branch_id, c.department_id, p.name AS period,
               s.route, s.status, s.exit_date::text, s.due_date::text, s.currency,
+              timing.status AS timing_status,
               s.calculation ->> 'grossSalary' AS gross, s.calculation ->> 'totalDeductions' AS deductions,
               s.net_amount::text, coalesce(pr.paid, sr.paid, 0)::text AS paid,
               coalesce(s.inputs #>> '{decision,prior_payroll,cash_paid}', s.inputs #>> '{decision,prior_payroll,net}') AS prior_cash_paid,
@@ -134,13 +143,26 @@ export class FinalSettlementReportService {
          JOIN employees e ON e.id = s.employee_id AND e.company_id = s.company_id
          JOIN payroll_periods p ON p.id = s.period_id AND p.company_id = s.company_id
          LEFT JOIN LATERAL (
-           SELECT sum(x.amount) AS paid FROM payroll_settlement_entries x
+           SELECT sum(x.amount) AS paid, max(x.settlement_date) FILTER (WHERE x.kind='SETTLEMENT'
+             AND NOT EXISTS (SELECT 1 FROM payroll_settlement_entries reversal WHERE reversal.company_id=x.company_id
+               AND reversal.reverses_id=x.id AND reversal.kind='REVERSAL')) AS latest_payment
+           FROM payroll_settlement_entries x
             WHERE x.company_id = s.company_id AND x.run_id = s.run_id AND x.target = ('salary:' || s.employee_id)
          ) pr ON s.route = 'REGULAR'
          LEFT JOIN LATERAL (
-           SELECT sum(CASE WHEN x.kind = 'REVERSAL' THEN -x.amount ELSE x.amount END) AS paid
+           SELECT sum(CASE WHEN x.kind = 'REVERSAL' THEN -x.amount ELSE x.amount END) AS paid,
+             max(x.paid_on) FILTER (WHERE x.kind='PAYMENT' AND NOT EXISTS (
+               SELECT 1 FROM payroll_exit_settlement_payments reversal WHERE reversal.company_id=x.company_id
+                 AND reversal.reverses_id=x.id AND reversal.kind='REVERSAL')) AS latest_payment
              FROM payroll_exit_settlement_payments x WHERE x.company_id = s.company_id AND x.settlement_id = s.id
          ) sr ON s.route <> 'REGULAR'
+         CROSS JOIN LATERAL (SELECT CASE
+           WHEN s.status='PAID' AND COALESCE(pr.latest_payment,sr.latest_payment)>s.due_date THEN 'PAID_LATE'
+           WHEN s.status='PAID' THEN 'PAID_ON_TIME'
+           WHEN s.status IN ('VOID','REJECTED') THEN 'CLOSED'
+           WHEN s.due_date<$14::date THEN 'OVERDUE'
+           WHEN s.due_date<=$14::date+3 THEN 'DUE_SOON'
+           ELSE 'SCHEDULED' END AS status) timing
         WHERE s.company_id = $1 AND ($2::integer[] IS NULL OR s.employee_id = ANY($2))
           AND ($3::date IS NULL OR s.exit_date >= $3) AND ($4::date IS NULL OR s.exit_date <= $4)
           AND ($5::int IS NULL OR c.branch_id = $5) AND ($6::int IS NULL OR c.department_id = $6)
@@ -149,6 +171,7 @@ export class FinalSettlementReportService {
           AND ($9::int IS NULL OR s.employee_id = $9)
           AND ($12::text IS NULL OR (($12 = 'retirement') = (c.offboarding_type = 'retirement')))
           AND ($13::int IS NULL OR s.period_id = $13)
+          AND ($15::text IS NULL OR timing.status=$15)
         ORDER BY s.exit_date DESC, s.id DESC LIMIT $10 OFFSET $11`,
       [
         companyId,
@@ -166,6 +189,8 @@ export class FinalSettlementReportService {
           ? filters.family
           : null,
         identifier('period'),
+        payrollBusinessDate(),
+        filters.timing || null,
       ],
     );
   }
@@ -278,7 +303,9 @@ export class FinalSettlementReportService {
         pattern: 'solid',
         fgColor: { argb: 'FF183C60' },
       };
-      sheet.autoFilter = 'A1:S1';
+      sheet.getColumn(20).header = 'Payment timing';
+      sheet.getColumn(20).width = 21;
+      sheet.autoFilter = 'A1:T1';
       for (const row of records) {
         sheet.addRow([
           row.reference,
@@ -304,6 +331,7 @@ export class FinalSettlementReportService {
               Money.toCents(row.net_amount) - Money.toCents(row.paid),
             ),
           ].map((value) => excelPayrollAmount(Money.toCents(value))),
+          row.timing_status.replaceAll('_', ' '),
         ]);
       }
     }

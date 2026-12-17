@@ -40,6 +40,7 @@ import {
 import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
 import { LeaveBalanceService } from '../leave/services/leave-balance.service';
 import { PayrollMoney } from '../payroll/services/payroll-money.util';
+import { lockPayrollLifecycle } from '../payroll/services/payroll-change-window';
 import { prorateFinalSalaryByCalendarDays } from './utils/final-salary-proration.util';
 import {
   EmployeeFinanceAccount,
@@ -635,6 +636,7 @@ export class OffboardingService {
     }
 
     const finalized = await this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
       const requestRepository = manager.getRepository(OffboardingRequest);
       const employeeRepository = manager.getRepository(Employee);
 
@@ -659,22 +661,53 @@ export class OffboardingService {
         {
           required: boolean;
           paid: boolean;
+          certificate_required: boolean;
+          certificate_delivered: boolean;
+          held_wages_outstanding: boolean;
         }[]
       >(
-        `SELECT EXISTS (
-            SELECT 1 FROM payroll_exit_settlement_policies p
-             WHERE p.company_id = $1 AND p.approved_at IS NOT NULL
-               AND p.effective_from <= $3 AND (p.effective_to IS NULL OR p.effective_to >= $3)
-          ) AS required, EXISTS (
-            SELECT 1 FROM payroll_exit_settlements s WHERE s.company_id = $1 AND s.case_id = $2 AND s.status = 'PAID'
-          ) AS paid`,
-        [companyId, current.id, current.last_working_date],
+        `WITH settlement AS (
+            SELECT s.status,COALESCE((p.rules->>'require_service_certificate_delivery')::boolean,false) AS certificate_required
+            FROM payroll_exit_settlements s JOIN payroll_exit_settlement_policies p
+              ON (p.company_id,p.id)=(s.company_id,s.policy_id)
+            WHERE (s.company_id,s.case_id,s.employee_id)=($1,$2,$4)
+              AND s.status NOT IN ('REJECTED','VOID')
+            ORDER BY s.revision DESC LIMIT 1
+          )
+          SELECT (EXISTS (SELECT 1 FROM settlement) OR EXISTS (
+            SELECT 1 FROM employee_payroll_enrollments e
+            WHERE (e.company_id,e.employee_id)=($1,$4) AND e.status IN ('ACTIVE','ENDED')
+              AND e.effective_from <= $3 AND (e.effective_to IS NULL OR e.effective_to >= $3)
+          )) AS required, EXISTS (SELECT 1 FROM settlement WHERE status='PAID') AS paid,
+          EXISTS (SELECT 1 FROM settlement WHERE certificate_required) AS certificate_required,
+          EXISTS (SELECT 1 FROM payroll_audit_logs a
+            JOIN documents d ON d.company_id=a.company_id AND d.id::text=a.summary->>'document_id'
+            WHERE a.company_id=$1 AND a.entity_type='EXIT_SERVICE_CERTIFICATE' AND a.entity_id=$2::int::text
+              AND d.entity_type='offboarding_request' AND d.entity_id=$2 AND d.document_type='SIGNED_SERVICE_CERTIFICATE'
+              AND (a.summary->>'delivered_on')::date >= $3) AS certificate_delivered,
+          EXISTS (SELECT 1 FROM payroll_wage_adjustments h
+            JOIN payroll_periods p ON (p.company_id,p.id)=(h.company_id,h.period_id)
+            WHERE (h.company_id,h.employee_id)=($1,$4) AND h.source_hold_id IS NULL AND h.run_id IS NOT NULL
+              AND p.start_date<=$3 AND h.posted_amount>COALESCE((SELECT SUM(r.paid_amount) FROM payroll_wage_adjustments r
+                WHERE (r.company_id,r.source_hold_id)=(h.company_id,h.id)),0)) AS held_wages_outstanding`,
+        [companyId, current.id, current.last_working_date, current.employee_id],
       );
       if (financialGate?.required && !financialGate.paid) {
         throw new ConflictException(
           'Complete payment reconciliation for the approved final settlement before closing the case.',
         );
       }
+      if (financialGate?.held_wages_outstanding)
+        throw new ConflictException(
+          'Reconcile the outstanding held wages in Salary holds and releases before closing the case.',
+        );
+      if (
+        financialGate?.certificate_required &&
+        !financialGate.certificate_delivered
+      )
+        throw new ConflictException(
+          'Record signed service certificate delivery before closing under the approved settlement policy.',
+        );
 
       const employee = await employeeRepository
         .createQueryBuilder('employee')
@@ -5866,7 +5899,23 @@ export class OffboardingService {
 
     const title = document.title;
     const filePath = document.file_path;
-    await this.documentRepository.remove(document);
+    await this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const [used] = await manager.query<{ linked: boolean }[]>(
+        `
+        SELECT EXISTS (SELECT 1 FROM payroll_audit_logs a
+          WHERE a.company_id=$1 AND a.entity_id=$2::int::text AND (
+            (a.entity_type='EXIT_SERVICE_CERTIFICATE' AND a.summary->>'document_id'=$3::int::text)
+            OR (a.entity_type='EXIT_PENSION_REFERRAL' AND (a.summary->'document_ids') @> jsonb_build_array($3::int))
+          )) AS linked`,
+        [companyId, offboardingRequestId, documentId],
+      );
+      if (used?.linked)
+        throw new ConflictException(
+          'This document is retained as pension or certificate delivery evidence.',
+        );
+      await manager.getRepository(Document).remove(document);
+    });
     await this.filesService.removeManagedFile(filePath);
 
     await this.offboardingAuditService.log({

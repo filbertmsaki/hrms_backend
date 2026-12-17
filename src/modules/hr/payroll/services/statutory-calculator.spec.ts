@@ -4,6 +4,8 @@ import {
   StatutoryCalculationMethodEnum,
   StatutorySchemeTypeEnum,
 } from '../payroll.enums';
+import { EmployeeStatutoryMembership } from '../entities/employee-payroll-enrollment.entities';
+import { employeeStatutoryReadiness } from './employee-statutory-readiness';
 import {
   calculateStatutoryObligations,
   progressiveTax,
@@ -96,6 +98,58 @@ const TZ_SCHEMES = [
     applicability: StatutoryApplicabilityEnum.EMPLOYER,
   }),
 ];
+
+it('records an employer exemption without calculating the contribution', () => {
+  const exempt = scheme({
+    schemeCode: 'SDL_ZNZ',
+    schemeType: StatutorySchemeTypeEnum.EMPLOYER_LEVY,
+    applicability: StatutoryApplicabilityEnum.EMPLOYER,
+    employerRate: '0',
+    generatesLiability: false,
+    eligibilityRules: { employer_exemption_reference: 'VERIFIED-EXEMPTION' },
+  });
+  const result = calculateStatutoryObligations(
+    [exempt],
+    {
+      gross: '100000',
+      basic: '100000',
+      payeEarnings: '100000',
+      pensionable: '100000',
+      sdlBase: '100000',
+      wcfBase: '100000',
+    },
+    { memberships: [], loanBeneficiary: false },
+  );
+  expect(result.lines).toEqual([]);
+  expect(result.skipped).toEqual([
+    {
+      scheme_code: 'SDL_ZNZ',
+      reason: 'Employer exemption: VERIFIED-EXEMPTION',
+    },
+  ]);
+});
+
+it('keeps a historical health membership when an employer-wide exemption applies', () => {
+  const membership = Object.assign(new EmployeeStatutoryMembership(), {
+    schemeCode: 'ZHSF',
+  });
+  const health = scheme({
+    schemeCode: 'ZHSF',
+    schemeType: StatutorySchemeTypeEnum.HEALTH_INSURANCE,
+    eligibilityRules: { employer_exemption_reference: 'VERIFIED-EXEMPTION' },
+  });
+  const context = { memberships: ['ZHSF'], loanBeneficiary: false };
+  expect(
+    employeeStatutoryReadiness([health], [membership], context).healthReady,
+  ).toBe(true);
+  expect(
+    employeeStatutoryReadiness(
+      [{ ...health, eligibilityRules: null }],
+      [membership],
+      context,
+    ).healthReady,
+  ).toBe(false);
+});
 
 it('caps the HESLB deduction against the verified balance, including clearance', () => {
   const earnings = {

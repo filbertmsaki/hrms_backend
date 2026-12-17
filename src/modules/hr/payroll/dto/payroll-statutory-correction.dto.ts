@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsIn,
   IsInt,
@@ -83,6 +84,11 @@ export class HistoricalPayeSourceDto {
 }
 
 class StatutoryCorrectionDetailsDto extends HistoricalPayeSourceDto {
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  earning_source_correction_id?: number;
+
   @Matches(/\S/)
   @MaxLength(100)
   reference: string;
@@ -97,6 +103,15 @@ class StatutoryCorrectionDetailsDto extends HistoricalPayeSourceDto {
 }
 
 export class CreatePayrollStatutoryCorrectionDto extends StatutoryCorrectionDetailsDto {
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  settlement_id?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  use_actual_payment_rules?: boolean;
+
   @Matches(/^[A-Z][A-Z0-9_]{0,79}$/)
   scheme_code: string;
 

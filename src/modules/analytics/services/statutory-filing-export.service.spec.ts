@@ -3,7 +3,10 @@ import ExcelJS from 'exceljs';
 import { createHash } from 'node:crypto';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { Company } from '../../companies/entities/company.entity';
+import { EmployeeIdentification } from '../../hr/employees/entities/employee-identification.entity';
+import { EmployeeTaxDetails } from '../../hr/employees/entities/employee-tax-details.entity';
 import { EmployeeStatutoryMembership } from '../../hr/payroll/entities/employee-payroll-enrollment.entities';
+import { StatutoryScheme } from '../../hr/payroll/entities/statutory.entities';
 import { StatutorySchemeTypeEnum as Scheme } from '../../hr/payroll/payroll.enums';
 import { StatutoryReportRun } from '../entities/analytics.entities';
 import {
@@ -204,6 +207,147 @@ describe('statutory filing supporting schedules', () => {
     expect(repo.findOneBy).toHaveBeenCalledWith({ id: '1', companyId: 9 });
   });
 
+  it('archives the generated PAYE workbook and verifies its checksum on download', async () => {
+    let archived:
+      | { id: string; filename: string; file_bytes: Buffer; file_hash: string }
+      | undefined;
+    const query = jest
+      .fn()
+      .mockImplementation(async (sql: string, args: unknown[]) => {
+        if (sql.includes('INSERT INTO analytics.payroll_filing_files')) {
+          archived = {
+            id: '1',
+            filename: args[5] as string,
+            file_hash: args[6] as string,
+            file_bytes: args[7] as Buffer,
+          };
+          return [{ id: archived.id }];
+        }
+        return sql.includes('SELECT id,filename,file_bytes,file_hash') &&
+          archived
+          ? [archived]
+          : [];
+      });
+    const log = jest.fn();
+    const permissions = [
+      'analytics:statutory-reports',
+      'analytics:exports',
+      'payroll:runs-read',
+      'payroll:runs-export',
+    ];
+    const actor = {
+      companyId: 9,
+      companyMembershipId: 19,
+      scope: 'company',
+      permissions,
+      grants: [{ permissions, scopes: ['company'] }],
+    } as AuthenticatedUser;
+    const repositories = new Map<unknown, unknown>([
+      [
+        StatutoryReportRun,
+        {
+          findOneBy: jest.fn().mockResolvedValue({
+            id: '1',
+            companyId: 9,
+            reportCode: 'PAYE',
+            status: 'GENERATED',
+            runNo: 'STAT-1',
+            periodFrom: '2027-01-01',
+            periodTo: '2027-01-31',
+            sourceHash: createHash('sha256').update('[]').digest('hex'),
+            snapshot: {
+              export_details_version: 1,
+              lines: [paye],
+              monthly_totals: [{ ...paye, payment_month: '2027-01' }],
+            },
+          }),
+        },
+      ],
+      [
+        Company,
+        {
+          findOneByOrFail: jest
+            .fn()
+            .mockResolvedValue({
+              name: employer.name,
+              metadata: { legal: employer },
+            }),
+        },
+      ],
+      [
+        EmployeeIdentification,
+        {
+          find: jest
+            .fn()
+            .mockResolvedValue([
+              { employee_id: 2, identification_number: identity.tin },
+            ]),
+        },
+      ],
+      [
+        EmployeeTaxDetails,
+        {
+          findBy: jest.fn().mockResolvedValue([
+            {
+              employeeId: 2,
+              effectiveFrom: '2027-01-01',
+              taxResidencyCode: identity.residency,
+              employmentTaxCategory: identity.employment,
+            },
+          ]),
+        },
+      ],
+      [
+        EmployeeStatutoryMembership,
+        { findBy: jest.fn().mockResolvedValue([]) },
+      ],
+      [
+        StatutoryScheme,
+        {
+          findBy: jest
+            .fn()
+            .mockResolvedValue([
+              { code: 'PAYE', jurisdictionCode: identity.jurisdiction },
+            ]),
+        },
+      ],
+    ]);
+    const service = new StatutoryFilingExportService(
+      {
+        query,
+        getRepository: (entity: unknown) => repositories.get(entity),
+      } as never,
+      { log } as never,
+    );
+    const selection = {
+      kind: 'PAYE',
+      month: '2027-01',
+      layout: 'TEMPLATE',
+    } as const;
+    const original = await service.download(actor, '1', selection);
+    expect(archived?.file_hash).toBe(
+      createHash('sha256').update(original.buffer).digest('hex'),
+    );
+    query.mockClear();
+    await expect(
+      service.download(actor, '1', { ...selection, archive: 'yes' }),
+    ).resolves.toEqual(original);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('analytics.payroll_filing_files'),
+      [9, '1', '2027-01', '', 'TEMPLATE'],
+    );
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'analytics.statutory_report.paye_archive_downloaded',
+      }),
+    );
+    query.mockResolvedValue([{ ...archived, file_hash: 'incorrect' }]);
+    await expect(
+      service.download(actor, '1', { ...selection, archive: 'yes' }),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
   it('downloads a filled fund template from the verified report and rejects stale evidence', async () => {
     const source = [{ run_id: 6 }];
     const line = {
@@ -270,7 +414,12 @@ describe('statutory filing supporting schedules', () => {
     ]);
     const dataSource = {
       getRepository: jest.fn((entity: unknown) => repositories.get(entity)),
-      query: jest.fn().mockResolvedValue(source),
+      query: jest.fn().mockImplementation(async (sql: string) => {
+        if (sql.includes('INSERT INTO analytics.payroll_filing_files'))
+          return [{ id: '1' }];
+        if (sql.includes('FROM analytics.payroll_filing_files')) return [];
+        return source;
+      }),
     };
     const audit = { log: jest.fn() };
     const service = new StatutoryFilingExportService(
@@ -336,6 +485,11 @@ describe('statutory filing supporting schedules', () => {
       eligible_pay: '1000.00',
       employee_amount: '0.00',
       employer_amount: '5.00',
+      ...(month === '2024-02' && {
+        run_id: null,
+        final_settlement_id: 82,
+        settlement_ids: [83, 84],
+      }),
     }));
     const repositories = new Map<unknown, unknown>([
       [
@@ -392,7 +546,13 @@ describe('statutory filing supporting schedules', () => {
     const service = new StatutoryFilingExportService(
       {
         getRepository: (entity: unknown) => repositories.get(entity),
-        query: jest.fn().mockResolvedValue([]),
+        query: jest
+          .fn()
+          .mockImplementation(async (sql: string) =>
+            sql.includes('INSERT INTO analytics.payroll_filing_files')
+              ? [{ id: '1' }]
+              : [],
+          ),
       } as never,
       { log: jest.fn() } as never,
     );
@@ -410,5 +570,17 @@ describe('statutory filing supporting schedules', () => {
     expect(
       workbook.getWorksheet('Filing details')?.getColumn(2).values,
     ).toEqual(expect.arrayContaining([2000, 10, '000011']));
+    const settlement = workbook.getWorksheet('Independent Final Settlements');
+    expect(settlement?.getRow(2).values).toEqual([
+      undefined,
+      82,
+      paye.employee_number,
+      '2024-02-28',
+      'WCF',
+      1000,
+      0,
+      5,
+      '83, 84',
+    ]);
   });
 });
