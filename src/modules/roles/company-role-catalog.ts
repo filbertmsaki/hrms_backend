@@ -175,6 +175,7 @@ export const PAYROLL_READ_PERMISSIONS = [
 /** Payroll preparation. Never combined with PAYROLL_APPROVE_PERMISSIONS in one system role. */
 export const PAYROLL_PREPARE_PERMISSIONS = [
   ...PAYROLL_READ_PERMISSIONS,
+  'payroll:ob-prepare',
   'payroll:config',
   'payroll:inputs',
   'payroll:periods',
@@ -198,6 +199,8 @@ export const PAYROLL_PREPARE_PERMISSIONS = [
 
 /** Approval side of payroll and staff finance: held only by PAYROLL_APPROVER. */
 export const PAYROLL_APPROVE_PERMISSIONS = [
+  'payroll:ob-review',
+  'payroll:ob-approve',
   'payroll:final-settlements-approve',
   'payroll:inputs-approve',
   'payroll:runs-approve',
@@ -702,6 +705,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       // confirmation and reversal belong to PAYROLL_APPROVER (segregation of
       // duties); the company admin is a break-glass owner, not an approver.
       'payroll:accounting',
+      'payroll:ob-prepare',
       'payroll:banking',
       'payroll:config',
       'payroll:config-read',

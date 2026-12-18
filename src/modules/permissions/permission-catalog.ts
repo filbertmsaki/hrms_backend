@@ -3022,6 +3022,21 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     description: 'Allow generating payroll accounting journal batches',
   },
   {
+    name: 'payroll:ob-prepare',
+    displayName: 'Prepare payroll opening balances',
+    description: 'Enter, import and submit opening balances',
+  },
+  {
+    name: 'payroll:ob-review',
+    displayName: 'Review payroll opening balances',
+    description: 'Review opening balances and enter reconciliation evidence',
+  },
+  {
+    name: 'payroll:ob-approve',
+    displayName: 'Approve payroll opening balances',
+    description: 'Independently lock and reverse opening balances',
+  },
+  {
     name: 'payroll:reports',
     displayName: 'View payroll reports',
     description:
