@@ -31,6 +31,7 @@ import { UpdateUserDto } from './dtos/update-user.dto';
 import { UpdateDashboardCardStyleDto } from './dtos/update-dashboard-card-style.dto';
 import { UserProfileDto } from './dtos/user-profile-dto';
 import { User } from './entities/user.entity';
+import { createEmployeeImportPlaceholderEmail } from './employee-import-placeholder-email.util';
 import { DefaultAvatarsService } from '../hr/default-avatars/default-avatars.service';
 import { Employee } from '../hr/employees/entities/employee.entity';
 import { ProfileImageSourceEnum } from '../hr/employees/enums/profile-image-source.enum';
@@ -458,7 +459,8 @@ export class UsersService {
   async ensureEmployeeImportAccount(
     companyId: number,
     input: {
-      email: string;
+      /** Null for employees without an email: see employee-import-placeholder-email.util. */
+      email: string | null;
       firstName: string;
       lastName: string;
       roleNames?: string[];
@@ -470,25 +472,31 @@ export class UsersService {
       manager?.getRepository(CompanyUser) ??
       this.userRepository.manager.getRepository(CompanyUser);
 
-    const email = input.email.trim().toLowerCase();
-    let user = await repository.findOne({
-      where: { email },
-      select: [
-        'id',
-        'email',
-        'status',
-        'user_type',
-        'is_email_verified',
-        'must_set_password',
-        'activated_at',
-        'account_provisioning_status',
-      ],
-    });
+    const realEmail = input.email?.trim().toLowerCase() || null;
+    let user = realEmail
+      ? await repository.findOne({
+          where: { email: realEmail },
+          select: [
+            'id',
+            'email',
+            'status',
+            'user_type',
+            'is_email_verified',
+            'must_set_password',
+            'activated_at',
+            'account_provisioning_status',
+          ],
+        })
+      : null;
     let action: EmployeeImportAccountResult['action'] = 'REUSED';
 
     if (!user) {
+      // Without an email nobody can sign in, so the password is random and
+      // never shown; the employee sets one after HR adds their real email.
       const hashedPassword = await hashPassword(
-        this.resolveEmployeeInitialPassword(),
+        realEmail
+          ? this.resolveEmployeeInitialPassword()
+          : randomBytes(24).toString('base64url'),
       );
       user = await repository.save(
         repository.create({
@@ -496,7 +504,7 @@ export class UsersService {
           first_name: input.firstName.trim(),
           last_name: input.lastName.trim(),
           phone: await this.generateImportPlaceholderPhone(manager),
-          email,
+          email: realEmail ?? createEmployeeImportPlaceholderEmail(),
           password: hashedPassword,
           status: 'active',
           user_type: 'COMPANY_USER',

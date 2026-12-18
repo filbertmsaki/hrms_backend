@@ -5,25 +5,25 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
 import { Readable } from 'node:stream';
 import ExcelJS from 'exceljs';
-import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
+import { DataSource, EntityManager, ILike, IsNull, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import {
-  classifyNationality,
   EmployeeCategory,
   WorkingArrangement,
 } from '../../shared/employment-classification';
-import { contractClassificationErrors } from '../../contracts/contract-classification-rules';
-import { CreateEmploymentContractDto } from '../../contracts/dto/create-employment-contract.dto';
-import { EmploymentContractsService } from '../../contracts/employment-contracts.service';
-import { EmploymentContractType } from '../../contracts/entities/employment-contract.entity';
-import { FixedTermReason } from '../../contracts/fixed-term-reason';
+import { LeaveType } from '../../leave/entities/leave-type.entity';
+import { LeaveBalanceAdjustmentModeEnum } from '../../leave/enums/leave-balance-adjustment-mode.enum';
+import { LeaveBalanceAdjustmentSourceEnum } from '../../leave/enums/leave-balance-adjustment-source.enum';
+import { LeaveRecordStatusEnum } from '../../leave/enums/leave-record-status.enum';
+import { LeaveBalanceLedgerService } from '../../leave/services/leave-balance-ledger.service';
+import { LeaveBalanceService } from '../../leave/services/leave-balance.service';
+import { parseLeaveBalanceDecimal } from '../../leave/services/leave-balance-import-workbook';
 import { EmployeeConfirmationStatusEnum } from '../enums/employee-confirmation-status.enum';
 import type { AuditRequestContext } from '../../../../common/interfaces/audit-request-context.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
@@ -33,14 +33,6 @@ import { FilesService } from '../../../files/files.service';
 import { Role } from '../../../roles/entities/role.entity';
 import { UsersService } from '../../../users/users.service';
 import { User } from '../../../users/entities/user.entity';
-import { AttendanceDevice } from '../../../access-control/attendance-devices/entities/attendance-device.entity';
-import { AttendanceDeviceStatusEnum } from '../../../access-control/attendance-devices/enums/attendance-device-status.enum';
-import { EmployeeAccessCredential } from '../../../access-control/employee-access-credentials/entity/employee-access-credential.entity';
-import { EmployeeAccessCredentialSourceEnum } from '../../../access-control/employee-access-credentials/enum/employee-access-credential-source.enum';
-import { EmployeeAccessCredentialStatusEnum } from '../../../access-control/employee-access-credentials/enum/employee-access-credential-status.enum';
-import { EmployeeAccessCredentialTypeEnum } from '../../../access-control/employee-access-credentials/enum/employee-access-credential-type.enum';
-import { EmployeeDeviceAssignment } from '../../../access-control/employee-device-assignments/entity/employee-device-assignment.entity';
-import { EmployeeDeviceAssignmentSyncStatusEnum } from '../../../access-control/employee-device-assignments/enum/employee-device-assignment-sync-status.enum';
 import { ShiftAssignmentsService } from '../../attendance/shift/shift-assignments/shift-assignments.service';
 import { ShiftStatusEnum } from '../../attendance/shift/shifts/enums/shift-status.enum';
 import { Shift } from '../../attendance/shift/shifts/entities/shift.entity';
@@ -69,17 +61,12 @@ import { EmployeeImportOutboxEventType } from './enums/employee-import-outbox-ev
 import { EmployeeImportRowStatusEnum } from './enums/employee-import-row-status.enum';
 import { EmployeeImportExecutionModeEnum } from './dto/employee-import-confirm.dto';
 import { Employee } from '../entities/employee.entity';
-import { EmployeeIdentification } from '../entities/employee-identification.entity';
 import { EmploymentStatusEnum } from '../enums/employment-status.enum';
-import { EmploymentTypeEnum } from '../enums/employment-type.enum';
 import { EmployeesService } from '../employees.service';
 import { HrAccessService } from '../../shared/hr-access.service';
 import { Position } from '../../positions/entities/position.entity';
 import { buildPaginationMeta } from '../../shared/hr.utils';
-import { AddressTypeEnum } from '../enums/address-type.enum';
-import { IdentificationTypeEnum } from '../enums/identification-type.enum';
 import { ContactTypeEnum } from '../enums/contact-type.enum';
-import { HikvisionImportSyncService } from '../../../hikvision/hikvision-import-sync.service';
 import { BranchesService } from '../../branches/branches.service';
 import { EmployeeImportJobData } from './employee-import-job.constants';
 import { EmployeeNumberSequence } from '../entities/employee-number-sequence.entity';
@@ -103,16 +90,10 @@ type FinalRecordStatus =
   | 'IMPORTED'
   | 'IMPORT_FAILED';
 
-type DeviceAssignmentPreviewStatus =
-  | 'NO_DEVICE_ASSIGNMENT'
-  | 'DEVICE_ASSIGNMENT_READY'
-  | 'INVALID_DEVICE_CODE'
-  | 'INVALID_DEVICE_EMPLOYEE_NUMBER'
-  | 'DUPLICATE_DEVICE_EMPLOYEE_NUMBER'
-  | 'DEVICE_ASSIGNMENT_WARNING';
-
 type RowIssue = {
   field: string;
+  /** The template header of `field`, for display. */
+  column?: string;
   value: unknown;
   message: string;
   suggestion?: string;
@@ -141,25 +122,10 @@ type DuplicateInFileIssue = {
   identifiers: string[];
 };
 
-type DeviceAssignmentPreview = {
-  status: DeviceAssignmentPreviewStatus;
-  message: string;
-  deviceCodes: string[];
-  providedDeviceEmployeeNumber: string | null;
-  effectiveDeviceEmployeeNumber: string | null;
-};
-
-type DeviceAssignmentSourceRow = Pick<
+type PreviewResponseRowSource = Pick<
   EmployeeImportRow,
-  | 'rawData'
-  | 'normalizedData'
-  | 'warnings'
-  | 'errors'
-  | 'resultData'
-  | 'deviceEmployeeNumber'
->;
-
-type PreviewResponseRowSource = DeviceAssignmentSourceRow & {
+  'rawData' | 'normalizedData' | 'warnings' | 'errors' | 'resultData'
+> & {
   id: number | null;
   rowNumber: number;
   employeeName: string | null;
@@ -201,7 +167,6 @@ type PreviewRow = {
   duplicateInFile: DuplicateInFileIssue[];
   previewStatus: PreviewRecordStatus;
   employeeNumber: string | null;
-  deviceEmployeeNumber: string | null;
   employeeName: string | null;
   userAccount: UserAccountPreview | null;
 };
@@ -213,7 +178,6 @@ type ReferenceData = {
   departmentPositionMappings: DepartmentPosition[];
   shifts: Shift[];
   timetables: Timetable[];
-  devices: AttendanceDevice[];
   roles: Role[];
   employees: Array<{
     id: number;
@@ -229,14 +193,15 @@ type ReferenceData = {
   }>;
   companyUsers: CompanyUser[];
   users: User[];
-  identifications: EmployeeIdentification[];
-  deviceAssignments: EmployeeDeviceAssignment[];
-  credentials: EmployeeAccessCredential[];
+  /** Active leave type with code ANNUAL; null when the company has none. */
+  annualLeaveType: LeaveType | null;
 };
 
 const EMPLOYEE_SHEET = 'Employees';
 const INSTRUCTIONS_SHEET = 'Instructions';
-const EMPLOYEE_IMPORT_SCHEMA_VERSION = '2.0';
+const LISTS_SHEET = 'Lists';
+/** 3.0: human-readable headers, 18 columns (2026-12-18). */
+const EMPLOYEE_IMPORT_SCHEMA_VERSION = '3.0';
 const SUPPORTED_MIME_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   'application/octet-stream',
@@ -244,31 +209,33 @@ const SUPPORTED_MIME_TYPES = new Set([
 const TEMPLATE_VALIDATION_ROW_COUNT = 500;
 const TEMPLATE_DATA_START_ROW = 2;
 const GENDER_VALUES = ['male', 'female'] as const;
-const EMPLOYEE_TEMPLATE_COLUMN_WIDTHS = [
-  16, 16, 18, 18, 31, 11, 17, 14, 36, 30, 17, 21, 24,
-] as const;
+const ANNUAL_LEAVE_TYPE_CODE = 'ANNUAL';
+const ANNUAL_LEAVE_BALANCE_MAX_DAYS = 365;
+const IMPORT_TIME_ZONE = 'Africa/Dar_es_Salaam';
+/** Day 0 of Excel's 1900 date system, adjusted for its fictitious 29 Feb 1900. */
+const EXCEL_EPOCH_UTC = Date.UTC(1899, 11, 30);
+const EXCEL_MAX_SERIAL = 2_958_465; // 31/12/9999
+const DATE_FORMAT_HINT = 'Use DD/MM/YYYY, for example 25/03/2021.';
 const IMPORT_RESULTS_SHEET = 'Import Results';
 const EMPLOYEE_IMPORT_MAPPING_REVIEW_SHEET = 'Employee Import Mapping Review';
 const IMPORT_REVIEW_COLUMNS = [
-  { header: 'Excel row number', width: 16 },
-  { header: 'employee number', width: 18 },
-  { header: 'employee name', width: 28 },
-  { header: 'email', width: 31 },
-  { header: 'branch code', width: 16 },
-  { header: 'resolved branch', width: 30 },
-  { header: 'department code', width: 22 },
-  { header: 'resolved department', width: 32 },
-  { header: 'position code', width: 20 },
-  { header: 'resolved position', width: 30 },
-  { header: 'employment type', width: 18 },
-  { header: 'access device codes', width: 22 },
-  { header: 'resolved access devices', width: 34 },
-  { header: 'device employee number', width: 24 },
-  { header: 'assigned default shift', width: 24 },
-  { header: 'assigned default timetable', width: 28 },
-  { header: 'imported employee id', width: 22 },
-  { header: 'import status', width: 16 },
-  { header: 'validation/import message', width: 60 },
+  { header: 'Excel Row', width: 11 },
+  { header: 'Employee Number', width: 18 },
+  { header: 'Employee Name', width: 28 },
+  { header: 'Email', width: 31 },
+  { header: 'Phone Number', width: 17 },
+  { header: 'Branch', width: 14 },
+  { header: 'Resolved Branch', width: 28 },
+  { header: 'Department', width: 15 },
+  { header: 'Resolved Department', width: 30 },
+  { header: 'Position', width: 15 },
+  { header: 'Resolved Position', width: 28 },
+  { header: 'Default Timetable', width: 24 },
+  { header: 'Default Shift', width: 22 },
+  { header: 'Annual Leave Balance', width: 20 },
+  { header: 'Employee ID', width: 13 },
+  { header: 'Import Status', width: 15 },
+  { header: 'Message', width: 60 },
 ] as const;
 const EMPTY_AUDIT_CONTEXT: AuditRequestContext = {
   ipAddress: null,
@@ -276,85 +243,358 @@ const EMPTY_AUDIT_CONTEXT: AuditRequestContext = {
   requestId: null,
 };
 
-const TEMPLATE_COLUMNS = [
+const IMPORT_COLUMNS = [
   'first_name',
   'middle_name',
   'last_name',
-  'employee_number',
-  'email',
   'gender',
+  'date_of_birth',
+  'nationality',
+  'email',
+  'phone',
+  'employee_number',
   'employment_date',
+  'probation_end_date',
   'branch_code',
   'department_code',
   'position_code',
   'employee_category',
   'working_arrangement',
-  'nationality',
-  'nationality_classification',
-  'contract_type',
-  'contract_start_date',
-  'contract_end_date',
-  'fixed_term_contract_reason',
-  'fixed_term_details',
-  'fixed_term_basis_end_date',
-  'task_description',
-  'task_completion_conditions',
-  'access_device_codes',
-  'device_employee_number',
-  'work_permit_number',
-  'work_permit_issue_date',
-  'work_permit_expiry_date',
-  'residence_permit_number',
-  'residence_permit_issue_date',
-  'residence_permit_expiry_date',
-  'employment_status',
-  'probation_status',
-  'probation_start_date',
-  'probation_end_date',
-  'confirmation_date',
-] as const;
-
-const OPTIONAL_IMPORT_COLUMNS = [
-  'employment_type',
-  'phone',
-  'date_of_birth',
-  'marital_status',
   'manager_employee_number',
-  'grade_code',
-  'cost_center_code',
-  'shift_code',
-  'shift_effective_from',
-  'timetable_code',
-  'timetable_effective_from',
-  'national_id',
-  'tax_id',
-  'social_security_number',
-  'passport_number',
-  'address',
-  'emergency_contact_name',
-  'emergency_contact_phone',
-  'card_number',
-  'notes',
-] as const;
-
-const IMPORT_COLUMNS = [
-  ...TEMPLATE_COLUMNS,
-  ...OPTIONAL_IMPORT_COLUMNS,
+  'annual_leave_balance',
 ] as const;
 
 type ImportColumn = (typeof IMPORT_COLUMNS)[number];
 
-const REQUIRED_COLUMNS: ImportColumn[] = [
-  'first_name',
-  'last_name',
-  'email',
-  'gender',
+type TemplateList =
+  | 'GenderValues'
+  | 'BranchCodes'
+  | 'DepartmentCodes'
+  | 'PositionCodes'
+  | 'EmployeeCategories'
+  | 'WorkingArrangements';
+
+type ImportColumnSpec = {
+  key: ImportColumn;
+  header: string;
+  required: boolean;
+  /** Shown in the header note and on the Instructions sheet. */
+  format: string;
+  example: string;
+  width: number;
+  section: 'Personal details' | 'Job details' | 'Leave details';
+  /** date: real Excel dates; text: kept as typed (leading zeros); decimal: days. */
+  kind?: 'date' | 'text' | 'decimal';
+  list?: TemplateList;
+  /** Other accepted headers, in normalized form; the key is always accepted. */
+  aliases?: string[];
+};
+
+const EMPLOYEE_IMPORT_COLUMNS: readonly ImportColumnSpec[] = [
+  {
+    key: 'first_name',
+    header: 'First Name',
+    required: true,
+    format: 'Text, up to 100 characters.',
+    example: 'Amina',
+    width: 16,
+    section: 'Personal details',
+  },
+  {
+    key: 'middle_name',
+    header: 'Middle Name',
+    required: false,
+    format: 'Text, up to 100 characters.',
+    example: 'Juma',
+    width: 16,
+    section: 'Personal details',
+  },
+  {
+    key: 'last_name',
+    header: 'Last Name',
+    required: true,
+    format: 'Text, up to 100 characters.',
+    example: 'Mollel',
+    width: 16,
+    section: 'Personal details',
+  },
+  {
+    key: 'gender',
+    header: 'Gender',
+    required: true,
+    format: 'Male or Female.',
+    example: 'Female',
+    width: 11,
+    section: 'Personal details',
+    list: 'GenderValues',
+    aliases: ['sex'],
+  },
+  {
+    key: 'date_of_birth',
+    header: 'Date of Birth',
+    required: false,
+    format: 'Date DD/MM/YYYY, not in the future.',
+    example: '14/02/1990',
+    width: 15,
+    section: 'Personal details',
+    kind: 'date',
+    aliases: ['dob', 'birth_date'],
+  },
+  {
+    key: 'nationality',
+    header: 'Nationality',
+    required: false,
+    format: 'Country or citizenship, up to 100 characters.',
+    example: 'Tanzanian',
+    width: 15,
+    section: 'Personal details',
+  },
+  {
+    key: 'email',
+    header: 'Email',
+    required: false,
+    format:
+      'Email or Phone Number is required. The email is the sign-in and must be unique.',
+    example: 'amina.mollel@example.co.tz',
+    width: 30,
+    section: 'Personal details',
+    aliases: ['email_address', 'work_email'],
+  },
+  {
+    key: 'phone',
+    header: 'Phone Number',
+    required: false,
+    format: 'Email or Phone Number is required. Digits, may start with +.',
+    example: '+255712345678',
+    width: 17,
+    section: 'Personal details',
+    kind: 'text',
+    aliases: ['phone_number', 'mobile', 'mobile_number'],
+  },
+  {
+    key: 'employee_number',
+    header: 'Employee Number',
+    required: false,
+    format:
+      'Text, up to 50 characters. Kept only when "keep employee numbers from the file" is chosen; also used to match existing employees and managers.',
+    example: 'ALC-0142',
+    width: 17,
+    section: 'Job details',
+    kind: 'text',
+    aliases: ['employee_no', 'staff_number'],
+  },
+  {
+    key: 'employment_date',
+    header: 'Hire Date',
+    required: true,
+    format: 'Date DD/MM/YYYY, today or earlier.',
+    example: '01/03/2021',
+    width: 13,
+    section: 'Job details',
+    kind: 'date',
+    aliases: ['hire_date', 'date_of_hire'],
+  },
+  {
+    key: 'probation_end_date',
+    header: 'Probation End Date',
+    required: false,
+    format:
+      'Date DD/MM/YYYY, only for employees still on probation. Probation runs from the Hire Date to this date.',
+    example: '31/08/2026',
+    width: 19,
+    section: 'Job details',
+    kind: 'date',
+  },
+  {
+    key: 'branch_code',
+    header: 'Branch',
+    required: true,
+    format: 'Branch code from the Branches sheet.',
+    example: 'HQ',
+    width: 14,
+    section: 'Job details',
+    list: 'BranchCodes',
+    aliases: ['branch'],
+  },
+  {
+    key: 'department_code',
+    header: 'Department',
+    required: true,
+    format:
+      'Department code from the Departments sheet; it must belong to the Branch.',
+    example: 'FIN',
+    width: 15,
+    section: 'Job details',
+    list: 'DepartmentCodes',
+    aliases: ['department'],
+  },
+  {
+    key: 'position_code',
+    header: 'Position',
+    required: true,
+    format:
+      'Position code from the Positions sheet; it must belong to the Department.',
+    example: 'ACC-OFF',
+    width: 15,
+    section: 'Job details',
+    list: 'PositionCodes',
+    aliases: ['position', 'positions'],
+  },
+  {
+    key: 'employee_category',
+    header: 'Employee Category',
+    required: false,
+    format: 'Choose from the list.',
+    example: 'Regular',
+    width: 20,
+    section: 'Job details',
+    list: 'EmployeeCategories',
+  },
+  {
+    key: 'working_arrangement',
+    header: 'Working Arrangement',
+    required: false,
+    format: 'Full Time or Part Time.',
+    example: 'Full Time',
+    width: 21,
+    section: 'Job details',
+    list: 'WorkingArrangements',
+  },
+  {
+    key: 'manager_employee_number',
+    header: 'Manager Employee Number',
+    required: false,
+    format:
+      "The line manager's Employee Number: an existing employee, or another row in this file (any position).",
+    example: 'ALC-0007',
+    width: 25,
+    section: 'Job details',
+    kind: 'text',
+    aliases: ['manager_number', 'line_manager_employee_number'],
+  },
+  {
+    key: 'annual_leave_balance',
+    header: 'Annual Leave Balance',
+    required: false,
+    format: `Annual leave days available today, 0 to ${ANNUAL_LEAVE_BALANCE_MAX_DAYS}, up to 2 decimals. Only when migrating employees as Active; blank lets the leave policy calculate it.`,
+    example: '12.5',
+    width: 22,
+    section: 'Leave details',
+    kind: 'decimal',
+    aliases: ['annual_leave_days'],
+  },
 ];
 
-const HEADER_ALIASES: Record<string, ImportColumn> = {
-  phone_number: 'phone',
-  fixed_term_reason: 'fixed_term_contract_reason',
+const COLUMN_BY_KEY = new Map<ImportColumn, ImportColumnSpec>(
+  EMPLOYEE_IMPORT_COLUMNS.map((column) => [column.key, column]),
+);
+
+const REQUIRED_COLUMNS: ImportColumn[] = EMPLOYEE_IMPORT_COLUMNS.filter(
+  (column) => column.required,
+).map((column) => column.key);
+
+/** Header text → key: case, spaces, punctuation, a trailing "*" or "(Required)" ignored. */
+function normalizeHeaderText(value: string): string {
+  return value
+    .trim()
+    .replace(/\s*\((required|optional)\)\s*$/i, '')
+    .replace(/\s*\*+\s*$/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+const HEADER_LOOKUP = new Map<string, ImportColumn>(
+  EMPLOYEE_IMPORT_COLUMNS.flatMap((column) =>
+    [
+      normalizeHeaderText(column.header),
+      column.key,
+      ...(column.aliases ?? []),
+    ].map((header) => [header, column.key] as const),
+  ),
+);
+
+const CONTRACTS_LATER =
+  'Create contracts in Employees › Contracts after the import.';
+const PERMITS_LATER =
+  'Add permits with their documents on the employee profile.';
+const PROBATION_LATER =
+  'Use Probation End Date, or record probation in Employees › Probation.';
+const DEVICES_LATER =
+  'Assign devices in Access Control › Access Groups after the import.';
+const SCHEDULES_LATER =
+  'Employees get the company default work schedule; change it in Attendance › Work Schedules.';
+const PROFILE_LATER = 'Employees complete this on their profile.';
+const PAYROLL_LATER = 'Payroll details come through the payroll import.';
+
+/** Columns of earlier templates that are no longer imported: ignored with a warning. */
+const RETIRED_COLUMNS: Record<string, string> = {
+  nationality_classification: 'It is calculated from Nationality.',
+  employment_status:
+    'Status comes from the import option (Onboarding or Active).',
+  employment_type: 'Use Employee Category and Working Arrangement.',
+  contract_type: CONTRACTS_LATER,
+  contract_start_date: CONTRACTS_LATER,
+  contract_end_date: CONTRACTS_LATER,
+  fixed_term_contract_reason: CONTRACTS_LATER,
+  fixed_term_reason: CONTRACTS_LATER,
+  fixed_term_details: CONTRACTS_LATER,
+  fixed_term_basis_end_date: CONTRACTS_LATER,
+  task_description: CONTRACTS_LATER,
+  task_completion_conditions: CONTRACTS_LATER,
+  work_permit_number: PERMITS_LATER,
+  work_permit_issue_date: PERMITS_LATER,
+  work_permit_expiry_date: PERMITS_LATER,
+  residence_permit_number: PERMITS_LATER,
+  residence_permit_issue_date: PERMITS_LATER,
+  residence_permit_expiry_date: PERMITS_LATER,
+  probation_status: PROBATION_LATER,
+  probation_start_date: PROBATION_LATER,
+  confirmation_date: PROBATION_LATER,
+  access_device_codes: DEVICES_LATER,
+  device_employee_number: DEVICES_LATER,
+  card_number: DEVICES_LATER,
+  shift_code: SCHEDULES_LATER,
+  shift_effective_from: SCHEDULES_LATER,
+  timetable_code: SCHEDULES_LATER,
+  timetable_effective_from: SCHEDULES_LATER,
+  national_id: PAYROLL_LATER,
+  national_id_number: PAYROLL_LATER,
+  nida: PAYROLL_LATER,
+  nida_number: PAYROLL_LATER,
+  tax_id: PAYROLL_LATER,
+  tin: PAYROLL_LATER,
+  tin_number: PAYROLL_LATER,
+  social_security_number: PAYROLL_LATER,
+  nssf: PAYROLL_LATER,
+  nssf_number: PAYROLL_LATER,
+  bank_name: PAYROLL_LATER,
+  bank_account_number: PAYROLL_LATER,
+  account_number: PAYROLL_LATER,
+  passport_number: PROFILE_LATER,
+  address: PROFILE_LATER,
+  emergency_contact_name: PROFILE_LATER,
+  emergency_contact_phone: PROFILE_LATER,
+  marital_status: PROFILE_LATER,
+  notes: 'Add notes on the employee profile.',
+  grade_code: 'This column was never imported.',
+  cost_center_code: 'This column was never imported.',
 };
+
+type HeaderColumn = { key: ImportColumn; columnNumber: number; header: string };
+
+function columnLabel(key: string): string {
+  return COLUMN_BY_KEY.get(key as ImportColumn)?.header ?? key;
+}
+
+/** Readable form of an enum code: FULL_TIME → Full Time. */
+function readableCode(code: string): string {
+  return code
+    .toLowerCase()
+    .split('_')
+    .map((word) => (word ? word[0].toUpperCase() + word.slice(1) : word))
+    .join(' ');
+}
 
 @Injectable()
 export class EmployeeImportService {
@@ -387,16 +627,8 @@ export class EmployeeImportService {
     private readonly shiftRepository: Repository<Shift>,
     @InjectRepository(Timetable)
     private readonly timetableRepository: Repository<Timetable>,
-    @InjectRepository(AttendanceDevice)
-    private readonly attendanceDeviceRepository: Repository<AttendanceDevice>,
     @InjectRepository(Role)
     private readonly roleRepository: Repository<Role>,
-    @InjectRepository(EmployeeIdentification)
-    private readonly identificationRepository: Repository<EmployeeIdentification>,
-    @InjectRepository(EmployeeDeviceAssignment)
-    private readonly employeeDeviceAssignmentRepository: Repository<EmployeeDeviceAssignment>,
-    @InjectRepository(EmployeeAccessCredential)
-    private readonly credentialRepository: Repository<EmployeeAccessCredential>,
     private readonly employeesService: EmployeesService,
     private readonly companiesService: CompaniesService,
     private readonly usersService: UsersService,
@@ -406,10 +638,9 @@ export class EmployeeImportService {
     private readonly hrAccessService: HrAccessService,
     private readonly configService: ConfigService,
     private readonly branchesService: BranchesService,
-    private readonly hikvisionImportSyncService: HikvisionImportSyncService,
     private readonly employeeAssignmentService: EmployeeAssignmentService,
-    @Optional()
-    private readonly employmentContracts?: EmploymentContractsService,
+    private readonly leaveBalanceService: LeaveBalanceService,
+    private readonly leaveBalanceLedgerService: LeaveBalanceLedgerService,
   ) {}
 
   async downloadTemplate(
@@ -419,8 +650,9 @@ export class EmployeeImportService {
   ): Promise<{ buffer: Buffer; fileName: string }> {
     const workbook = new ExcelJS.Workbook();
     const employeeSheet = workbook.addWorksheet(EMPLOYEE_SHEET);
+    const headers = EMPLOYEE_IMPORT_COLUMNS.map((column) => column.header);
     if (csv) {
-      employeeSheet.addRow(TEMPLATE_COLUMNS);
+      employeeSheet.addRow(headers);
       return {
         buffer: Buffer.from(
           await workbook.csv.writeBuffer({ sheetName: EMPLOYEE_SHEET }),
@@ -445,20 +677,17 @@ export class EmployeeImportService {
     const branchReferenceRows = references.branches
       .filter((branch) => this.optionalString(branch.code))
       .map((branch) => ({
-        code: branch.code ?? '',
-        name: branch.name,
-        status: branch.status,
+        Code: branch.code ?? '',
+        Name: branch.name,
+        Status: branch.status,
       }));
     const departmentReferenceRows = references.departments
       .filter((department) => this.optionalString(department.code))
       .map((department) => ({
-        code: department.code ?? '',
-        name: department.name,
-        branch_code:
-          references.branches.find(
-            (branch) => branch.id === department.branch_id,
-          )?.code ?? '',
-        status: department.status,
+        Code: department.code ?? '',
+        Name: department.name,
+        'Branch Code': branchById.get(department.branch_id ?? 0)?.code ?? '',
+        Status: department.status,
       }));
     const positionReferenceRows = references.positions
       .filter((position) => this.optionalString(position.code))
@@ -467,12 +696,13 @@ export class EmployeeImportService {
         if (!mappings.length) {
           return [
             {
-              code: position.code ?? '',
-              name: position.name,
-              department_code:
+              Code: position.code ?? '',
+              Name: position.name,
+              'Department Code':
                 departmentById.get(position.department_id ?? 0)?.code ?? '',
-              branch_code: branchById.get(position.branch_id ?? 0)?.code ?? '',
-              status: position.status,
+              'Branch Code':
+                branchById.get(position.branch_id ?? 0)?.code ?? '',
+              Status: position.status,
             },
           ];
         }
@@ -484,228 +714,241 @@ export class EmployeeImportService {
             : undefined;
 
           return {
-            code: position.code ?? '',
-            name: position.name,
-            department_code: department?.code ?? '',
-            branch_code: branch?.code ?? '',
-            status: position.status,
+            Code: position.code ?? '',
+            Name: position.name,
+            'Department Code': department?.code ?? '',
+            'Branch Code': branch?.code ?? '',
+            Status: position.status,
           };
         });
       });
-    const accessDeviceReferenceRows = references.devices.map((device) => ({
-      device_code: device.deviceCode,
-      device_name: device.deviceName,
-      status: device.status,
-    }));
 
-    employeeSheet.addRow(TEMPLATE_COLUMNS);
+    employeeSheet.addRow(headers);
     const headerRow = employeeSheet.getRow(1);
     headerRow.font = { bold: true };
+    headerRow.height = 30;
+    headerRow.alignment = { vertical: 'middle', wrapText: true };
     employeeSheet.views = [
       { state: 'frozen', xSplit: 1, ySplit: 1, topLeftCell: 'B2' },
     ];
     employeeSheet.autoFilter = {
       from: { row: 1, column: 1 },
-      to: { row: 1, column: TEMPLATE_COLUMNS.length },
+      to: { row: 1, column: EMPLOYEE_IMPORT_COLUMNS.length },
     };
 
-    const requiredSet = new Set<string>(REQUIRED_COLUMNS);
-    TEMPLATE_COLUMNS.forEach((column, index) => {
+    EMPLOYEE_IMPORT_COLUMNS.forEach((column, index) => {
       const worksheetColumn = employeeSheet.getColumn(index + 1);
-      worksheetColumn.width =
-        EMPLOYEE_TEMPLATE_COLUMN_WIDTHS[index] ??
-        Math.max(column.length + 6, 18);
-      headerRow.getCell(index + 1).border = {
+      worksheetColumn.width = column.width;
+      const cell = headerRow.getCell(index + 1);
+      cell.border = {
         top: { style: 'thin' },
         bottom: { style: 'thin' },
         left: { style: 'thin' },
         right: { style: 'thin' },
       };
-      if (requiredSet.has(column)) {
-        headerRow.getCell(index + 1).fill = {
+      // Required columns are yellow; Email and Phone Number (one of them is
+      // required) are a lighter yellow.
+      const fill = column.required
+        ? 'FFFDE68A'
+        : column.key === 'email' || column.key === 'phone'
+          ? 'FFFEF3C7'
+          : null;
+      if (fill) {
+        cell.fill = {
           type: 'pattern',
           pattern: 'solid',
-          fgColor: { argb: 'FFFDE68A' },
+          fgColor: { argb: fill },
         };
       }
+      cell.note = {
+        texts: [
+          {
+            font: { bold: true },
+            text: `${column.required ? 'Required' : 'Optional'}\n`,
+          },
+          { text: `${column.format}\nExample: ${column.example}` },
+        ],
+      };
     });
     this.applyEmployeeTemplateGrid(employeeSheet);
 
     instructionsSheet.columns = [
-      { header: 'Topic', key: 'topic', width: 28 },
-      { header: 'Details', key: 'details', width: 100 },
+      { header: 'Column', key: 'column', width: 26 },
+      { header: 'Required', key: 'required', width: 20 },
+      { header: 'Format and rules', key: 'format', width: 80 },
+      { header: 'Example', key: 'example', width: 26 },
     ];
     instructionsSheet.getRow(1).font = { bold: true };
-    const instructionRows = [
-      ['Required columns', REQUIRED_COLUMNS.join(', ')],
-      ['Start row', 'Enter employee records starting from row 2.'],
+    let currentSection = '';
+    for (const column of EMPLOYEE_IMPORT_COLUMNS) {
+      if (column.section !== currentSection) {
+        currentSection = column.section;
+        const sectionRow = instructionsSheet.addRow({ column: currentSection });
+        sectionRow.font = { bold: true, color: { argb: 'FF1F4E78' } };
+      }
+      const row = instructionsSheet.addRow({
+        column: column.header,
+        required: column.required
+          ? 'Required'
+          : column.key === 'email' || column.key === 'phone'
+            ? 'Email or Phone Number'
+            : 'Optional',
+        format: column.format,
+        example: column.example,
+      });
+      row.alignment = { vertical: 'top', wrapText: true };
+    }
+    instructionsSheet.addRow({});
+    const generalRules: Array<[string, string]> = [
       [
-        'Optional columns',
-        TEMPLATE_COLUMNS.filter((column) => !requiredSet.has(column)).join(
-          ', ',
-        ),
-      ],
-      ['Date format', 'Use ISO date values like YYYY-MM-DD.'],
-      ['Gender values', GENDER_VALUES.join(', ')],
-      ['Employee categories', Object.values(EmployeeCategory).join(', ')],
-      ['Working arrangements', Object.values(WorkingArrangement).join(', ')],
-      [
-        'Contract fields',
-        'For a new employee, an optional contract creates a draft for signature. Use the hire date as the first contract start date. Existing contracts are renewed or amended in Contracts.',
-      ],
-      [
-        'Permit dates',
-        'Use YYYY-MM-DD. The issue date must precede or equal the expiry date. Verify the documents in the employee profile before using them as contract evidence.',
-      ],
-      [
-        'Access devices',
-        'Select a single device code from the dropdown, or enter multiple device codes as a comma-separated list using values from the Access Devices sheet. device_employee_number is required whenever access_device_codes are supplied and the same device employee number is applied to every selected device.',
-      ],
-      [
-        'Lookup strategy',
-        'Use branch_code, department_code, position_code, and access_device_codes exactly as listed in the reference sheets. Only records with populated codes appear in the dropdowns.',
+        'How to fill',
+        'One employee per row, starting at row 2. Keep the headers in row 1 as they are. Yellow headers are required.',
       ],
       [
-        'Optional blanks',
-        'Blank optional cells are ignored. In update mode, blank cells do not clear existing values.',
+        'Dates',
+        `${DATE_FORMAT_HINT} Typing a date into a date column stores a real Excel date, which is the safest option. 2021-03-25 is also accepted.`,
+      ],
+      [
+        'Email or Phone Number',
+        'Each row needs at least one. The email is the sign-in. An employee imported without an email gets an account that cannot sign in until HR adds the email on their profile.',
+      ],
+      [
+        'Codes',
+        'Branch, Department and Position use the codes in the Branches, Departments and Positions sheets. The Department must belong to the Branch and the Position to the Department.',
+      ],
+      [
+        'Manager Employee Number',
+        "Use the manager's Employee Number. The manager can be an existing employee or another row in this file, above or below. Managers are linked after all rows are imported.",
+      ],
+      [
+        'Annual Leave Balance',
+        'Only when migrating employees as Active. It is the number of annual leave days available on the import date, for the current leave year. Leave it blank to let the leave policy calculate it. To change the balance of an existing employee, use Leave Management › Balance Import.',
+      ],
+      [
+        'Existing employees',
+        'In update mode, rows are matched by Employee Number or Email. Blank cells never clear existing values.',
+      ],
+      [
+        'After the import',
+        'Set up contracts (Contracts), permits (employee profile), access devices (Access Control › Access Groups) and work schedules (Attendance › Work Schedules). Payroll details come through the payroll import.',
       ],
     ];
-    instructionRows.forEach(([topic, details]) =>
-      instructionsSheet.addRow({ topic, details }),
-    );
+    generalRules.forEach(([topic, details]) => {
+      const row = instructionsSheet.addRow({ column: topic, format: details });
+      row.getCell(1).font = { bold: true };
+      row.alignment = { vertical: 'top', wrapText: true };
+    });
 
     this.addReferenceSheet(
       workbook,
       'Branches',
-      ['code', 'name', 'status'],
+      ['Code', 'Name', 'Status'],
       branchReferenceRows,
     );
     this.addReferenceSheet(
       workbook,
       'Departments',
-      ['code', 'name', 'branch_code', 'status'],
+      ['Code', 'Name', 'Branch Code', 'Status'],
       departmentReferenceRows,
     );
     this.addReferenceSheet(
       workbook,
       'Positions',
-      ['code', 'name', 'department_code', 'branch_code', 'status'],
+      ['Code', 'Name', 'Department Code', 'Branch Code', 'Status'],
       positionReferenceRows,
     );
-    this.addReferenceSheet(
-      workbook,
-      'Access Devices',
-      ['device_code', 'device_name', 'status'],
-      accessDeviceReferenceRows,
+    const lists = {
+      Gender: GENDER_VALUES.map((value) => readableCode(value)),
+      'Employee Category': Object.values(EmployeeCategory).map((value) =>
+        readableCode(value),
+      ),
+      'Working Arrangement': Object.values(WorkingArrangement).map((value) =>
+        readableCode(value),
+      ),
+    };
+    const listsSheet = workbook.addWorksheet(LISTS_SHEET);
+    listsSheet.addRow(Object.keys(lists));
+    listsSheet.getRow(1).font = { bold: true };
+    const listLength = Math.max(
+      ...Object.values(lists).map((values) => values.length),
     );
-    this.addReferenceSheet(
-      workbook,
-      'Employee Categories',
-      ['value'],
-      Object.values(EmployeeCategory).map((value) => ({ value })),
-    );
-    this.addReferenceSheet(
-      workbook,
-      'Working Arrangements',
-      ['value'],
-      Object.values(WorkingArrangement).map((value) => ({ value })),
-    );
-    this.addReferenceSheet(
-      workbook,
-      'Genders',
-      ['value'],
-      GENDER_VALUES.map((value) => ({ value })),
-    );
+    for (let index = 0; index < listLength; index += 1) {
+      listsSheet.addRow(
+        Object.values(lists).map((values) => values[index] ?? null),
+      );
+    }
+    listsSheet.columns.forEach((column) => {
+      column.width = 24;
+    });
 
-    this.addListValidationFromSheet(
-      workbook,
-      employeeSheet,
-      'branch_code',
-      'Branches',
-      1,
-      'BranchCodes',
+    const listSources: Array<{
+      column: ImportColumn;
+      sheet: string;
+      sheetColumn: number;
+      name: TemplateList;
+      rows: number;
+    }> = [
       {
-        promptTitle: 'Select branch code',
-        prompt: 'Choose a branch code from the Branches sheet list.',
+        column: 'gender',
+        sheet: LISTS_SHEET,
+        sheetColumn: 1,
+        name: 'GenderValues',
+        rows: lists.Gender.length,
       },
-    );
-    this.addListValidationFromSheet(
-      workbook,
-      employeeSheet,
-      'department_code',
-      'Departments',
-      1,
-      'DepartmentCodes',
       {
-        promptTitle: 'Select department code',
-        prompt: 'Choose a department code from the Departments sheet list.',
+        column: 'employee_category',
+        sheet: LISTS_SHEET,
+        sheetColumn: 2,
+        name: 'EmployeeCategories',
+        rows: lists['Employee Category'].length,
       },
-    );
-    this.addListValidationFromSheet(
-      workbook,
-      employeeSheet,
-      'position_code',
-      'Positions',
-      1,
-      'PositionCodes',
       {
-        promptTitle: 'Select position code',
-        prompt: 'Choose a position code from the Positions sheet list.',
+        column: 'working_arrangement',
+        sheet: LISTS_SHEET,
+        sheetColumn: 3,
+        name: 'WorkingArrangements',
+        rows: lists['Working Arrangement'].length,
       },
-    );
-    this.addListValidationFromSheet(
-      workbook,
-      employeeSheet,
-      'employee_category',
-      'Employee Categories',
-      1,
-      'EmployeeCategories',
       {
-        promptTitle: 'Select employee category',
-        prompt: 'Choose a category from the Employee Categories sheet.',
+        column: 'branch_code',
+        sheet: 'Branches',
+        sheetColumn: 1,
+        name: 'BranchCodes',
+        rows: branchReferenceRows.length,
       },
-    );
-    this.addListValidationFromSheet(
-      workbook,
-      employeeSheet,
-      'working_arrangement',
-      'Working Arrangements',
-      1,
-      'WorkingArrangements',
       {
-        promptTitle: 'Select working arrangement',
-        prompt: 'Choose full-time or part-time.',
+        column: 'department_code',
+        sheet: 'Departments',
+        sheetColumn: 1,
+        name: 'DepartmentCodes',
+        rows: departmentReferenceRows.length,
       },
-    );
-    this.addListValidationFromSheet(
-      workbook,
-      employeeSheet,
-      'gender',
-      'Genders',
-      1,
-      'GenderValues',
       {
-        promptTitle: 'Select gender',
-        prompt: 'Choose a supported gender value from the list.',
+        column: 'position_code',
+        sheet: 'Positions',
+        sheetColumn: 1,
+        name: 'PositionCodes',
+        rows: positionReferenceRows.length,
       },
-    );
-    this.addListValidationFromSheet(
-      workbook,
-      employeeSheet,
-      'access_device_codes',
-      'Access Devices',
-      1,
-      'AccessDeviceCodes',
-      {
-        promptTitle: 'Select access device code',
-        prompt:
-          'Choose a device code from the list, or enter multiple valid codes separated by commas.',
-        errorStyle: 'warning',
-        errorTitle: 'Use device codes',
-        error:
-          'Select a single device from the dropdown, or enter multiple device codes as a comma-separated list using the Access Devices sheet.',
-      },
-    );
+    ];
+    for (const source of listSources) {
+      const spec = COLUMN_BY_KEY.get(source.column)!;
+      this.addListValidationFromSheet(
+        workbook,
+        employeeSheet,
+        source.column,
+        source.sheet,
+        source.sheetColumn,
+        source.name,
+        source.rows,
+        {
+          promptTitle: spec.header,
+          prompt: spec.format.slice(0, 255),
+          errorTitle: spec.header,
+          error: `Choose a value from the list. ${spec.format}`.slice(0, 255),
+        },
+      );
+    }
 
     await this.applyActorBranchValidation(
       companyId,
@@ -733,17 +976,20 @@ export class EmployeeImportService {
       file.originalname.toLowerCase().endsWith('.csv'),
     );
     const employeeSheet = this.resolveEmployeeWorksheet(workbook);
-    const { headers, unsupportedHeaders } = this.readHeaders(employeeSheet);
-    const headerErrors = this.validateHeaders(headers, unsupportedHeaders);
-    const rawRows = this.readEmployeeRows(employeeSheet, headers);
+    const {
+      columns,
+      errors: headerErrors,
+      warnings: fileWarnings,
+    } = this.readHeaders(employeeSheet);
+    const rawRows = this.readEmployeeRows(employeeSheet, columns);
     if (rawRows.length === 0) {
       throw new BadRequestException(
-        'The uploaded Excel file does not contain any employee records',
+        'The uploaded file has no employee rows. Enter employees from row 2 of the Employees sheet.',
       );
     }
     if (rawRows.length > this.getMaxImportRows()) {
       throw new BadRequestException(
-        `The uploaded Excel file exceeds the maximum supported row count of ${this.getMaxImportRows()}`,
+        `The uploaded file has ${rawRows.length} employee rows; the limit is ${this.getMaxImportRows()}. Split it into smaller files.`,
       );
     }
     const references = await this.loadReferenceData(companyId);
@@ -760,7 +1006,6 @@ export class EmployeeImportService {
         rawRow.values,
         dto,
         references,
-        hasPermission(actor.permissions, 'employment_contracts:manage'),
       ),
     );
 
@@ -778,9 +1023,7 @@ export class EmployeeImportService {
             '__file__',
             null,
             error,
-            error.toLowerCase().includes('missing required columns')
-              ? 'Update the worksheet headers to match the template before re-uploading.'
-              : undefined,
+            'Fix the headers in row 1 to match the template, then upload the file again.',
           ),
         );
         row.importAction = null;
@@ -795,6 +1038,7 @@ export class EmployeeImportService {
       dto,
       actor,
       rows,
+      fileWarnings,
     );
     const persistedBatch =
       'batch' in persistedPreview
@@ -820,6 +1064,7 @@ export class EmployeeImportService {
       duplicateRows: summary.duplicateInFileRecords,
       rowsReadyForImport: summary.readyForImport,
       summary,
+      fileWarnings,
       rows: persistedBatch.rows?.length
         ? persistedBatch.rows
             .sort((left, right) => left.rowNumber - right.rowNumber)
@@ -836,7 +1081,6 @@ export class EmployeeImportService {
                 rowNumber: previewRow.rowNumber,
                 employeeName: previewRow.employeeName,
                 employeeNumber: previewRow.employeeNumber,
-                deviceEmployeeNumber: previewRow.deviceEmployeeNumber,
                 importAction: previewRow.importAction,
                 rawData: previewRow.rawData,
                 normalizedData: previewRow.normalizedData,
@@ -850,17 +1094,6 @@ export class EmployeeImportService {
                   matched_by: previewRow.matchedBy,
                   existing_employee: previewRow.existingEmployee,
                   duplicate_in_file: previewRow.duplicateInFile,
-                  device_assignment: this.buildDeviceAssignmentPreview(
-                    {
-                      rawData: previewRow.rawData,
-                      normalizedData: previewRow.normalizedData,
-                      warnings: previewRow.warnings,
-                      errors: previewRow.errors,
-                      resultData: null,
-                      deviceEmployeeNumber: previewRow.deviceEmployeeNumber,
-                    },
-                    previewRow,
-                  ),
                 },
               },
               previewRow,
@@ -941,6 +1174,12 @@ export class EmployeeImportService {
         );
       }
 
+      if (batch.schemaVersion !== EMPLOYEE_IMPORT_SCHEMA_VERSION) {
+        throw new BadRequestException(
+          'This preview was made before the employee import was updated. Upload the file again to preview it with the new template rules.',
+        );
+      }
+
       this.assertPhaseThreeImportPermissions(
         actor,
         this.buildPreviewRequestDtoFromBatch(batch),
@@ -961,7 +1200,6 @@ export class EmployeeImportService {
           row.rawData,
           previewDto,
           references,
-          hasPermission(actor.permissions, 'employment_contracts:manage'),
         ),
       );
       this.applyBatchDuplicateValidation(previewRows);
@@ -1062,7 +1300,6 @@ export class EmployeeImportService {
         storedRow.importAction = previewRow.importAction;
         storedRow.employeeName = previewRow.employeeName;
         storedRow.employeeNumber = previewRow.employeeNumber;
-        storedRow.deviceEmployeeNumber = previewRow.deviceEmployeeNumber;
         storedRow.matchedEmployeeId = previewRow.matchedEmployeeId;
         storedRow.resultData = {
           ...(storedRow.resultData ?? {}),
@@ -1073,10 +1310,6 @@ export class EmployeeImportService {
           existing_employee: previewRow.existingEmployee,
           duplicate_in_file: previewRow.duplicateInFile,
           user_account: previewRow.userAccount,
-          device_assignment: this.buildDeviceAssignmentPreview(
-            storedRow,
-            previewRow,
-          ),
         };
 
         if (previewRow.previewStatus !== 'READY_FOR_IMPORT') {
@@ -1238,6 +1471,16 @@ export class EmployeeImportService {
       return;
     }
 
+    if (batch.schemaVersion !== EMPLOYEE_IMPORT_SCHEMA_VERSION) {
+      // Rows of older templates carry columns this version no longer applies.
+      batch.status = EmployeeImportBatchStatusEnum.FAILED;
+      batch.failureReason =
+        'This import was previewed before the employee import was updated. Upload the file again.';
+      batch.completedAt = new Date();
+      await this.batchRepository.save(batch);
+      return;
+    }
+
     const actor = this.buildImportActorFromBatch(batch, jobData);
     const context = this.buildAuditContextFromBatch(batch);
     const previewDto = this.buildPreviewRequestDtoFromBatch(batch);
@@ -1272,7 +1515,6 @@ export class EmployeeImportService {
         row.rawData,
         previewDto,
         references,
-        hasPermission(actor.permissions, 'employment_contracts:manage'),
       ),
     );
     this.applyBatchDuplicateValidation(previewRows);
@@ -1284,6 +1526,7 @@ export class EmployeeImportService {
       previewRows.map((row) => [row.rowNumber, row] as const),
     );
 
+    /** Imported employees by lower-cased number: as in the file, and as saved. */
     const importedEmployeesByNumber = new Map<string, number>();
     let createdEmployees = 0;
     let updatedEmployees = 0;
@@ -1291,8 +1534,6 @@ export class EmployeeImportService {
     let existingUsersReused = 0;
     let employeeRoleAssignmentsCompleted = 0;
     let failedUserCreations = 0;
-    let deviceAssignmentsCreated = 0;
-    let deviceSyncPending = 0;
 
     for (const storedRow of [...batch.rows].sort(
       (left, right) => left.rowNumber - right.rowNumber,
@@ -1365,24 +1606,6 @@ export class EmployeeImportService {
               manager,
             );
             employeeId = creation.employeeId;
-            const contract = normalizedData.employment_contract as Omit<
-              CreateEmploymentContractDto,
-              'employee_id'
-            > | null;
-            if (contract) {
-              if (
-                !this.employmentContracts ||
-                !hasPermission(actor.permissions, 'employment_contracts:manage')
-              )
-                throw new ForbiddenException(
-                  'Contract management permission is required to import a contract draft.',
-                );
-              await this.employmentContracts.createDraft(
-                actor,
-                { ...contract, employee_id: employeeId },
-                manager,
-              );
-            }
           }
 
           const employee = await manager.getRepository(Employee).findOneOrFail({
@@ -1399,16 +1622,26 @@ export class EmployeeImportService {
             );
           }
 
-          await this.applyAssignmentsAndCredentials(
+          await this.applyDefaultWorkSchedule(
             jobData.companyId,
             employee,
             normalizedData,
-            null,
-            importedEmployeesByNumber,
             manager,
-            manager.getRepository(EmployeeDeviceAssignment),
-            manager.getRepository(EmployeeAccessCredential),
           );
+
+          const annualLeaveBalance =
+            importAction === 'CREATE' &&
+            typeof normalizedData.annual_leave_balance === 'number'
+              ? await this.applyAnnualLeaveOpeningBalance(
+                  jobData.companyId,
+                  employee,
+                  normalizedData.annual_leave_balance,
+                  batch,
+                  storedRow,
+                  actor,
+                  manager,
+                )
+              : null;
 
           return {
             employee,
@@ -1416,24 +1649,28 @@ export class EmployeeImportService {
             linkedUserId,
             action: importAction,
             userAction,
+            annualLeaveBalance,
           };
         });
 
         const employeeNumber = result.employee.employee_no?.trim();
         if (employeeNumber) {
-          importedEmployeesByNumber.set(employeeNumber, result.employee.id);
+          importedEmployeesByNumber.set(
+            employeeNumber.toLowerCase(),
+            result.employee.id,
+          );
           storedRow.employeeNumber = employeeNumber;
         }
-
-        const assignedDeviceCodes = this.parseMultiValue(
-          previewRow.normalizedData?.access_device_codes,
+        // Managers are referenced by the number in the file, which differs
+        // from the saved number when numbers are generated.
+        const sourceNumber = this.optionalString(
+          previewRow.normalizedData?.employee_number,
         );
-        const effectiveDeviceEmployeeNumber =
-          assignedDeviceCodes.length > 0
-            ? (previewRow.deviceEmployeeNumber ?? employeeNumber ?? null)
-            : null;
-        if (effectiveDeviceEmployeeNumber) {
-          storedRow.deviceEmployeeNumber = effectiveDeviceEmployeeNumber;
+        if (sourceNumber) {
+          importedEmployeesByNumber.set(
+            sourceNumber.toLowerCase(),
+            result.employee.id,
+          );
         }
 
         storedRow.createdEmployeeId = result.employee.id;
@@ -1459,11 +1696,9 @@ export class EmployeeImportService {
               previewRow.userAccount?.action ??
               'REUSE_EXISTING_LINKED_USER',
           },
-          device_assignment: this.buildDeviceAssignmentPreview(
-            storedRow,
-            previewRow,
-            effectiveDeviceEmployeeNumber,
-          ),
+          ...(result.annualLeaveBalance
+            ? { annual_leave_balance: result.annualLeaveBalance }
+            : {}),
         };
         await this.rowRepository.save(storedRow);
 
@@ -1478,11 +1713,6 @@ export class EmployeeImportService {
           employeeRoleAssignmentsCompleted += 1;
         } else if (result.userAction === 'REUSE_EXISTING_LINKED_USER') {
           existingUsersReused += 1;
-        }
-
-        if (assignedDeviceCodes.length > 0) {
-          deviceAssignmentsCreated += assignedDeviceCodes.length;
-          deviceSyncPending += assignedDeviceCodes.length;
         }
       } catch (error) {
         storedRow.status = EmployeeImportRowStatusEnum.FAILED;
@@ -1551,8 +1781,6 @@ export class EmployeeImportService {
     batch.createdEmployees = createdEmployees;
     batch.updatedEmployees = updatedEmployees;
     batch.createdUsers = createdUsers;
-    batch.deviceAssignmentsCreated = deviceAssignmentsCreated;
-    batch.deviceSyncPending = deviceSyncPending;
     batch.completedAt = new Date();
     batch.metadata = {
       ...(batch.metadata ?? {}),
@@ -1576,7 +1804,7 @@ export class EmployeeImportService {
       failedDuringImport: batch.failedRows,
       userProvisioningMessage:
         createdUsers > 0
-          ? 'Imported employee accounts were created as active users with the default employee import password. They must change their password on first login.'
+          ? 'Imported employees with an email can sign in with the default employee import password and must change it on first login. Employees without an email can sign in once HR adds their email.'
           : undefined,
     };
     batch.validationSummary = {
@@ -1591,22 +1819,6 @@ export class EmployeeImportService {
           ? EmployeeImportBatchStatusEnum.COMPLETED_WITH_ERRORS
           : EmployeeImportBatchStatusEnum.COMPLETED;
     }
-
-    const successfulImportCandidates = batch.rows
-      .filter((row) =>
-        [
-          EmployeeImportRowStatusEnum.IMPORTED,
-          EmployeeImportRowStatusEnum.UPDATED,
-        ].includes(row.status),
-      )
-      .filter((row) => Number.isInteger(row.createdEmployeeId))
-      .map((row) => ({
-        employeeId: row.createdEmployeeId as number,
-        employeeNumber: this.optionalString(row.employeeNumber),
-        providedDeviceEmployeeNumber: this.optionalString(
-          row.normalizedData?.device_employee_number,
-        ),
-      }));
 
     const resultWorkbook = await this.buildResultWorkbook(batch);
     const storedResultWorkbook = await this.filesService.savePrivateBufferFile({
@@ -1633,29 +1845,7 @@ export class EmployeeImportService {
       .update(resultWorkbook.buffer)
       .digest('hex');
 
-    await this.dataSource.transaction(async (manager) => {
-      await manager.getRepository(EmployeeImportBatch).save(batch);
-
-      if (successfulImportCandidates.length > 0) {
-        await manager.getRepository(EmployeeImportOutboxEvent).save({
-          eventId: crypto.randomUUID(),
-          companyId: jobData.companyId,
-          batchId: batch.id,
-          eventType: EmployeeImportOutboxEventType.SCHEDULE_HIKVISION_SYNC,
-          payload: {
-            companyId: jobData.companyId,
-            importBatchId: batch.batchId,
-            importFileName: batch.originalFileName,
-            requestedByUserId: actor.id ?? null,
-            requestedByCompanyUserId:
-              actor.companyMembershipId ??
-              batch.uploadedByCompanyUserId ??
-              null,
-            employees: successfulImportCandidates,
-          },
-        });
-      }
-    });
+    await this.batchRepository.save(batch);
   }
 
   async listHistory(companyId: number, query: EmployeeImportHistoryQueryDto) {
@@ -1723,6 +1913,11 @@ export class EmployeeImportService {
       duplicateRows: duplicateInFileRecords,
       rowsReadyForImport: readyForImport,
       summary,
+      fileWarnings: Array.isArray(batch.metadata?.file_warnings)
+        ? (batch.metadata.file_warnings as unknown[]).filter(
+            (value): value is string => typeof value === 'string',
+          )
+        : [],
       rows,
     };
   }
@@ -1785,6 +1980,7 @@ export class EmployeeImportService {
     dto: EmployeeImportPreviewRequestDto,
     actor: AuthenticatedUser,
     rows: PreviewRow[],
+    fileWarnings: string[] = [],
   ): Promise<{ batch: EmployeeImportBatch; previewToken: string }> {
     const batchId = this.generateBatchId();
     const previewToken = crypto.randomBytes(24).toString('hex');
@@ -1843,6 +2039,7 @@ export class EmployeeImportService {
           dto.activation_mode ??
           EmployeeImportActivationModeEnum.CREATE_ONBOARDING,
         import_reason: this.optionalString(dto.import_reason) ?? null,
+        file_warnings: fileWarnings,
       },
     });
 
@@ -1857,7 +2054,6 @@ export class EmployeeImportService {
           : EmployeeImportRowStatusEnum.READY,
         employeeName: row.employeeName,
         employeeNumber: row.employeeNumber,
-        deviceEmployeeNumber: row.deviceEmployeeNumber,
         importAction: row.importAction,
         rawData: row.rawData,
         normalizedData: row.normalizedData,
@@ -1872,17 +2068,6 @@ export class EmployeeImportService {
           existing_employee: row.existingEmployee,
           duplicate_in_file: row.duplicateInFile,
           user_account: row.userAccount,
-          device_assignment: this.buildDeviceAssignmentPreview(
-            {
-              rawData: row.rawData,
-              normalizedData: row.normalizedData,
-              warnings: row.warnings,
-              errors: row.errors,
-              resultData: null,
-              deviceEmployeeNumber: row.deviceEmployeeNumber,
-            },
-            row,
-          ),
         },
       }),
     );
@@ -1900,7 +2085,6 @@ export class EmployeeImportService {
     values: Record<string, unknown>,
     dto: EmployeeImportPreviewRequestDto,
     references: ReferenceData,
-    canManageContracts = false,
   ): PreviewRow {
     const identifier = this.buildPreviewIdentifier(values);
     const row: PreviewRow = {
@@ -1918,156 +2102,134 @@ export class EmployeeImportService {
       duplicateInFile: [],
       previewStatus: 'READY_FOR_IMPORT',
       employeeNumber: null,
-      deviceEmployeeNumber: null,
       employeeName: identifier,
       userAccount: null,
     };
     const normalizedData: Record<string, unknown> = {};
     const warnings: string[] = [];
+    const raw = (key: ImportColumn) => values[key] ?? null;
 
+    // Text columns are read as text: numbers typed into General cells are
+    // turned back into strings (Excel has already dropped any leading zero).
     const firstName = this.optionalString(values.first_name);
     const middleName = this.optionalString(values.middle_name);
     const lastName = this.optionalString(values.last_name);
     const email = this.optionalString(values.email)?.toLowerCase() ?? null;
-    const gender = this.optionalString(values.gender)?.toLowerCase() ?? null;
+    const genderText = this.optionalString(values.gender);
+    const gender = this.resolveGender(genderText);
     const employeeNumber = this.optionalString(values.employee_number);
     const phone = this.optionalString(values.phone);
-    const deviceEmployeeNumber = this.optionalString(
-      values.device_employee_number,
+    const nationality = this.optionalString(values.nationality);
+    const managerEmployeeNumber = this.optionalString(
+      values.manager_employee_number,
     );
 
-    if (!firstName) {
+    if (!firstName)
       this.addIssue(
         row,
         'first_name',
-        values.first_name ?? null,
-        'First name is required',
+        raw('first_name'),
+        'First Name is required.',
       );
-    }
-    if (!lastName) {
+    if (!lastName)
       this.addIssue(
         row,
         'last_name',
-        values.last_name ?? null,
-        'Last name is required',
+        raw('last_name'),
+        'Last Name is required.',
       );
-    }
-    if (!email) {
-      this.addIssue(row, 'email', values.email ?? null, 'Email is required');
-    }
-    if (!gender) {
-      this.addIssue(row, 'gender', values.gender ?? null, 'Gender is required');
-    }
-    if (
-      gender &&
-      !GENDER_VALUES.includes(gender as (typeof GENDER_VALUES)[number])
-    ) {
+    this.checkLength(row, 'first_name', firstName, 100);
+    this.checkLength(row, 'middle_name', middleName, 100);
+    this.checkLength(row, 'last_name', lastName, 100);
+    this.checkLength(row, 'employee_number', employeeNumber, 50);
+    this.checkLength(row, 'nationality', nationality, 100);
+    this.checkLength(row, 'manager_employee_number', managerEmployeeNumber, 50);
+
+    if (!genderText) {
       this.addIssue(
         row,
         'gender',
-        values.gender ?? null,
-        `Gender must be one of: ${GENDER_VALUES.join(', ')}`,
+        raw('gender'),
+        'Gender is required. Use Male or Female.',
+      );
+    } else if (!gender) {
+      this.addIssue(
+        row,
+        'gender',
+        genderText,
+        `Gender "${genderText}" is not valid. Use Male or Female.`,
+      );
+    }
+
+    if (!email && !phone) {
+      this.addIssue(
+        row,
+        'email',
+        null,
+        'Enter an Email or a Phone Number. The email is used to sign in.',
       );
     }
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       this.addIssue(
         row,
         'email',
-        values.email ?? null,
-        'Email address format is invalid',
+        raw('email'),
+        `Email "${email}" is not a valid email address.`,
       );
     }
     if (phone && !/^\+?[0-9][0-9()\s-]{5,24}$/.test(phone)) {
       this.addIssue(
         row,
         'phone',
-        values.phone ?? null,
-        'Phone number format is invalid',
+        raw('phone'),
+        `Phone Number "${phone}" is not valid. Use digits, optionally starting with +, for example +255712345678.`,
+      );
+    } else if (typeof values.phone === 'number' && phone && phone.length < 10) {
+      warnings.push(
+        `Phone Number ${phone} was saved by Excel as a number, so a leading 0 was probably dropped. Format the Phone Number column as Text and type it again, or use the +255 format.`,
       );
     }
 
-    const employmentTypeErrors: string[] = [];
-    const employmentType = this.resolveEnumValue(
-      values.employment_type,
-      Object.values(EmploymentTypeEnum),
-      'employment_type',
-      employmentTypeErrors,
-    );
-    employmentTypeErrors.forEach((message) =>
-      this.addIssue(
-        row,
-        'employment_type',
-        values.employment_type ?? null,
-        message,
-      ),
-    );
     for (const [field, options] of [
       ['employee_category', Object.values(EmployeeCategory)],
       ['working_arrangement', Object.values(WorkingArrangement)],
     ] as const) {
-      const raw = this.optionalString(values[field]);
-      const code = raw
+      const text = this.optionalString(values[field]);
+      const code = text
         ?.toUpperCase()
         .replace(/[^A-Z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
         .replace(/_EMPLOYEE$/, '');
       const resolved = options.find((option) => option === code);
-      if (raw && !resolved)
-        this.addIssue(row, field, raw, `Choose one of: ${options.join(', ')}.`);
-      normalizedData[field] = resolved ?? null;
-    }
-    for (const permit of ['work_permit', 'residence_permit'] as const) {
-      const number = this.optionalString(values[`${permit}_number`]);
-      normalizedData[`${permit}_number`] = number;
-      const dates = ['issue_date', 'expiry_date'].map((suffix) => {
-        const field = `${permit}_${suffix}` as ImportColumn;
-        const problems: string[] = [];
-        const date = this.parseDate(values[field], field, problems);
-        if (
-          typeof values[field] === 'string' &&
-          date &&
-          values[field].trim() !== date
-        )
-          problems.push('Use the ISO date format YYYY-MM-DD.');
-        if (date && !number)
-          problems.push('Enter the permit number for these dates.');
-        problems.forEach((problem) =>
-          this.addIssue(row, field, values[field] ?? null, problem),
-        );
-        normalizedData[field] = date;
-        return date;
-      });
-      const [issued, expires] = dates;
-      if (issued && expires && expires < issued)
+      if (text && !resolved)
         this.addIssue(
           row,
-          `${permit}_expiry_date`,
-          expires,
-          'Expiry must be on or after the issue date.',
+          field,
+          text,
+          `${columnLabel(field)} "${text}" is not valid. Choose one of: ${options.map((option) => readableCode(String(option))).join(', ')}.`,
         );
+      normalizedData[field] = resolved ?? null;
     }
 
-    const branch = this.resolveBranchReference(
-      values.branch_code,
-      references.branches,
-    );
-    const department = this.resolveDepartmentReference(
-      values.department_code,
-      references.departments,
-    );
-    const position = this.resolvePositionReference(
-      values.position_code,
-      references.positions,
-    );
     const branchCode = this.optionalString(values.branch_code);
     const departmentCode = this.optionalString(values.department_code);
     const positionCode = this.optionalString(values.position_code);
+    const branch = this.resolveBranchReference(branchCode, references.branches);
+    const department = this.resolveDepartmentReference(
+      departmentCode,
+      references.departments,
+    );
+    const position = this.resolvePositionReference(
+      positionCode,
+      references.positions,
+    );
 
     if (branchCode && !branch) {
       this.addIssue(
         row,
         'branch_code',
         branchCode,
-        `Branch code "${branchCode}" was not found`,
+        `Branch "${branchCode}" was not found. Use a code from the Branches sheet.`,
       );
     }
     if (departmentCode && !department) {
@@ -2075,7 +2237,7 @@ export class EmployeeImportService {
         row,
         'department_code',
         departmentCode,
-        `Department code "${departmentCode}" was not found`,
+        `Department "${departmentCode}" was not found. Use a code from the Departments sheet.`,
       );
     }
     if (positionCode && !position) {
@@ -2083,7 +2245,7 @@ export class EmployeeImportService {
         row,
         'position_code',
         positionCode,
-        `Position code "${positionCode}" was not found`,
+        `Position "${positionCode}" was not found. Use a code from the Positions sheet.`,
       );
     }
     if (branch && department?.branch_id && department.branch_id !== branch.id) {
@@ -2091,7 +2253,7 @@ export class EmployeeImportService {
         row,
         'department_code',
         departmentCode,
-        'Department code does not belong to the selected branch code',
+        `Department "${departmentCode}" is not in Branch "${branchCode}". Choose a department listed for that branch on the Departments sheet.`,
       );
     }
     if (
@@ -2107,7 +2269,7 @@ export class EmployeeImportService {
         row,
         'position_code',
         positionCode,
-        'Position code does not belong to the selected department code',
+        `Position "${positionCode}" is not in Department "${departmentCode}". Choose a position listed for that department on the Positions sheet.`,
       );
     }
     if (
@@ -2124,7 +2286,7 @@ export class EmployeeImportService {
         row,
         'position_code',
         positionCode,
-        'Position code does not belong to the selected branch code',
+        `Position "${positionCode}" is not available in Branch "${branchCode}".`,
       );
     }
 
@@ -2147,8 +2309,8 @@ export class EmployeeImportService {
           row,
           matchedEmployee.matchedBy[0] ?? 'employee',
           employeeNumber ?? email,
-          'Employee already exists and create-only mode is enabled',
-          'Exclude this row or switch to an update-capable import mode.',
+          `This employee already exists (${matchedEmployee.employee.fullName}). The import is set to add new employees only.`,
+          'Exclude this row, or choose an import mode that updates existing employees.',
           'existing',
         );
       }
@@ -2161,7 +2323,7 @@ export class EmployeeImportService {
           row,
           'employee_number',
           employeeNumber,
-          'Employee number cannot be changed for an existing employee record',
+          `Employee Number cannot be changed for an existing employee (current number: ${matchedEmployee.employee.employeeNumber}).`,
           undefined,
           'existing',
         );
@@ -2175,7 +2337,7 @@ export class EmployeeImportService {
           row,
           'email',
           email,
-          'Email cannot be changed for an existing employee record through this import',
+          'Email cannot be changed for an existing employee through the import. Change it on the employee profile.',
           undefined,
           'existing',
         );
@@ -2187,205 +2349,74 @@ export class EmployeeImportService {
           row,
           'employee',
           employeeNumber ?? email,
-          'Existing employee was not found and update-existing mode is enabled',
-          'Provide a matching employee number or email that already exists in this company.',
+          'No existing employee matches this row. The import is set to update existing employees only.',
+          'Use the Employee Number or Email of an existing employee.',
         );
       }
     }
+    row.importAction = importAction;
 
-    const employmentDateErrors: string[] = [];
-    const employmentDate = this.parseDate(
-      values.employment_date,
-      'employment_date',
-      employmentDateErrors,
-    );
-    employmentDateErrors.forEach((message) =>
-      this.addIssue(
-        row,
+    if (importAction === 'CREATE') {
+      for (const field of [
         'employment_date',
-        values.employment_date ?? null,
-        message,
-        'Use an ISO date like YYYY-MM-DD.',
-      ),
-    );
-    if (employmentDate && employmentDate > this.getTodayIsoDate()) {
-      this.addIssue(
-        row,
-        'employment_date',
-        values.employment_date ?? null,
-        'Employment date cannot be in the future',
-        'Use today or an earlier employment date before importing this row.',
-      );
-    }
-
-    const dateOfBirthErrors: string[] = [];
-    const dateOfBirth = this.parseDate(
-      values.date_of_birth,
-      'date_of_birth',
-      dateOfBirthErrors,
-    );
-    dateOfBirthErrors.forEach((message) =>
-      this.addIssue(
-        row,
-        'date_of_birth',
-        values.date_of_birth ?? null,
-        message,
-        'Use an ISO date like YYYY-MM-DD.',
-      ),
-    );
-    if (dateOfBirth && dateOfBirth > this.getTodayIsoDate()) {
-      this.addIssue(
-        row,
-        'date_of_birth',
-        values.date_of_birth ?? null,
-        'Date of birth cannot be in the future',
-      );
-    }
-
-    const shiftEffectiveFromErrors: string[] = [];
-    const shiftEffectiveFrom = this.parseDate(
-      values.shift_effective_from,
-      'shift_effective_from',
-      shiftEffectiveFromErrors,
-    );
-    shiftEffectiveFromErrors.forEach((message) =>
-      this.addIssue(
-        row,
-        'shift_effective_from',
-        values.shift_effective_from ?? null,
-        message,
-        'Use an ISO date like YYYY-MM-DD.',
-      ),
-    );
-
-    const timetableEffectiveFromErrors: string[] = [];
-    const timetableEffectiveFrom = this.parseDate(
-      values.timetable_effective_from,
-      'timetable_effective_from',
-      timetableEffectiveFromErrors,
-    );
-    timetableEffectiveFromErrors.forEach((message) =>
-      this.addIssue(
-        row,
-        'timetable_effective_from',
-        values.timetable_effective_from ?? null,
-        message,
-        'Use an ISO date like YYYY-MM-DD.',
-      ),
-    );
-
-    const providedShiftCode = this.optionalString(values.shift_code);
-    const explicitShift = providedShiftCode
-      ? this.resolveShiftReference(values.shift_code, references.shifts)
-      : null;
-    if (providedShiftCode && !explicitShift) {
-      this.addIssue(
-        row,
-        'shift_code',
-        providedShiftCode,
-        `Shift code "${providedShiftCode}" was not found`,
-      );
-    }
-
-    const providedTimetableCode = this.optionalString(values.timetable_code);
-    const explicitTimetable = providedTimetableCode
-      ? this.resolveTimetableReference(
-          values.timetable_code,
-          references.timetables,
-        )
-      : null;
-    if (providedTimetableCode && !explicitTimetable) {
-      this.addIssue(
-        row,
-        'timetable_code',
-        providedTimetableCode,
-        `Timetable code "${providedTimetableCode}" was not found`,
-      );
-    }
-
-    const resolvedTimetable =
-      explicitTimetable ??
-      this.findCompanyDefaultTimetable(references.timetables);
-    const resolvedShift =
-      explicitShift ??
-      this.resolveDefaultShiftForImport(
-        resolvedTimetable,
-        employmentDate,
-        references.shifts,
-      );
-
-    const deviceCodes = this.parseMultiValue(values.access_device_codes);
-    const resolvedDevices: AttendanceDevice[] = [];
-    for (const code of deviceCodes) {
-      const device =
-        references.devices.find(
-          (candidate) =>
-            candidate.deviceCode.trim().toLowerCase() === code.toLowerCase(),
-        ) ?? null;
-
-      if (!device || device.status === AttendanceDeviceStatusEnum.INACTIVE) {
-        this.addIssue(
-          row,
-          'access_device_codes',
-          code,
-          `Access device code "${code}" does not exist or is inactive.`,
-          'Use only active access-device codes from the template reference sheet.',
-        );
-        continue;
-      }
-
-      resolvedDevices.push(device);
-    }
-    if (
-      resolvedDevices.some(
-        (device) => device.status === AttendanceDeviceStatusEnum.OFFLINE,
-      )
-    ) {
-      warnings.push(
-        'One or more devices are currently offline. Sync will remain pending.',
-      );
-    }
-    if (deviceEmployeeNumber && deviceEmployeeNumber.length > 100) {
-      this.addIssue(
-        row,
-        'device_employee_number',
-        deviceEmployeeNumber,
-        'Device employee number cannot exceed 100 characters',
-      );
-    }
-    if (resolvedDevices.length > 0 && !deviceEmployeeNumber) {
-      warnings.push(
-        'Device employee number is blank. HRMS will use the employee number for access-device assignment during import.',
-      );
-    }
-    if (deviceEmployeeNumber && deviceCodes.length === 0) {
-      warnings.push(
-        'Device employee number was provided without access device codes. It will be ignored during import.',
-      );
-    }
-    if (deviceEmployeeNumber) {
-      for (const device of resolvedDevices) {
-        const conflictingAssignment = references.deviceAssignments.find(
-          (assignment) =>
-            assignment.deviceId === device.id &&
-            assignment.employeeNo.trim().toLowerCase() ===
-              deviceEmployeeNumber.toLowerCase() &&
-            assignment.employeeId !== null &&
-            assignment.employeeId !== matchedEmployee?.employee.id,
-        );
-        if (conflictingAssignment) {
+        'branch_code',
+        'department_code',
+        'position_code',
+      ] as const) {
+        if (!this.optionalString(values[field])) {
           this.addIssue(
             row,
-            'device_employee_number',
-            deviceEmployeeNumber,
-            `Device employee number is already assigned on device ${device.deviceCode}`,
-            undefined,
-            'existing',
+            field,
+            raw(field),
+            `${columnLabel(field)} is required for a new employee.`,
           );
-          break;
         }
       }
     }
+
+    const today = this.getTodayIsoDate();
+    const employmentDate = this.parseDateColumn(row, values, 'employment_date');
+    if (employmentDate && employmentDate > today) {
+      this.addIssue(
+        row,
+        'employment_date',
+        raw('employment_date'),
+        `Hire Date ${this.formatDisplayDate(employmentDate)} is in the future. Import employees once they have started.`,
+      );
+    }
+    const dateOfBirth = this.parseDateColumn(row, values, 'date_of_birth');
+    if (dateOfBirth && dateOfBirth > today) {
+      this.addIssue(
+        row,
+        'date_of_birth',
+        raw('date_of_birth'),
+        'Date of Birth cannot be in the future.',
+      );
+    } else if (dateOfBirth && employmentDate && dateOfBirth >= employmentDate) {
+      this.addIssue(
+        row,
+        'date_of_birth',
+        raw('date_of_birth'),
+        'Date of Birth must be before the Hire Date.',
+      );
+    }
+
+    this.validateProbationEndDate(
+      row,
+      values,
+      normalizedData,
+      employmentDate,
+      warnings,
+    );
+
+    const resolvedTimetable = this.findCompanyDefaultTimetable(
+      references.timetables,
+    );
+    const resolvedShift = this.resolveDefaultShiftForImport(
+      resolvedTimetable,
+      employmentDate,
+      references.shifts,
+    );
 
     normalizedData.first_name = firstName ?? null;
     normalizedData.middle_name = middleName;
@@ -2395,10 +2426,7 @@ export class EmployeeImportService {
     normalizedData.phone = phone;
     normalizedData.gender = gender;
     normalizedData.date_of_birth = dateOfBirth;
-    normalizedData.marital_status =
-      this.optionalString(values.marital_status) ?? null;
-    normalizedData.nationality =
-      this.optionalString(values.nationality) ?? null;
+    normalizedData.nationality = nationality;
     normalizedData.employment_date = employmentDate;
     normalizedData.branch_code = branch?.code ?? null;
     normalizedData.branch_id = branch?.id ?? null;
@@ -2409,66 +2437,26 @@ export class EmployeeImportService {
     normalizedData.position_code = position?.code ?? null;
     normalizedData.position_id = position?.id ?? null;
     normalizedData.position_name = position?.name ?? null;
-    normalizedData.manager_employee_number =
-      this.optionalString(values.manager_employee_number) ?? null;
-    normalizedData.employment_type = employmentType;
+    normalizedData.manager_employee_number = managerEmployeeNumber;
     normalizedData.shift_code = resolvedShift?.code ?? null;
     normalizedData.shift_id = resolvedShift?.id ?? null;
     normalizedData.shift_name = resolvedShift?.name ?? null;
-    normalizedData.shift_effective_from = shiftEffectiveFrom;
     normalizedData.timetable_code = resolvedTimetable?.code ?? null;
     normalizedData.timetable_id = resolvedTimetable?.id ?? null;
     normalizedData.timetable_name = resolvedTimetable?.name ?? null;
-    normalizedData.timetable_effective_from = timetableEffectiveFrom;
-    normalizedData.national_id =
-      this.optionalString(values.national_id) ?? null;
-    normalizedData.tax_id = this.optionalString(values.tax_id) ?? null;
-    normalizedData.social_security_number =
-      this.optionalString(values.social_security_number) ?? null;
-    normalizedData.passport_number =
-      this.optionalString(values.passport_number) ?? null;
-    normalizedData.work_permit_number =
-      this.optionalString(values.work_permit_number) ?? null;
-    normalizedData.address = this.optionalString(values.address) ?? null;
-    normalizedData.emergency_contact_name =
-      this.optionalString(values.emergency_contact_name) ?? null;
-    normalizedData.emergency_contact_phone =
-      this.optionalString(values.emergency_contact_phone) ?? null;
-    normalizedData.access_device_codes = resolvedDevices.map(
-      (device) => device.deviceCode,
-    );
-    normalizedData.access_device_names = resolvedDevices.map(
-      (device) => device.deviceName,
-    );
-    normalizedData.device_ids = resolvedDevices.map((device) => device.id);
-    normalizedData.device_employee_number = deviceEmployeeNumber;
-    normalizedData.card_number =
-      this.optionalString(values.card_number) ?? null;
-    normalizedData.notes = this.optionalString(values.notes) ?? null;
 
-    row.importAction = importAction;
-    this.validateEmploymentContractImport(
+    this.validateAnnualLeaveBalance(
       row,
+      values,
       normalizedData,
-      canManageContracts,
+      dto,
+      references,
     );
-    this.validateInitialEmploymentStatus(row, normalizedData, dto);
-    if (
-      importAction === 'UPDATE' &&
-      (normalizedData.work_permit_number ||
-        normalizedData.residence_permit_number)
-    )
-      this.addIssue(
-        row,
-        'work_permit_number',
-        normalizedData.work_permit_number,
-        'Update existing permit evidence on the employee profile to preserve verified documents.',
-      );
+
     row.normalizedData = normalizedData;
-    row.warnings = warnings;
+    row.warnings = [...row.warnings, ...warnings];
     row.matchedEmployeeId = matchedEmployee?.employee.id ?? null;
     row.employeeNumber = employeeNumber;
-    row.deviceEmployeeNumber = deviceEmployeeNumber;
     row.employeeName = [firstName, middleName, lastName]
       .filter((value): value is string => Boolean(value))
       .join(' ')
@@ -2483,6 +2471,229 @@ export class EmployeeImportService {
     row.previewStatus = this.determinePreviewStatus(row);
 
     return row;
+  }
+
+  /** Male/Female in any case; M and F are accepted too. */
+  private resolveGender(
+    value: string | null,
+  ): (typeof GENDER_VALUES)[number] | null {
+    const text = value?.trim().toLowerCase();
+    if (!text) return null;
+    if (text === 'm') return 'male';
+    if (text === 'f') return 'female';
+    return GENDER_VALUES.find((gender) => gender === text) ?? null;
+  }
+
+  private checkLength(
+    row: PreviewRow,
+    field: ImportColumn,
+    value: string | null,
+    max: number,
+  ): void {
+    if (value && value.length > max) {
+      this.addIssue(
+        row,
+        field,
+        value,
+        `${columnLabel(field)} must be ${max} characters or fewer (it has ${value.length}).`,
+      );
+    }
+  }
+
+  private parseDateColumn(
+    row: PreviewRow,
+    values: Record<string, unknown>,
+    field: ImportColumn,
+  ): string | null {
+    const problems: string[] = [];
+    const date = this.parseDate(values[field], columnLabel(field), problems);
+    problems.forEach((problem) =>
+      this.addIssue(row, field, values[field] ?? null, problem),
+    );
+    return date;
+  }
+
+  /**
+   * One optional date for employees still on probation: probation runs from
+   * the hire date to this date. Existing employees use the Probation module.
+   */
+  private validateProbationEndDate(
+    row: PreviewRow,
+    values: Record<string, unknown>,
+    normalized: Record<string, unknown>,
+    hireDate: string | null,
+    warnings: string[],
+  ): void {
+    normalized.probation_end_date = null;
+    const end = this.parseDateColumn(row, values, 'probation_end_date');
+    if (!end) return;
+    const label = columnLabel('probation_end_date');
+    if (row.importAction === 'UPDATE') {
+      this.addIssue(
+        row,
+        'probation_end_date',
+        values.probation_end_date ?? null,
+        `${label} is only imported for new employees. Record probation for an existing employee in Employees › Probation.`,
+      );
+      return;
+    }
+    if (!hireDate) return; // the Hire Date problem is already reported
+    if (end <= hireDate) {
+      this.addIssue(
+        row,
+        'probation_end_date',
+        values.probation_end_date ?? null,
+        `${label} must be after the Hire Date (${this.formatDisplayDate(hireDate)}).`,
+      );
+      return;
+    }
+    const maxDays = Number(
+      this.configService.get('PROBATION_MAX_TOTAL_DAYS') ?? 365,
+    );
+    const days = (Date.parse(end) - Date.parse(hireDate)) / 86_400_000 + 1;
+    if (days > maxDays) {
+      this.addIssue(
+        row,
+        'probation_end_date',
+        values.probation_end_date ?? null,
+        `Probation can last at most ${maxDays} days from the Hire Date; this one lasts ${days} days.`,
+      );
+      return;
+    }
+    if (end < this.getTodayIsoDate()) {
+      warnings.push(
+        `${label} ${this.formatDisplayDate(end)} has passed, so the probation review will show as overdue.`,
+      );
+    }
+    normalized.probation_end_date = end;
+  }
+
+  private validateAnnualLeaveBalance(
+    row: PreviewRow,
+    values: Record<string, unknown>,
+    normalized: Record<string, unknown>,
+    dto: EmployeeImportPreviewRequestDto,
+    references: ReferenceData,
+  ): void {
+    normalized.annual_leave_balance = null;
+    const value = values.annual_leave_balance;
+    const text =
+      typeof value === 'number'
+        ? String(Number(value.toFixed(6)))
+        : (this.optionalString(value) ?? '');
+    if (!text) return;
+    const label = columnLabel('annual_leave_balance');
+    const add = (message: string) =>
+      this.addIssue(row, 'annual_leave_balance', value ?? null, message);
+    const parsed = parseLeaveBalanceDecimal(text);
+    if (parsed.kind === 'invalid' || parsed.kind === 'empty') {
+      add(
+        `${label} "${text}" is not a number. Enter days, for example 12 or 12.5.`,
+      );
+      return;
+    }
+    if (parsed.value < 0) {
+      add(
+        `${label} cannot be negative. Enter 0 if the employee has no days left.`,
+      );
+      return;
+    }
+    if (parsed.kind === 'precision') {
+      add(
+        `${label} can have at most 2 decimal places, for example 12.5 or 12.25.`,
+      );
+      return;
+    }
+    if (parsed.value > ANNUAL_LEAVE_BALANCE_MAX_DAYS) {
+      add(
+        `${label} cannot be more than ${ANNUAL_LEAVE_BALANCE_MAX_DAYS} days.`,
+      );
+      return;
+    }
+    if (row.importAction === 'UPDATE') {
+      add(
+        `${label} is only imported for new employees. Change an existing employee's balance in Leave Management › Balance Import.`,
+      );
+      return;
+    }
+    if (
+      (dto.activation_mode ??
+        EmployeeImportActivationModeEnum.CREATE_ONBOARDING) !==
+      EmployeeImportActivationModeEnum.MIGRATE_AS_ACTIVE
+    ) {
+      add(
+        `${label} is only imported when employees are migrated as Active. New hires get their balance from the leave policy, so leave this cell blank.`,
+      );
+      return;
+    }
+    if (!references.annualLeaveType) {
+      add(
+        `No active Annual leave type (code ${ANNUAL_LEAVE_TYPE_CODE}) is set up for this company. Set it up in Leave Management, or leave ${label} blank.`,
+      );
+      return;
+    }
+    normalized.annual_leave_balance = parsed.value;
+  }
+
+  /**
+   * Sets the employee's annual leave balance for the current leave year to
+   * the imported figure, through the leave ledger (same path as Leave Balance
+   * Import), inside the transaction that creates the employee.
+   */
+  private async applyAnnualLeaveOpeningBalance(
+    companyId: number,
+    employee: Employee,
+    days: number,
+    batch: EmployeeImportBatch,
+    row: EmployeeImportRow,
+    actor: AuthenticatedUser,
+    manager: EntityManager,
+  ): Promise<{ days: number; leave_year: string; leave_balance_id: number }> {
+    const annualType = await manager.getRepository(LeaveType).findOne({
+      where: {
+        company_id: companyId,
+        code: ILike(ANNUAL_LEAVE_TYPE_CODE),
+        status: LeaveRecordStatusEnum.ACTIVE,
+      },
+    });
+    if (!annualType) {
+      throw new BadRequestException(
+        'The Annual leave type was removed or deactivated after the preview, so Annual Leave Balance could not be saved. Upload the file again.',
+      );
+    }
+    const today = this.getTodayIsoDate();
+    const leaveYear = this.leaveBalanceService.getFiscalYearFromDate(today);
+    const balance = await this.leaveBalanceService.ensureBalanceForEmployee(
+      companyId,
+      employee,
+      annualType.id,
+      leaveYear,
+      manager,
+      { leaveType: annualType },
+    );
+    await this.leaveBalanceLedgerService.applyManualAdjustment(
+      balance,
+      {
+        companyId,
+        employeeId: employee.id,
+        leaveTypeId: annualType.id,
+        leaveYear,
+        effectiveDate: today,
+        mode: LeaveBalanceAdjustmentModeEnum.SET,
+        amount: days,
+        reason: `Opening balance from employee import ${batch.batchId}`,
+        createdByCompanyUserId: actor.companyMembershipId ?? null,
+        idempotencyKey: `employee-import:${batch.id}:row:${row.id}:annual-opening`,
+        source: LeaveBalanceAdjustmentSourceEnum.EMPLOYEE_IMPORT,
+        reference: `${batch.batchId}#${row.rowNumber}`,
+        metadata: {
+          employee_import_batch_id: batch.batchId,
+          employee_import_row_number: row.rowNumber,
+        },
+      },
+      manager,
+    );
+    return { days, leave_year: leaveYear, leave_balance_id: balance.id };
   }
 
   private buildEmployeeCreateDto(
@@ -2517,6 +2728,10 @@ export class EmployeeImportService {
         batch.metadata?.activation_mode,
       ) as EmployeeImportActivationModeEnum | null) ??
       EmployeeImportActivationModeEnum.CREATE_ONBOARDING;
+    const hireDate =
+      this.optionalString(normalizedData.employment_date) ?? undefined;
+    const probationEnd =
+      this.optionalString(normalizedData.probation_end_date) ?? undefined;
 
     return {
       employee_no:
@@ -2526,13 +2741,9 @@ export class EmployeeImportService {
       first_name: String(normalizedData.first_name),
       middle_name: this.optionalString(normalizedData.middle_name) ?? undefined,
       last_name: String(normalizedData.last_name),
-      preferred_name:
-        this.optionalString(normalizedData.preferred_name) ?? undefined,
       gender: String(normalizedData.gender),
       date_of_birth:
         this.optionalString(normalizedData.date_of_birth) ?? undefined,
-      marital_status:
-        this.optionalString(normalizedData.marital_status) ?? undefined,
       nationality: this.optionalString(normalizedData.nationality) ?? undefined,
       primary_branch_id: this.toNumber(normalizedData.branch_id) ?? undefined,
       primary_department_id:
@@ -2543,35 +2754,22 @@ export class EmployeeImportService {
         activationMode === EmployeeImportActivationModeEnum.MIGRATE_AS_ACTIVE
           ? EmploymentStatusEnum.ACTIVE
           : EmploymentStatusEnum.ONBOARDING,
-      employment_type:
-        (this.optionalString(
-          normalizedData.employment_type,
-        ) as EmploymentTypeEnum | null) ?? undefined,
       employee_category:
         (normalizedData.employee_category as EmployeeCategory | null) ??
         undefined,
       working_arrangement:
         (normalizedData.working_arrangement as WorkingArrangement | null) ??
         undefined,
-      probation_required: normalizedData.probation_required as
-        | boolean
-        | undefined,
-      probation_start_date:
-        this.optionalString(normalizedData.probation_start_date) ?? undefined,
-      probation_end_date:
-        this.optionalString(normalizedData.probation_end_date) ?? undefined,
-      confirmation_due_date:
-        this.optionalString(normalizedData.probation_end_date) ?? undefined,
-      confirmation_date:
-        this.optionalString(normalizedData.confirmation_date) ?? undefined,
-      confirmation_status: normalizedData.confirmation_status as
-        | EmployeeConfirmationStatusEnum
-        | undefined,
-      hire_date:
-        this.optionalString(normalizedData.employment_date) ?? undefined,
-      grade_id: this.toNumber(normalizedData.grade_id) ?? undefined,
-      cost_center_id: this.toNumber(normalizedData.cost_center_id) ?? undefined,
-      notes: this.optionalString(normalizedData.notes) ?? undefined,
+      ...(probationEnd && hireDate
+        ? {
+            probation_required: true,
+            probation_start_date: hireDate,
+            probation_end_date: probationEnd,
+            confirmation_due_date: probationEnd,
+            confirmation_status: EmployeeConfirmationStatusEnum.PROBATION,
+          }
+        : {}),
+      hire_date: hireDate,
       metadata: {
         employee_import_account: {
           provisioned: true,
@@ -2585,277 +2783,6 @@ export class EmployeeImportService {
           activationMode === EmployeeImportActivationModeEnum.CREATE_ONBOARDING,
       },
       contacts: contacts.length > 0 ? contacts : undefined,
-      identifications: this.buildEmployeeIdentificationInputs(normalizedData),
-      addresses: this.optionalString(normalizedData.address)
-        ? [
-            {
-              address_line_1: String(normalizedData.address),
-              address_type: AddressTypeEnum.HOME,
-              is_primary: true,
-            },
-          ]
-        : undefined,
-      relatives: this.optionalString(normalizedData.emergency_contact_name)
-        ? [
-            {
-              full_name: String(normalizedData.emergency_contact_name),
-              relationship: 'emergency_contact',
-              phone:
-                this.optionalString(normalizedData.emergency_contact_phone) ??
-                undefined,
-              is_emergency_contact: true,
-              is_primary: true,
-            },
-          ]
-        : undefined,
-    };
-  }
-
-  private buildEmployeeIdentificationInputs(
-    normalizedData: Record<string, unknown>,
-  ):
-    | Array<{
-        identification_type: IdentificationTypeEnum;
-        identification_number: string;
-        issued_country?: string;
-        issue_date?: string;
-        expiry_date?: string;
-        is_primary: boolean;
-      }>
-    | undefined {
-    const issuedCountry =
-      this.optionalString(normalizedData.nationality) ?? undefined;
-    const identificationFields: Array<{
-      field:
-        | 'national_id'
-        | 'tax_id'
-        | 'social_security_number'
-        | 'passport_number'
-        | 'work_permit_number'
-        | 'residence_permit_number';
-      type: IdentificationTypeEnum;
-      isPrimary: boolean;
-    }> = [
-      {
-        field: 'national_id',
-        type: IdentificationTypeEnum.NATIONAL_ID,
-        isPrimary: true,
-      },
-      {
-        field: 'tax_id',
-        type: IdentificationTypeEnum.TAX_ID,
-        isPrimary: false,
-      },
-      {
-        field: 'social_security_number',
-        type: IdentificationTypeEnum.SOCIAL_SECURITY,
-        isPrimary: false,
-      },
-      {
-        field: 'passport_number',
-        type: IdentificationTypeEnum.PASSPORT,
-        isPrimary: false,
-      },
-      {
-        field: 'work_permit_number',
-        type: IdentificationTypeEnum.WORK_PERMIT,
-        isPrimary: false,
-      },
-      {
-        field: 'residence_permit_number',
-        type: IdentificationTypeEnum.RESIDENCE_PERMIT,
-        isPrimary: false,
-      },
-    ];
-
-    const inputs = identificationFields.flatMap((item) => {
-      const value = this.optionalString(normalizedData[item.field]);
-      if (!value) {
-        return [];
-      }
-
-      return [
-        {
-          identification_type: item.type,
-          identification_number: value,
-          issued_country:
-            item.type === IdentificationTypeEnum.WORK_PERMIT ||
-            item.type === IdentificationTypeEnum.RESIDENCE_PERMIT
-              ? 'Tanzania'
-              : issuedCountry,
-          issue_date:
-            this.optionalString(normalizedData[`${item.type}_issue_date`]) ??
-            undefined,
-          expiry_date:
-            this.optionalString(normalizedData[`${item.type}_expiry_date`]) ??
-            undefined,
-          is_primary: item.isPrimary,
-        },
-      ];
-    });
-
-    if (inputs.length === 0) {
-      return undefined;
-    }
-
-    if (!inputs.some((item) => item.is_primary)) {
-      inputs[0].is_primary = true;
-    }
-
-    return inputs;
-  }
-
-  private validateEmploymentContractImport(
-    row: PreviewRow,
-    normalizedData: Record<string, unknown>,
-    canManageContracts: boolean,
-  ): void {
-    const values = row.rawData;
-    const nationalityClassification = this.optionalString(
-      values.nationality_classification,
-    )
-      ?.toUpperCase()
-      .replace(/\s+EMPLOYEE$/, '');
-    if (
-      nationalityClassification &&
-      nationalityClassification !==
-        String(
-          classifyNationality(this.optionalString(values.nationality)) ?? '',
-        )
-    )
-      this.addIssue(
-        row,
-        'nationality_classification',
-        nationalityClassification,
-        'The classification must match the citizenship in the nationality column.',
-      );
-
-    const fields = [
-      'contract_type',
-      'contract_start_date',
-      'contract_end_date',
-      'fixed_term_contract_reason',
-      'fixed_term_details',
-      'fixed_term_basis_end_date',
-      'task_description',
-      'task_completion_conditions',
-    ] as const;
-    if (!fields.some((field) => this.optionalString(values[field]))) return;
-    if (!canManageContracts || row.importAction === 'UPDATE') {
-      this.addIssue(
-        row,
-        'contract_type',
-        values.contract_type ?? null,
-        canManageContracts
-          ? 'Renew or amend an existing employee contract in the contract workspace.'
-          : 'Contract management permission is required to import a draft.',
-      );
-      return;
-    }
-    const rawType = this.optionalString(values.contract_type);
-    const typeCode = rawType
-      ?.toUpperCase()
-      .replace(/[^A-Z]+/g, '_')
-      .replace(/_+$/, '');
-    const contractType =
-      typeCode === 'PERMANENT_UNSPECIFIED_PERIOD'
-        ? EmploymentContractType.PERMANENT
-        : Object.values(EmploymentContractType).find(
-            (type) => String(type) === typeCode,
-          );
-    if (!contractType) {
-      this.addIssue(
-        row,
-        'contract_type',
-        rawType,
-        'Select Permanent, Fixed-Term or Specific-Task.',
-      );
-      return;
-    }
-    const rawReason = this.optionalString(values.fixed_term_contract_reason);
-    const reasonCode = rawReason?.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
-    const aliases: Record<string, FixedTermReason> = {
-      TEMPORARY_WORKLOAD_INCREASE: FixedTermReason.TEMPORARY_WORKLOAD,
-      EMPLOYMENT_AFTER_RETIREMENT: FixedTermReason.POST_RETIREMENT_EMPLOYMENT,
-    };
-    const fixedTermReason = reasonCode
-      ? (aliases[reasonCode] ??
-        Object.values(FixedTermReason).find(
-          (reason) => String(reason) === reasonCode,
-        ))
-      : undefined;
-    if (rawReason && !fixedTermReason)
-      this.addIssue(
-        row,
-        'fixed_term_contract_reason',
-        rawReason,
-        'Select a recognized fixed-term contract reason.',
-      );
-    const dates = Object.fromEntries(
-      (
-        [
-          'contract_start_date',
-          'contract_end_date',
-          'fixed_term_basis_end_date',
-        ] as const
-      ).map((field) => {
-        const issues: string[] = [];
-        const date = this.parseDate(values[field], field, issues);
-        if (
-          typeof values[field] === 'string' &&
-          date &&
-          values[field].trim() !== date
-        )
-          issues.push('Use the ISO date format YYYY-MM-DD.');
-        issues.forEach((issue) =>
-          this.addIssue(row, field, values[field] ?? null, issue),
-        );
-        return [field, date];
-      }),
-    );
-    const employmentDate = this.optionalString(normalizedData.employment_date);
-    const startDate = dates.contract_start_date ?? employmentDate ?? '';
-    if (startDate && employmentDate && startDate !== employmentDate)
-      this.addIssue(
-        row,
-        'contract_start_date',
-        startDate,
-        'The first contract start date must match the hire date.',
-      );
-    const particulars = {
-      fixed_term_reason: fixedTermReason,
-      fixed_term_details: this.optionalString(values.fixed_term_details),
-      fixed_term_basis_end_date: dates.fixed_term_basis_end_date,
-      task_description: this.optionalString(values.task_description),
-      task_completion_conditions: this.optionalString(
-        values.task_completion_conditions,
-      ),
-    };
-    const errors = contractClassificationErrors(
-      {
-        contractType,
-        startDate,
-        endDate: dates.contract_end_date,
-        particulars,
-      },
-      true,
-    );
-    for (const [key, message] of Object.entries(errors)) {
-      const field =
-        key === 'start_date' || key === 'end_date'
-          ? `contract_${key}`
-          : key === 'fixed_term_reason'
-            ? 'fixed_term_contract_reason'
-            : key;
-      this.addIssue(row, field, values[field] ?? null, message);
-    }
-    normalizedData.employment_date = startDate || employmentDate;
-    normalizedData.employment_contract = {
-      contract_type: contractType,
-      start_date: startDate,
-      end_date: dates.contract_end_date ?? undefined,
-      ...particulars,
-      mode: 'live',
     };
   }
 
@@ -2917,128 +2844,6 @@ export class EmployeeImportService {
     return null;
   }
 
-  private validateInitialEmploymentStatus(
-    row: PreviewRow,
-    normalized: Record<string, unknown>,
-    options: EmployeeImportPreviewRequestDto,
-  ): void {
-    const values = row.rawData;
-    const status = this.optionalString(values.employment_status)?.toUpperCase();
-    const expectedStatus =
-      options.activation_mode ===
-      EmployeeImportActivationModeEnum.MIGRATE_AS_ACTIVE
-        ? 'ACTIVE'
-        : 'ONBOARDING';
-    if (status && (row.importAction === 'UPDATE' || status !== expectedStatus))
-      this.addIssue(
-        row,
-        'employment_status',
-        status,
-        `For new employees, the import activation mode sets status to ${expectedStatus}. Use the lifecycle workflow to change an existing employee’s status.`,
-      );
-
-    const probation = this.optionalString(values.probation_status)
-      ?.toUpperCase()
-      .replace(/[ -]/g, '_');
-    const dateFields = [
-      'probation_start_date',
-      'probation_end_date',
-      'confirmation_date',
-    ] as const;
-    if (
-      !probation &&
-      !dateFields.some((field) => this.optionalString(values[field]))
-    )
-      return;
-    if (
-      row.importAction === 'UPDATE' ||
-      !['NOT_APPLICABLE', 'ON_PROBATION', 'CONFIRMED'].includes(probation ?? '')
-    ) {
-      this.addIssue(
-        row,
-        'probation_status',
-        values.probation_status ?? null,
-        'Use Not Applicable, On Probation or Confirmed for a new employee. Record extensions and outcomes for existing employees in Probation.',
-      );
-      return;
-    }
-    for (const field of dateFields) {
-      const problems: string[] = [];
-      const date = this.parseDate(values[field], field, problems);
-      if (
-        typeof values[field] === 'string' &&
-        date &&
-        values[field].trim() !== date
-      )
-        problems.push('Use the ISO date format YYYY-MM-DD.');
-      problems.forEach((problem) =>
-        this.addIssue(row, field, values[field] ?? null, problem),
-      );
-      normalized[field] = date;
-    }
-    const start = this.optionalString(normalized.probation_start_date);
-    const end = this.optionalString(normalized.probation_end_date);
-    const confirmation = this.optionalString(normalized.confirmation_date);
-    const hireDate = this.optionalString(normalized.employment_date);
-    if (probation === 'ON_PROBATION') {
-      const maxDays = Number(
-        this.configService.get('PROBATION_MAX_TOTAL_DAYS') ?? 365,
-      );
-      const days =
-        start && end
-          ? (Date.parse(end) - Date.parse(start)) / 86_400_000 + 1
-          : 0;
-      if (
-        !days ||
-        days < 1 ||
-        days > maxDays ||
-        (hireDate && start && start < hireDate)
-      )
-        this.addIssue(
-          row,
-          'probation_end_date',
-          end,
-          `Enter a probation period of 1 to ${maxDays} days starting on or after the hire date.`,
-        );
-      if (confirmation)
-        this.addIssue(
-          row,
-          'confirmation_date',
-          confirmation,
-          'Confirmation applies after a probation decision.',
-        );
-      normalized.probation_required = true;
-      normalized.confirmation_status = EmployeeConfirmationStatusEnum.PROBATION;
-    } else if (probation === 'CONFIRMED') {
-      if (
-        expectedStatus !== 'ACTIVE' ||
-        !confirmation ||
-        (hireDate && confirmation < hireDate) ||
-        confirmation > this.getTodayIsoDate() ||
-        start ||
-        end
-      )
-        this.addIssue(
-          row,
-          'confirmation_date',
-          confirmation,
-          'For an approved active migration, record a confirmation date from hire through today and leave the probation dates blank.',
-        );
-      normalized.confirmation_status = EmployeeConfirmationStatusEnum.CONFIRMED;
-    } else {
-      if (start || end || confirmation)
-        this.addIssue(
-          row,
-          'probation_status',
-          probation,
-          'Leave probation and confirmation dates blank when probation does not apply.',
-        );
-      normalized.probation_required = false;
-      normalized.confirmation_status =
-        EmployeeConfirmationStatusEnum.NOT_APPLICABLE;
-    }
-  }
-
   private getDayOfWeekFromIsoDate(dateText: string | null): number | null {
     if (!dateText) {
       return null;
@@ -3055,32 +2860,22 @@ export class EmployeeImportService {
   private buildEmployeeUpdateDto(
     normalizedData: Record<string, unknown>,
   ): Partial<CreateEmployeeDto> {
+    // Blank cells never clear existing values.
     const dto: Partial<CreateEmployeeDto> = {};
     if (this.optionalString(normalizedData.first_name)) {
       dto.first_name = String(normalizedData.first_name);
     }
-    if (normalizedData.middle_name !== null) {
-      dto.middle_name =
-        this.optionalString(normalizedData.middle_name) ?? undefined;
+    if (this.optionalString(normalizedData.middle_name)) {
+      dto.middle_name = String(normalizedData.middle_name);
     }
     if (this.optionalString(normalizedData.last_name)) {
       dto.last_name = String(normalizedData.last_name);
     }
-    if (normalizedData.preferred_name !== null) {
-      dto.preferred_name =
-        this.optionalString(normalizedData.preferred_name) ?? undefined;
-    }
     if (this.optionalString(normalizedData.gender)) {
       dto.gender = String(normalizedData.gender);
     }
-    if (normalizedData.date_of_birth !== null) {
-      dto.date_of_birth =
-        this.optionalString(normalizedData.date_of_birth) ?? undefined;
-    }
-    if (normalizedData.employment_type !== null) {
-      dto.employment_type = this.optionalString(
-        normalizedData.employment_type,
-      ) as EmploymentTypeEnum;
+    if (this.optionalString(normalizedData.date_of_birth)) {
+      dto.date_of_birth = String(normalizedData.date_of_birth);
     }
     if (normalizedData.employee_category)
       dto.employee_category =
@@ -3092,12 +2887,8 @@ export class EmployeeImportService {
       dto.nationality = String(normalizedData.nationality);
     if (dto.employee_category || dto.working_arrangement)
       dto.classification_change_reason = 'Employee import';
-    if (normalizedData.employment_date !== null) {
-      dto.hire_date =
-        this.optionalString(normalizedData.employment_date) ?? undefined;
-    }
-    if (normalizedData.notes !== null) {
-      dto.notes = this.optionalString(normalizedData.notes) ?? undefined;
+    if (this.optionalString(normalizedData.employment_date)) {
+      dto.hire_date = String(normalizedData.employment_date);
     }
     return dto;
   }
@@ -3155,17 +2946,36 @@ export class EmployeeImportService {
     }
 
     if (!email) {
+      if (
+        !this.optionalString(row.normalizedData?.phone ?? row.rawData.phone)
+      ) {
+        return {
+          action: 'CANNOT_CREATE_USER',
+          loginIdentifier: null,
+          role: roleLabel,
+          status: 'INVALID',
+          userStatus: null,
+          existingUserId: null,
+          message:
+            'A user account needs an Email or a Phone Number on this row.',
+          passwordChangeRequiredOnFirstLogin: false,
+          limitation,
+        };
+      }
+      row.warnings.push(
+        'No Email: the employee is imported, but cannot sign in until HR adds their email on the employee profile.',
+      );
       return {
-        action: 'CANNOT_CREATE_USER',
+        action: 'CREATE_NEW_USER',
         loginIdentifier: null,
         role: roleLabel,
-        status: 'INVALID',
-        userStatus: null,
+        status: 'VALID',
+        userStatus: 'active',
         existingUserId: null,
         message:
-          'A system user cannot be created because email login is required and the email address is missing.',
-        passwordChangeRequiredOnFirstLogin: false,
-        limitation,
+          'A user account is created without a sign-in email. The employee can sign in once HR adds their email on the profile.',
+        passwordChangeRequiredOnFirstLogin: true,
+        limitation: 'No sign-in until an email is added.',
       };
     }
 
@@ -3349,12 +3159,13 @@ export class EmployeeImportService {
       };
     }
 
-    const email = this.optionalString(normalizedData.email)?.toLowerCase();
+    const email =
+      this.optionalString(normalizedData.email)?.toLowerCase() ?? null;
     const firstName = this.optionalString(normalizedData.first_name);
     const lastName = this.optionalString(normalizedData.last_name);
-    if (!email || !firstName || !lastName) {
+    if (!firstName || !lastName) {
       throw new BadRequestException(
-        'The import row is missing the required employee identity details for user creation.',
+        'First Name and Last Name are required to create the employee account.',
       );
     }
 
@@ -3380,18 +3191,16 @@ export class EmployeeImportService {
     };
   }
 
-  private async applyAssignmentsAndCredentials(
+  /** Company default timetable and its shift, from the hire date. */
+  private async applyDefaultWorkSchedule(
     companyId: number,
     employee: Employee,
     normalizedData: Record<string, unknown>,
-    roleId: number | null,
-    importedEmployeesByNumber: Map<string, number>,
     manager: EntityManager,
-    assignmentRepo: Repository<EmployeeDeviceAssignment>,
-    credentialRepo: Repository<EmployeeAccessCredential>,
   ): Promise<void> {
-    void roleId;
-    void importedEmployeesByNumber;
+    const effectiveFrom =
+      this.optionalString(normalizedData.employment_date) ??
+      this.getTodayIsoDate();
 
     const shiftId = this.toNumber(normalizedData.shift_id);
     if (shiftId) {
@@ -3400,10 +3209,7 @@ export class EmployeeImportService {
         {
           employee_id: employee.id,
           shift_id: shiftId,
-          effective_from:
-            this.optionalString(normalizedData.shift_effective_from) ??
-            this.optionalString(normalizedData.employment_date) ??
-            new Date().toISOString().slice(0, 10),
+          effective_from: effectiveFrom,
         },
         manager,
       );
@@ -3416,129 +3222,20 @@ export class EmployeeImportService {
         {
           employee_id: employee.id,
           timetable_id: timetableId,
-          effective_from:
-            this.optionalString(normalizedData.timetable_effective_from) ??
-            this.optionalString(normalizedData.employment_date) ??
-            new Date().toISOString().slice(0, 10),
+          effective_from: effectiveFrom,
         },
         manager,
       );
     }
-
-    const deviceIds =
-      (normalizedData.device_ids as number[] | undefined)?.filter((value) =>
-        Number.isInteger(value),
-      ) ?? [];
-    const deviceEmployeeNumber =
-      this.optionalString(normalizedData.device_employee_number) ?? null;
-    for (const deviceId of deviceIds) {
-      let assignment = await assignmentRepo.findOne({
-        where: { companyId, employeeId: employee.id, deviceId },
-      });
-
-      if (!assignment) {
-        assignment = assignmentRepo.create({
-          companyId,
-          employeeId: employee.id,
-          employeeNo: deviceEmployeeNumber ?? employee.employee_no,
-          employeeName: [
-            employee.first_name,
-            employee.middle_name,
-            employee.last_name,
-          ]
-            .filter((value): value is string => Boolean(value))
-            .join(' ')
-            .trim(),
-          deviceId,
-          validEnabled: true,
-          localUiRight: false,
-          closeDelayEnabled: false,
-          maxOpenDoorTime: 0,
-          openDoorTime: 0,
-          syncStatus: EmployeeDeviceAssignmentSyncStatusEnum.PENDING,
-          metadata: {
-            source: 'employee_excel_import',
-            sync_requested: false,
-          },
-        });
-      } else {
-        assignment.employeeNo = deviceEmployeeNumber ?? assignment.employeeNo;
-        assignment.syncStatus = EmployeeDeviceAssignmentSyncStatusEnum.PENDING;
-      }
-
-      await assignmentRepo.save(assignment);
-    }
-
-    const cardNumber = this.optionalString(normalizedData.card_number);
-    if (cardNumber) {
-      let card = await credentialRepo.findOne({
-        where: {
-          companyId,
-          employeeId: employee.id,
-          credentialType: EmployeeAccessCredentialTypeEnum.CARD,
-          deviceId: IsNull(),
-        },
-      });
-      if (!card) {
-        card = credentialRepo.create({
-          companyId,
-          employeeId: employee.id,
-          employeeNo: deviceEmployeeNumber ?? employee.employee_no,
-          deviceId: null,
-          credentialType: EmployeeAccessCredentialTypeEnum.CARD,
-        });
-      }
-
-      card.cardNo = cardNumber;
-      card.credentialNo = cardNumber;
-      card.credentialStatus = EmployeeAccessCredentialStatusEnum.ACTIVE;
-      card.source = EmployeeAccessCredentialSourceEnum.MANUAL;
-      card.metadata = {
-        ...(card.metadata ?? {}),
-        import: {
-          source: 'employee_excel_import',
-          pending_device_ids: deviceIds,
-        },
-      };
-      await credentialRepo.save(card);
-    }
-
-    const accessPassword = this.optionalString(normalizedData.access_password);
-    if (accessPassword) {
-      let passwordCredential = await credentialRepo.findOne({
-        where: {
-          companyId,
-          employeeId: employee.id,
-          credentialType: EmployeeAccessCredentialTypeEnum.PASSWORD,
-          deviceId: IsNull(),
-        },
-      });
-      if (!passwordCredential) {
-        passwordCredential = credentialRepo.create({
-          companyId,
-          employeeId: employee.id,
-          employeeNo: deviceEmployeeNumber ?? employee.employee_no,
-          deviceId: null,
-          credentialType: EmployeeAccessCredentialTypeEnum.PASSWORD,
-        });
-      }
-
-      passwordCredential.pinPassword = accessPassword;
-      passwordCredential.passwordSet = true;
-      passwordCredential.credentialStatus =
-        EmployeeAccessCredentialStatusEnum.ACTIVE;
-      passwordCredential.source = EmployeeAccessCredentialSourceEnum.MANUAL;
-      passwordCredential.metadata = {
-        ...(passwordCredential.metadata ?? {}),
-        import: {
-          source: 'employee_excel_import',
-          pending_device_ids: deviceIds,
-        },
-      };
-      await credentialRepo.save(passwordCredential);
-    }
   }
 
+  /**
+   * Runs after every row is processed, so a manager can be anywhere in the
+   * file. Managers are matched (case-insensitively) by the Employee Number
+   * in the file, or by an existing employee's number. The outcome is
+   * recorded on each row; a manager that could not be set is a warning, not
+   * a failed row.
+   */
   private async applyManagerAssignments(
     companyId: number,
     rows: EmployeeImportRow[],
@@ -3546,63 +3243,117 @@ export class EmployeeImportService {
     actor: AuthenticatedUser,
     context: AuditRequestContext,
   ): Promise<void> {
-    const employeeNumbers = rows
-      .map((row) => this.optionalString(row.employeeNumber))
-      .filter((value): value is string => Boolean(value));
-    const employees = employeeNumbers.length
-      ? await this.employeeRepository
-          .createQueryBuilder('employee')
-          .innerJoin('employee.company_user', 'membership')
-          .where('membership.company_id = :companyId', { companyId })
-          .andWhere('employee.employee_no IN (:...employeeNumbers)', {
-            employeeNumbers,
-          })
-          .getMany()
-      : [];
-
-    const employeeMap = new Map(
-      employees.map((employee) => [employee.employee_no, employee.id]),
-    );
-    for (const [employeeNo, id] of importedEmployeesByNumber.entries()) {
-      employeeMap.set(employeeNo, id);
-    }
-
-    for (const row of rows) {
-      if (
-        ![
+    const pending = rows.filter(
+      (row) =>
+        [
           EmployeeImportRowStatusEnum.IMPORTED,
           EmployeeImportRowStatusEnum.UPDATED,
-        ].includes(row.status)
-      ) {
-        continue;
-      }
+        ].includes(row.status) &&
+        this.optionalString(row.normalizedData?.manager_employee_number),
+    );
+    if (!pending.length) {
+      return;
+    }
 
-      const managerEmployeeNumber = this.optionalString(
+    const managerNumbers = Array.from(
+      new Set(
+        pending.map((row) =>
+          String(row.normalizedData?.manager_employee_number)
+            .trim()
+            .toLowerCase(),
+        ),
+      ),
+    );
+    const existingManagers = await this.employeeRepository
+      .createQueryBuilder('employee')
+      .where('employee.company_id = :companyId', { companyId })
+      .andWhere('LOWER(TRIM(employee.employee_no)) IN (:...managerNumbers)', {
+        managerNumbers,
+      })
+      .select(['employee.id', 'employee.employee_no'])
+      .getMany();
+    const managerIds = new Map(
+      existingManagers.map((employee) => [
+        employee.employee_no.trim().toLowerCase(),
+        employee.id,
+      ]),
+    );
+    // Rows of this file win over older employees with the same number.
+    for (const [employeeNo, id] of importedEmployeesByNumber.entries()) {
+      managerIds.set(employeeNo, id);
+    }
+    const rowByNumber = new Map(
+      rows
+        .filter((row) =>
+          this.optionalString(row.normalizedData?.employee_number),
+        )
+        .map((row) => [
+          String(row.normalizedData?.employee_number).trim().toLowerCase(),
+          row,
+        ]),
+    );
+
+    for (const row of pending) {
+      const managerNumber = String(
         row.normalizedData?.manager_employee_number,
-      );
+      ).trim();
       const employeeId = row.createdEmployeeId ?? row.matchedEmployeeId;
-      if (!managerEmployeeNumber || !employeeId) {
+      const managerId = managerIds.get(managerNumber.toLowerCase());
+      let outcome: { status: string; message: string };
+
+      if (!employeeId) {
         continue;
+      } else if (!managerId) {
+        const managerRow = rowByNumber.get(managerNumber.toLowerCase());
+        outcome = {
+          status: 'NOT_SET',
+          message: managerRow
+            ? `Manager ${managerNumber} (row ${managerRow.rowNumber}) was not imported, so no manager was set. Set it on the employee profile.`
+            : `Manager ${managerNumber} was not found, so no manager was set. Set it on the employee profile.`,
+        };
+      } else if (managerId === employeeId) {
+        outcome = {
+          status: 'NOT_SET',
+          message:
+            'An employee cannot be their own manager, so no manager was set.',
+        };
+      } else {
+        try {
+          await this.employeeAssignmentService.changeAssignment(
+            companyId,
+            employeeId,
+            {
+              effective_date:
+                this.optionalString(row.normalizedData?.employment_date) ??
+                this.getTodayIsoDate(),
+              reports_to: managerId,
+              reason: 'Employee import manager assignment',
+            },
+            actor,
+            context,
+          );
+          outcome = {
+            status: 'SET',
+            message: `Manager ${managerNumber} was set.`,
+          };
+        } catch (error) {
+          outcome = {
+            status: 'NOT_SET',
+            message: `Manager ${managerNumber} could not be set: ${
+              error instanceof Error ? error.message : 'unknown error'
+            }. Set it on the employee profile.`,
+          };
+        }
       }
 
-      const managerId = employeeMap.get(managerEmployeeNumber);
-      if (!managerId || managerId === employeeId) {
-        continue;
+      row.resultData = {
+        ...(row.resultData ?? {}),
+        manager_assignment: outcome,
+      };
+      if (outcome.status !== 'SET') {
+        row.warnings = [...(row.warnings ?? []), outcome.message];
       }
-
-      await this.employeeAssignmentService.changeAssignment(
-        companyId,
-        employeeId,
-        {
-          effective_date:
-            this.optionalString(row.normalizedData?.employment_date) ??
-            new Date().toISOString().slice(0, 10),
-          reports_to: managerId,
-          reason: 'Employee import manager assignment',
-        },
-        actor,
-        context,
-      );
+      await this.rowRepository.save(row);
     }
   }
 
@@ -3613,52 +3364,77 @@ export class EmployeeImportService {
       (row) => this.optionalString(row.normalizedData?.email),
       'email',
     );
-    this.addDeviceEmployeeNumberDuplicateErrors(rows);
+    // Rows without an email are identified by their phone number only.
+    this.addDuplicateErrors(
+      rows,
+      (row) =>
+        this.optionalString(row.normalizedData?.email)
+          ? null
+          : (this.optionalString(row.normalizedData?.phone)
+              ?.replace(/\D/g, '')
+              .slice(-9) ?? null),
+      'phone',
+    );
   }
 
+  /**
+   * Manager Employee Number must name an existing employee or another row of
+   * this file (anywhere in it); numbers are compared case-insensitively.
+   */
   private applyManagerValidation(
     companyId: number,
     rows: PreviewRow[],
     references: ReferenceData,
   ): void {
+    const key = (value: string) => value.trim().toLowerCase();
     const rowEmployeeNumbers = new Map<string, PreviewRow>();
     rows.forEach((row) => {
       if (row.employeeNumber) {
-        rowEmployeeNumbers.set(row.employeeNumber, row);
+        rowEmployeeNumbers.set(key(row.employeeNumber), row);
       }
     });
 
     const existingEmployeeNumbers = new Set(
-      references.employees.map((employee) => employee.employee_no),
+      references.employees
+        .filter((employee) => employee.employee_no)
+        .map((employee) => key(employee.employee_no)),
     );
+    const managerOf = (row: PreviewRow) =>
+      this.optionalString(row.normalizedData?.manager_employee_number);
 
     for (const row of rows) {
-      const managerEmployeeNumber = this.optionalString(
-        row.normalizedData?.manager_employee_number,
-      );
+      const managerEmployeeNumber = managerOf(row);
       if (!managerEmployeeNumber) {
         continue;
       }
 
-      if (row.employeeNumber && row.employeeNumber === managerEmployeeNumber) {
-        this.addIssue(
-          row,
-          'manager_employee_number',
-          managerEmployeeNumber,
-          'Manager employee number cannot match the employee row',
-        );
-        continue;
-      }
-
       if (
-        !existingEmployeeNumbers.has(managerEmployeeNumber) &&
-        !rowEmployeeNumbers.has(managerEmployeeNumber)
+        row.employeeNumber &&
+        key(row.employeeNumber) === key(managerEmployeeNumber)
       ) {
         this.addIssue(
           row,
           'manager_employee_number',
           managerEmployeeNumber,
-          'Manager employee number was not found in this company',
+          "Manager Employee Number is this employee's own number. Use the line manager's Employee Number.",
+        );
+        continue;
+      }
+
+      const managerRow = rowEmployeeNumbers.get(key(managerEmployeeNumber));
+      if (
+        !managerRow &&
+        !existingEmployeeNumbers.has(key(managerEmployeeNumber))
+      ) {
+        this.addIssue(
+          row,
+          'manager_employee_number',
+          managerEmployeeNumber,
+          `Manager ${managerEmployeeNumber} was not found. Use the Employee Number of an existing employee or of another row in this file.`,
+        );
+      } else if (managerRow && managerRow.errors.length > 0) {
+        row.warnings.push(
+          `Manager ${managerEmployeeNumber} is on row ${managerRow.rowNumber}, which has errors. If that row is not imported, no manager will be set for this employee.`,
         );
       }
     }
@@ -3680,12 +3456,11 @@ export class EmployeeImportService {
       }
 
       visiting.add(employeeNumber);
-      const managerEmployeeNumber = this.optionalString(
-        row.normalizedData?.manager_employee_number,
-      );
+      const managerEmployeeNumber = managerOf(row);
       const hasCycle =
-        managerEmployeeNumber && rowEmployeeNumbers.has(managerEmployeeNumber)
-          ? detectCycle(managerEmployeeNumber)
+        managerEmployeeNumber &&
+        rowEmployeeNumbers.has(key(managerEmployeeNumber))
+          ? detectCycle(key(managerEmployeeNumber))
           : false;
       visiting.delete(employeeNumber);
       visited.add(employeeNumber);
@@ -3696,11 +3471,11 @@ export class EmployeeImportService {
       if (detectCycle(employeeNumber)) {
         const row = rowEmployeeNumbers.get(employeeNumber);
         if (row) {
-          this.addIssue(
+          this.addIssueOnce(
             row,
             'manager_employee_number',
-            row.normalizedData?.manager_employee_number ?? null,
-            'Manager employee number creates a circular reporting line',
+            managerOf(row),
+            'Manager Employee Number creates a circular reporting line (A reports to B and B reports to A). Fix one of the managers.',
           );
         }
       }
@@ -3786,147 +3561,31 @@ export class EmployeeImportService {
 
   private buildValidationSummary(rows: PreviewRow[]): Record<string, unknown> {
     const previewSummary = this.buildPreviewSummary(rows);
+    const rowsWithIssue = (predicate: (field: string) => boolean) =>
+      rows.filter((row) => row.issues.some((issue) => predicate(issue.field)))
+        .length;
     return {
       ...previewSummary,
-      invalidBranches: rows.filter((row) =>
-        row.issues.some((issue) => issue.field === 'branch_code'),
-      ).length,
-      invalidDepartments: rows.filter((row) =>
-        row.issues.some((issue) => issue.field === 'department_code'),
-      ).length,
-      invalidPositions: rows.filter((row) =>
-        row.issues.some((issue) => issue.field === 'position_code'),
-      ).length,
-      invalidDevices: rows.filter((row) =>
-        row.issues.some((issue) => issue.field === 'access_device_codes'),
-      ).length,
-      invalidDates: rows.filter((row) =>
-        row.issues.some((issue) => issue.field.includes('date')),
-      ).length,
-      invalidEmails: rows.filter((row) =>
-        row.issues.some((issue) => issue.field === 'email'),
-      ).length,
-      invalidGenders: rows.filter((row) =>
-        row.issues.some((issue) => issue.field === 'gender'),
-      ).length,
-      invalidEmploymentTypes: rows.filter((row) =>
-        row.issues.some((issue) => issue.field === 'employment_type'),
-      ).length,
+      invalidBranches: rowsWithIssue((field) => field === 'branch_code'),
+      invalidDepartments: rowsWithIssue((field) => field === 'department_code'),
+      invalidPositions: rowsWithIssue((field) => field === 'position_code'),
+      invalidDates: rowsWithIssue(
+        (field) => field.includes('date') || field === 'date_of_birth',
+      ),
+      invalidEmails: rowsWithIssue((field) => field === 'email'),
+      invalidGenders: rowsWithIssue((field) => field === 'gender'),
+      invalidAnnualLeaveBalances: rowsWithIssue(
+        (field) => field === 'annual_leave_balance',
+      ),
       userConflicts: rows.filter(
         (row) => row.userAccount?.action === 'USER_CONFLICT',
       ).length,
       userCreationBlocked: rows.filter(
         (row) => row.userAccount?.action === 'CANNOT_CREATE_USER',
       ).length,
-      missingDeviceEmployeeNumbers: rows.filter((row) =>
-        row.issues.some((issue) => issue.field === 'device_employee_number'),
-      ).length,
       duplicateRows: previewSummary.duplicateInFileRecords,
       existingEmployees: rows.filter((row) => row.matchedEmployeeId !== null)
         .length,
-    };
-  }
-
-  private buildDeviceAssignmentPreview(
-    storedRow: DeviceAssignmentSourceRow,
-    previewRow: PreviewRow | null,
-    effectiveDeviceEmployeeNumber?: string | null,
-  ): DeviceAssignmentPreview {
-    const issues =
-      previewRow?.issues ??
-      (storedRow.resultData?.issues as RowIssue[] | undefined) ??
-      [];
-    const warnings = previewRow?.warnings ?? storedRow.warnings ?? [];
-    const normalizedData =
-      previewRow?.normalizedData ?? storedRow.normalizedData ?? {};
-    const rawData = previewRow?.rawData ?? storedRow.rawData ?? {};
-    const deviceCodes = Array.isArray(normalizedData.access_device_codes)
-      ? (normalizedData.access_device_codes as unknown[])
-          .filter(
-            (value): value is string =>
-              typeof value === 'string' && value.trim().length > 0,
-          )
-          .map((value) => value.trim())
-      : this.parseMultiValue(rawData.access_device_codes);
-    const providedDeviceEmployeeNumber =
-      previewRow?.deviceEmployeeNumber ??
-      this.optionalString(normalizedData.device_employee_number) ??
-      this.optionalString(rawData.device_employee_number) ??
-      null;
-    const effectiveNumber =
-      effectiveDeviceEmployeeNumber ??
-      (storedRow.resultData?.effective_device_employee_number as
-        | string
-        | undefined) ??
-      (deviceCodes.length > 0
-        ? this.optionalString(storedRow.deviceEmployeeNumber)
-        : null) ??
-      providedDeviceEmployeeNumber;
-
-    const deviceCodeIssue = issues.find(
-      (issue) => issue.field === 'access_device_codes',
-    );
-    if (deviceCodeIssue) {
-      return {
-        status: 'INVALID_DEVICE_CODE',
-        message: deviceCodeIssue.message,
-        deviceCodes,
-        providedDeviceEmployeeNumber,
-        effectiveDeviceEmployeeNumber: effectiveNumber,
-      };
-    }
-
-    const deviceEmployeeNumberIssue = issues.find(
-      (issue) => issue.field === 'device_employee_number',
-    );
-    if (deviceEmployeeNumberIssue) {
-      const lowered = deviceEmployeeNumberIssue.message.toLowerCase();
-      return {
-        status:
-          lowered.includes('already assigned') || lowered.includes('duplicate')
-            ? 'DUPLICATE_DEVICE_EMPLOYEE_NUMBER'
-            : 'INVALID_DEVICE_EMPLOYEE_NUMBER',
-        message: deviceEmployeeNumberIssue.message,
-        deviceCodes,
-        providedDeviceEmployeeNumber,
-        effectiveDeviceEmployeeNumber: effectiveNumber,
-      };
-    }
-
-    const deviceWarning = warnings.find(
-      (warning) =>
-        warning.toLowerCase().includes('device employee number') ||
-        warning.toLowerCase().includes('device') ||
-        warning.toLowerCase().includes('sync will remain pending'),
-    );
-    if (deviceWarning) {
-      return {
-        status: 'DEVICE_ASSIGNMENT_WARNING',
-        message: deviceWarning,
-        deviceCodes,
-        providedDeviceEmployeeNumber,
-        effectiveDeviceEmployeeNumber: effectiveNumber,
-      };
-    }
-
-    if (deviceCodes.length > 0) {
-      return {
-        status: 'DEVICE_ASSIGNMENT_READY',
-        message: providedDeviceEmployeeNumber
-          ? 'Device assignment is ready.'
-          : 'Device assignment is ready and will use the employee number during import.',
-        deviceCodes,
-        providedDeviceEmployeeNumber,
-        effectiveDeviceEmployeeNumber: effectiveNumber,
-      };
-    }
-
-    return {
-      status: 'NO_DEVICE_ASSIGNMENT',
-      message: 'No access-device assignment will be created.',
-      deviceCodes: [],
-      providedDeviceEmployeeNumber,
-      effectiveDeviceEmployeeNumber: null,
     };
   }
 
@@ -3965,11 +3624,6 @@ export class EmployeeImportService {
       (storedRow.resultData?.matched_by as string[] | undefined) ??
       previewRow?.matchedBy ??
       [];
-    const deviceAssignment =
-      (storedRow.resultData?.device_assignment as
-        | DeviceAssignmentPreview
-        | undefined) ??
-      this.buildDeviceAssignmentPreview(storedRow, previewRow);
     const userAccount =
       (storedRow.resultData?.user_account as UserAccountPreview | undefined) ??
       previewRow?.userAccount ??
@@ -3981,7 +3635,6 @@ export class EmployeeImportService {
       identifier,
       employeeName: storedRow.employeeName,
       employeeNumber: storedRow.employeeNumber,
-      deviceEmployeeNumber: storedRow.deviceEmployeeNumber,
       importAction: storedRow.importAction,
       status: previewStatus,
       selectable: previewStatus === 'READY_FOR_IMPORT',
@@ -4001,13 +3654,10 @@ export class EmployeeImportService {
       passwordChangeRequiredOnFirstLogin:
         userAccount?.passwordChangeRequiredOnFirstLogin ?? false,
       authLimitation: userAccount?.limitation ?? null,
-      deviceAssignmentStatus: deviceAssignment.status,
-      deviceAssignmentMessage: deviceAssignment.message,
-      deviceCodes: deviceAssignment.deviceCodes,
-      providedDeviceEmployeeNumber:
-        deviceAssignment.providedDeviceEmployeeNumber,
-      effectiveDeviceEmployeeNumber:
-        deviceAssignment.effectiveDeviceEmployeeNumber,
+      annualLeaveBalance:
+        storedRow.normalizedData?.annual_leave_balance ??
+        previewRow?.normalizedData?.annual_leave_balance ??
+        null,
     };
   }
 
@@ -4023,10 +3673,6 @@ export class EmployeeImportService {
             row.status === EmployeeImportRowStatusEnum.UPDATED
           ? 'IMPORTED'
           : previewStatus);
-    const deviceAssignment =
-      (row.resultData?.device_assignment as
-        | DeviceAssignmentPreview
-        | undefined) ?? this.buildDeviceAssignmentPreview(row, null);
     const userAccount =
       (row.resultData?.user_account as UserAccountPreview | undefined) ?? null;
     return {
@@ -4038,7 +3684,6 @@ export class EmployeeImportService {
         `Row ${row.rowNumber}`,
       employeeName: row.employeeName,
       employeeNumber: row.employeeNumber,
-      deviceEmployeeNumber: row.deviceEmployeeNumber,
       importAction: row.importAction,
       employeeId: row.createdEmployeeId ?? row.matchedEmployeeId,
       userId: row.resultData?.user_id ?? row.createdUserId,
@@ -4059,13 +3704,8 @@ export class EmployeeImportService {
       passwordChangeRequiredOnFirstLogin:
         userAccount?.passwordChangeRequiredOnFirstLogin ?? false,
       authLimitation: userAccount?.limitation ?? null,
-      deviceAssignmentStatus: deviceAssignment.status,
-      deviceAssignmentMessage: deviceAssignment.message,
-      deviceCodes: deviceAssignment.deviceCodes,
-      providedDeviceEmployeeNumber:
-        deviceAssignment.providedDeviceEmployeeNumber,
-      effectiveDeviceEmployeeNumber:
-        deviceAssignment.effectiveDeviceEmployeeNumber,
+      annualLeaveBalance: row.resultData?.annual_leave_balance ?? null,
+      managerAssignment: row.resultData?.manager_assignment ?? null,
     };
   }
 
@@ -4411,30 +4051,20 @@ export class EmployeeImportService {
     const branchId = this.toNumber(normalizedData.branch_id);
     const departmentId = this.toNumber(normalizedData.department_id);
     const positionId = this.toNumber(normalizedData.position_id);
-    const gradeId = this.toNumber(normalizedData.grade_id);
-    const costCenterId = this.toNumber(normalizedData.cost_center_id);
 
-    if (
-      !branchId &&
-      !departmentId &&
-      !positionId &&
-      !gradeId &&
-      !costCenterId
-    ) {
+    if (!branchId && !departmentId && !positionId) {
       return null;
     }
 
     return {
       effective_date:
         this.optionalString(normalizedData.employment_date) ??
-        new Date().toISOString().slice(0, 10),
+        this.getTodayIsoDate(),
       branch_id: branchId ?? undefined,
       departments: departmentId
         ? [{ department_id: departmentId, is_primary: true }]
         : undefined,
       primary_position_id: positionId ?? undefined,
-      grade_id: gradeId ?? undefined,
-      cost_center_id: costCenterId ?? undefined,
       reason: 'Employee import assignment update',
     };
   }
@@ -4449,7 +4079,7 @@ export class EmployeeImportService {
       !hasPermission(actor.permissions, 'employees:override-number')
     ) {
       throw new ForbiddenException(
-        'PRESERVE_SOURCE requires the employees:override-number permission.',
+        'You are not allowed to keep employee numbers from the file. Choose "Generate new numbers", or ask an administrator for the employees:override-number permission.',
       );
     }
 
@@ -4459,7 +4089,7 @@ export class EmployeeImportService {
       !hasPermission(actor.permissions, 'employees:change-status')
     ) {
       throw new ForbiddenException(
-        'MIGRATE_AS_ACTIVE requires the employees:change-status permission.',
+        'You are not allowed to import existing staff as Active. Choose "New hires (onboarding)", or ask an administrator for the employees:change-status permission.',
       );
     }
   }
@@ -4498,10 +4128,6 @@ export class EmployeeImportService {
       ...IMPORT_COLUMNS,
       'status',
       'preview_status',
-      'device_assignment_status',
-      'device_assignment_message',
-      'device_codes',
-      'effective_device_employee_number',
       'import_action',
       'employee_id',
       'user_id',
@@ -4510,8 +4136,22 @@ export class EmployeeImportService {
       'errors',
       'warnings',
     ];
+    const resultHeaders: Record<string, string> = {
+      row_number: 'Excel Row',
+      status: 'Status',
+      preview_status: 'Preview Status',
+      import_action: 'Import Action',
+      employee_id: 'Employee ID',
+      user_id: 'User ID',
+      matched_by: 'Matched By',
+      existing_employee: 'Existing Employee',
+      errors: 'Errors',
+      warnings: 'Warnings',
+    };
 
-    resultSheet.addRow(columns);
+    resultSheet.addRow(
+      columns.map((column) => resultHeaders[column] ?? columnLabel(column)),
+    );
     resultSheet.getRow(1).font = { bold: true };
     resultSheet.views = [{ state: 'frozen', ySplit: 1 }];
     resultSheet.autoFilter = {
@@ -4522,25 +4162,18 @@ export class EmployeeImportService {
     for (const row of [...(batch.rows ?? [])].sort(
       (left, right) => left.rowNumber - right.rowNumber,
     )) {
-      const deviceAssignment =
-        (row.resultData?.device_assignment as
-          | DeviceAssignmentPreview
-          | undefined) ?? this.buildDeviceAssignmentPreview(row, null);
       const output: Record<string, unknown> = {
         row_number: row.rowNumber,
       };
 
       for (const column of IMPORT_COLUMNS) {
-        output[column] = this.exportSafeCellValue(row.rawData[column] ?? '');
+        output[column] = this.exportSafeCellValue(
+          this.formatExportValue(row.rawData[column]),
+        );
       }
 
       output.status = row.status;
       output.preview_status = row.resultData?.preview_status ?? '';
-      output.device_assignment_status = deviceAssignment.status;
-      output.device_assignment_message = deviceAssignment.message;
-      output.device_codes = deviceAssignment.deviceCodes.join(', ');
-      output.effective_device_employee_number =
-        deviceAssignment.effectiveDeviceEmployeeNumber ?? '';
       output.import_action = row.importAction ?? '';
       output.employee_id = row.createdEmployeeId ?? '';
       output.user_id = row.createdUserId ?? '';
@@ -4570,62 +4203,88 @@ export class EmployeeImportService {
     };
   }
 
+  /**
+   * Maps each header in row 1 to its column number, so a blank or ignored
+   * header never shifts the columns after it. Unknown and retired columns
+   * are ignored with a warning; missing required or repeated columns are
+   * errors.
+   */
   private readHeaders(worksheet: ExcelJS.Worksheet): {
-    headers: string[];
-    unsupportedHeaders: string[];
+    columns: HeaderColumn[];
+    errors: string[];
+    warnings: string[];
   } {
-    const headerRow = worksheet.getRow(1);
-    const headers: string[] = [];
-    const unsupportedHeaders: string[] = [];
-
-    headerRow.eachCell({ includeEmpty: false }, (cell) => {
-      const rawHeader = this.normalizeHeader(
-        this.optionalString(this.readCellValue(cell.value)) ?? '',
-      );
-      const header = HEADER_ALIASES[rawHeader] ?? rawHeader;
-      if (!header) {
-        return;
-      }
-      headers.push(header);
-      if (!IMPORT_COLUMNS.includes(header)) {
-        unsupportedHeaders.push(header);
-      }
-    });
-
-    return { headers, unsupportedHeaders };
-  }
-
-  private validateHeaders(
-    headers: string[],
-    unsupportedHeaders: string[],
-  ): string[] {
+    const columns: HeaderColumn[] = [];
     const errors: string[] = [];
-    const seen = new Set<string>();
-    for (const header of headers) {
-      if (seen.has(header)) {
-        errors.push(`Duplicate header "${header}" is not allowed`);
-      }
-      seen.add(header);
-    }
+    const warnings: string[] = [];
+    const retired = new Map<string, string[]>();
+    const unknown: string[] = [];
+    const seen = new Map<ImportColumn, string>();
 
-    const missingHeaders = REQUIRED_COLUMNS.filter(
-      (column) => !seen.has(column),
+    worksheet
+      .getRow(1)
+      .eachCell({ includeEmpty: false }, (cell, columnNumber) => {
+        const header =
+          this.optionalString(this.readCellValue(cell.value)) ?? '';
+        const normalized = normalizeHeaderText(header);
+        if (!normalized) {
+          return;
+        }
+        const where = `column ${this.getExcelColumnLetter(columnNumber)}`;
+        const key = HEADER_LOOKUP.get(normalized);
+        if (!key) {
+          const reason = RETIRED_COLUMNS[normalized];
+          if (reason) {
+            retired.set(reason, [
+              ...(retired.get(reason) ?? []),
+              `"${header}"`,
+            ]);
+          } else {
+            unknown.push(`"${header}" (${where})`);
+          }
+          return;
+        }
+        const previous = seen.get(key);
+        if (previous) {
+          errors.push(
+            `Columns ${previous} and "${header}" (${where}) both hold ${columnLabel(key)}. Keep only one of them.`,
+          );
+          return;
+        }
+        seen.set(key, `"${header}" (${where})`);
+        columns.push({ key, columnNumber, header });
+      });
+
+    const missing = REQUIRED_COLUMNS.filter((key) => !seen.has(key)).map(
+      (key) => columnLabel(key),
     );
-    if (missingHeaders.length > 0) {
-      errors.push(`Missing required columns: ${missingHeaders.join(', ')}`);
-    }
-    if (unsupportedHeaders.length > 0) {
+    if (missing.length > 0) {
       errors.push(
-        `Unsupported columns detected: ${Array.from(new Set(unsupportedHeaders)).join(', ')}`,
+        `The file is missing the required column${missing.length > 1 ? 's' : ''} ${missing.join(', ')}. Add ${missing.length > 1 ? 'them' : 'it'} to row 1 as in the template.`,
+      );
+    }
+    if (!seen.has('email') && !seen.has('phone')) {
+      errors.push(
+        'The file needs an Email or a Phone Number column. Add them to row 1 as in the template.',
+      );
+    }
+    if (unknown.length > 0) {
+      warnings.push(
+        `${unknown.join(', ')} ${unknown.length > 1 ? 'are' : 'is'} not a column of the employee import, so ${unknown.length > 1 ? 'they were' : 'it was'} ignored. Check the spelling if ${unknown.length > 1 ? 'they' : 'it'} should have been imported.`,
+      );
+    }
+    for (const [reason, headers] of retired) {
+      warnings.push(
+        `${headers.join(', ')} ${headers.length > 1 ? 'are' : 'is'} no longer imported and ${headers.length > 1 ? 'were' : 'was'} ignored. ${reason}`,
       );
     }
 
-    return errors;
+    return { columns, errors, warnings };
   }
 
   private readEmployeeRows(
     worksheet: ExcelJS.Worksheet,
-    headers: string[],
+    columns: HeaderColumn[],
   ): Array<{ rowNumber: number; values: Record<string, unknown> }> {
     const rows: Array<{ rowNumber: number; values: Record<string, unknown> }> =
       [];
@@ -4638,13 +4297,13 @@ export class EmployeeImportService {
       const values: Record<string, unknown> = {};
       let hasValue = false;
 
-      headers.forEach((header, index) => {
-        const cellValue = this.readCellValue(row.getCell(index + 1).value);
+      for (const { key, columnNumber } of columns) {
+        const cellValue = this.readCellValue(row.getCell(columnNumber).value);
         if (cellValue !== null && cellValue !== '') {
           hasValue = true;
         }
-        values[header] = cellValue;
-      });
+        values[key] = cellValue;
+      }
 
       if (!hasValue) {
         return;
@@ -4728,14 +4387,11 @@ export class EmployeeImportService {
       departmentPositionMappings,
       shifts,
       timetables,
-      devices,
       roles,
       employees,
       companyUsers,
       users,
-      identifications,
-      deviceAssignments,
-      credentials,
+      annualLeaveType,
     ] = await Promise.all([
       this.branchRepository.find({
         where: { company_id: companyId },
@@ -4766,10 +4422,6 @@ export class EmployeeImportService {
         },
         order: { name: 'ASC' },
       }),
-      this.attendanceDeviceRepository.find({
-        where: { companyId },
-        order: { deviceName: 'ASC' },
-      }),
       this.roleRepository.find({
         where: [{ company_id: companyId }, { company_id: IsNull() }],
         order: { company_id: 'DESC', name: 'ASC' },
@@ -4796,17 +4448,12 @@ export class EmployeeImportService {
         where: { company_id: companyId, status: 'active' },
       }),
       this.userRepository.find(),
-      this.identificationRepository
-        .createQueryBuilder('identification')
-        .innerJoin('identification.employee', 'employee')
-        .innerJoin('employee.company_user', 'membership')
-        .where('membership.company_id = :companyId', { companyId })
-        .getMany(),
-      this.employeeDeviceAssignmentRepository.find({
-        where: { companyId },
-      }),
-      this.credentialRepository.find({
-        where: { companyId },
+      this.dataSource.getRepository(LeaveType).findOne({
+        where: {
+          company_id: companyId,
+          code: ILike(ANNUAL_LEAVE_TYPE_CODE),
+          status: LeaveRecordStatusEnum.ACTIVE,
+        },
       }),
     ]);
 
@@ -4817,14 +4464,11 @@ export class EmployeeImportService {
       departmentPositionMappings,
       shifts,
       timetables,
-      devices,
       roles,
       employees,
       companyUsers,
       users,
-      identifications,
-      deviceAssignments,
-      credentials,
+      annualLeaveType,
     };
   }
 
@@ -4925,40 +4569,59 @@ export class EmployeeImportService {
 
   private applyEmployeeTemplateGrid(employeeSheet: ExcelJS.Worksheet): void {
     for (
-      let rowNumber = 2;
+      let rowNumber = TEMPLATE_DATA_START_ROW;
       rowNumber <= TEMPLATE_VALIDATION_ROW_COUNT;
       rowNumber += 1
     ) {
       const row = employeeSheet.getRow(rowNumber);
-      row.height = 12.65;
 
-      TEMPLATE_COLUMNS.forEach((column, index) => {
+      EMPLOYEE_IMPORT_COLUMNS.forEach((column, index) => {
         const cell = row.getCell(index + 1);
-        cell.fill = {
-          type: 'pattern',
-          pattern: 'solid',
-          fgColor: { argb: 'FFFFFFFF' },
-        };
-        cell.font = {
-          name: 'Calibri',
-          size: 10,
-          color: { argb: 'FF1F1F1F' },
-        };
+        cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF1F1F1F' } };
         cell.alignment = { vertical: 'middle' };
         cell.border = {
-          top: { style: 'thin' },
-          bottom: { style: 'thin' },
-          left: { style: 'thin' },
-          right: { style: 'thin' },
+          top: { style: 'thin', color: { argb: 'FFD9D9D9' } },
+          bottom: { style: 'thin', color: { argb: 'FFD9D9D9' } },
+          left: { style: 'thin', color: { argb: 'FFD9D9D9' } },
+          right: { style: 'thin', color: { argb: 'FFD9D9D9' } },
         };
 
-        if (
-          column !== 'first_name' &&
-          column !== 'middle_name' &&
-          column !== 'last_name' &&
-          column !== 'gender'
-        ) {
+        if (column.kind === 'text') {
+          // Keeps leading zeros (0712..., 00123) instead of Excel numbers.
           cell.numFmt = '@';
+        } else if (column.kind === 'date') {
+          cell.numFmt = 'dd/mm/yyyy';
+          cell.dataValidation = {
+            type: 'date',
+            operator: 'between',
+            allowBlank: true,
+            formulae: [
+              new Date(Date.UTC(1900, 0, 1)),
+              new Date(Date.UTC(2100, 11, 31)),
+            ],
+            showInputMessage: true,
+            promptTitle: column.header,
+            prompt: 'DD/MM/YYYY',
+            showErrorMessage: true,
+            errorStyle: 'stop',
+            errorTitle: column.header,
+            error: `Enter a date. ${DATE_FORMAT_HINT}`,
+          };
+        } else if (column.kind === 'decimal') {
+          cell.numFmt = '0.00';
+          cell.dataValidation = {
+            type: 'decimal',
+            operator: 'between',
+            allowBlank: true,
+            formulae: [0, ANNUAL_LEAVE_BALANCE_MAX_DAYS],
+            showInputMessage: true,
+            promptTitle: column.header,
+            prompt: `Days available today, 0 to ${ANNUAL_LEAVE_BALANCE_MAX_DAYS}. Blank: the leave policy calculates it.`,
+            showErrorMessage: true,
+            errorStyle: 'stop',
+            errorTitle: column.header,
+            error: `Enter a number of days from 0 to ${ANNUAL_LEAVE_BALANCE_MAX_DAYS}, for example 12 or 12.5.`,
+          };
         }
       });
     }
@@ -5132,98 +4795,71 @@ export class EmployeeImportService {
   ): Record<(typeof IMPORT_REVIEW_COLUMNS)[number]['header'], string | number> {
     const normalizedData = row.normalizedData ?? {};
     const rawData = row.rawData ?? {};
-    const deviceAssignment =
-      (row.resultData?.device_assignment as
-        | DeviceAssignmentPreview
-        | undefined) ?? this.buildDeviceAssignmentPreview(row, null);
-    const accessDeviceCodes = Array.isArray(normalizedData.access_device_codes)
-      ? (normalizedData.access_device_codes as unknown[])
-          .filter(
-            (value): value is string =>
-              typeof value === 'string' && value.trim().length > 0,
-          )
-          .join(', ')
-      : this.parseMultiValue(rawData.access_device_codes).join(', ');
-    const resolvedAccessDevices = Array.isArray(
-      normalizedData.access_device_names,
-    )
-      ? (normalizedData.access_device_names as unknown[])
-          .filter(
-            (value): value is string =>
-              typeof value === 'string' && value.trim().length > 0,
-          )
-          .join(', ')
-      : '';
+    const value = (key: string) =>
+      this.exportSafeCellValue(
+        this.optionalString(normalizedData[key]) ??
+          this.optionalString(rawData[key]) ??
+          '',
+      ) ?? '';
+    const annual = row.resultData?.annual_leave_balance as
+      | { days?: number }
+      | undefined;
 
     return {
-      'Excel row number': row.rowNumber,
-      'employee number':
+      'Excel Row': row.rowNumber,
+      'Employee Number':
         this.exportSafeCellValue(
           row.employeeNumber ??
             this.optionalString(normalizedData.employee_number) ??
             this.optionalString(rawData.employee_number) ??
             '',
         ) ?? '',
-      'employee name':
+      'Employee Name':
         this.optionalString(row.employeeName) ??
         this.buildEmployeeNameFromRowData(rawData, normalizedData),
-      email:
-        this.exportSafeCellValue(
-          this.optionalString(normalizedData.email) ??
-            this.optionalString(rawData.email) ??
-            '',
-        ) ?? '',
-      'branch code':
-        this.exportSafeCellValue(
-          this.optionalString(normalizedData.branch_code) ??
-            this.optionalString(rawData.branch_code) ??
-            '',
-        ) ?? '',
-      'resolved branch': this.optionalString(normalizedData.branch_name) ?? '',
-      'department code':
-        this.exportSafeCellValue(
-          this.optionalString(normalizedData.department_code) ??
-            this.optionalString(rawData.department_code) ??
-            '',
-        ) ?? '',
-      'resolved department':
+      Email: value('email'),
+      'Phone Number': value('phone'),
+      Branch: value('branch_code'),
+      'Resolved Branch': this.optionalString(normalizedData.branch_name) ?? '',
+      Department: value('department_code'),
+      'Resolved Department':
         this.optionalString(normalizedData.department_name) ?? '',
-      'position code':
-        this.exportSafeCellValue(
-          this.optionalString(normalizedData.position_code) ??
-            this.optionalString(rawData.position_code) ??
-            '',
-        ) ?? '',
-      'resolved position':
+      Position: value('position_code'),
+      'Resolved Position':
         this.optionalString(normalizedData.position_name) ?? '',
-      'employment type':
-        this.exportSafeCellValue(
-          this.optionalString(normalizedData.employment_type) ??
-            this.optionalString(rawData.employment_type) ??
-            '',
-        ) ?? '',
-      'access device codes': this.exportSafeCellValue(accessDeviceCodes) ?? '',
-      'resolved access devices':
-        this.exportSafeCellValue(resolvedAccessDevices) ?? '',
-      'device employee number':
-        this.exportSafeCellValue(
-          deviceAssignment.effectiveDeviceEmployeeNumber ??
-            this.optionalString(rawData.device_employee_number) ??
-            '',
-        ) ?? '',
-      'assigned default shift':
-        this.optionalString(normalizedData.shift_name) ??
-        this.optionalString(normalizedData.shift_code) ??
-        '',
-      'assigned default timetable':
+      'Default Timetable':
         this.optionalString(normalizedData.timetable_name) ??
         this.optionalString(normalizedData.timetable_code) ??
         '',
-      'imported employee id':
-        row.createdEmployeeId ?? row.matchedEmployeeId ?? '',
-      'import status': this.mapImportReviewStatus(row),
-      'validation/import message': this.buildImportReviewMessage(row),
+      'Default Shift':
+        this.optionalString(normalizedData.shift_name) ??
+        this.optionalString(normalizedData.shift_code) ??
+        '',
+      'Annual Leave Balance':
+        typeof annual?.days === 'number'
+          ? annual.days
+          : typeof normalizedData.annual_leave_balance === 'number'
+            ? normalizedData.annual_leave_balance
+            : '',
+      'Employee ID': row.createdEmployeeId ?? row.matchedEmployeeId ?? '',
+      'Import Status': this.mapImportReviewStatus(row),
+      Message: this.buildImportReviewMessage(row),
     };
+  }
+
+  /** Stored raw values: dates as DD/MM/YYYY, everything else as text. */
+  private formatExportValue(value: unknown): string {
+    if (value === null || value === undefined) return '';
+    if (value instanceof Date) {
+      return this.formatDisplayDate(value.toISOString().slice(0, 10));
+    }
+    if (
+      typeof value === 'string' &&
+      /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(value)
+    ) {
+      return this.formatDisplayDate(value.slice(0, 10));
+    }
+    return this.optionalString(value) ?? '';
   }
 
   private mapImportReviewStatus(
@@ -5352,6 +4988,7 @@ export class EmployeeImportService {
     sourceSheetName: string,
     sourceColumnNumber: number,
     definedName: string,
+    valueCount: number,
     overrides?: Partial<ExcelJS.DataValidation>,
   ): void {
     const sourceSheet = workbook.getWorksheet(sourceSheetName);
@@ -5359,14 +4996,15 @@ export class EmployeeImportService {
       return;
     }
 
-    const lastRow = Math.max(sourceSheet.rowCount, 2);
+    const lastRow = Math.max(valueCount + 1, 2);
     const columnLetter = this.getExcelColumnLetter(sourceColumnNumber);
     workbook.definedNames.add(
       `'${sourceSheetName}'!$${columnLetter}$2:$${columnLetter}$${lastRow}`,
       definedName,
     );
 
-    const employeeColumnIndex = IMPORT_COLUMNS.indexOf(column) + 1;
+    const employeeColumnIndex =
+      EMPLOYEE_IMPORT_COLUMNS.findIndex((item) => item.key === column) + 1;
     if (employeeColumnIndex <= 0) {
       return;
     }
@@ -5443,50 +5081,6 @@ export class EmployeeImportService {
       positions.find(
         (position) =>
           position.code?.trim().toLowerCase() === text.toLowerCase(),
-      ) ?? null
-    );
-  }
-
-  private resolveShiftReference(value: unknown, shifts: Shift[]): Shift | null {
-    const text = this.optionalString(value);
-    if (!text) return null;
-    return (
-      shifts.find(
-        (shift) =>
-          shift.status === ShiftStatusEnum.ACTIVE &&
-          (String(shift.id) === text ||
-            shift.code.trim().toLowerCase() === text.toLowerCase() ||
-            shift.name.trim().toLowerCase() === text.toLowerCase()),
-      ) ?? null
-    );
-  }
-
-  private resolveTimetableReference(
-    value: unknown,
-    timetables: Timetable[],
-  ): Timetable | null {
-    const text = this.optionalString(value);
-    if (!text) return null;
-    return (
-      timetables.find(
-        (timetable) =>
-          timetable.status === TimetableStatusEnum.ACTIVE &&
-          (String(timetable.id) === text ||
-            timetable.code.trim().toLowerCase() === text.toLowerCase() ||
-            timetable.name.trim().toLowerCase() === text.toLowerCase()),
-      ) ?? null
-    );
-  }
-
-  private resolveRoleReference(value: unknown, roles: Role[]): Role | null {
-    const text = this.optionalString(value);
-    if (!text) return null;
-    return (
-      roles.find(
-        (role) =>
-          String(role.id) === text ||
-          role.name.trim().toLowerCase() === text.toLowerCase() ||
-          role.display_name.trim().toLowerCase() === text.toLowerCase(),
       ) ?? null
     );
   }
@@ -5574,32 +5168,39 @@ export class EmployeeImportService {
     };
   }
 
-  private resolveEnumValue(
-    rawValue: unknown,
-    allowedValues: string[],
-    field: string,
-    errors: string[],
-  ): string | null {
-    const normalized = this.optionalString(rawValue)?.toLowerCase() ?? null;
-    if (!normalized) return null;
-    if (!allowedValues.includes(normalized)) {
-      errors.push(`${field} must be one of: ${allowedValues.join(', ')}`);
-      return null;
-    }
-    return normalized;
-  }
-
   private parseDate(
     rawValue: unknown,
-    field: string,
+    label: string,
     errors: string[],
   ): string | null {
     if (rawValue === null || rawValue === undefined || rawValue === '') {
       return null;
     }
 
-    if (rawValue instanceof Date && !Number.isNaN(rawValue.getTime())) {
+    if (rawValue instanceof Date) {
+      if (Number.isNaN(rawValue.getTime())) {
+        errors.push(`${label} is not a valid date. ${DATE_FORMAT_HINT}`);
+        return null;
+      }
+      // ExcelJS returns date cells at UTC midnight.
       return rawValue.toISOString().slice(0, 10);
+    }
+
+    if (typeof rawValue === 'number') {
+      // Excel serials below 61 fall on its non-existent 29 Feb 1900.
+      if (
+        Number.isInteger(rawValue) &&
+        rawValue >= 61 &&
+        rawValue <= EXCEL_MAX_SERIAL
+      ) {
+        return new Date(EXCEL_EPOCH_UTC + rawValue * 86_400_000)
+          .toISOString()
+          .slice(0, 10);
+      }
+      errors.push(
+        `${label} "${rawValue}" is not a valid date. ${DATE_FORMAT_HINT}`,
+      );
+      return null;
     }
 
     const text = this.optionalString(rawValue);
@@ -5607,49 +5208,65 @@ export class EmployeeImportService {
       return null;
     }
 
-    const parsed = new Date(text);
-    if (Number.isNaN(parsed.getTime())) {
-      errors.push(`${field} is not a valid date`);
+    let year: number;
+    let month: number;
+    let day: number;
+    let match = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(text);
+    if (match) {
+      [day, month, year] = [
+        Number(match[1]),
+        Number(match[2]),
+        Number(match[3]),
+      ];
+    } else if (
+      (match =
+        /^(\d{4})-(\d{1,2})-(\d{1,2})(?:T00:00(?::00(?:\.0+)?)?(?:Z|[+-]00:?00)?)?$/.exec(
+          text,
+        ))
+    ) {
+      [year, month, day] = [
+        Number(match[1]),
+        Number(match[2]),
+        Number(match[3]),
+      ];
+    } else if (/^\d+$/.test(text)) {
+      // A serial number that arrived as text (CSV).
+      return this.parseDate(Number(text), label, errors);
+    } else {
+      errors.push(
+        `${label} "${text}" is not a valid date. ${DATE_FORMAT_HINT}`,
+      );
       return null;
     }
 
-    return parsed.toISOString().slice(0, 10);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (
+      year < 1900 ||
+      date.getUTCFullYear() !== year ||
+      date.getUTCMonth() !== month - 1 ||
+      date.getUTCDate() !== day
+    ) {
+      errors.push(
+        `${label} "${text}" is not a real calendar date. ${DATE_FORMAT_HINT}`,
+      );
+      return null;
+    }
+    return date.toISOString().slice(0, 10);
   }
 
+  /** Today in Tanzania, so early-morning imports do not see yesterday. */
   private getTodayIsoDate(): string {
-    return new Date().toISOString().slice(0, 10);
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: IMPORT_TIME_ZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
   }
 
-  private parseBoolean(value: unknown, defaultValue: boolean): boolean {
-    if (typeof value === 'boolean') {
-      return value;
-    }
-    const text = this.optionalString(value);
-    if (!text) {
-      return defaultValue;
-    }
-
-    if (['true', '1', 'yes', 'y'].includes(text.toLowerCase())) {
-      return true;
-    }
-    if (['false', '0', 'no', 'n'].includes(text.toLowerCase())) {
-      return false;
-    }
-
-    return defaultValue;
-  }
-
-  private parseMultiValue(value: unknown): string[] {
-    const text = this.optionalString(value);
-    if (!text) return [];
-    return Array.from(
-      new Set(
-        text
-          .split(',')
-          .map((item) => item.trim())
-          .filter((item) => item.length > 0),
-      ),
-    );
+  private formatDisplayDate(isoDate: string): string {
+    const [year, month, day] = isoDate.split('-');
+    return `${day}/${month}/${year}`;
   }
 
   private addDuplicateErrors(
@@ -5695,54 +5312,6 @@ export class EmployeeImportService {
     });
   }
 
-  private addDeviceEmployeeNumberDuplicateErrors(rows: PreviewRow[]): void {
-    const groups = new Map<string, PreviewRow[]>();
-
-    rows.forEach((row) => {
-      const employeeNumber = this.optionalString(row.deviceEmployeeNumber);
-      const deviceCodes =
-        (row.normalizedData?.access_device_codes as string[] | undefined) ?? [];
-
-      if (!employeeNumber || deviceCodes.length === 0) {
-        return;
-      }
-
-      for (const deviceCode of deviceCodes) {
-        const key = `${deviceCode.toLowerCase()}::${employeeNumber.toLowerCase()}`;
-        const items = groups.get(key) ?? [];
-        items.push(row);
-        groups.set(key, items);
-      }
-    });
-
-    groups.forEach((items, key) => {
-      if (items.length <= 1) {
-        return;
-      }
-
-      const [deviceCode, deviceEmployeeNumber] = key.split('::');
-      const duplicateIssue: DuplicateInFileIssue = {
-        field: 'device_employee_number',
-        value: deviceEmployeeNumber,
-        rowNumbers: items
-          .map((row) => row.rowNumber)
-          .sort((left, right) => left - right),
-        identifiers: items.map((row) => row.identifier),
-      };
-      items.forEach((row) => {
-        row.duplicateInFile.push(duplicateIssue);
-        this.addIssue(
-          row,
-          'device_employee_number',
-          deviceEmployeeNumber,
-          `Duplicate device employee number "${deviceEmployeeNumber}" was found for access device "${deviceCode}" in this import file`,
-          'Use a unique device employee number per device, or exclude the extra rows.',
-          'duplicate',
-        );
-      });
-    });
-  }
-
   private addIssue(
     row: PreviewRow,
     field: string,
@@ -5756,6 +5325,7 @@ export class EmployeeImportService {
     row.errors.push(message);
     row.issues.push({
       field,
+      column: COLUMN_BY_KEY.get(field as ImportColumn)?.header,
       value,
       message,
       suggestion,
@@ -5851,14 +5421,6 @@ export class EmployeeImportService {
     }
 
     return role;
-  }
-
-  private normalizeHeader(value: string): string {
-    return value
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_+|_+$/g, '');
   }
 
   private readCellValue(

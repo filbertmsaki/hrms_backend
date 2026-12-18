@@ -1,6 +1,6 @@
 import { MailerService } from '@nestjs-modules/mailer';
 import { ConfigService } from '@nestjs/config';
-import { MailService } from './mail.service';
+import { MailService, withoutPlaceholderRecipients } from './mail.service';
 import {
   LeaveApprovedEvent,
   OffboardingAssetOverdueEvent,
@@ -33,6 +33,43 @@ describe('MailService', () => {
       mailerService as unknown as MailerService,
       configService as unknown as ConfigService,
     );
+  });
+
+  describe('employees imported without an email', () => {
+    const placeholder = 'employee-0123456789abcdef0123@no-email.invalid';
+
+    it('drops placeholder addresses from every recipient form', () => {
+      expect(withoutPlaceholderRecipients(placeholder)).toBeUndefined();
+      expect(
+        withoutPlaceholderRecipients(`Jane Doe <${placeholder}>`),
+      ).toBeUndefined();
+      expect(
+        withoutPlaceholderRecipients(`a@example.com, ${placeholder}`),
+      ).toEqual(['a@example.com']);
+      expect(
+        withoutPlaceholderRecipients([
+          { name: 'Jane', address: placeholder },
+          { name: 'Bob', address: 'bob@example.com' },
+        ]),
+      ).toEqual([{ name: 'Bob', address: 'bob@example.com' }]);
+      expect(withoutPlaceholderRecipients('a@example.com')).toBe(
+        'a@example.com',
+      );
+    });
+
+    it('skips sending when only placeholder recipients are left', async () => {
+      const result = await service.sendSupportEscalationEmail({
+        to: [placeholder],
+        ticketId: 'IT-TEST',
+        summary: 'Test',
+        transcript: 'User: test',
+        requesterEmail: 'kelvin@example.com',
+        requesterName: 'Kelvin',
+      });
+
+      expect(mailerService.sendMail).not.toHaveBeenCalled();
+      expect(result).toEqual({ messageId: null, response: null });
+    });
   });
 
   it('sends support escalations to Alliance IT mailboxes', async () => {

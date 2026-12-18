@@ -34,6 +34,39 @@ import {
 } from '../hr/notifications/events';
 import type { SafeSendMailOptions } from './mail-recipient-safety.util';
 import type { MailSendResult } from './mail-send-result.interface';
+import { isEmployeeImportPlaceholderEmail } from '../users/employee-import-placeholder-email.util';
+
+type MailRecipients = ISendMailOptions['to'];
+type MailRecipient = string | { name?: string; address: string };
+
+/**
+ * Drops the placeholder addresses given to employees imported without an
+ * email; undefined when no recipient is left.
+ */
+export function withoutPlaceholderRecipients(
+  value: MailRecipients,
+): MailRecipients {
+  if (value === undefined || value === null) return undefined;
+  const items: MailRecipient[] = Array.isArray(value) ? value : [value];
+  const list = items.flatMap((item): MailRecipient[] =>
+    typeof item === 'string'
+      ? item
+          .split(',')
+          .map((part) => part.trim())
+          .filter(Boolean)
+      : [item],
+  );
+  const kept = list.filter(
+    (item) =>
+      !isEmployeeImportPlaceholderEmail(
+        typeof item === 'string'
+          ? item.replace(/^.*<([^>]+)>\s*$/, '$1')
+          : item.address,
+      ),
+  );
+  if (!kept.length) return undefined;
+  return kept.length === list.length ? value : (kept as MailRecipients);
+}
 
 @Injectable()
 export class MailService {
@@ -935,8 +968,21 @@ export class MailService {
     options: ISendMailOptions,
     sourceModule: string,
   ): Promise<MailSendResult> {
+    const recipients = {
+      to: withoutPlaceholderRecipients(options.to),
+      cc: withoutPlaceholderRecipients(options.cc),
+      bcc: withoutPlaceholderRecipients(options.bcc),
+    };
+    if (options.to && !recipients.to) {
+      // Imported employees without an email have an unroutable placeholder.
+      this.logger.log(
+        `Email via ${sourceModule} skipped: the recipient has no email address yet.`,
+      );
+      return { messageId: null, response: null };
+    }
     const safeOptions: SafeSendMailOptions = {
       ...(options as SafeSendMailOptions),
+      ...recipients,
       mailSafetyContext: {
         sourceModule,
       },

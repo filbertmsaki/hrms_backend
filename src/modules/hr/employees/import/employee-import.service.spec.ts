@@ -21,18 +21,47 @@ import { DepartmentPosition } from '../../departments/entities/department-positi
 import { Position } from '../../positions/entities/position.entity';
 import { Shift } from '../../attendance/shift/shifts/entities/shift.entity';
 import { Timetable } from '../../attendance/timetable/timetables/entities/timetable.entity';
-import { AttendanceDevice } from '../../../access-control/attendance-devices/entities/attendance-device.entity';
 import { Role } from '../../../roles/entities/role.entity';
-import { EmployeeIdentification } from '../entities/employee-identification.entity';
-import { EmployeeDeviceAssignment } from '../../../access-control/employee-device-assignments/entity/employee-device-assignment.entity';
-import { EmployeeAccessCredential } from '../../../access-control/employee-access-credentials/entity/employee-access-credential.entity';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { EmployeeImportBatchStatusEnum } from './enums/employee-import-batch-status.enum';
 import { EmployeeImportModeEnum } from './enums/employee-import-mode.enum';
 import { EmployeeImportRowStatusEnum } from './enums/employee-import-row-status.enum';
 import { EmploymentStatusEnum } from '../enums/employment-status.enum';
 
+// Template, header, date and v3 regression tests live in
+// employee-import.template-v3.spec.ts.
+
 type MockRepo = Record<string, jest.Mock>;
+
+/** Hire Date, Branch, Department and Position are required for new employees. */
+const JOB_VALUES = {
+  employment_date: '2026-07-28',
+  branch_code: 'HQ',
+  department_code: 'HR',
+  position_code: 'HRO',
+};
+const JOB_REFERENCES = {
+  branches: [{ id: 1, code: 'HQ', name: 'Head Office', status: 'active' }],
+  departments: [
+    {
+      id: 2,
+      code: 'HR',
+      name: 'Human Resources',
+      branch_id: 1,
+      status: 'active',
+    },
+  ],
+  positions: [
+    {
+      id: 3,
+      code: 'HRO',
+      name: 'HR Officer',
+      branch_id: 1,
+      department_id: 2,
+      status: 'active',
+    },
+  ],
+};
 
 const createRepositoryMock = (): MockRepo => ({
   find: jest.fn(),
@@ -42,89 +71,6 @@ const createRepositoryMock = (): MockRepo => ({
   save: jest.fn((value: unknown) => value),
   createQueryBuilder: jest.fn(),
 });
-
-async function createMappedImportWorkbookBuffer() {
-  const workbook = new ExcelJS.Workbook();
-
-  const employeeSheet = workbook.addWorksheet('Employees');
-  employeeSheet.addRow([
-    'first_name',
-    'middle_name',
-    'last_name',
-    'employee_number',
-    'email',
-    'gender',
-    'employment_date',
-    'branch_code',
-    'department_code',
-    'position_code',
-    'employment_type',
-    'access_device_codes',
-    'device_employee_number',
-  ]);
-
-  for (let index = 1; index <= 119; index += 1) {
-    const rowNumber = index + 1;
-    const firstName = `Employee${index}`;
-    const lastName = 'Imported';
-    const row = [
-      firstName,
-      '',
-      lastName,
-      `AICL-${String(index).padStart(5, '0')}`,
-      `employee${index}@example.com`,
-      index % 2 === 0 ? 'female' : 'male',
-      '2026-07-01',
-      'HQ',
-      'HR',
-      'HRO',
-      'full_time',
-      '',
-      '',
-    ];
-
-    if (rowNumber === 59) {
-      row[0] = 'Jayman';
-      row[1] = 'Hiten';
-      row[2] = 'Chohan';
-      row[6] = '2026-08-15';
-    }
-
-    if (rowNumber === 68) {
-      row[0] = 'KVA';
-      row[1] = '';
-      row[2] = 'Krishnan';
-      row[11] = 'DEVICE-DSM-01';
-      row[12] = '';
-    }
-
-    employeeSheet.addRow(row);
-  }
-
-  const branchesSheet = workbook.addWorksheet('Branches');
-  branchesSheet.addRow(['Code', 'Name', 'Status']);
-  branchesSheet.addRow(['HQ', 'Head Office', 'active']);
-
-  const departmentsSheet = workbook.addWorksheet('Departments');
-  departmentsSheet.addRow(['Code', 'Name', 'Branch Code', 'Status']);
-  departmentsSheet.addRow(['HR', 'Human Resources', 'HQ', 'active']);
-
-  const positionsSheet = workbook.addWorksheet('Positions');
-  positionsSheet.addRow([
-    'Code',
-    'Name',
-    'Branch Code',
-    'Department Code',
-    'Status',
-  ]);
-  positionsSheet.addRow(['HRO', 'HR Officer', 'HQ', 'HR', 'active']);
-
-  const devicesSheet = workbook.addWorksheet('Access Devices');
-  devicesSheet.addRow(['Device Code', 'Device Name', 'Status']);
-  devicesSheet.addRow(['DEVICE-DSM-01', 'Main Gate', 'active']);
-
-  return Buffer.from(await workbook.xlsx.writeBuffer());
-}
 
 describe('EmployeeImportService', () => {
   let service: EmployeeImportService;
@@ -142,9 +88,6 @@ describe('EmployeeImportService', () => {
   };
   let employeeTimetablesService: {
     create: jest.Mock;
-  };
-  let hikvisionImportSyncService: {
-    scheduleImportedEmployeesSync: jest.Mock;
   };
 
   const actor: AuthenticatedUser = {
@@ -183,11 +126,6 @@ describe('EmployeeImportService', () => {
     employeeTimetablesService = {
       create: jest.fn().mockResolvedValue(undefined),
     };
-    hikvisionImportSyncService = {
-      scheduleImportedEmployeesSync: jest
-        .fn()
-        .mockResolvedValue({ scheduled: false, scheduledFor: null }),
-    };
     service = new EmployeeImportService(
       {} as DataSource,
       createRepositoryMock() as unknown as Repository<EmployeeImportBatch>,
@@ -202,11 +140,7 @@ describe('EmployeeImportService', () => {
       createRepositoryMock() as unknown as Repository<Position>,
       createRepositoryMock() as unknown as Repository<Shift>,
       createRepositoryMock() as unknown as Repository<Timetable>,
-      createRepositoryMock() as unknown as Repository<AttendanceDevice>,
       createRepositoryMock() as unknown as Repository<Role>,
-      createRepositoryMock() as unknown as Repository<EmployeeIdentification>,
-      createRepositoryMock() as unknown as Repository<EmployeeDeviceAssignment>,
-      createRepositoryMock() as unknown as Repository<EmployeeAccessCredential>,
       {} as never,
       {} as never,
       {} as never,
@@ -216,7 +150,9 @@ describe('EmployeeImportService', () => {
       {} as never,
       configService as never,
       branchesService as never,
-      hikvisionImportSyncService as never,
+      {} as never,
+      {} as never,
+      {} as never,
     );
     jest.spyOn(service as any, 'findDefaultEmployeeRole').mockReturnValue({
       id: 7,
@@ -225,191 +161,6 @@ describe('EmployeeImportService', () => {
       company_id: 10,
     });
   });
-
-  it('generates an import template workbook with employee and reference sheets', async () => {
-    jest.spyOn(service as any, 'loadReferenceData').mockResolvedValue({
-      branches: [{ id: 1, code: 'HQ', name: 'Head Office', status: 'active' }],
-      departments: [
-        {
-          id: 2,
-          code: 'HR',
-          name: 'Human Resources',
-          branch_id: 1,
-          status: 'active',
-        },
-      ],
-      positions: [
-        {
-          id: 3,
-          code: 'HRO',
-          name: 'HR Officer',
-          branch_id: 1,
-          department_id: 2,
-          status: 'active',
-        },
-      ],
-      departmentPositionMappings: [],
-      shifts: [{ id: 4, code: 'DAY', name: 'Day Shift', status: 'active' }],
-      timetables: [
-        { id: 5, code: 'STD', name: 'Standard Week', status: 'active' },
-      ],
-      devices: [
-        {
-          id: 6,
-          deviceCode: 'GATE-01',
-          deviceName: 'Main Gate',
-          status: 'active',
-        },
-      ],
-      roles: [{ id: 7, name: 'EMPLOYEE', display_name: 'Employee' }],
-      employees: [],
-      companyUsers: [],
-      users: [],
-      identifications: [],
-      deviceAssignments: [],
-      credentials: [],
-    });
-    jest
-      .spyOn(service as any, 'applyActorBranchValidation')
-      .mockResolvedValue(undefined);
-
-    const result = await service.downloadTemplate(10, actor);
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(
-      result.buffer.buffer.slice(
-        result.buffer.byteOffset,
-        result.buffer.byteOffset + result.buffer.byteLength,
-      ) as ArrayBuffer,
-    );
-
-    expect(result.fileName).toBe('employee-import-template-10.xlsx');
-    expect(workbook.getWorksheet('Employees')).toBeDefined();
-    expect(workbook.getWorksheet('Instructions')).toBeDefined();
-    expect(workbook.getWorksheet('Branches')).toBeDefined();
-    expect(workbook.getWorksheet('Import Review')).toBeUndefined();
-
-    const employeeSheet = workbook.getWorksheet('Employees');
-    const headers = Array.from(
-      { length: employeeSheet?.columnCount ?? 0 },
-      (_, index) =>
-        employeeSheet
-          ?.getRow(1)
-          .getCell(index + 1)
-          .text.trim() ?? '',
-    );
-
-    expect(headers).toEqual([
-      'first_name',
-      'middle_name',
-      'last_name',
-      'employee_number',
-      'email',
-      'gender',
-      'employment_date',
-      'branch_code',
-      'department_code',
-      'position_code',
-      'employee_category',
-      'working_arrangement',
-      'nationality',
-      'nationality_classification',
-      'contract_type',
-      'contract_start_date',
-      'contract_end_date',
-      'fixed_term_contract_reason',
-      'fixed_term_details',
-      'fixed_term_basis_end_date',
-      'task_description',
-      'task_completion_conditions',
-      'access_device_codes',
-      'device_employee_number',
-      'work_permit_number',
-      'work_permit_issue_date',
-      'work_permit_expiry_date',
-      'residence_permit_number',
-      'residence_permit_issue_date',
-      'residence_permit_expiry_date',
-      'employment_status',
-      'probation_status',
-      'probation_start_date',
-      'probation_end_date',
-      'confirmation_date',
-    ]);
-    expect(employeeSheet?.views).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          state: 'frozen',
-          xSplit: 1,
-          ySplit: 1,
-          topLeftCell: 'B2',
-        }),
-      ]),
-    );
-    expect(employeeSheet?.autoFilter).toBe('A1:AI1');
-    expect(employeeSheet?.getColumn(1).width).toBe(16);
-    expect(employeeSheet?.getColumn(5).width).toBe(31);
-    expect(employeeSheet?.getCell('A2').value).toBeNull();
-    expect(employeeSheet?.getCell('F2').dataValidation.type).toBe('list');
-    expect(employeeSheet?.getCell('F2').dataValidation.formulae).toEqual([
-      '=GenderValues',
-    ]);
-    expect(employeeSheet?.getCell('H10').dataValidation.type).toBe('list');
-    expect(employeeSheet?.getCell('H10').dataValidation.formulae).toEqual([
-      '=BranchCodes',
-    ]);
-    expect(employeeSheet?.getCell('I10').dataValidation.type).toBe('list');
-    expect(employeeSheet?.getCell('I10').dataValidation.formulae).toEqual([
-      '=DepartmentCodes',
-    ]);
-    expect(employeeSheet?.getCell('J10').dataValidation.type).toBe('list');
-    expect(employeeSheet?.getCell('J10').dataValidation.formulae).toEqual([
-      '=PositionCodes',
-    ]);
-    expect(employeeSheet?.getCell('K10').dataValidation.type).toBe('list');
-    expect(employeeSheet?.getCell('K10').dataValidation.formulae).toEqual([
-      '=EmployeeCategories',
-    ]);
-    expect(employeeSheet?.getCell('F10').dataValidation.type).toBe('list');
-    expect(employeeSheet?.getCell('F10').dataValidation.formulae).toEqual([
-      '=GenderValues',
-    ]);
-    expect(employeeSheet?.getCell('W10').dataValidation.type).toBe('list');
-    expect(employeeSheet?.getCell('W10').dataValidation.formulae).toEqual([
-      '=AccessDeviceCodes',
-    ]);
-    expect(employeeSheet?.getCell('W10').dataValidation.errorTitle).toBe(
-      'Use device codes',
-    );
-    expect(workbook.definedNames.model).toEqual(
-      expect.arrayContaining([
-        { name: 'BranchCodes', ranges: ['Branches!$A$2'] },
-        { name: 'DepartmentCodes', ranges: ['Departments!$A$2'] },
-        { name: 'PositionCodes', ranges: ['Positions!$A$2'] },
-        {
-          name: 'EmployeeCategories',
-          ranges: ["'Employee Categories'!$A$2:$A$13"],
-        },
-        {
-          name: 'WorkingArrangements',
-          ranges: ["'Working Arrangements'!$A$2:$A$3"],
-        },
-        { name: 'GenderValues', ranges: ['Genders!$A$2:$A$3'] },
-        { name: 'AccessDeviceCodes', ranges: ["'Access Devices'!$A$2"] },
-      ]),
-    );
-
-    const instructionsSheet = workbook.getWorksheet('Instructions');
-    expect(instructionsSheet?.getCell('A2').text).toBe('Required columns');
-    expect(
-      instructionsSheet
-        ?.getColumn(2)
-        .values.some(
-          (value) =>
-            typeof value === 'string' &&
-            value.includes('Select a single device code from the dropdown'),
-        ),
-    ).toBe(true);
-  }, 30000);
 
   it('rejects unsupported file extensions before previewing', async () => {
     await expect(
@@ -427,23 +178,6 @@ describe('EmployeeImportService', () => {
     ).rejects.toThrow(
       'Only .xlsx and .csv employee import files are supported',
     );
-  });
-
-  it('reads CSV system codes and preserves leading zeroes in employee numbers', async () => {
-    const template = await service.downloadTemplate(10, actor, true);
-    expect(template.fileName).toBe('employee-import-template-10.csv');
-    expect(template.buffer.toString('utf8')).toContain(
-      'employee_category,working_arrangement',
-    );
-    const workbook = await service['loadWorkbook'](
-      Buffer.from(
-        'employee_number,employee_category,working_arrangement\r\n00007,REGULAR,PART_TIME\r\n',
-      ),
-      true,
-    );
-    const sheet = workbook.getWorksheet('Employees');
-    expect(sheet?.getCell('A2').value).toBe('00007');
-    expect(sheet?.getCell('C2').value).toBe('PART_TIME');
   });
 
   it('rejects workbooks with no employee worksheet', async () => {
@@ -466,283 +200,20 @@ describe('EmployeeImportService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('reports duplicate and unsupported headers during preview', async () => {
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet('Employees');
-    sheet.addRow([
-      'first_name',
-      'first_name',
-      'last_name',
-      'email',
-      'gender',
-      'phone_extension',
-    ]);
-    sheet.addRow(['Jane', 'Jane', 'Doe', 'jane@example.com', 'female', '101']);
-    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
-
-    jest.spyOn(service as any, 'loadReferenceData').mockResolvedValue({
-      branches: [],
-      departments: [],
-      positions: [],
-      departmentPositionMappings: [],
-      shifts: [],
-      timetables: [],
-      devices: [],
-      roles: [],
-      employees: [],
-      companyUsers: [],
-      users: [],
-      identifications: [],
-      deviceAssignments: [],
-      credentials: [],
-    });
-    jest
-      .spyOn(service as any, 'applyActorBranchValidation')
-      .mockResolvedValue(undefined);
-    jest
-      .spyOn(service as any, 'applyManagerValidation')
-      .mockResolvedValue(undefined);
-    jest
-      .spyOn(service as any, 'applyBatchDuplicateValidation')
-      .mockImplementation(() => undefined);
-    jest
-      .spyOn(service as any, 'validatePreviewRow')
-      .mockImplementation(
-        (_: number, rowNumber: number, values: Record<string, unknown>) => ({
-          rowNumber,
-          rawData: values,
-          normalizedData: values,
-          errors: [],
-          warnings: [],
-          importAction: 'CREATE',
-          matchedEmployeeId: null,
-          employeeNumber: null,
-          deviceEmployeeNumber: null,
-          employeeName: 'Jane Doe',
-        }),
-      );
-    const previewBatch = {
-      batchId: 'IMPORT-20260724-ABC123',
-      previewToken: 'preview-token',
-      status: EmployeeImportBatchStatusEnum.PREVIEW_READY,
-      importMode: EmployeeImportModeEnum.CREATE_OR_UPDATE,
-      totalRows: 1,
-      validRows: 0,
-      invalidRows: 1,
-      duplicateRows: 0,
-      validationSummary: {},
-    } as EmployeeImportBatch;
-
-    jest
-      .spyOn(service as any, 'persistPreviewBatch')
-      .mockResolvedValue(previewBatch);
-
-    const result = await service.previewImport(
-      10,
-      {
-        originalname: 'employees.xlsx',
-        mimetype:
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        size: buffer.length,
-        buffer,
-      },
-      {},
-      actor,
-    );
-
-    expect(result.rows).toHaveLength(1);
-    expect(result.rows[0]?.errors).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('Duplicate header "first_name"'),
-        expect.stringContaining(
-          'Unsupported columns detected: phone_extension',
-        ),
-      ]),
-    );
-  });
-
-  it('validates the mapped employee import workbook fixture against current rules', async () => {
-    const workbookBuffer = await createMappedImportWorkbookBuffer();
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(workbookBuffer);
-
-    const branchesSheet = workbook.getWorksheet('Branches');
-    const departmentsSheet = workbook.getWorksheet('Departments');
-    const positionsSheet = workbook.getWorksheet('Positions');
-    const devicesSheet = workbook.getWorksheet('Access Devices');
-
-    const branches = Array.from(
-      { length: (branchesSheet?.rowCount ?? 1) - 1 },
-      (_, index) => {
-        const row = branchesSheet!.getRow(index + 2);
-        return {
-          id: index + 1,
-          code: row.getCell(1).text.trim(),
-          name: row.getCell(2).text.trim(),
-          status: row.getCell(3).text.trim().toLowerCase(),
-        };
-      },
-    );
-    const branchIdByCode = new Map(
-      branches.map((branch) => [branch.code, branch.id]),
-    );
-
-    const departments = Array.from(
-      { length: (departmentsSheet?.rowCount ?? 1) - 1 },
-      (_, index) => {
-        const row = departmentsSheet!.getRow(index + 2);
-        return {
-          id: index + 1,
-          code: row.getCell(1).text.trim(),
-          name: row.getCell(2).text.trim(),
-          branch_id: branchIdByCode.get(row.getCell(3).text.trim()) ?? null,
-          status: row.getCell(4).text.trim().toLowerCase(),
-        };
-      },
-    );
-
-    const positions = Array.from(
-      { length: (positionsSheet?.rowCount ?? 1) - 1 },
-      (_, index) => {
-        const row = positionsSheet!.getRow(index + 2);
-        return {
-          id: index + 1,
-          code: row.getCell(1).text.trim(),
-          name: row.getCell(2).text.trim(),
-          branch_id: null,
-          department_id: null,
-          status: row.getCell(5).text.trim().toLowerCase(),
-        };
-      },
-    );
-
-    const devices = Array.from(
-      { length: (devicesSheet?.rowCount ?? 1) - 1 },
-      (_, index) => {
-        const row = devicesSheet!.getRow(index + 2);
-        return {
-          id: index + 1,
-          deviceCode: row.getCell(1).text.trim(),
-          deviceName: row.getCell(2).text.trim(),
-          status: row.getCell(3).text.trim(),
-        };
-      },
-    );
-
-    jest.spyOn(service as any, 'loadReferenceData').mockResolvedValue({
-      branches,
-      departments,
-      positions,
-      departmentPositionMappings: [],
-      shifts: [],
-      timetables: [],
-      devices,
-      roles: [],
-      employees: [],
-      companyUsers: [],
-      users: [],
-      identifications: [],
-      deviceAssignments: [],
-      credentials: [],
-    });
-    jest
-      .spyOn(service as any, 'applyActorBranchValidation')
-      .mockResolvedValue(undefined);
-    jest
-      .spyOn(service as any, 'applyManagerValidation')
-      .mockImplementation(() => undefined);
-    jest.spyOn(service as any, 'getTodayIsoDate').mockReturnValue('2026-07-30');
-
-    const result = await service.previewImport(
-      10,
-      {
-        originalname: 'employee-import-mapped.xlsx',
-        mimetype:
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        size: workbookBuffer.length,
-        buffer: workbookBuffer,
-      },
-      {
-        import_mode: EmployeeImportModeEnum.CREATE_OR_UPDATE,
-        process_valid_rows_only: true,
-      },
-      actor,
-    );
-
-    expect(result.totalRows).toBe(119);
-    expect(result.validRows).toBe(118);
-    expect(result.invalidRows).toBe(1);
-    expect(result.duplicateRows).toBe(0);
-    expect(result.summary).toEqual(
-      expect.objectContaining({
-        totalRows: 119,
-        readyForImport: 118,
-        invalidRecords: 1,
-        duplicateInFileRecords: 0,
-      }),
-    );
-
-    const futureDateRow = result.rows.find((row) => row.rowNumber === 59);
-    expect(futureDateRow).toEqual(
-      expect.objectContaining({
-        status: 'INVALID_RECORD',
-        identifier: 'Jayman Hiten Chohan',
-      }),
-    );
-    expect(futureDateRow?.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          field: 'employment_date',
-          message: 'Employment date cannot be in the future',
-        }),
-      ]),
-    );
-
-    const missingDeviceEmployeeNumberRow = result.rows.find(
-      (row) => row.rowNumber === 68,
-    );
-    expect(missingDeviceEmployeeNumberRow).toEqual(
-      expect.objectContaining({
-        status: 'READY_FOR_IMPORT',
-        identifier: 'KVA Krishnan',
-      }),
-    );
-    expect(missingDeviceEmployeeNumberRow?.warnings).toEqual(
-      expect.arrayContaining([
-        'Device employee number is blank. HRMS will use the employee number for access-device assignment during import.',
-      ]),
-    );
-  }, 20000);
-
-  it('applies the company default timetable and its default shift for old-template rows', () => {
-    const row = (
-      service as unknown as {
-        validatePreviewRow: (
-          companyId: number,
-          rowNumber: number,
-          values: Record<string, unknown>,
-          dto: Record<string, unknown>,
-          references: Record<string, unknown>,
-        ) => {
-          previewStatus: string;
-          normalizedData: Record<string, unknown>;
-        };
-      }
-    ).validatePreviewRow(
+  it('applies the company default timetable and its default shift', () => {
+    jest.spyOn(service as any, 'getTodayIsoDate').mockReturnValue('2026-12-18');
+    const row = (service as any).validatePreviewRow(
       10,
       2,
       {
         first_name: 'Jane',
-        middle_name: '',
         last_name: 'Doe',
-        employee_number: '',
         email: 'jane.doe@example.com',
         gender: 'female',
         employment_date: '2026-07-28',
         branch_code: 'HQ',
         department_code: 'HR',
         position_code: 'HRO',
-        employment_type: 'full_time',
       },
       {},
       {
@@ -769,14 +240,7 @@ describe('EmployeeImportService', () => {
           },
         ],
         departmentPositionMappings: [],
-        shifts: [
-          {
-            id: 4,
-            code: 'DAY',
-            name: 'Day Shift',
-            status: 'ACTIVE',
-          },
-        ],
+        shifts: [{ id: 4, code: 'DAY', name: 'Day Shift', status: 'ACTIVE' }],
         timetables: [
           {
             id: 5,
@@ -784,23 +248,14 @@ describe('EmployeeImportService', () => {
             name: 'Standard Week',
             status: 'ACTIVE',
             isDefault: true,
-            days: [
-              {
-                dayOfWeek: 2,
-                isWorkingDay: true,
-                defaultShiftId: 4,
-              },
-            ],
+            days: [{ dayOfWeek: 2, isWorkingDay: true, defaultShiftId: 4 }],
           },
         ],
-        devices: [],
         roles: [],
         employees: [],
         companyUsers: [],
         users: [],
-        identifications: [],
-        deviceAssignments: [],
-        credentials: [],
+        annualLeaveType: null,
       },
     );
 
@@ -813,439 +268,6 @@ describe('EmployeeImportService', () => {
         timetable_id: 5,
       }),
     );
-  });
-
-  it('ignores blank optional lookup cells during preview validation', async () => {
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet('Employees');
-    sheet.addRow([
-      'first_name',
-      'last_name',
-      'email',
-      'gender',
-      'employment_date',
-      'branch_code',
-      'department_code',
-      'position_code',
-      'access_device_codes',
-      'device_employee_number',
-    ]);
-    sheet.addRow([
-      'Jane',
-      'Doe',
-      'jane.optional@example.com',
-      'female',
-      '2026-01-01',
-      '',
-      '',
-      '',
-      '',
-      '',
-    ]);
-    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
-
-    jest.spyOn(service as any, 'loadReferenceData').mockResolvedValue({
-      branches: [],
-      departments: [],
-      positions: [],
-      shifts: [],
-      timetables: [],
-      devices: [],
-      roles: [],
-      employees: [],
-      companyUsers: [],
-      users: [],
-      identifications: [],
-      deviceAssignments: [],
-      credentials: [],
-    });
-    jest
-      .spyOn(service as any, 'applyActorBranchValidation')
-      .mockResolvedValue(undefined);
-    jest
-      .spyOn(service as any, 'applyManagerValidation')
-      .mockResolvedValue(undefined);
-    jest
-      .spyOn(service as any, 'applyBatchDuplicateValidation')
-      .mockImplementation(() => undefined);
-    jest
-      .spyOn(service as any, 'persistPreviewBatch')
-      .mockImplementation(
-        (
-          _companyId: number,
-          _file: unknown,
-          _dto: unknown,
-          _actor: unknown,
-          rows: Array<{ errors: string[] }>,
-        ) =>
-          Promise.resolve({
-            batchId: 'IMPORT-20260727-BLANKS',
-            previewToken: 'preview-token',
-            status: EmployeeImportBatchStatusEnum.PREVIEW_READY,
-            importMode: EmployeeImportModeEnum.CREATE_ONLY,
-            totalRows: rows.length,
-            validRows: rows.filter((row) => row.errors.length === 0).length,
-            invalidRows: rows.filter((row) => row.errors.length > 0).length,
-            duplicateRows: 0,
-            validationSummary: {},
-          } as EmployeeImportBatch),
-      );
-
-    const result = await service.previewImport(
-      10,
-      {
-        originalname: 'employees.xlsx',
-        mimetype:
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        size: buffer.length,
-        buffer,
-      },
-      {},
-      actor,
-    );
-
-    expect(result.rows).toHaveLength(1);
-    expect(result.rows[0]?.errors).not.toEqual(
-      expect.arrayContaining([
-        'branch_code "" does not match any branch code',
-        'department_code "" does not match any department code',
-        'position_code "" does not match any position code',
-      ]),
-    );
-    expect(result.rows[0]?.status).toBe('READY_FOR_IMPORT');
-  });
-
-  it('allows previews when both device columns are omitted from the workbook', async () => {
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet('Employees');
-    sheet.addRow([
-      'first_name',
-      'last_name',
-      'email',
-      'gender',
-      'employment_date',
-      'branch_code',
-      'department_code',
-      'position_code',
-    ]);
-    sheet.addRow([
-      'John',
-      'Importer',
-      'john.importer@example.com',
-      'male',
-      '2026-01-01',
-      '',
-      '',
-      '',
-    ]);
-    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
-
-    jest.spyOn(service as any, 'loadReferenceData').mockResolvedValue({
-      branches: [],
-      departments: [],
-      positions: [],
-      shifts: [],
-      timetables: [],
-      devices: [],
-      roles: [],
-      employees: [],
-      companyUsers: [],
-      users: [],
-      identifications: [],
-      deviceAssignments: [],
-      credentials: [],
-    });
-    jest
-      .spyOn(service as any, 'applyActorBranchValidation')
-      .mockResolvedValue(undefined);
-    jest
-      .spyOn(service as any, 'applyManagerValidation')
-      .mockResolvedValue(undefined);
-    jest
-      .spyOn(service as any, 'applyBatchDuplicateValidation')
-      .mockImplementation(() => undefined);
-    jest
-      .spyOn(service as any, 'persistPreviewBatch')
-      .mockImplementation(
-        (
-          _companyId: number,
-          _file: unknown,
-          _dto: unknown,
-          _actor: unknown,
-          rows: Array<{ errors: string[] }>,
-        ) =>
-          Promise.resolve({
-            batchId: 'IMPORT-20260730-NO-DEVICE-COLUMNS',
-            previewToken: 'preview-token',
-            status: EmployeeImportBatchStatusEnum.PREVIEW_READY,
-            importMode: EmployeeImportModeEnum.CREATE_ONLY,
-            totalRows: rows.length,
-            validRows: rows.filter((row) => row.errors.length === 0).length,
-            invalidRows: rows.filter((row) => row.errors.length > 0).length,
-            duplicateRows: 0,
-            validationSummary: {},
-          } as EmployeeImportBatch),
-      );
-
-    const result = await service.previewImport(
-      10,
-      {
-        originalname: 'employees-no-device-columns.xlsx',
-        mimetype:
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        size: buffer.length,
-        buffer,
-      },
-      {},
-      actor,
-    );
-
-    expect(result.rows).toHaveLength(1);
-    expect(result.rows[0]).toEqual(
-      expect.objectContaining({
-        status: 'READY_FOR_IMPORT',
-        warnings: [],
-        deviceAssignmentStatus: 'NO_DEVICE_ASSIGNMENT',
-        deviceCodes: [],
-        providedDeviceEmployeeNumber: null,
-        effectiveDeviceEmployeeNumber: null,
-      }),
-    );
-  });
-
-  it('returns clear validation errors for invalid codes and device mappings', () => {
-    const row = (
-      service as unknown as {
-        validatePreviewRow: (
-          companyId: number,
-          rowNumber: number,
-          values: Record<string, unknown>,
-          dto: Record<string, unknown>,
-          references: Record<string, unknown>,
-        ) => { errors: string[] };
-      }
-    ).validatePreviewRow(
-      10,
-      2,
-      {
-        first_name: 'Jane',
-        last_name: 'Doe',
-        email: 'jane@example.com',
-        gender: 'female',
-        branch_code: 'UNKNOWN-BRANCH',
-        department_code: 'UNKNOWN-DEPT',
-        position_code: 'UNKNOWN-POS',
-        employment_type: 'casual',
-        access_device_codes: 'UNKNOWN-DEVICE',
-        device_employee_number: 'DEV-1001',
-      },
-      {},
-      {
-        branches: [],
-        departments: [],
-        positions: [],
-        shifts: [],
-        timetables: [],
-        devices: [],
-        roles: [],
-        employees: [],
-        companyUsers: [],
-        users: [],
-        identifications: [],
-        deviceAssignments: [],
-        credentials: [],
-      },
-    );
-
-    expect(row.errors).toEqual(
-      expect.arrayContaining([
-        'Branch code "UNKNOWN-BRANCH" was not found',
-        'Department code "UNKNOWN-DEPT" was not found',
-        'Position code "UNKNOWN-POS" was not found',
-        expect.stringContaining('employment_type must be one of:'),
-        'Access device code "UNKNOWN-DEVICE" does not exist or is inactive.',
-      ]),
-    );
-  });
-
-  it('allows device codes without a device employee number and warns about the fallback', () => {
-    const row = (
-      service as unknown as {
-        validatePreviewRow: (
-          companyId: number,
-          rowNumber: number,
-          values: Record<string, unknown>,
-          dto: Record<string, unknown>,
-          references: Record<string, unknown>,
-        ) => {
-          errors: string[];
-          warnings: string[];
-          previewStatus: string;
-          normalizedData: Record<string, unknown>;
-        };
-      }
-    ).validatePreviewRow(
-      10,
-      3,
-      {
-        first_name: 'Mary',
-        last_name: 'Joseph',
-        email: 'mary@example.com',
-        gender: 'female',
-        access_device_codes: 'DEVICE-DSM-01',
-        device_employee_number: '',
-      },
-      {},
-      {
-        branches: [],
-        departments: [],
-        positions: [],
-        shifts: [],
-        timetables: [],
-        devices: [
-          {
-            id: 1,
-            deviceCode: 'DEVICE-DSM-01',
-            deviceName: 'Main Gate',
-            status: 'active',
-          },
-        ],
-        roles: [],
-        employees: [],
-        companyUsers: [],
-        users: [],
-        identifications: [],
-        deviceAssignments: [],
-        credentials: [],
-      },
-    );
-
-    expect(row.errors).toEqual([]);
-    expect(row.previewStatus).toBe('READY_FOR_IMPORT');
-    expect(row.normalizedData.access_device_codes).toEqual(['DEVICE-DSM-01']);
-    expect(row.warnings).toEqual(
-      expect.arrayContaining([
-        'Device employee number is blank. HRMS will use the employee number for access-device assignment during import.',
-      ]),
-    );
-  });
-
-  it('allows a device employee number without device codes and warns that it will be ignored', () => {
-    const row = (
-      service as unknown as {
-        validatePreviewRow: (
-          companyId: number,
-          rowNumber: number,
-          values: Record<string, unknown>,
-          dto: Record<string, unknown>,
-          references: Record<string, unknown>,
-        ) => {
-          errors: string[];
-          warnings: string[];
-          previewStatus: string;
-        };
-      }
-    ).validatePreviewRow(
-      10,
-      4,
-      {
-        first_name: 'John',
-        last_name: 'Doe',
-        email: 'john@example.com',
-        gender: 'male',
-        access_device_codes: '   ',
-        device_employee_number: 'DEV-001',
-      },
-      {},
-      {
-        branches: [],
-        departments: [],
-        positions: [],
-        shifts: [],
-        timetables: [],
-        devices: [],
-        roles: [],
-        employees: [],
-        companyUsers: [],
-        users: [],
-        identifications: [],
-        deviceAssignments: [],
-        credentials: [],
-      },
-    );
-
-    expect(row.errors).toEqual([]);
-    expect(row.previewStatus).toBe('READY_FOR_IMPORT');
-    expect(row.warnings).toEqual(
-      expect.arrayContaining([
-        'Device employee number was provided without access device codes. It will be ignored during import.',
-      ]),
-    );
-  });
-
-  it('parses multiple device codes, trims spaces, and ignores empty values', () => {
-    const row = (
-      service as unknown as {
-        validatePreviewRow: (
-          companyId: number,
-          rowNumber: number,
-          values: Record<string, unknown>,
-          dto: Record<string, unknown>,
-          references: Record<string, unknown>,
-        ) => {
-          errors: string[];
-          previewStatus: string;
-          normalizedData: Record<string, unknown>;
-        };
-      }
-    ).validatePreviewRow(
-      10,
-      5,
-      {
-        first_name: 'Janet',
-        last_name: 'Moshi',
-        email: 'janet@example.com',
-        gender: 'female',
-        access_device_codes: 'DEVICE-DSM-01,  , DEVICE-DSM-02  , DEVICE-DSM-01',
-        device_employee_number: '000125',
-      },
-      {},
-      {
-        branches: [],
-        departments: [],
-        positions: [],
-        shifts: [],
-        timetables: [],
-        devices: [
-          {
-            id: 1,
-            deviceCode: 'DEVICE-DSM-01',
-            deviceName: 'Gate 1',
-            status: 'active',
-          },
-          {
-            id: 2,
-            deviceCode: 'DEVICE-DSM-02',
-            deviceName: 'Gate 2',
-            status: 'active',
-          },
-        ],
-        roles: [],
-        employees: [],
-        companyUsers: [],
-        users: [],
-        identifications: [],
-        deviceAssignments: [],
-        credentials: [],
-      },
-    );
-
-    expect(row.errors).toEqual([]);
-    expect(row.previewStatus).toBe('READY_FOR_IMPORT');
-    expect(row.normalizedData.access_device_codes).toEqual([
-      'DEVICE-DSM-01',
-      'DEVICE-DSM-02',
-    ]);
   });
 
   it('previews imported users as active employee accounts', () => {
@@ -1273,12 +295,13 @@ describe('EmployeeImportService', () => {
         last_name: 'Missing',
         email: 'config.missing@example.com',
         gender: 'male',
+        ...JOB_VALUES,
       },
       {},
       {
-        branches: [],
-        departments: [],
-        positions: [],
+        branches: JOB_REFERENCES.branches,
+        departments: JOB_REFERENCES.departments,
+        positions: JOB_REFERENCES.positions,
         shifts: [],
         timetables: [],
         devices: [],
@@ -1328,9 +351,9 @@ describe('EmployeeImportService', () => {
       },
       {},
       {
-        branches: [],
-        departments: [],
-        positions: [],
+        branches: JOB_REFERENCES.branches,
+        departments: JOB_REFERENCES.departments,
+        positions: JOB_REFERENCES.positions,
         shifts: [],
         timetables: [],
         devices: [],
@@ -1372,12 +395,13 @@ describe('EmployeeImportService', () => {
         last_name: 'Joseph',
         email: 'mary.joseph@example.com',
         gender: 'female',
+        ...JOB_VALUES,
       },
       {},
       {
-        branches: [],
-        departments: [],
-        positions: [],
+        branches: JOB_REFERENCES.branches,
+        departments: JOB_REFERENCES.departments,
+        positions: JOB_REFERENCES.positions,
         shifts: [],
         timetables: [],
         devices: [],
@@ -1430,12 +454,13 @@ describe('EmployeeImportService', () => {
         last_name: 'Joseph',
         email: 'mary.joseph@example.com',
         gender: 'female',
+        ...JOB_VALUES,
       },
       {},
       {
-        branches: [],
-        departments: [],
-        positions: [],
+        branches: JOB_REFERENCES.branches,
+        departments: JOB_REFERENCES.departments,
+        positions: JOB_REFERENCES.positions,
         shifts: [],
         timetables: [],
         devices: [],
@@ -1457,6 +482,7 @@ describe('EmployeeImportService', () => {
       },
     );
 
+    expect(row.errors).toEqual([]);
     expect(row.previewStatus).toBe('READY_FOR_IMPORT');
     expect(row.userAccount.action).toBe('REUSE_EXISTING_LINKED_USER');
     expect(row.userAccount.existingUserId).toBe(44);
@@ -1563,6 +589,7 @@ describe('EmployeeImportService', () => {
       batchId: 'IMPORT-20260812-CONFIRM',
       importMode: EmployeeImportModeEnum.CREATE_ONLY,
       status: EmployeeImportBatchStatusEnum.PREVIEW_READY,
+      schemaVersion: '3.0',
       rows: [storedRow],
       metadata: {},
       validationSummary: {},
@@ -1629,7 +656,6 @@ describe('EmployeeImportService', () => {
         last_name: 'Doe',
         email: 'jane@example.com',
         gender: 'female',
-        access_device_codes: [],
       },
       errors: [],
       warnings: [],
@@ -1708,6 +734,7 @@ describe('EmployeeImportService', () => {
       batchId: 'IMPORT-20260812-SYNC',
       importMode: EmployeeImportModeEnum.CREATE_ONLY,
       status: EmployeeImportBatchStatusEnum.PREVIEW_READY,
+      schemaVersion: '3.0',
       rows: [storedRow],
       metadata: {},
       validationSummary: {},
@@ -1774,7 +801,6 @@ describe('EmployeeImportService', () => {
         last_name: 'Importer',
         email: 'john@example.com',
         gender: 'male',
-        access_device_codes: [],
       },
       errors: [],
       warnings: [],
@@ -1895,6 +921,7 @@ describe('EmployeeImportService', () => {
       batchId: 'IMPORT-20260812-NO-PREFIX',
       importMode: EmployeeImportModeEnum.CREATE_ONLY,
       status: EmployeeImportBatchStatusEnum.PREVIEW_READY,
+      schemaVersion: '3.0',
       rows: [storedRow],
       metadata: {},
       validationSummary: {},
@@ -1948,7 +975,6 @@ describe('EmployeeImportService', () => {
         last_name: 'Missing',
         email: 'prefix.missing@example.com',
         gender: 'female',
-        access_device_codes: [],
       },
       errors: [],
       warnings: [],
@@ -2250,9 +1276,6 @@ describe('EmployeeImportService', () => {
         branch_code: 'HQ',
         department_code: 'HR',
         position_code: 'HRO',
-        employment_type: 'full_time',
-        access_device_codes: '',
-        device_employee_number: '',
       },
       errors: [],
       warnings: [],
@@ -2271,6 +1294,7 @@ describe('EmployeeImportService', () => {
       batchId: 'IMPORT-20260812-OLD-TEMPLATE',
       previewToken: 'preview-token',
       status: EmployeeImportBatchStatusEnum.QUEUED,
+      schemaVersion: '3.0',
       importMode: EmployeeImportModeEnum.CREATE_ONLY,
       metadata: {
         process_valid_rows_only: true,
@@ -2498,6 +1522,7 @@ describe('EmployeeImportService', () => {
       batchId: 'IMPORT-20260727-BLANK-EMP-NO',
       previewToken: 'preview-token',
       status: EmployeeImportBatchStatusEnum.QUEUED,
+      schemaVersion: '3.0',
       importMode: EmployeeImportModeEnum.CREATE_ONLY,
       metadata: {
         process_valid_rows_only: true,
@@ -2545,7 +1570,7 @@ describe('EmployeeImportService', () => {
         userAction: 'CREATE_NEW_USER',
       });
     jest
-      .spyOn(service as any, 'applyAssignmentsAndCredentials')
+      .spyOn(service as any, 'applyDefaultWorkSchedule')
       .mockResolvedValue(undefined);
     jest
       .spyOn(service as any, 'applyManagerAssignments')
@@ -2563,7 +1588,6 @@ describe('EmployeeImportService', () => {
             gender: 'female',
             employee_number: null,
             employee_status: EmploymentStatusEnum.ACTIVE,
-            access_device_codes: [],
           },
           errors: [],
           warnings: [],
@@ -2848,7 +1872,6 @@ describe('EmployeeImportService', () => {
             branch_code: 'HQ',
             department_code: 'FIN',
             position_code: 'ACC',
-            employment_type: 'full_time',
           },
           normalizedData: {
             branch_code: 'HQ',
@@ -2857,7 +1880,6 @@ describe('EmployeeImportService', () => {
             department_name: null,
             position_code: 'ACC',
             position_name: 'Accountant',
-            employment_type: 'full_time',
             shift_name: 'General Shift',
             timetable_name: 'Standard Week',
           },
@@ -2895,24 +1917,28 @@ describe('EmployeeImportService', () => {
       'Employee Import Mapping Review',
     );
     expect(reviewSheet?.getCell('A3').text).toBe('Metric');
-    expect(reviewSheet?.getCell('A11').text).toBe('Excel row number');
+    expect(reviewSheet?.getCell('A11').text).toBe('Excel Row');
     expect(reviewSheet?.getCell('A12').value).toBe(4);
     expect(reviewSheet?.getCell('B12').text).toBe('');
     expect(reviewSheet?.getCell('C12').text).toBe('Mary Joseph');
-    expect(reviewSheet?.getCell('F12').text).toBe('Head Office');
-    expect(reviewSheet?.getCell('O12').text).toBe('General Shift');
-    expect(reviewSheet?.getCell('P12').text).toBe('Standard Week');
-    expect(reviewSheet?.getCell('R12').text).toBe('FAILED');
-    expect(reviewSheet?.getCell('S12').text).toContain(
+    expect(reviewSheet?.getCell('F12').text).toBe('HQ');
+    expect(reviewSheet?.getCell('G12').text).toBe('Head Office');
+    expect(reviewSheet?.getCell('H12').text).toBe('FIN');
+    expect(reviewSheet?.getCell('L12').text).toBe('Standard Week');
+    expect(reviewSheet?.getCell('M12').text).toBe('General Shift');
+    expect(reviewSheet?.getCell('P12').text).toBe('FAILED');
+    expect(reviewSheet?.getCell('Q12').text).toContain(
       'Department code "FIN" was not found',
     );
 
     const resultSheet = workbook.getWorksheet('Import Results');
     expect(resultSheet?.getRow(1).values).toEqual(
       expect.arrayContaining([
-        'preview_status',
-        'matched_by',
-        'existing_employee',
+        'Preview Status',
+        'Matched By',
+        'Existing Employee',
+        'First Name',
+        'Annual Leave Balance',
       ]),
     );
     expect(resultSheet?.getRow(2).values).toEqual(
