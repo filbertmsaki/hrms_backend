@@ -41,6 +41,7 @@ import type { App } from 'supertest/types';
 import { PermissionsGuard } from '../src/common/guards/permissions.guard';
 import { TenantGuard } from '../src/common/guards/tenant.guard';
 import { EmployeesController } from '../src/modules/hr/employees/employees.controller';
+import { EmploymentClassificationReportService } from '../src/modules/hr/employees/employment-classification-report.service';
 import { EmployeeImportService } from '../src/modules/hr/employees/import/employee-import.service';
 import { EmployeePermanentDeletionService } from '../src/modules/hr/employees/employee-permanent-deletion.service';
 import { EmployeesService } from '../src/modules/hr/employees/employees.service';
@@ -143,6 +144,7 @@ describe('Employee Import Endpoints (e2e)', () => {
         { provide: EmployeeAssignmentService, useValue: {} },
         { provide: EmployeeImportService, useValue: employeeImportService },
         { provide: EmployeePermanentDeletionService, useValue: {} },
+        { provide: EmploymentClassificationReportService, useValue: {} },
         PermissionsGuard,
         TenantGuard,
         Reflector,

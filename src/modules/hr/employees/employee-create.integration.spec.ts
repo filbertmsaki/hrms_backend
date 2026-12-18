@@ -15,6 +15,7 @@ import { EmployeesService } from './employees.service';
 import { EmployeeAssignmentService } from './employee-assignment.service';
 import { EmployeeImportService } from './import/employee-import.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
+import { EmploymentClassificationReportService } from './employment-classification-report.service';
 import { Employee } from './entities/employee.entity';
 import { EmployeeConfirmationStatusEnum } from './enums/employee-confirmation-status.enum';
 import { ProbationService } from '../probation/probation.service';
@@ -235,6 +236,7 @@ describe('Employee and onboarding creation HTTP contract', () => {
         { provide: EmployeeAssignmentService, useValue: {} },
         { provide: EmployeeImportService, useValue: {} },
         { provide: EmployeePermanentDeletionService, useValue: {} },
+        { provide: EmploymentClassificationReportService, useValue: {} },
       ],
     })
       .overrideGuard(AuthGuard('jwt'))
