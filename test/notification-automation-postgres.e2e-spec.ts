@@ -83,16 +83,21 @@ describe('Notification automation with PostgreSQL', () => {
     const member = await db
       .getRepository(CompanyUser)
       .save({ company_id: tenant.id, user_id: user.id });
-    await db.getRepository(Employee).save({
-      company_id: tenant.id,
-      company_user_id: member.id,
-      employee_no: 'NT-' + index,
-      first_name: 'Example',
-      last_name: String(index),
-      gender: 'unspecified',
-      employment_status: EmploymentStatusEnum.ACTIVE,
-      date_of_birth: index === 1 ? '1992-02-29' : null,
-    });
+    // This fixture is inserted before later migrations add columns to Employee.
+    await db.query(
+      `INSERT INTO employees (
+        company_id, company_user_id, employee_no, first_name, last_name,
+        gender, employment_status, date_of_birth, version
+      ) VALUES ($1, $2, $3, 'Example', $4, 'unspecified', $5, $6, 1)`,
+      [
+        tenant.id,
+        member.id,
+        'NT-' + index,
+        String(index),
+        EmploymentStatusEnum.ACTIVE,
+        index === 1 ? '1992-02-29' : null,
+      ],
+    );
     return member;
   }
 
