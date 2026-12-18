@@ -75,7 +75,7 @@ export const ATTENDANCE_PUNCH_STATUS_LABELS: Record<
   MISSING_CHECK_IN: 'Missing Check-In',
   MISSING_CHECK_OUT: 'Missing Check-Out',
   MISSING_BOTH: 'Missing Both Punches',
-  IN_PROGRESS: 'In Progress',
+  IN_PROGRESS: 'Awaiting Check-Out',
   NOT_YET_CHECKED_IN: 'Not Yet Checked In',
   PENDING_REVIEW: 'Pending Review',
   INVALID: 'Invalid Punches',
@@ -110,6 +110,7 @@ export const ATTENDANCE_DEPARTURE_STATUS_LABELS: Record<
 /** Display labels for all four dimensions of one summary row. */
 export function buildStatusDimensionLabels(row: {
   primaryStatus?: string | null;
+  checkInAt?: Date | string | null;
   punchStatus?: string | null;
   arrivalStatus?: string | null;
   departureStatus?: string | null;
@@ -125,7 +126,8 @@ export function buildStatusDimensionLabels(row: {
     primaryStatusLabel: formatPrimaryAttendanceStatus(
       row.primaryStatus,
       row.leaveTypeName,
-      !!row.isProvisional,
+      !!row.isProvisional &&
+        !(row.primaryStatus === AttendanceStatus.PRESENT && row.checkInAt),
     ),
     punchStatusLabel: row.punchStatus
       ? (ATTENDANCE_PUNCH_STATUS_LABELS[

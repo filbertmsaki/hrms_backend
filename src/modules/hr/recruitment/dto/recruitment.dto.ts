@@ -13,12 +13,13 @@ import {
   Min,
   MaxLength,
 } from 'class-validator';
+import { EmploymentProposalDto } from '../../shared/employment-proposal.dto';
 
 export class RejectRecruitmentRequestDto {
   @IsString() @IsNotEmpty() @MaxLength(2000) reason: string;
 }
 
-export class CreateRecruitmentRequestDto {
+export class CreateRecruitmentRequestDto extends EmploymentProposalDto {
   @Type(() => Number) @IsInt() position_id: number;
   @Type(() => Number) @IsInt() manager_employee_id: number;
   @Type(() => Number) @IsInt() @Min(1) vacancies: number;

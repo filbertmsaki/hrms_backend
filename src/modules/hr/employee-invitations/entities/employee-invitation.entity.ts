@@ -7,6 +7,11 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import { EmploymentTypeEnum } from '../../employees/enums/employment-type.enum';
+import { EmploymentContractType } from '../../contracts/entities/employment-contract.entity';
+import {
+  EmployeeCategory,
+  WorkingArrangement,
+} from '../../shared/employment-classification';
 import {
   EmployeeInvitationDeliveryStatus,
   EmployeeInvitationStatus,
@@ -63,6 +68,30 @@ export class EmployeeInvitation {
 
   @Column({ name: 'employment_type', type: 'varchar', length: 30 })
   employmentType: EmploymentTypeEnum;
+
+  @Column({
+    name: 'employee_category',
+    type: 'varchar',
+    length: 32,
+    nullable: true,
+  })
+  employeeCategory: EmployeeCategory | null;
+
+  @Column({
+    name: 'working_arrangement',
+    type: 'varchar',
+    length: 16,
+    nullable: true,
+  })
+  workingArrangement: WorkingArrangement | null;
+
+  @Column({
+    name: 'proposed_contract_type',
+    type: 'varchar',
+    length: 30,
+    nullable: true,
+  })
+  proposedContractType: EmploymentContractType | null;
 
   @Column({ name: 'reports_to', type: 'int', nullable: true })
   reportsTo: number | null;

@@ -271,6 +271,7 @@ export class AttendanceReportSnapshotService {
 
       const labels = buildStatusDimensionLabels({
         primaryStatus: primary,
+        checkInAt: row.checkInAt,
         punchStatus: punch,
         arrivalStatus: arrival,
         departureStatus: departure,

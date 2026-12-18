@@ -351,6 +351,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       // Employees (full lifecycle)
       'external_workers:read',
       'external_workers:manage',
+      'employment_classification:reports',
       'employees:read',
       'employees:create',
       'employees:update',
@@ -896,6 +897,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       // Employees (full lifecycle including status change)
       'external_workers:read',
       'external_workers:manage',
+      'employment_classification:reports',
       'employees:update',
       'employees:create',
       'employees:delete',

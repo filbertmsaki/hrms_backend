@@ -22,8 +22,7 @@ import { EmploymentEventTypeEnum } from '../employment-history/enums/employment-
 import {
   classifyNationality,
   classifyProbation,
-  EmployeeCategory,
-  WorkingArrangement,
+  legacyEmploymentClassification,
 } from '../shared/employment-classification';
 import { recordEmployeeReconciliation } from '../../access-control/service/record-employee-reconciliation';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
@@ -3185,17 +3184,12 @@ export class EmployeesService {
     );
     const legacyType =
       'employment_type' in dto ? dto.employment_type : undefined;
-    if (!existingEmployee && dto.employee_category === undefined) {
-      if (legacyType === EmploymentTypeEnum.INTERN)
-        payload.employee_category = EmployeeCategory.INTERN;
-      if (legacyType === EmploymentTypeEnum.TEMPORARY)
-        payload.employee_category = EmployeeCategory.TEMPORARY;
-    }
-    if (!existingEmployee && dto.working_arrangement === undefined) {
-      if (legacyType === EmploymentTypeEnum.FULL_TIME)
-        payload.working_arrangement = WorkingArrangement.FULL_TIME;
-      if (legacyType === EmploymentTypeEnum.PART_TIME)
-        payload.working_arrangement = WorkingArrangement.PART_TIME;
+    if (!existingEmployee && legacyType) {
+      const legacy = legacyEmploymentClassification(legacyType);
+      if (dto.employee_category === undefined)
+        payload.employee_category = legacy.employee_category;
+      if (dto.working_arrangement === undefined)
+        payload.working_arrangement = legacy.working_arrangement;
     }
 
     const proposedClassification = {
@@ -4720,6 +4714,17 @@ export class EmployeesService {
       .orderBy('contract.start_date', 'DESC')
       .addOrderBy('contract.version', 'DESC')
       .getOne();
+    const [proposal] = !contract
+      ? await this.dataSource.query<{ proposed_contract_type: string }[]>(
+          `
+          SELECT proposed_contract_type FROM employee_invitations
+          WHERE company_id = $1 AND accepted_employee_id = $2
+            AND proposed_contract_type IS NOT NULL
+          ORDER BY accepted_at DESC NULLS LAST, id DESC LIMIT 1
+        `,
+          [companyId, employeeId],
+        )
+      : [];
     const profile = await this.mapEmployee(
       employee,
       true,
@@ -4731,6 +4736,7 @@ export class EmployeesService {
     );
     return {
       ...profile,
+      proposed_contract_type: proposal?.proposed_contract_type ?? null,
       active_contract: contract
         ? {
             id: contract.id,

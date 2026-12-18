@@ -597,6 +597,7 @@ export class AttendancePeriodsService {
          UNION ALL SELECT 'MISSING_SCHEDULE', count(*)::integer FROM summaries WHERE COALESCE(primary_status, attendance_status) = 'NO_SHIFT_SCHEDULE'
          UNION ALL SELECT 'PROCESSING_WINDOW_OPEN', count(*)::integer FROM summaries
            WHERE primary_status IN ('PENDING', 'NOT_YET_CHECKED_IN')
+               OR (primary_status = 'PRESENT' AND attendance_status = 'PENDING')
          UNION ALL SELECT 'ABSENCE_TO_CONFIRM', count(*)::integer FROM summaries
            WHERE attendance_status = 'ABSENT' AND NOT absence_confirmed
              AND COALESCE(punch_status, '') <> 'IN_PROGRESS'

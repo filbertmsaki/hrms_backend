@@ -28,7 +28,6 @@ import { EmployeeInvitationChannel } from '../employee-invitations/enums/employe
 import { EmployeeInvitation } from '../employee-invitations/entities/employee-invitation.entity';
 import { Employee } from '../employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
-import { EmploymentTypeEnum } from '../employees/enums/employment-type.enum';
 import { Position } from '../positions/entities/position.entity';
 import {
   CreateRecruitmentCandidateDto,
@@ -187,6 +186,9 @@ export class RecruitmentService {
         budgetAmount: dto.budget_amount,
         jobTitle: dto.job_title.trim(),
         jobDescription: dto.job_description.trim(),
+        employeeCategory: dto.employee_category ?? null,
+        workingArrangement: dto.working_arrangement ?? null,
+        proposedContractType: dto.proposed_contract_type ?? null,
         closesOn: dto.closes_on ?? null,
         status: RecruitmentRequestStatus.PENDING_MANAGER,
         requestedByCompanyUserId: actor.companyMembershipId!,
@@ -823,6 +825,9 @@ export class RecruitmentService {
     return {
       candidate_name: `${candidate.firstName} ${candidate.lastName}`,
       job_title: request.jobTitle,
+      employee_category: request.employeeCategory,
+      working_arrangement: request.workingArrangement,
+      proposed_contract_type: request.proposedContractType,
       salary: candidate.offerSalary,
       start_date: candidate.offerStartDate,
       offer_expires_at: candidate.offerExpiresAt,
@@ -920,7 +925,9 @@ export class RecruitmentService {
           primary_branch_id: position.branch_id,
           primary_department_id: position.department_id,
           primary_position_id: position.id,
-          employment_type: EmploymentTypeEnum.FULL_TIME,
+          employee_category: request.employeeCategory ?? undefined,
+          working_arrangement: request.workingArrangement ?? undefined,
+          proposed_contract_type: request.proposedContractType ?? undefined,
           reports_to: request.managerEmployeeId,
           hire_date: candidate.offerStartDate ?? undefined,
           onboarding_workflow_id: workflowId,

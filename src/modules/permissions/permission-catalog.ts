@@ -619,6 +619,12 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
       'View external worker engagements and agreements in the active company',
   },
   {
+    name: 'employment_classification:reports',
+    displayName: 'View employment classification reports',
+    description:
+      'View classification and expiry counts within the granted employee scope',
+  },
+  {
     name: 'external_workers:manage',
     displayName: 'Manage external workers',
     description:

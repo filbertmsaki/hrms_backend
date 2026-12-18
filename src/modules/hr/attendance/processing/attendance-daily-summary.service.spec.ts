@@ -266,7 +266,7 @@ describe('AttendanceDailySummaryService', () => {
         scheduleStartAt: new Date('2026-06-12T08:00:00Z'),
         scheduleEndAt: new Date('2026-06-12T17:00:00Z'),
         arrivalStatus: 'OVERDUE_CHECK_IN',
-        calculationVersion: 6,
+        calculationVersion: 7,
         flags: {
           attendanceProcessingClosesAt: Date.parse('2026-06-12T09:00:00Z'),
         },

@@ -1665,15 +1665,17 @@ export class EmployeePayrollEnrollmentService {
         )
       : null;
     if (resolved) {
-      const employmentType = resolved.structure.eligibleEmploymentType
-        ? (await loadSalaryStructureEmploymentTypes(manager, employee)).on(
-            effectiveFrom,
-          )
-        : employee.employment_type;
+      const employmentTypes = resolved.structure.eligibleEmploymentType
+        ? await loadSalaryStructureEmploymentTypes(manager, employee)
+        : null;
       const problem = structureEligibilityProblem(
         resolved.structure,
-        employmentType,
+        employmentTypes?.on(effectiveFrom) ?? employee.employment_type,
         assignment.position?.id ?? null,
+        employmentTypes?.matches(
+          effectiveFrom,
+          resolved.structure.eligibleEmploymentType,
+        ),
       );
       if (problem) throw new BadRequestException(problem);
     }

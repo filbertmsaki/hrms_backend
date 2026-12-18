@@ -23,6 +23,24 @@ export enum NationalityClassification {
   EXPATRIATE = 'EXPATRIATE',
 }
 
+export function legacyEmploymentClassification(legacyType?: string | null) {
+  const code = legacyType?.toUpperCase();
+  return {
+    employee_category:
+      code === 'INTERN'
+        ? EmployeeCategory.INTERN
+        : code === 'TEMPORARY'
+          ? EmployeeCategory.TEMPORARY
+          : null,
+    working_arrangement:
+      code === 'PART_TIME'
+        ? WorkingArrangement.PART_TIME
+        : code === 'FULL_TIME'
+          ? WorkingArrangement.FULL_TIME
+          : null,
+  };
+}
+
 /** The profile's nationality is the citizenship source. Missing data stays unknown. */
 export function classifyNationality(
   nationality: string | null | undefined,

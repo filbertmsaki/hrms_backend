@@ -209,7 +209,7 @@ describe('classifyAttendanceStatuses — edge rules', () => {
     expect(r.punchStatus).toBe('NOT_YET_CHECKED_IN');
   });
 
-  it('shows a policy-based absence while a late check-in still has an open checkout window', () => {
+  it('keeps an accepted late check-in present after the policy absence threshold', () => {
     const result = classifyAttendanceStatuses(
       base({
         legacyStatus: L.ABSENT,
@@ -219,11 +219,49 @@ describe('classifyAttendanceStatuses — edge rules', () => {
       }),
     );
     expect(result).toMatchObject({
-      primaryStatus: 'ABSENT',
+      primaryStatus: 'PRESENT',
       punchStatus: 'IN_PROGRESS',
+      arrivalStatus: 'LATE',
       departureStatus: 'NOT_YET_CHECKED_OUT',
     });
   });
+
+  it.each([L.ABSENT, L.HALF_DAY, L.PENDING])(
+    'keeps a short visit present when the calculated status is %s',
+    (legacyStatus) => {
+      for (const cutoffPassed of [false, true]) {
+        const result = classifyAttendanceStatuses(
+          base({
+            legacyStatus,
+            checkInAt: at('08:13'),
+            checkOutAt: at('10:16'),
+            cutoffPassed,
+          }),
+        );
+        expect(result).toMatchObject({
+          primaryStatus: 'PRESENT',
+          punchStatus: 'COMPLETE',
+          arrivalStatus: 'EARLY_ARRIVAL',
+          departureStatus: 'EARLY_DEPARTURE',
+        });
+      }
+    },
+  );
+
+  it.each([L.ABSENT, L.HALF_DAY])(
+    'honors an explicit %s override on a day with a check-in',
+    (legacyStatus) => {
+      expect(
+        classifyAttendanceStatuses(
+          base({
+            legacyStatus,
+            checkInAt: at('08:13'),
+            hasStatusOverride: true,
+          }),
+        ).primaryStatus,
+      ).toBe(legacyStatus);
+    },
+  );
 
   it('is undetermined when the policy does not auto-mark absence', () => {
     const r = classifyAttendanceStatuses(

@@ -22,11 +22,12 @@ import {
 } from '../../../../common/utils/tanzania-phone.util';
 import { EmploymentTypeEnum } from '../../employees/enums/employment-type.enum';
 import { EmployeeInvitationChannel } from '../enums/employee-invitation.enum';
+import { EmploymentProposalDto } from '../../shared/employment-proposal.dto';
 
 const trim = ({ value }: TransformFnParams): unknown =>
   typeof value === 'string' ? value.trim() : value;
 
-export class CreateEmployeeInvitationDto {
+export class CreateEmployeeInvitationDto extends EmploymentProposalDto {
   @Transform(trim)
   @IsString()
   @IsNotEmpty()
@@ -72,9 +73,10 @@ export class CreateEmployeeInvitationDto {
   @IsInt()
   primary_position_id: number;
 
-  @ApiProperty({ enum: EmploymentTypeEnum })
+  @ApiPropertyOptional({ enum: EmploymentTypeEnum })
+  @IsOptional()
   @IsEnum(EmploymentTypeEnum)
-  employment_type: EmploymentTypeEnum;
+  employment_type?: EmploymentTypeEnum;
 
   @ApiPropertyOptional({ type: Number })
   @Type(() => Number)

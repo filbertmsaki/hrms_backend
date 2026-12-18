@@ -36,6 +36,7 @@ import { EmployeeNumberService } from './employee-number.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
 import { EmployeesService } from './employees.service';
 import { EmploymentClassificationCronService } from './employment-classification-cron.service';
+import { EmploymentClassificationReportService } from './employment-classification-report.service';
 import { EmployeeProfileRecordsService } from './employee-profile-records.service';
 import { FamilyContactsModule } from './family-contacts.module';
 import {
@@ -141,6 +142,7 @@ import { ConditionalBullModule } from '../../../infrastructure/queues/conditiona
   providers: [
     EmployeesService,
     EmploymentClassificationCronService,
+    EmploymentClassificationReportService,
     EmployeeProfileRecordsService,
     EmployeePermanentDeletionService,
     EmployeeImportService,

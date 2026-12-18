@@ -883,6 +883,10 @@ export class EnrollmentReadinessService {
         resolved.structure,
         employmentType,
         assignment.position?.id ?? null,
+        employmentTypes?.matches(
+          date,
+          resolved.structure.eligibleEmploymentType,
+        ),
       );
       if (problem) eligibilityProblems.add(problem);
     }
@@ -913,6 +917,7 @@ export class EnrollmentReadinessService {
           structure,
           employmentType,
           positionId,
+          employmentTypes?.matches(date, structure.eligibleEmploymentType),
         );
         if (problem) eligibilityProblems.add(`${date}: ${problem}`);
       }

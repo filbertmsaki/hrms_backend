@@ -70,6 +70,10 @@ import { EmployeeAssignmentService } from './employee-assignment.service';
 import { EmployeeImportService } from './import/employee-import.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
 import { EmployeesService } from './employees.service';
+import {
+  EmploymentClassificationReportQuery,
+  EmploymentClassificationReportService,
+} from './employment-classification-report.service';
 import { createDownloadStream } from '../../files/file-download.util';
 import {
   ApiCreateOperation,
@@ -95,6 +99,7 @@ export class EmployeesController {
     private readonly employeeAssignmentService: EmployeeAssignmentService,
     private readonly employeeImportService: EmployeeImportService,
     private readonly permanentDeletionService: EmployeePermanentDeletionService,
+    private readonly classificationReport: EmploymentClassificationReportService,
   ) {}
 
   // ════════════════════════════════════════════
@@ -178,6 +183,19 @@ export class EmployeesController {
       req.user,
       query,
     );
+  }
+
+  @Get('classification/summary')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employment_classification:reports')
+  @ApiOperationSummary(
+    'Get scoped employment classification counts as of a reporting date',
+  )
+  classificationSummary(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Query() query: EmploymentClassificationReportQuery,
+  ) {
+    return this.classificationReport.summarize(req.user, query);
   }
 
   @Post('import')

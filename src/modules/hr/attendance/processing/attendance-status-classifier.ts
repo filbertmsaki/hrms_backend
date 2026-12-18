@@ -24,6 +24,7 @@ export type AttendanceStatusClassifierInput = {
    * punches, or the HR status override when one was set.
    */
   legacyStatus: AttendanceDailyStatusEnum;
+  hasStatusOverride?: boolean;
   checkInAt: Date | null;
   checkOutAt: Date | null;
   scheduleStartAt: Date | null;
@@ -103,6 +104,15 @@ function mapPrimary(
   if (legacy === AttendanceDailyStatusEnum.NOT_TRACKED) {
     return AttendanceStatus.NOT_APPLICABLE;
   }
+  if (
+    input.checkInAt &&
+    !input.hasStatusOverride &&
+    (legacy === AttendanceDailyStatusEnum.PENDING ||
+      legacy === AttendanceDailyStatusEnum.ABSENT ||
+      legacy === AttendanceDailyStatusEnum.HALF_DAY)
+  ) {
+    return AttendanceStatus.PRESENT;
+  }
   if (legacy === AttendanceDailyStatusEnum.HALF_DAY)
     return AttendanceStatus.HALF_DAY;
   if (legacy === AttendanceDailyStatusEnum.PENDING) {
@@ -119,6 +129,9 @@ function mapPrimary(
       : AttendanceStatus.UNDETERMINED;
   }
   if (legacy === AttendanceDailyStatusEnum.ABSENT) {
+    if (input.hasStatusOverride) {
+      return AttendanceStatus.ABSENT;
+    }
     if (hasAnyPunch && input.absenceThresholdPassed) {
       return AttendanceStatus.ABSENT;
     }

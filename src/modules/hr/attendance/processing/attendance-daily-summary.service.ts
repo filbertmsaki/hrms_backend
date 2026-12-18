@@ -164,7 +164,7 @@ type SummaryCalculationResult = {
 @Injectable()
 export class AttendanceDailySummaryService {
   private readonly logger = new Logger(AttendanceDailySummaryService.name);
-  private readonly calculationVersion = 6;
+  private readonly calculationVersion = 7;
   private readonly duplicatePunchThresholdMs = 60 * 1000;
   private readonly preShiftWindowHours = 12;
   private readonly postShiftWindowHours = 12;
@@ -745,6 +745,8 @@ export class AttendanceDailySummaryService {
     const cutoffPassed =
       processingClosesAt !== null && now.getTime() >= processingClosesAt;
     const absenceThreshold = this.configuredAbsenceThreshold(schedule);
+    const absenceThresholdPassed =
+      absenceThreshold !== null && now.getTime() >= absenceThreshold;
     const cutoffPassedForCalculation = cutoffPassed && !pendingReview;
     const manuallyMarkedAbsent =
       activeAdjustment?.statusOverride === AttendanceDailyStatusEnum.ABSENT;
@@ -1002,6 +1004,10 @@ export class AttendanceDailySummaryService {
           ? (summaryValues.flags
               .recalculatedStatus as AttendanceDailyStatusEnum)
           : summaryValues.attendanceStatus,
+      hasStatusOverride:
+        Boolean(activeAdjustment?.statusOverride) &&
+        summaryValues.attendanceStatus !==
+          AttendanceDailyStatusEnum.MANUAL_CORRECTION,
       checkInAt: summaryValues.checkInAt,
       checkOutAt: summaryValues.checkOutAt,
       scheduleStartAt: schedule.scheduleStartAt,
@@ -1014,8 +1020,7 @@ export class AttendanceDailySummaryService {
       autoAbsentIfNoCheckin:
         schedule.autoAbsentIfNoCheckin || manuallyMarkedAbsent,
       cutoffPassed: cutoffPassed || manuallyMarkedAbsent,
-      absenceThresholdPassed:
-        absenceThreshold !== null && now.getTime() >= absenceThreshold,
+      absenceThresholdPassed,
       pendingReview: pendingReview && !manuallyMarkedAbsent,
       arrivalCutoffPassed: schedule.scheduleStartAt
         ? hasArrivalGracePassed(
@@ -1035,6 +1040,11 @@ export class AttendanceDailySummaryService {
       attendanceExempt: isAttendanceExempt,
     });
 
+    // Keep the composite policy result provisional until its absence cutoff.
+    const legacyAbsencePending =
+      summaryValues.attendanceStatus === AttendanceDailyStatusEnum.ABSENT &&
+      statusDimensions.primaryStatus !== AttendanceStatus.ABSENT &&
+      !(summaryValues.checkInAt && (cutoffPassed || absenceThresholdPassed));
     const payload = {
       companyId,
       branchId: schedule.branchId,
@@ -1053,11 +1063,9 @@ export class AttendanceDailySummaryService {
       workMinutes: summaryValues.workMinutes,
       breakMinutes: summaryValues.breakMinutes,
       overtimeMinutes: summaryValues.overtimeMinutes,
-      attendanceStatus:
-        summaryValues.attendanceStatus === AttendanceDailyStatusEnum.ABSENT &&
-        statusDimensions.primaryStatus !== AttendanceStatus.ABSENT
-          ? AttendanceDailyStatusEnum.PENDING
-          : summaryValues.attendanceStatus,
+      attendanceStatus: legacyAbsencePending
+        ? AttendanceDailyStatusEnum.PENDING
+        : summaryValues.attendanceStatus,
       primaryStatus: statusDimensions.primaryStatus,
       punchStatus: statusDimensions.punchStatus,
       arrivalStatus: statusDimensions.arrivalStatus,
@@ -1442,11 +1450,16 @@ export class AttendanceDailySummaryService {
       .where('summary.company_id IN (:...companyIds)', { companyIds })
       .andWhere('summary.finalized_at IS NULL')
       .andWhere(
-        `(summary.punch_status IN ('IN_PROGRESS','NOT_YET_CHECKED_IN','PENDING_REVIEW') OR summary.primary_status = :pending
-          OR summary.primary_status = :legacyWaiting)`,
+        `(summary.punch_status IN ('IN_PROGRESS','NOT_YET_CHECKED_IN','PENDING_REVIEW')
+          OR summary.primary_status IN ('PENDING','NOT_YET_CHECKED_IN')
+          OR (summary.check_in_at IS NOT NULL AND (
+            (summary.primary_status = 'PRESENT' AND summary.attendance_status = 'PENDING')
+            OR (summary.calculation_version < :calculationVersion
+              AND summary.attendance_date >= (CAST(:now AS timestamptz) AT TIME ZONE summary.timezone)::date - 1
+              AND COALESCE(summary.primary_status, summary.attendance_status::text) IN ('ABSENT','HALF_DAY','PENDING'))
+          )))`,
         {
-          pending: AttendanceStatus.PENDING,
-          legacyWaiting: AttendanceStatus.NOT_YET_CHECKED_IN,
+          calculationVersion: this.calculationVersion,
         },
       )
       .andWhere(

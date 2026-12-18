@@ -19,6 +19,11 @@ import { Position } from '../../positions/entities/position.entity';
 import { addDaysToDateOnly } from '../../shared/hr.utils';
 import { HrAccessService } from '../../shared/hr-access.service';
 import {
+  EmployeeCategory,
+  matchesEmploymentPolicyType,
+  WorkingArrangement,
+} from '../../shared/employment-classification';
+import {
   NewSalaryStructureVersionDto,
   RetireSalaryStructureDto,
   SalaryStructureLineDto,
@@ -97,10 +102,14 @@ export function structureEligibilityProblem(
   structure: SalaryStructure,
   employmentType: Employee['employment_type'],
   positionId: number | null,
+  matchesClassification?: boolean,
 ) {
   if (
     structure.eligibleEmploymentType &&
-    structure.eligibleEmploymentType !== employmentType
+    !(
+      matchesClassification ??
+      structure.eligibleEmploymentType === employmentType
+    )
   )
     return `Salary structure ${structure.code} is restricted to ${structure.eligibleEmploymentType.replace(/_/g, ' ')} employees.`;
   if (
@@ -125,13 +134,14 @@ export async function assertStructureEligibility(
         ? ((await resolveEmployeePayrollAssignment(manager, employee, date))
             .position?.id ?? null)
         : null;
-  const employmentType = structure.eligibleEmploymentType
-    ? (await loadSalaryStructureEmploymentTypes(manager, employee)).on(date)
-    : employee.employment_type;
+  const employmentTypes = structure.eligibleEmploymentType
+    ? await loadSalaryStructureEmploymentTypes(manager, employee)
+    : null;
   const problem = structureEligibilityProblem(
     structure,
-    employmentType,
+    employmentTypes?.on(date) ?? employee.employment_type,
     positionId,
+    employmentTypes?.matches(date, structure.eligibleEmploymentType),
   );
   if (problem) throw new BadRequestException(problem);
 }
@@ -144,22 +154,50 @@ export async function loadSalaryStructureEmploymentTypes(
     {
       date: string;
       prior_type: Employee['employment_type'] | null;
-      new_type: Employee['employment_type'];
+      new_type: Employee['employment_type'] | null;
+      employee_category: EmployeeCategory | null;
+      working_arrangement: WorkingArrangement | null;
+      source: 'movement' | 'classification';
     }[]
   >(
     `SELECT movement.effective_date::text AS date, change.old_value->>'value' AS prior_type,
-        change.new_value->>'value' AS new_type
+        change.new_value->>'value' AS new_type, NULL AS employee_category,
+        NULL AS working_arrangement, 'movement' AS source, movement.id
       FROM employee_movements movement JOIN employee_movement_changes change ON change.movement_id = movement.id
       WHERE movement.company_id = $1 AND movement.employee_id = $2 AND movement.status = 'APPLIED'
         AND change.field = 'EMPLOYMENT_TYPE' AND change.new_value->>'value' IS NOT NULL
-      ORDER BY movement.effective_date, movement.id`,
+      UNION ALL
+      SELECT event.effective_date::text, NULL, NULL, event.new_values->>'employee_category',
+        event.new_values->>'working_arrangement', 'classification', event.id
+      FROM employee_employment_events event
+      WHERE event.company_id = $1 AND event.employee_id = $2 AND event.event_type = 'CLASSIFICATION_CHANGED'
+      ORDER BY date, id`,
     [employee.company_id, employee.id],
   );
+  const movements = changes.filter(({ source }) => source !== 'classification');
+  const classifications = changes.filter(
+    ({ source }) => source === 'classification',
+  );
+  const on = (date: string) =>
+    movements.findLast((change) => change.date <= date)?.new_type ??
+    movements[0]?.prior_type ??
+    employee.employment_type;
   return {
-    on: (date: string) =>
-      changes.findLast((change) => change.date <= date)?.new_type ??
-      changes[0]?.prior_type ??
-      employee.employment_type,
+    on,
+    matches: (date: string, selector?: string | null) => {
+      const classification = classifications.findLast(
+        (change) => change.date <= date,
+      );
+      return matchesEmploymentPolicyType(selector, {
+        employment_type: on(date),
+        employee_category:
+          classification?.employee_category ??
+          (classifications.length ? null : employee.employee_category),
+        working_arrangement:
+          classification?.working_arrangement ??
+          (classifications.length ? null : employee.working_arrangement),
+      });
+    },
     during: (from: string, to: string) => [
       ...new Set(
         changes
@@ -870,11 +908,9 @@ export class SalaryStructuresService {
               id: salary.employee_id,
               company_id: structure.companyId,
             });
-          const employmentType = version.eligibleEmploymentType
-            ? (await loadSalaryStructureEmploymentTypes(manager, employee)).on(
-                cursor,
-              )
-            : employee.employment_type;
+          const employmentTypes = version.eligibleEmploymentType
+            ? await loadSalaryStructureEmploymentTypes(manager, employee)
+            : null;
           const positionId = version.eligiblePositionId
             ? ((
                 await resolveEmployeePayrollAssignment(
@@ -884,7 +920,14 @@ export class SalaryStructuresService {
                 )
               ).position?.id ?? null)
             : null;
-          if (structureEligibilityProblem(version, employmentType, positionId))
+          if (
+            structureEligibilityProblem(
+              version,
+              employmentTypes?.on(cursor) ?? employee.employment_type,
+              positionId,
+              employmentTypes?.matches(cursor, version.eligibleEmploymentType),
+            )
+          )
             break;
         }
         if (

@@ -122,6 +122,7 @@ describe('Automatic attendance pipeline against PostgreSQL', () => {
           lateAfterMinutes: 10,
           halfDayAfterMinutes: policy.half_day_after_minutes,
           absentAfterMinutes: policy.absent_after_minutes,
+          halfDayWorkMinutes: 240,
           graceInMinutes: 10,
           graceOutMinutes: 0,
           earlyLeaveAfterMinutes: 0,
@@ -205,6 +206,19 @@ describe('Automatic attendance pipeline against PostgreSQL', () => {
       { applyDueEdits: jest.fn() } as never,
       { syncAttendance: jest.fn() } as never,
     );
+    jest.useFakeTimers({
+      doNotFake: [
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+        'setImmediate',
+        'clearImmediate',
+        'nextTick',
+        'queueMicrotask',
+        'performance',
+      ],
+    });
   });
 
   afterEach(async () => {
@@ -240,20 +254,44 @@ describe('Automatic attendance pipeline against PostgreSQL', () => {
       ],
     );
 
-  it('creates daily records, recovers a previous-day device punch, honors review, and converges after late punches', async () => {
-    jest.useFakeTimers({
-      doNotFake: [
-        'setTimeout',
-        'clearTimeout',
-        'setInterval',
-        'clearInterval',
-        'setImmediate',
-        'clearImmediate',
-        'nextTick',
-        'queueMicrotask',
-        'performance',
-      ],
+  it('keeps an early arrival with an early checkout present through recalculation', async () => {
+    jest.setSystemTime(at(today, '08:00'));
+    await addMobile('07:58', 'CHECK_IN', 'APPROVED');
+    await cron.runIncrementalProcessing();
+    expect(await rowFor(today)).toMatchObject({
+      primaryStatus: 'PRESENT',
+      arrivalStatus: 'EARLY_ARRIVAL',
+      departureStatus: 'NOT_YET_CHECKED_OUT',
     });
+
+    jest.setSystemTime(at(today, '10:02'));
+    await addMobile('10:01', 'CHECK_OUT', 'APPROVED');
+    await cron.runIncrementalProcessing();
+    const expected = {
+      primaryStatus: 'PRESENT',
+      punchStatus: 'COMPLETE',
+      arrivalStatus: 'EARLY_ARRIVAL',
+      departureStatus: 'EARLY_DEPARTURE',
+    };
+    expect(await rowFor(today)).toMatchObject(expected);
+
+    await runner.query(
+      `UPDATE attendance_daily_summaries SET primary_status='ABSENT', calculation_version=6
+       WHERE company_id=$1 AND employee_id=$2 AND attendance_date=$3`,
+      [companyId, employeeId, today],
+    );
+    await cron.runIncrementalProcessing();
+    expect(await rowFor(today)).toMatchObject(expected);
+
+    jest.setSystemTime(at(today, '17:20'));
+    await cron.runIncrementalProcessing();
+    expect(await rowFor(today)).toMatchObject({
+      ...expected,
+      attendanceStatus: 'ABSENT',
+    });
+  });
+
+  it('creates daily records, recovers a previous-day device punch, honors review, and converges after late punches', async () => {
     jest.setSystemTime(at(today, '08:00'));
     await runner.query(
       `INSERT INTO hikvision_attendance_logs (company_id,employee_no,event_time,major,minor,event_key,raw_payload,source_timezone)
