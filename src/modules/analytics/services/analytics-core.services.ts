@@ -1,5 +1,8 @@
 import { PDF_STANDARD_MARGINS } from '../../../common/pdf/hr-document-kit';
-import { getYtdForCompany, openingBalanceV2 } from '../../hr/payroll/opening-balances/payroll-ytd';
+import {
+  getYtdForCompany,
+  openingBalanceV2,
+} from '../../hr/payroll/opening-balances/payroll-ytd';
 import {
   BadRequestException,
   ForbiddenException,
@@ -6111,9 +6114,17 @@ export class AnalyticsStatutoryReportService {
       period,
     );
     const results = statutoryFilingSnapshot(source, period);
-    const openingReconciliation = await openingBalanceV2(this.dataSource,companyId)
-      ? await getYtdForCompany(this.dataSource,companyId,period.taxYear.year,period.dateTo,
-        {from:period.dateFrom,openingOnly:true,groupCompany:true})
+    const openingReconciliation = (await openingBalanceV2(
+      this.dataSource,
+      companyId,
+    ))
+      ? await getYtdForCompany(
+          this.dataSource,
+          companyId,
+          period.taxYear.year,
+          period.dateTo,
+          { from: period.dateFrom, openingOnly: true, groupCompany: true },
+        )
       : [];
     const snapshot = {
       report_code: period.reportCode,
@@ -6124,7 +6135,9 @@ export class AnalyticsStatutoryReportService {
         ? CONTRIBUTION_FILING_SOURCE_POLICY
         : STATUTORY_FILING_SOURCE_POLICY,
       export_details_version: 1,
-      ...(openingReconciliation.length && { opening_reconciliation:openingReconciliation }),
+      ...(openingReconciliation.length && {
+        opening_reconciliation: openingReconciliation,
+      }),
       ...results,
     };
     const run = await this.repository.save(

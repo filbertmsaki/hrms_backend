@@ -301,7 +301,11 @@ export class OpeningBalanceWorkflowService {
       throw new BadRequestException(
         'Choose the go-live period and whether to enable opening balances.',
       );
-    const tolerance = String(body.tolerance ?? '1000');
+    const value = body.tolerance ?? '1000';
+    const tolerance =
+      typeof value === 'string' || typeof value === 'number'
+        ? String(value)
+        : '';
     if (!/^\d{1,16}(?:\.\d{1,2})?$/.test(tolerance))
       throw new BadRequestException('Enter a valid variance tolerance.');
     return this.opening.db.transaction(async (manager) => {

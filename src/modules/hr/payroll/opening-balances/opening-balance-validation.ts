@@ -491,7 +491,7 @@ export function validateOpeningEmployee(
         'Keep one row for each loan.',
       );
     usedReferences.add(key);
-    const type = String(loan.loan_type ?? '')
+    const type = (typeof loan.loan_type === 'string' ? loan.loan_type : '')
       .trim()
       .toUpperCase()
       .replaceAll(' ', '_')
@@ -509,9 +509,13 @@ export function validateOpeningEmployee(
         amount(loan[field], field, report, !nullableMoney.has(field)),
       ]),
     ) as Record<(typeof loanMoney)[number], string | null>;
-    const toggle = String(loan.continue_deducting ?? '')
-      .trim()
-      .toLowerCase();
+    const continueDeducting = loan.continue_deducting;
+    const toggle =
+      typeof continueDeducting === 'boolean'
+        ? String(continueDeducting)
+        : typeof continueDeducting === 'string'
+          ? continueDeducting.trim().toLowerCase()
+          : '';
     const deduct = ['true', 'yes'].includes(toggle);
     if (!['true', 'yes', 'false', 'no'].includes(toggle))
       report(
@@ -570,11 +574,12 @@ export function validateOpeningEmployee(
   const usedLeaveTypes = new Set<number>();
   const leave = (input.leave ?? []).map((entry) => {
     const report = emit('Leave', entry.row);
-    const type = context.leaveTypes.get(
-      String(entry.leave_type_id ?? entry.leave_type ?? '')
-        .trim()
-        .toLowerCase(),
-    );
+    const leaveType = entry.leave_type_id ?? entry.leave_type;
+    const key =
+      typeof leaveType === 'number' || typeof leaveType === 'string'
+        ? String(leaveType).trim().toLowerCase()
+        : '';
+    const type = context.leaveTypes.get(key);
     if (type == null)
       report(
         'leave_type_id',

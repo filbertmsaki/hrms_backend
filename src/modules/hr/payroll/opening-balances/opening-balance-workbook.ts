@@ -114,7 +114,9 @@ export type ParsedWorkbook = {
   issues: Issue[];
 };
 
-function plain(value: ExcelJS.CellValue): unknown {
+function plain(
+  value: ExcelJS.CellValue,
+): string | number | boolean | null | undefined {
   if (value instanceof Date) return value.toISOString().slice(0, 10);
   if (value && typeof value === 'object') {
     if ('richText' in value)
@@ -268,7 +270,11 @@ export function parseOpeningWorkbook(
         return;
       if (isExample(name, raw, rowNumber)) return;
       count++;
-      const employeeNo = String(input.employee_no ?? '').trim();
+      const employeeNo =
+        typeof input.employee_no === 'string' ||
+        typeof input.employee_no === 'number'
+          ? String(input.employee_no).trim()
+          : '';
       if (!employeeNo) {
         issues.push(
           validationIssue(
@@ -470,7 +476,12 @@ export async function generateOpeningWorkbook(options: TemplateOptions = {}) {
           return;
         if (name !== 'Opening_Balances' && field === 'employee_name') return;
         const value = entry[field];
-        if (value == null) return;
+        if (
+          typeof value !== 'string' &&
+          typeof value !== 'number' &&
+          typeof value !== 'boolean'
+        )
+          return;
         const cell = row.getCell(column + 1);
         if (field === 'start_date' && typeof value === 'string')
           cell.value = new Date(value + 'T00:00:00Z');

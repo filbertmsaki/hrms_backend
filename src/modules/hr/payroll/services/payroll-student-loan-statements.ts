@@ -31,7 +31,12 @@ export async function loadStudentLoanLimits(
 ) {
   if (!membershipIds.length) return {};
   const rows = await manager.query<
-    { scheme_code: string; id: number; remaining: string; installment: string | null }[]
+    {
+      scheme_code: string;
+      id: number;
+      remaining: string;
+      installment: string | null;
+    }[]
   >(
     `WITH latest AS (
       SELECT DISTINCT ON (member.scheme_code) member.scheme_code, member.effective_from, member.effective_to, statement.*,
@@ -89,7 +94,7 @@ export async function loadStudentLoanLimits(
   return Object.fromEntries(
     rows.map(({ scheme_code, id, remaining, installment }) => [
       scheme_code,
-      { id, remaining, ...(installment!=null && { installment }) },
+      { id, remaining, ...(installment != null && { installment }) },
     ]),
   );
 }

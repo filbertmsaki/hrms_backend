@@ -40,7 +40,7 @@ const fatalCodes = new Set([
   'WORKBOOK_PERIOD',
 ]);
 const modes = ['REPLACE', 'ADD_NEW', 'VALIDATE_ONLY'];
-type Summary = {
+export type Summary = {
   read: number;
   valid: number;
   warnings: number;
@@ -109,14 +109,21 @@ export class OpeningBalanceImportService {
   }
 
   private publicResult(job: Job) {
-    const { rows: _rows, ...result } = job.result ?? {};
+    const result = job.result;
     return {
       id: job.id,
       batchId: job.batch_id,
       filename: job.filename,
       status: job.status,
       progress: job.progress,
-      ...result,
+      ...(result && {
+        sheets: result.sheets,
+        templateVersion: result.templateVersion,
+        settings: result.settings,
+        issues: result.issues,
+        summary: result.summary,
+        saved: result.saved,
+      }),
       preview:
         job.result?.rows.slice(0, 50).map(({ employeeNo, ytd }) => ({
           employeeNo,
@@ -308,8 +315,8 @@ export class OpeningBalanceImportService {
 
   async apply(actor: AuthenticatedUser, id: string, input: Input) {
     const { companyId, membershipId } = this.opening.scope(actor, [obPrepare]);
-    const mode = String(input.mode ?? '');
-    if (!modes.includes(mode))
+    const { mode } = input;
+    if (typeof mode !== 'string' || !modes.includes(mode))
       throw new BadRequestException('Choose an import mode.');
     if (mode === 'VALIDATE_ONLY') return this.status(actor, id);
     return this.opening.db.transaction(async (manager) => {

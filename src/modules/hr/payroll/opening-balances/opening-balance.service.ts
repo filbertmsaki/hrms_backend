@@ -53,6 +53,51 @@ type Period = {
   end_date: string;
   name: string;
 };
+export type BatchListRow = Batch & {
+  rows: number | null;
+  errors: number | null;
+  warnings: number | null;
+  preparer_name: string;
+  reversal_batch_id: number | null;
+};
+export type WorkspaceSettings = {
+  opening_balance_v2: boolean;
+  opening_period_start: string | null;
+  variance_tolerance: string;
+  go_live_period_id: number | null;
+  waived: boolean;
+};
+export type RosterRow = Pick<
+  Employee,
+  'id' | 'employee_no' | 'first_name' | 'last_name' | 'hire_date' | 'exit_date'
+> & {
+  department_id: number | null;
+  department_name: string | null;
+  ytd_id: number | null;
+  gross: string | null;
+  paye: string | null;
+  net_pay: string | null;
+  validation_status: 'OK' | 'WARN' | 'ERROR' | null;
+};
+export type RosterCounts = {
+  all: number;
+  active: number;
+  loaded: number;
+  not_loaded: number;
+  ok: number;
+  warn: number;
+  error: number;
+  gross: string;
+  paye: string;
+  net_pay: string;
+};
+export type AuditChange = {
+  field: string;
+  old_value: unknown;
+  new_value: unknown;
+  reason: string;
+  actor_name: string;
+};
 type ChildTable = 'ob_loans' | 'ob_leave';
 type StatutoryVersion = {
   code: string;
@@ -204,7 +249,7 @@ export class OpeningBalanceService {
     if (status && !states.includes(status))
       throw new BadRequestException('Invalid opening balance status.');
     const [batches, periods, [settings]] = await Promise.all([
-      this.db.query(
+      this.db.query<BatchListRow[]>(
         `
         SELECT ${selectBatch}, stats.rows, stats.errors, stats.warnings,
           concat_ws(' ', maker.first_name, maker.last_name) AS preparer_name,
@@ -233,7 +278,7 @@ export class OpeningBalanceService {
             start_date,id LIMIT 200`,
         [companyId],
       ),
-      this.db.query(
+      this.db.query<WorkspaceSettings[]>(
         `
         SELECT COALESCE(o.opening_balance_v2,false) AS opening_balance_v2,
           p.opening_period_start::text, COALESCE(o.variance_tolerance,1000)::text AS variance_tolerance,
@@ -379,14 +424,14 @@ export class OpeningBalanceService {
         AND ($4='' OR strpos(lower(concat_ws(' ',e.employee_no,e.first_name,e.last_name)),lower($4))>0)
         AND ($5::int IS NULL OR e.primary_department_id=$5)`;
     const [rows, [counts], departments] = await Promise.all([
-      this.db.query(
+      this.db.query<RosterRow[]>(
         `
         SELECT ${selectRoster},y.id AS ytd_id,y.gross,y.paye,y.net_pay,y.validation_status
         ${base} AND ($6='ALL' OR COALESCE(y.validation_status,'NOT_LOADED')=$6)
         ORDER BY e.employee_no,e.id OFFSET $7 LIMIT 25`,
         [...params, status, (page - 1) * 25],
       ),
-      this.db.query(
+      this.db.query<RosterCounts[]>(
         `
         SELECT count(*)::int AS "all", count(*) FILTER (WHERE ${activeOn('e', '$3::date')})::int AS active,
           count(y.id)::int AS loaded,
@@ -400,7 +445,7 @@ export class OpeningBalanceService {
         ${base}`,
         [...params, status],
       ),
-      this.db.query(
+      this.db.query<{ id: number; name: string }[]>(
         'SELECT id,name FROM departments WHERE company_id=$1 ORDER BY name,id',
         [companyId],
       ),
@@ -424,7 +469,15 @@ export class OpeningBalanceService {
     const [input] = await this.storedInputs(this.db.manager, batch, [
       employeeId,
     ]);
-    const audit = await this.db.query(
+    const audit = await this.db.query<
+      (AuditChange & {
+        id: string;
+        entity: string;
+        entity_id: number;
+        user_id: number;
+        at: Date;
+      })[]
+    >(
       `
       SELECT a.id,a.entity,a.entity_id,a.field,a.old_value,a.new_value,a.reason,
         a.created_by AS user_id,a.created_at AS at,concat_ws(' ',u.first_name,u.last_name) AS actor_name
@@ -955,14 +1008,21 @@ export class OpeningBalanceService {
           'SELECT field,filed_amount,evidence FROM ob_reconciliation WHERE (company_id,batch_id)=($1,$2)',
           [batch.company_id, batch.id],
         ),
-        manager.query(
+        manager.query<
+          {
+            months_covered: number | null;
+            employees: number;
+            gross: string;
+            paye: string;
+          }[]
+        >(
           `
         SELECT months_covered,count(*)::int AS employees,COALESCE(sum(gross),0)::text AS gross,
           COALESCE(sum(paye),0)::text AS paye FROM ob_employee_ytd
         WHERE (company_id,batch_id)=($1,$2) GROUP BY months_covered ORDER BY months_covered`,
           [batch.company_id, batch.id],
         ),
-        manager.query(
+        manager.query<(AuditChange & { created_at: Date })[]>(
           `
         SELECT a.field,a.old_value,a.new_value,a.reason,a.created_at,
           concat_ws(' ',u.first_name,u.last_name) AS actor_name
@@ -1025,10 +1085,12 @@ export class OpeningBalanceService {
         );
       const seen = new Set<string>();
       for (const row of rows) {
-        const field = String(row.field ?? '');
-        const amount = String(row.filed_amount ?? '')
-          .trim()
-          .replaceAll(',', '');
+        const field = typeof row.field === 'string' ? row.field : '';
+        const amount =
+          typeof row.filed_amount === 'number' ||
+          typeof row.filed_amount === 'string'
+            ? String(row.filed_amount).trim().replaceAll(',', '')
+            : '';
         const evidence =
           typeof row.evidence === 'string' ? row.evidence.trim() : '';
         if (

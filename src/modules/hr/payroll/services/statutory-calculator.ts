@@ -194,7 +194,10 @@ export type StatutoryEmployeeContext = {
   pensionMembershipDate?: string;
   loanBeneficiary: boolean;
   loanSchemeCodes?: string[];
-  studentLoanLimits?: Record<string, { id: number; remaining: string; installment?: string }>;
+  studentLoanLimits?: Record<
+    string,
+    { id: number; remaining: string; installment?: string }
+  >;
   employmentType?: string | null;
   taxResidencyCode?: string | null;
   employmentTaxCategory?: string | null;
@@ -765,8 +768,12 @@ export function calculateStatutoryObligations(
         ? context.studentLoanLimits?.[scheme.schemeCode]
         : undefined;
     const employee = limit
-      ? PayrollMoney.min(nonnegative(amounts.employee),
-          limit.installment == null ? limit.remaining : PayrollMoney.min(limit.remaining,limit.installment))
+      ? PayrollMoney.min(
+          nonnegative(amounts.employee),
+          limit.installment == null
+            ? limit.remaining
+            : PayrollMoney.min(limit.remaining, limit.installment),
+        )
       : amounts.employee;
     const result = line(
       scheme,
