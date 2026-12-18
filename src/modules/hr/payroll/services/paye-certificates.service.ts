@@ -107,6 +107,7 @@ export class PayeCertificatesService {
       { report_code: 'PAYE', date_from: from, date_to: through },
       today,
     );
+    const includeOpening = await openingBalanceV2(manager, employee.company_id);
     const rows = await loadStatutoryFilingSource(
       manager,
       employee.company_id,
@@ -114,17 +115,41 @@ export class PayeCertificatesService {
       employee.id,
     );
     const { lines, issues } = statutoryFilingSnapshot(rows, period);
-    const opening = await openingBalanceV2(manager,employee.company_id)
-      ? await getYtd(manager,employee.company_id,employee.id,dto.year,through,{from,currency:'TZS',openingOnly:true})
+    const opening = includeOpening
+      ? await getYtd(
+          manager,
+          employee.company_id,
+          employee.id,
+          dto.year,
+          through,
+          {
+            from,
+            currency: 'TZS',
+            openingOnly: true,
+          },
+        )
       : [];
-    if (opening.some((row) => row.partialOpening || (row.openingEntries>0 &&
-      (row.gross==null || row.paye==null || row.non_cash_benefits==null))))
-      throw new ConflictException('Verify the historical gross, benefits and withholding evidence before preparing this certificate.');
+    if (
+      opening.some(
+        (row) =>
+          row.partialOpening ||
+          (row.openingEntries > 0 &&
+            (row.gross == null ||
+              row.paye == null ||
+              row.non_cash_benefits == null)),
+      )
+    )
+      throw new ConflictException(
+        'Verify the historical gross, benefits and withholding evidence before preparing this certificate.',
+      );
     if (issues.length || lines.some(({ gross_pay }) => gross_pay == null))
       throw new ConflictException(
         'Resolve missing salary payments, gross allocations or withholding reviews for this employee first.',
       );
-    if ((!lines.length && !opening.some((row) => row.openingEntries>0)) || lines.some(({ currency }) => currency !== 'TZS'))
+    if (
+      (!lines.length && !opening.some((row) => row.openingEntries > 0)) ||
+      lines.some(({ currency }) => currency !== 'TZS')
+    )
       throw new ConflictException(
         'Verified TZS payment and withholding records are required for this certificate.',
       );
@@ -135,22 +160,26 @@ export class PayeCertificatesService {
       currency: 'TZS',
       gross_payments: PayrollMoney.add(
         ...lines.map(({ gross_pay }) => gross_pay),
-        ...opening.map(({gross}) => gross),
+        ...opening.map(({ gross }) => gross),
       ),
       non_cash_benefits: PayrollMoney.add(
         ...lines.map(({ non_cash_benefits }) => non_cash_benefits),
-        ...opening.map(({non_cash_benefits}) => non_cash_benefits),
+        ...opening.map(({ non_cash_benefits }) => non_cash_benefits),
       ),
       paye_withheld: PayrollMoney.add(
         ...lines.map(({ employee_amount }) => employee_amount),
-        ...opening.map(({paye}) => paye),
+        ...opening.map(({ paye }) => paye),
       ),
       payment_sources: lines.length,
     };
     return {
       ...evidence,
       evidence_hash: createHash('sha256')
-        .update(JSON.stringify(opening.length ? [evidence, lines, opening] : [evidence, lines]))
+        .update(
+          JSON.stringify(
+            opening.length ? [evidence, lines, opening] : [evidence, lines],
+          ),
+        )
         .digest('hex'),
     };
   }

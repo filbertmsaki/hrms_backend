@@ -38,11 +38,11 @@ type YtdOptions = {
 };
 
 export async function openingBalanceV2(db: Queryable, companyId: number) {
-  const [{ enabled }] = await db.query<{ enabled: boolean }[]>(
-    'SELECT EXISTS (SELECT 1 FROM ob_company_settings WHERE company_id=$1 AND opening_balance_v2) AS enabled',
+  const [settings] = await db.query<{ enabled: boolean }[]>(
+    'SELECT opening_balance_v2 AS enabled FROM ob_company_settings WHERE company_id=$1',
     [companyId],
   );
-  return enabled;
+  return settings?.enabled === true;
 }
 
 const nativeFields: Partial<Record<Amount, string>> = {
@@ -70,15 +70,16 @@ const nativeFields: Partial<Record<Amount, string>> = {
   non_cash_benefits: 'y.non_taxable_benefits',
 };
 const legacyFields: Partial<Record<Amount, string>> = {
-  gross: 'l.amount',
-  taxable: "(l.detail#>>'{ytd,taxable}')::numeric",
-  net: "(l.detail#>>'{ytd,net}')::numeric",
-  paye: "(l.detail#>>'{ytd,paye}')::numeric",
-  deductions: "(l.detail#>>'{ytd,deductions}')::numeric",
+  gross: 'COALESCE(migrated.gross,l.amount)',
+  taxable: "COALESCE(migrated.taxable,(l.detail#>>'{ytd,taxable}')::numeric)",
+  net: "COALESCE(migrated.net,(l.detail#>>'{ytd,net}')::numeric)",
+  paye: "COALESCE(migrated.paye,(l.detail#>>'{ytd,paye}')::numeric)",
+  deductions:
+    "COALESCE(migrated.deductions,(l.detail#>>'{ytd,deductions}')::numeric)",
   employee_contributions:
-    "(l.detail#>>'{ytd,employee_contributions}')::numeric",
+    "COALESCE(migrated.employee_contributions,(l.detail#>>'{ytd,employee_contributions}')::numeric)",
   employer_contributions:
-    "(l.detail#>>'{ytd,employer_contributions}')::numeric",
+    "COALESCE(migrated.employer_contributions,(l.detail#>>'{ytd,employer_contributions}')::numeric)",
 };
 const processedFields: Partial<Record<Amount, string>> = {
   gross: "(j.payload->>'grossSalary')::numeric",
@@ -148,9 +149,12 @@ export function getYtdForCompany(
         AND slot.reversal_batch_id IS NULL
         AND ($4::int[] IS NULL OR y.employee_id=ANY($4)) AND ($5::text IS NULL OR b.currency=$5)
       UNION ALL
-      SELECT l.employee_id,l.currency,(l.detail->>'coverage_from')::date,l.source_on,${selectAmounts(legacyFields)}
+      SELECT l.employee_id,l.currency,COALESCE(migrated.coverage_from,(l.detail->>'coverage_from')::date),
+        COALESCE(migrated.source_on,l.source_on),${selectAmounts(legacyFields)}
       FROM payroll_cutover_lines l JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
       CROSS JOIN flags
+      LEFT JOIN ob_legacy_ytd_sources migrated ON flags.enabled AND
+        (migrated.company_id,migrated.legacy_line_id)=(l.company_id,l.id)
       WHERE l.company_id=$1 AND b.status='POSTED' AND l.kind='YTD'
         AND ($4::int[] IS NULL OR l.employee_id=ANY($4)) AND ($5::text IS NULL OR l.currency=$5)
         AND NOT EXISTS (

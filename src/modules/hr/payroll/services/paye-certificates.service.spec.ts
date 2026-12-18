@@ -92,6 +92,30 @@ function fixture() {
 }
 
 describe('PAYE certificate evidence', () => {
+  it('adds eligible opening amounts to verified withholding evidence', async () => {
+    const { service, query } = fixture();
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('candidate_runs')) return [payments];
+      if (sql.includes('WITH flags'))
+        return [
+          {
+            openingEntries: 1,
+            partialOpening: false,
+            gross: '500.00',
+            paye: '49.00',
+            non_cash_benefits: '10.00',
+          },
+        ];
+      return [{ enabled: true }];
+    });
+    const preview = await service.preview(actor(21), employee.id, { year });
+    expect(preview).toMatchObject({
+      gross_payments: '1500.00',
+      non_cash_benefits: '30.00',
+      paye_withheld: '300.00',
+    });
+  });
+
   it('uses the reconciled withholding and rejects changed payment evidence on upload', async () => {
     const { service, query, audit } = fixture();
     const preview = await service.preview(actor(21), employee.id, { year });
