@@ -382,6 +382,11 @@ export async function validateCutover(
         AND COALESCE(p.statement_end,((p.period||'-01')::date+interval '1 month - 1 day')::date)>=i.coverage_from
         AND COALESCE(p.statement_start,(p.period||'-01')::date)<=i.source_on)
         THEN 'Coverage overlaps a prepared or published payslip already in HRMS.' END),
+      (CASE WHEN i.kind='YTD' AND EXISTS(SELECT 1 FROM ob_employee_ytd_locks l
+        JOIN ob_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+        WHERE (l.company_id,l.employee_id)=($1,i.employee_id) AND l.payroll_year=extract(year FROM i.source_on)
+          AND l.reversal_batch_id IS NULL AND b.status='LOCKED' AND b.source<>'MIGRATED')
+        THEN 'This employee already has locked opening balances for the year.' END),
       (CASE WHEN (i.kind='HOLD' AND EXISTS(SELECT 1 FROM payroll_wage_adjustments w WHERE w.company_id=$1
         AND w.employee_id=i.employee_id AND w.reference=i.source_reference AND w.status<>'CANCELLED')) OR
         (i.kind='ARREARS' AND EXISTS(SELECT 1 FROM payroll_arrears a WHERE a.company_id=$1 AND a.employee_id=i.employee_id

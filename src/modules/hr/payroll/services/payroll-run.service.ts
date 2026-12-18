@@ -121,6 +121,7 @@ import {
 import { PayrollAuditService } from './payroll-audit.service';
 import { PayrollArrearsService } from './payroll-arrears.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
+import { requireOpeningBalance } from '../opening-balances/opening-balance-workflow.service';
 import { synchronizePayrollLedger } from './payroll-ledger-posting';
 import {
   DEFAULT_PAYROLL_REFERENCE_FORMAT,
@@ -649,6 +650,7 @@ export class PayrollRunService {
         throw new ConflictException(
           'This period is before the first live payroll period.',
         );
+      await requireOpeningBalance(manager, companyId, periodId);
       if (
         automatic &&
         (settings.automaticPreparerId !== preparedBy ||
@@ -914,6 +916,7 @@ export class PayrollRunService {
       async (manager, period, run, memberId) => {
         if (period.status !== PayrollPeriodStatusEnum.PROCESSING)
           throw new ConflictException('Calculate payroll before locking it.');
+        await requireOpeningBalance(manager, period.companyId, period.id);
         const levels = await this.approvalLevels(manager, run);
         if (levels.some((level) => !level.decision))
           throw new ConflictException(

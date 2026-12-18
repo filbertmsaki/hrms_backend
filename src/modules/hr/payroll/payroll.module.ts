@@ -116,6 +116,11 @@ import {
 import { StatutoryConfigurationService } from './services/statutory-configuration.service';
 import { PayeCertificatesService } from './services/paye-certificates.service';
 import { PayeCertificatesController } from './controllers/paye-certificates.controller';
+import { OpeningBalanceController } from './opening-balances/opening-balance.controller';
+import { OpeningBalanceService } from './opening-balances/opening-balance.service';
+import { OpeningBalanceImportService } from './opening-balances/opening-balance-import.service';
+import { OpeningBalancePostingService } from './opening-balances/opening-balance-posting.service';
+import { OpeningBalanceWorkflowService } from './opening-balances/opening-balance-workflow.service';
 
 /** Every entity the payroll module owns. */
 export const PAYROLL_ENTITIES = [
@@ -190,6 +195,7 @@ export const PAYROLL_ENTITIES = [
     PayrollCutoverController,
     PayrollLedgerController,
     PayeCertificatesController,
+    OpeningBalanceController,
   ],
   providers: [
     EmployeePayrollSourceService,
@@ -231,6 +237,10 @@ export const PAYROLL_ENTITIES = [
     FinalSettlementPostingService,
     FinalSettlementService,
     FinalSettlementReportService,
+    OpeningBalanceService,
+    OpeningBalanceImportService,
+    OpeningBalancePostingService,
+    OpeningBalanceWorkflowService,
   ],
   exports: [
     PayrollAdjustmentJobsService,

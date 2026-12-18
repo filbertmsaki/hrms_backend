@@ -31,17 +31,26 @@ export async function loadStudentLoanLimits(
 ) {
   if (!membershipIds.length) return {};
   const rows = await manager.query<
-    { scheme_code: string; id: number; remaining: string }[]
+    { scheme_code: string; id: number; remaining: string; installment: string | null }[]
   >(
     `WITH latest AS (
-      SELECT DISTINCT ON (member.scheme_code) member.scheme_code, member.effective_from, member.effective_to, statement.*
+      SELECT DISTINCT ON (member.scheme_code) member.scheme_code, member.effective_from, member.effective_to, statement.*,
+        opening_loan.monthly_installment AS installment
       FROM employee_statutory_memberships member
       JOIN payroll_student_loan_statements statement ON statement.membership_id=member.id
+      LEFT JOIN ob_posting_effects effect ON effect.company_id=member.company_id AND effect.entity='HESLB'
+        AND effect.target_id=member.id AND effect.detail->>'entryId'=statement.id::text
+      LEFT JOIN ob_loans opening_loan ON (opening_loan.company_id,opening_loan.batch_id,opening_loan.id)=
+        (effect.company_id,effect.batch_id,effect.entity_id)
       WHERE member.company_id=$1 AND member.employee_id=$2 AND member.id=ANY($3::integer[])
         AND statement.balance_as_of <= $4
+        AND NOT EXISTS (
+          SELECT 1 FROM ob_batches reversal WHERE (reversal.company_id,reversal.reverses_batch_id)=(effect.company_id,effect.batch_id)
+            AND reversal.status='LOCKED'
+        )
       ORDER BY member.scheme_code, statement.balance_as_of DESC, statement.id DESC
     )
-    SELECT latest.scheme_code, latest.id,
+    SELECT latest.scheme_code, latest.id, latest.installment,
       GREATEST(0, latest.outstanding_amount - COALESCE(booked.amount, 0))::text AS remaining
     FROM latest LEFT JOIN LATERAL (
       SELECT SUM(amount) AS amount FROM (
@@ -78,9 +87,9 @@ export async function loadStudentLoanLimits(
     [companyId, employeeId, membershipIds, date],
   );
   return Object.fromEntries(
-    rows.map(({ scheme_code, id, remaining }) => [
+    rows.map(({ scheme_code, id, remaining, installment }) => [
       scheme_code,
-      { id, remaining },
+      { id, remaining, ...(installment!=null && { installment }) },
     ]),
   );
 }
