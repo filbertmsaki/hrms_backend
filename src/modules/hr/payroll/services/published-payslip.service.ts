@@ -50,6 +50,7 @@ import type {
   PayslipYtd,
 } from './payslip-issuance.types';
 import { payrollYear } from './payroll-period-settings';
+import { getYtd, openingBalanceV2, overlapsNativeOpening } from '../opening-balances/payroll-ytd';
 import { addDaysToDateOnly } from '../../shared/hr.utils';
 
 export type { FinanceSalaryLine } from '../entities/published-payslip.entity';
@@ -215,10 +216,14 @@ export class PublishedPayslipService {
         SELECT EXISTS(SELECT 1 FROM payroll_cutover_lines l
           JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
           WHERE (l.company_id,l.employee_id,l.currency)=($1,$2,$3) AND l.kind='YTD' AND b.status='POSTED'
-          AND l.source_on>=$4 AND (l.detail->>'coverage_from')::date<=$5) AS overlap`,
+          AND l.source_on>=$4 AND (l.detail->>'coverage_from')::date<=$5
+          AND NOT EXISTS (SELECT 1 FROM ob_legacy_ytd_sources s
+            JOIN ob_batches reversal ON (reversal.company_id,reversal.reverses_batch_id)=(s.company_id,s.batch_id)
+            JOIN ob_company_settings config ON config.company_id=s.company_id AND config.opening_balance_v2
+            WHERE (s.company_id,s.legacy_line_id)=(l.company_id,l.id) AND reversal.status='LOCKED')) AS overlap`,
         [companyId, employeeId, values.currency, statementStart, statementEnd],
       );
-      if (overlap)
+      if (overlap || await overlapsNativeOpening(manager,companyId,employeeId,values.currency,statementStart,statementEnd))
         throw new ConflictException(
           'This statement overlaps approved opening payroll balances.',
         );
@@ -754,10 +759,21 @@ export class PublishedPayslipService {
     return new Date(Date.UTC(year, number, 0)).toISOString().slice(0, 10);
   }
 
-  private yearToDate(row: PublishedPayslip) {
+  private async yearToDate(row: PublishedPayslip): Promise<PayslipYtd[]> {
     const through = row.statementEnd ?? this.monthEnd(row.period);
     const calendar = payrollYear(through, 1);
     const financial = payrollYear(through, row.financialYearStartMonth ?? 1);
+    if (await openingBalanceV2(this.dataSource,row.companyId)) {
+      return Promise.all(([
+        ['CALENDAR',calendar],['FINANCIAL',financial],
+      ] as const).map(async ([basis,window]) => {
+        const [total] = await getYtd(this.dataSource,row.companyId,row.employeeId,window.year,through,
+          { from:window.from,currency:row.currency });
+        return { basis,from:window.from,through,statements:total?.statements ?? 0,
+          openingEntries:total?.openingEntries ?? 0,gross:total?.gross ?? '0.00',taxable:total?.taxable ?? null,
+          paye:total?.paye ?? '0.00',employeeContributions:total?.employee_contributions ?? '0.00',net:total?.net ?? '0.00' };
+      }));
+    }
     return this.dataSource.query<PayslipYtd[]>(
       `
       WITH windows(basis,starts) AS (VALUES ('CALENDAR',$4::date),('FINANCIAL',$5::date)), entries AS (

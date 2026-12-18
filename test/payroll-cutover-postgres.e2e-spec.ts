@@ -127,7 +127,7 @@ describe('Payroll cutover (real Postgres)', () => {
         await db.transaction(async (manager) => {
           for (const [table, trigger] of [
             [
-              'payroll_cutover_remittances',
+              'payroll_cutover_remittances_legacy',
               'payroll_cutover_remittance_immutable',
             ],
             [

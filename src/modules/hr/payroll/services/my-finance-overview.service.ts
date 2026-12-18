@@ -24,6 +24,7 @@ import {
 } from './published-payslip.service';
 import { buildSalaryBreakdown } from './salary-breakdown';
 import { SalaryStructureResolver } from './salary-structures.service';
+import { getYtd, openingBalanceV2 } from '../opening-balances/payroll-ytd';
 
 const approvedStatuses = [
   EmployeeCompensationVersionStatusEnum.ACTIVE,
@@ -137,7 +138,8 @@ export class MyFinanceOverviewService {
       `${year}-${String(month).padStart(2, '0')}-01`,
       month,
     );
-    const [statements, compensation, opening] = await Promise.all([
+    const enabled = await openingBalanceV2(this.dataSource,companyId);
+    const [statements, compensation, opening, totals] = await Promise.all([
       this.payslips.employeeHistory(
         companyId,
         employeeId,
@@ -167,7 +169,7 @@ export class MyFinanceOverviewService {
         .orderBy('compensation.effectiveFrom', 'DESC')
         .addOrderBy('compensation.id', 'DESC')
         .getMany(),
-      this.dataSource.query<
+      enabled ? [] : this.dataSource.query<
         {
           currency: string;
           entries: number;
@@ -191,11 +193,14 @@ export class MyFinanceOverviewService {
           window.to < today ? window.to : today,
         ],
       ),
+      enabled ? getYtd(this.dataSource,companyId,employeeId,year,window.to < today ? window.to : today,
+        { from:window.from }) : undefined,
     ]);
     return {
       year,
       statements,
       ...(opening.length > 0 && { opening }),
+      ...(totals && { totals }),
       ...(basis === 'financial' && { from: window.from, to: window.to }),
       adjustments: compensation.map((row) => ({
         effectiveFrom: row.effectiveFrom,
