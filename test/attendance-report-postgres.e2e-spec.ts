@@ -31,9 +31,10 @@ describe('Attendance report and overtime approvals (real Postgres)', () => {
   const suffix = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
 
   beforeAll(async () => {
-    if (!['hrms_test_db', 'hrms_e2e'].includes(process.env.DB_NAME ?? '')) {
+    const databaseName = process.env.DB_NAME ?? '';
+    if (databaseName !== 'hrms_e2e' && !databaseName.endsWith('_test_db')) {
       throw new Error(
-        'This integration suite is restricted to hrms_test_db or hrms_e2e.',
+        'This integration suite requires a dedicated attendance test database.',
       );
     }
     dataSource = AppDataSource.isInitialized

@@ -23,13 +23,12 @@ import { AttendanceDevice } from '../access-control/attendance-devices/entities/
 import { AttendanceEmployeeResolverService } from '../hr/attendance/processing/attendance-employee-resolver.service';
 import { AttendanceProcessingModule } from '../hr/attendance/processing/attendance-processing.module';
 import { EmployeeDeviceIdentity } from '../hr/attendance/processing/entities/employee-device-identity.entity';
-import { AttendanceRecalculationJob } from '../hr/attendance/processing/entities/attendance-recalculation-job.entity';
 import { Employee } from '../hr/employees/entities/employee.entity';
 import { DeviceCommandLog } from './device-command-logs/entity/device-command-log.entity';
 import { DeviceCommandLogService } from './device-command-logs/service/device-command-log.service';
 import { HikvisionAccessControlService } from './hikvision-access-control.service';
 import { HikvisionAttendanceController } from './hikvision-attendance.controller';
-import { HikvisionAttendanceSyncCronService } from './hikvision-attendance-sync-cron.service';
+import { HikvisionAttendancePullService } from './hikvision-attendance-pull.service';
 import { HikvisionAttendanceSyncService } from './hikvision-attendance-sync.service';
 import { HikvisionAttendanceSyncJob } from './entities/hikvision-attendance-sync-job.entity';
 import { HikvisionDoorSyncService } from './hikvision-door.service';
@@ -66,7 +65,6 @@ import { AttendanceDeviceIdentityReviewService } from './attendance-device-ident
       AccessWeekPlanSegment,
       Employee,
       EmployeeDeviceIdentity,
-      AttendanceRecalculationJob,
       AccessDoor,
       AccessScheduleTemplate,
       EmployeeAccessCredential,
@@ -93,7 +91,7 @@ import { AttendanceDeviceIdentityReviewService } from './attendance-device-ident
     HikvisionDoorSyncService,
     HikvisionAccessControlService,
     HikvisionAttendanceSyncService,
-    HikvisionAttendanceSyncCronService,
+    HikvisionAttendancePullService,
     HikvisionPeopleCredentialSyncService,
     HikvisionUserManagementService,
     AccessControlSyncService,
@@ -117,6 +115,7 @@ import { AttendanceDeviceIdentityReviewService } from './attendance-device-ident
     HikvisionDoorSyncService,
     HikvisionAccessControlService,
     HikvisionAttendanceSyncService,
+    HikvisionAttendancePullService,
     HikvisionPeopleCredentialSyncService,
     HikvisionImportSyncService,
     HikvisionUserManagementService,

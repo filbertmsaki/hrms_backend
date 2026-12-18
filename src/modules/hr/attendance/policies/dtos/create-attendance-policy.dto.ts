@@ -45,12 +45,40 @@ export class CreateAttendancePolicyDto {
   @IsOptional()
   half_day_after_minutes?: number;
 
-  @ApiPropertyOptional({ default: 480 })
+  @ApiPropertyOptional({
+    default: 480,
+    description:
+      'Minutes after the scheduled start and arrival grace at which the absence threshold is reached. A value of 0 uses the shift-end no-show grace.',
+  })
   @Type(() => Number)
   @IsInt()
   @Min(0)
   @IsOptional()
   absent_after_minutes?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Minutes after the scheduled end before a no-show is absent when the applicable absence threshold is 0.',
+    default: 0,
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(1440)
+  @IsOptional()
+  no_show_grace_minutes?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Minutes after the scheduled end before checkout is missing. An explicit shift checkout window takes precedence.',
+    nullable: true,
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(1440)
+  @IsOptional()
+  missing_checkout_grace_minutes?: number | null;
 
   @ApiPropertyOptional({ default: true })
   @Type(() => Boolean)

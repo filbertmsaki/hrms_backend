@@ -35,6 +35,8 @@ export class AttendancePoliciesService {
       late_after_minutes: policy.late_after_minutes,
       half_day_after_minutes: policy.half_day_after_minutes,
       absent_after_minutes: policy.absent_after_minutes,
+      no_show_grace_minutes: policy.no_show_grace_minutes,
+      missing_checkout_grace_minutes: policy.missing_checkout_grace_minutes,
       allow_early_checkin: policy.allow_early_checkin,
       allow_late_checkout: policy.allow_late_checkout,
       auto_absent_if_no_checkin: policy.auto_absent_if_no_checkin,
@@ -186,6 +188,7 @@ export class AttendancePoliciesService {
       late_after_minutes: lateAfterMinutes,
       half_day_after_minutes: halfDayAfterMinutes,
       absent_after_minutes: absentAfterMinutes,
+      no_show_grace_minutes: dto.no_show_grace_minutes ?? 0,
       overtime_start_after_minutes: dto.overtime_start_after_minutes ?? 0,
       max_overtime_minutes_per_day: dto.max_overtime_minutes_per_day ?? 0,
       max_overtime_minutes_per_month: dto.max_overtime_minutes_per_month ?? 0,
@@ -330,6 +333,8 @@ export class AttendancePoliciesService {
       late_after_minutes: resolvedLateAfterMinutes,
       half_day_after_minutes: resolvedHalfDayAfterMinutes,
       absent_after_minutes: resolvedAbsentAfterMinutes,
+      no_show_grace_minutes:
+        dto.no_show_grace_minutes ?? policy.no_show_grace_minutes ?? 0,
     });
 
     if (dto.overtime_rate_multiplier !== undefined) {

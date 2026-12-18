@@ -74,11 +74,8 @@ export class AttendanceReportPreflightService {
     reportDate: string,
   ): Promise<void> {
     try {
-      // Unlike processIncrementalDate (which only touches PENDING/FAILED raw
-      // logs), processRange reprocesses every raw log for the date - upserts
-      // are keyed by source, so re-running it is safe - and always rebuilds
-      // daily summaries for the whole date, catching drift from schedule or
-      // policy changes that an incremental catch-up would miss.
+      // Rebuild the whole report date from stored evidence. Source keys make
+      // replay safe when a scheduled pull has already processed these logs.
       const result = await this.attendanceProcessingService.processRange(
         companyId,
         {

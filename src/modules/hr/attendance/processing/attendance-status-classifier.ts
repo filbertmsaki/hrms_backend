@@ -6,13 +6,6 @@ import {
   AttendanceStatus,
 } from './enums/attendance-status-dimensions.enum';
 
-/**
- * A check-out later than schedule end + max(grace-out, this) is a late
- * departure. Late departure is informational only — overtime is calculated
- * separately by the engine and is never inferred from this status.
- */
-export const LATE_DEPARTURE_TOLERANCE_MINUTES = 15;
-
 export function hasArrivalGracePassed(
   scheduleStartAt: Date,
   graceInMinutes: number,
@@ -43,8 +36,11 @@ export type AttendanceStatusClassifierInput = {
   autoAbsentIfNoCheckin: boolean;
   /** The attendance cutoff (processing window) for the day has passed. */
   cutoffPassed: boolean;
+  /** The configured absence threshold can pass before the check-out cutoff. */
+  absenceThresholdPassed?: boolean;
   /** Scheduled start plus arrival grace has passed. */
   arrivalCutoffPassed?: boolean;
+  pendingReview?: boolean;
   hasInvalidPunches: boolean;
   attendanceExempt: boolean;
 };
@@ -110,9 +106,12 @@ function mapPrimary(
   if (legacy === AttendanceDailyStatusEnum.HALF_DAY)
     return AttendanceStatus.HALF_DAY;
   if (legacy === AttendanceDailyStatusEnum.PENDING) {
+    if (input.pendingReview) return AttendanceStatus.PENDING;
     return input.cutoffPassed
       ? AttendanceStatus.UNDETERMINED
-      : AttendanceStatus.PENDING;
+      : input.hasInvalidPunches
+        ? AttendanceStatus.PENDING
+        : AttendanceStatus.NOT_YET_CHECKED_IN;
   }
   if (PRESENT_STATUSES.has(legacy)) {
     return hasAnyPunch || legacy !== AttendanceDailyStatusEnum.MANUAL_CORRECTION
@@ -120,7 +119,13 @@ function mapPrimary(
       : AttendanceStatus.UNDETERMINED;
   }
   if (legacy === AttendanceDailyStatusEnum.ABSENT) {
-    if (!input.cutoffPassed) return AttendanceStatus.PENDING;
+    if (hasAnyPunch && input.absenceThresholdPassed) {
+      return AttendanceStatus.ABSENT;
+    }
+    if (!input.cutoffPassed) {
+      if (hasAnyPunch || input.pendingReview) return AttendanceStatus.PENDING;
+      return AttendanceStatus.NOT_YET_CHECKED_IN;
+    }
     if (hasAnyPunch) return AttendanceStatus.ABSENT;
     return input.autoAbsentIfNoCheckin
       ? AttendanceStatus.ABSENT
@@ -144,6 +149,7 @@ function classifyPunches(
   if (primary === AttendanceStatus.OFFICIAL_DUTY) {
     return AttendancePunchStatus.NOT_REQUIRED;
   }
+  if (input.pendingReview) return AttendancePunchStatus.PENDING_REVIEW;
   if (checkInAt) {
     if (!input.requiresCheckout) return AttendancePunchStatus.COMPLETE;
     return input.cutoffPassed
@@ -154,7 +160,7 @@ function classifyPunches(
   if (input.attendanceExempt) return AttendancePunchStatus.NOT_REQUIRED;
   return input.cutoffPassed
     ? AttendancePunchStatus.MISSING_BOTH
-    : AttendancePunchStatus.IN_PROGRESS;
+    : AttendancePunchStatus.NOT_YET_CHECKED_IN;
 }
 
 function classifyArrival(
@@ -218,9 +224,7 @@ function classifyDeparture(
   if (checkOutAt.getTime() < earlyThreshold) {
     return AttendanceDepartureStatus.EARLY_DEPARTURE;
   }
-  const lateThreshold =
-    end +
-    Math.max(input.graceOutMinutes, LATE_DEPARTURE_TOLERANCE_MINUTES) * 60000;
+  const lateThreshold = end + Math.max(0, input.graceOutMinutes) * 60000;
   if (checkOutAt.getTime() > lateThreshold) {
     return AttendanceDepartureStatus.LATE_DEPARTURE;
   }

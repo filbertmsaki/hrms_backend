@@ -596,13 +596,13 @@ export class AttendancePeriodsService {
          UNION ALL SELECT 'NO_ATTENDANCE_RECORDS', 1 WHERE NOT EXISTS (SELECT 1 FROM summaries)
          UNION ALL SELECT 'MISSING_SCHEDULE', count(*)::integer FROM summaries WHERE COALESCE(primary_status, attendance_status) = 'NO_SHIFT_SCHEDULE'
          UNION ALL SELECT 'PROCESSING_WINDOW_OPEN', count(*)::integer FROM summaries
-           WHERE primary_status = 'PENDING'
+           WHERE primary_status IN ('PENDING', 'NOT_YET_CHECKED_IN')
          UNION ALL SELECT 'ABSENCE_TO_CONFIRM', count(*)::integer FROM summaries
            WHERE attendance_status = 'ABSENT' AND NOT absence_confirmed
              AND COALESCE(punch_status, '') <> 'IN_PROGRESS'
              AND COALESCE(primary_status, 'ABSENT') = 'ABSENT'
          UNION ALL SELECT 'INCOMPLETE_PUNCHES', count(*)::integer FROM summaries
-           WHERE NOT absence_confirmed AND (is_provisional OR punch_status IN ('MISSING_CHECK_IN', 'MISSING_CHECK_OUT', 'MISSING_BOTH', 'IN_PROGRESS', 'INVALID'))
+           WHERE NOT absence_confirmed AND (is_provisional OR punch_status IN ('MISSING_CHECK_IN', 'MISSING_CHECK_OUT', 'MISSING_BOTH', 'IN_PROGRESS', 'INVALID', 'PENDING_REVIEW'))
          UNION ALL SELECT 'OPEN_PROCESSING_EXCEPTION', count(*)::integer FROM attendance_processing_exceptions x
            WHERE x.company_id = $1 AND x.attendance_date BETWEEN $2 AND $3 AND x.status = 'OPEN'
          UNION ALL SELECT 'PENDING_CORRECTION', count(*)::integer FROM attendance_correction_requests

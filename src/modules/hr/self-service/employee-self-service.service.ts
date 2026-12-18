@@ -757,7 +757,45 @@ export class EmployeeSelfServiceService {
   async getTodayAttendance(actor: AuthenticatedUser) {
     const companyId = this.ensureCompanyId(actor);
     const employeeId = await this.resolveEmployeeId(actor);
-    const today = this.getCurrentDateString();
+    const now = new Date();
+    let today = formatDateInTimeZone(now, this.getSelfServiceTimezone());
+    let resolvedSchedule =
+      await this.attendanceScheduleResolverService.resolveForDate(
+        companyId,
+        employeeId,
+        today,
+      );
+    if (resolvedSchedule?.timezone) {
+      const scheduleDate = formatDateInTimeZone(now, resolvedSchedule.timezone);
+      if (today !== scheduleDate) {
+        today = scheduleDate;
+        resolvedSchedule =
+          await this.attendanceScheduleResolverService.resolveForDate(
+            companyId,
+            employeeId,
+            today,
+          );
+      }
+      if (
+        !resolvedSchedule?.scheduleStartAt ||
+        now < resolvedSchedule.scheduleStartAt
+      ) {
+        const previousDate = this.addDays(today, -1);
+        const previousSchedule =
+          await this.attendanceScheduleResolverService.resolveForDate(
+            companyId,
+            employeeId,
+            previousDate,
+          );
+        if (
+          previousSchedule?.scheduleEndAt &&
+          now <= previousSchedule.scheduleEndAt
+        ) {
+          today = previousDate;
+          resolvedSchedule = previousSchedule;
+        }
+      }
+    }
     const [summaryResponse, punches] = await Promise.all([
       this.attendanceDailySummaryService.findDailySummaries(companyId, {
         employee_id: employeeId,
@@ -769,12 +807,6 @@ export class EmployeeSelfServiceService {
       this.findAttendancePunchesForDate(companyId, employeeId, today),
     ]);
 
-    const resolvedSchedule =
-      await this.attendanceScheduleResolverService.resolveForDate(
-        companyId,
-        employeeId,
-        today,
-      );
     let scheduledBreakMinutes = resolvedSchedule?.unpaidBreakMinutes ?? 0;
     if (
       resolvedSchedule?.unpaidBreakMinutes === undefined &&

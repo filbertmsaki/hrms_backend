@@ -27,6 +27,8 @@ export enum AttendancePunchStatus {
   MISSING_CHECK_OUT = 'MISSING_CHECK_OUT',
   MISSING_BOTH = 'MISSING_BOTH',
   IN_PROGRESS = 'IN_PROGRESS',
+  NOT_YET_CHECKED_IN = 'NOT_YET_CHECKED_IN',
+  PENDING_REVIEW = 'PENDING_REVIEW',
   INVALID = 'INVALID',
   NOT_REQUIRED = 'NOT_REQUIRED',
 }
@@ -74,7 +76,9 @@ export const ATTENDANCE_PUNCH_STATUS_LABELS: Record<
   MISSING_CHECK_OUT: 'Missing Check-Out',
   MISSING_BOTH: 'Missing Both Punches',
   IN_PROGRESS: 'In Progress',
-  INVALID: 'In Progress',
+  NOT_YET_CHECKED_IN: 'Not Yet Checked In',
+  PENDING_REVIEW: 'Pending Review',
+  INVALID: 'Invalid Punches',
   NOT_REQUIRED: 'Not Required',
 };
 
@@ -155,8 +159,5 @@ export function formatPrimaryAttendanceStatus(
     return leaveTypeName;
   }
   const label = ATTENDANCE_STATUS_LABELS[status as AttendanceStatus] ?? status;
-  return isProvisional &&
-    (status as AttendanceStatus) !== AttendanceStatus.PRESENT
-    ? `${label} (Provisional)`
-    : label;
+  return isProvisional ? `${label} (Provisional)` : label;
 }

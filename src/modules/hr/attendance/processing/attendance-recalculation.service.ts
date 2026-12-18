@@ -238,6 +238,7 @@ export class AttendanceRecalculationService {
       if (job.metadata?.rebuild_summaries === false) {
         result = { employeeCount: 0, daysComputed: 0, summariesUpserted: 0 };
       } else {
+        const rawLogIds = job.metadata?.raw_log_ids;
         result = await this.executeRefreshMode({
           companyId: job.companyId,
           startDate: job.dateFrom,
@@ -246,6 +247,12 @@ export class AttendanceRecalculationService {
           deviceId: this.resolveMetadataDeviceId(job),
           mode,
           requestedByCompanyUserId: job.requestedByCompanyUserId ?? null,
+          rawLogIds: Array.isArray(rawLogIds)
+            ? rawLogIds.filter(
+                (id): id is number =>
+                  typeof id === 'number' && Number.isSafeInteger(id) && id > 0,
+              )
+            : undefined,
         });
       }
       if (
@@ -394,6 +401,32 @@ export class AttendanceRecalculationService {
     );
   }
 
+  async processDeviceLogs(input: {
+    companyId: number;
+    employeeId?: number | null;
+    dateFrom: string;
+    dateTo: string;
+    deviceId?: number;
+    rawLogIds: number[];
+    requestedByCompanyUserId?: number | null;
+    metadata?: Record<string, unknown>;
+  }) {
+    const job = await this.createJob({
+      ...input,
+      employeeId: input.employeeId ?? null,
+      requestedByCompanyUserId: input.requestedByCompanyUserId ?? null,
+      reason: input.deviceId
+        ? `Hikvision attendance sync for device ${input.deviceId}`
+        : 'Attendance device log recovery',
+      metadata: {
+        ...input.metadata,
+        device_id: input.deviceId,
+        raw_log_ids: input.rawLogIds,
+      },
+    });
+    return this.executeJob(job.id);
+  }
+
   private resolveRefreshMode(
     job: AttendanceRecalculationJob,
   ): AttendanceRefreshRunModeEnum {
@@ -422,6 +455,7 @@ export class AttendanceRecalculationService {
     employeeId?: number;
     deviceId?: number;
     requestedByCompanyUserId?: number | null;
+    rawLogIds?: number[];
   }) {
     if (input.mode === AttendanceRefreshRunModeEnum.SUMMARIES_ONLY) {
       return this.attendanceDailySummaryService.rebuildSummariesForRange({
@@ -437,13 +471,20 @@ export class AttendanceRecalculationService {
       return this.fetchAttendanceAndProcess(input);
     }
 
-    return this.attendanceProcessingService.processRange(input.companyId, {
+    const range = {
       start_date: input.startDate,
       end_date: input.endDate,
       employee_id: input.employeeId,
       device_id: input.deviceId,
       rebuild_summaries: true,
-    });
+    };
+    return input.rawLogIds
+      ? this.attendanceProcessingService.processRange(
+          input.companyId,
+          range,
+          input.rawLogIds,
+        )
+      : this.attendanceProcessingService.processRange(input.companyId, range);
   }
 
   private async fetchAttendanceAndProcess(input: {

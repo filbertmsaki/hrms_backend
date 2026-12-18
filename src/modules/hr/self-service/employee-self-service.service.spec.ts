@@ -592,6 +592,33 @@ describe('EmployeeSelfServiceService', () => {
     expect(result.summary?.attendance_status).toBe('OFF_DAY');
   });
 
+  it('reads today’s attendance using the resolved schedule time zone', async () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date('2026-12-18T00:30:00Z'));
+      attendanceScheduleResolverService.resolveForDate.mockResolvedValue({
+        timezone: 'America/New_York',
+        scheduleStartAt: new Date('2026-12-17T13:00:00Z'),
+      });
+      attendanceDailySummaryService.findDailySummaries.mockResolvedValue({
+        data: [],
+      });
+      const result = await service.getTodayAttendance(actor);
+      expect(result.date).toBe('2026-12-17');
+      expect(
+        attendanceDailySummaryService.findDailySummaries,
+      ).toHaveBeenCalledWith(
+        actor.companyId,
+        expect.objectContaining({
+          from_date: '2026-12-17',
+          to_date: '2026-12-17',
+        }),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('falls back to employee profile update requests when the legacy profile change table is unavailable', async () => {
     usersService.findMyProfileById.mockResolvedValue({
       status: 'ACTIVE',

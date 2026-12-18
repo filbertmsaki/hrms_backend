@@ -321,6 +321,23 @@ describe('Attendance setup against PostgreSQL', () => {
     });
   });
 
+  it('uses the newest version when version numbers gain a digit', async () => {
+    const shift = await shifts.create(companyId, null, shiftInput('DIGITS'));
+    for (const [id, name] of [
+      [999999999, 'Older'],
+      [1000000000, 'Newer'],
+    ])
+      await runner.query(
+        `INSERT INTO workforce_configuration_versions (id,company_id,kind,configuration_id,effective_on,configuration)
+         OVERRIDING SYSTEM VALUE VALUES ($1,$2,'SHIFT',$3,$4,jsonb_build_object('master',jsonb_build_object('name',$5::text)))`,
+        [id, companyId, shift.id, today, name],
+      );
+    expect(
+      (await versions.find(companyId, 'SHIFT', shift.id, today))?.configuration
+        ?.master,
+    ).toEqual({ name: 'Newer' });
+  });
+
   it('rejects dated edits that cannot work and cancels ones that have not started', async () => {
     const shift = await shifts.create(companyId, null, shiftInput('RULES'));
     const save = (dto: object) =>
@@ -375,25 +392,33 @@ describe('Attendance setup against PostgreSQL', () => {
   });
 
   it('shows the calendar as the resolver sees it', async () => {
+    const firstDate = new Date(`${today}T00:00:00Z`);
+    while ([0, 5, 6].includes(firstDate.getUTCDay())) {
+      firstDate.setUTCDate(firstDate.getUTCDate() + 1);
+    }
+    const secondDate = new Date(firstDate);
+    secondDate.setUTCDate(secondDate.getUTCDate() + 1);
+    const first = firstDate.toISOString().slice(0, 10);
+    const second = secondDate.toISOString().slice(0, 10);
     const shift = await shifts.create(companyId, null, shiftInput('CAL'));
-    await assign(shift.id, tomorrow);
+    await assign(shift.id, second);
     const rows = await calendar.list(
       companyId,
       [employeeId, colleagueId],
-      today,
-      tomorrow,
+      first,
+      second,
     );
     expect(rows).toHaveLength(4);
     const cell = (employee: number, date: string) =>
       rows.find((row) => row.employee_id === employee && row.date === date);
-    expect(cell(employeeId, today)).toMatchObject({ status: 'NONE' });
-    expect(cell(employeeId, tomorrow)).toMatchObject({
+    expect(cell(employeeId, first)).toMatchObject({ status: 'NONE' });
+    expect(cell(employeeId, second)).toMatchObject({
       status: 'WORK',
       schedule_name: 'Shift CAL',
       starts_at: '08:00',
       ends_at: '17:00',
     });
-    expect(cell(colleagueId, tomorrow)).toMatchObject({ status: 'NONE' });
+    expect(cell(colleagueId, second)).toMatchObject({ status: 'NONE' });
   });
 
   it('lists extra shifts and on-call in company time for people in reach', async () => {

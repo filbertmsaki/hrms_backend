@@ -61,6 +61,9 @@ export type ResolvedAttendanceSchedule = {
   halfDayWorkMinutes?: number;
   fullDayWorkMinutes?: number;
   absentAfterMinutes: number;
+  noShowGraceMinutes?: number;
+  missingCheckoutGraceMinutes?: number | null;
+  autoCalculateAttendance?: boolean;
   graceInMinutes: number;
   graceOutMinutes: number;
   earlyLeaveAfterMinutes: number;

@@ -13,7 +13,7 @@ import { AttendanceDevice } from '../access-control/attendance-devices/entities/
 import { HikvisionSyncLog } from '../access-control/hikvision-sync-logs/entity/hikvision-sync-log.entity';
 import { AttendanceEmployeeResolverService } from '../hr/attendance/processing/attendance-employee-resolver.service';
 import { AttendanceRecalculationService } from '../hr/attendance/processing/attendance-recalculation.service';
-import { AttendanceRecalculationJob } from '../hr/attendance/processing/entities/attendance-recalculation-job.entity';
+import { AttendanceProcessingJobStatusEnum } from '../hr/attendance/processing/enums/attendance-processing-job-status.enum';
 import { Employee } from '../hr/employees/entities/employee.entity';
 import { HikvisionAttendanceSyncService } from './hikvision-attendance-sync.service';
 import { HikvisionAttendanceLog } from './entities/hikvision-attendance-log.entity';
@@ -40,6 +40,7 @@ interface HikvisionAttendanceSyncServiceInternals {
     failed: number;
     updated: number;
     unmappedEmployees: number;
+    rawLogIds: number[];
   }>;
   buildAttendanceEventKey(
     deviceId: number,
@@ -56,6 +57,10 @@ interface HikvisionAttendanceSyncServiceInternals {
     deviceId: number,
     createdAt: Date,
   ): string;
+  buildAutomaticSyncRange(
+    device: AttendanceDevice,
+    now: Date,
+  ): { startTime: string; endTime: string } | null;
   doesQueueJobMatchAttendanceSyncRecord(
     syncJob: HikvisionAttendanceSyncJob,
     queueData: HikvisionSyncJobData,
@@ -97,7 +102,7 @@ describe('HikvisionAttendanceSyncService', () => {
     resolveEmployeeId: jest.Mock;
   };
   let attendanceRecalculationService: {
-    executeJob: jest.Mock;
+    processDeviceLogs: jest.Mock;
   };
 
   beforeEach(() => {
@@ -105,20 +110,19 @@ describe('HikvisionAttendanceSyncService', () => {
     attendanceLogRepository = {
       find: jest.fn(),
       findOne: jest.fn(),
-      save: jest.fn(),
+      save: jest.fn().mockResolvedValue({ id: 99 }),
       create: jest.fn((value: Partial<HikvisionAttendanceLog>) => value),
     };
     attendanceEmployeeResolver = {
       resolveEmployeeId: jest.fn(),
     };
     attendanceRecalculationService = {
-      executeJob: jest.fn(),
+      processDeviceLogs: jest.fn(),
     };
     service = new HikvisionAttendanceSyncService(
       {} as Repository<AttendanceDevice>,
       attendanceLogRepository as unknown as Repository<HikvisionAttendanceLog>,
       {} as Repository<Employee>,
-      {} as Repository<AttendanceRecalculationJob>,
       {} as Repository<HikvisionAttendanceSyncJob>,
       {} as Repository<HikvisionSyncLog>,
       {} as Queue<HikvisionSyncJobData>,
@@ -346,140 +350,227 @@ describe('HikvisionAttendanceSyncService', () => {
     expect(result).toBe(false);
   });
 
-  it('paginates until Hikvision stops returning MORE', async () => {
-    const device = {
-      id: 44,
-      companyId: 7,
-      branchId: null,
-    } as AttendanceDevice;
-    const requestedPositions: number[] = [];
+  it.each([
+    {
+      processingStatus: AttendanceProcessingJobStatusEnum.SUCCESS,
+      syncStatus: 'SUCCESS',
+      advancesCursor: 1,
+    },
+    {
+      processingStatus: AttendanceProcessingJobStatusEnum.FAILED,
+      syncStatus: 'PARTIAL',
+      advancesCursor: 0,
+    },
+  ])(
+    'paginates and finishes the sync as $syncStatus after processing',
+    async ({ processingStatus, syncStatus, advancesCursor }) => {
+      const device = {
+        id: 44,
+        companyId: 7,
+        branchId: null,
+      } as AttendanceDevice;
+      const requestedPositions: number[] = [];
 
-    jest.spyOn(service as any, 'normalizeCondition').mockResolvedValue({
-      searchID: 'attendance_sync',
-      searchResultPosition: 0,
-      maxResults: 100,
-      major: 5,
-      minor: 0,
-      startTime: '2026-05-25T00:00:00+03:00',
-      endTime: '2026-05-26T23:59:59+03:00',
-    });
-    jest.spyOn(service as any, 'fetchTotalMatchesHint').mockResolvedValue(null);
-    jest
-      .spyOn(service as any, 'requestAcsEventsWithRetry')
-      .mockImplementation(
-        (
-          _companyId: number,
-          _deviceId: number,
-          payload: { AcsEventCond: { searchResultPosition: number } },
-        ) => {
-          requestedPositions.push(payload.AcsEventCond.searchResultPosition);
-
-          const position = payload.AcsEventCond.searchResultPosition;
-          if (position === 0) {
-            return {
-              ok: true,
-              status: 200,
-              raw: '{}',
-              parsed: {
-                AcsEvent: {
-                  searchID: 'attendance_sync',
-                  responseStatusStrg: 'MORE',
-                  numOfMatches: 100,
-                  totalMatches: 232,
-                  InfoList: Array.from({ length: 100 }, (_, index) => ({
-                    serialNo: `S-${index + 1}`,
-                  })),
-                },
-              },
-            };
-          }
-
-          if (position === 100) {
-            return {
-              ok: true,
-              status: 200,
-              raw: '{}',
-              parsed: {
-                AcsEvent: {
-                  searchID: 'attendance_sync',
-                  responseStatusStrg: 'MORE',
-                  numOfMatches: 100,
-                  totalMatches: 232,
-                  InfoList: Array.from({ length: 100 }, (_, index) => ({
-                    serialNo: `S-${index + 101}`,
-                  })),
-                },
-              },
-            };
-          }
-
-          return {
-            ok: true,
-            status: 200,
-            raw: '{}',
-            parsed: {
-              AcsEvent: {
-                searchID: 'attendance_sync',
-                responseStatusStrg: 'OK',
-                numOfMatches: 32,
-                totalMatches: 232,
-                InfoList: Array.from({ length: 32 }, (_, index) => ({
-                  serialNo: `S-${index + 201}`,
-                })),
-              },
-            },
-          };
-        },
-      );
-    jest
-      .spyOn(service as any, 'persistAttendanceEvents')
-      .mockImplementation(
-        (
-          _device: AttendanceDevice,
-          events: Array<Record<string, unknown>>,
-        ) => ({
-          received: events.length,
-          validPunchRecords: events.length,
-          skippedSystemEvents: 0,
-          created: events.length,
-          skipped: 0,
-          failed: 0,
-          updated: 0,
-          unmappedEmployees: 0,
-        }),
-      );
-    jest
-      .spyOn(service as any, 'persistSyncLogSafe')
-      .mockResolvedValue(undefined);
-    jest
-      .spyOn(service as any, 'markDeviceAttendanceSynced')
-      .mockResolvedValue(undefined);
-    jest
-      .spyOn(service as any, 'queueAttendanceProcessingRecalculation')
-      .mockResolvedValue(undefined);
-
-    const result = await internals.syncByCondition(
-      7,
-      device,
-      {
+      jest.spyOn(service as any, 'normalizeCondition').mockResolvedValue({
         searchID: 'attendance_sync',
         searchResultPosition: 0,
         maxResults: 100,
+        major: 5,
+        minor: 0,
         startTime: '2026-05-25T00:00:00+03:00',
         endTime: '2026-05-26T23:59:59+03:00',
-      },
-      {
-        trigger: 'MANUAL',
-        updateSyncCursor: true,
-      },
-    );
+      });
+      jest
+        .spyOn(service as any, 'fetchTotalMatchesHint')
+        .mockResolvedValue(null);
+      jest
+        .spyOn(service as any, 'requestAcsEventsWithRetry')
+        .mockImplementation(
+          (
+            _companyId: number,
+            _deviceId: number,
+            payload: { AcsEventCond: { searchResultPosition: number } },
+          ) => {
+            requestedPositions.push(payload.AcsEventCond.searchResultPosition);
 
-    expect(requestedPositions).toEqual([0, 100, 200]);
-    expect(result.totalMatches).toBe(232);
-    expect(result.totalFetched).toBe(232);
-    expect(result.inserted).toBe(232);
-    expect(result.duplicatesSkipped).toBe(0);
-    expect(result.status).toBe('SUCCESS');
+            const position = payload.AcsEventCond.searchResultPosition;
+            if (position === 0) {
+              return {
+                ok: true,
+                status: 200,
+                raw: '{}',
+                parsed: {
+                  AcsEvent: {
+                    searchID: 'attendance_sync',
+                    responseStatusStrg: 'MORE',
+                    numOfMatches: 100,
+                    totalMatches: 232,
+                    InfoList: Array.from({ length: 100 }, (_, index) => ({
+                      serialNo: `S-${index + 1}`,
+                    })),
+                  },
+                },
+              };
+            }
+
+            if (position === 100) {
+              return {
+                ok: true,
+                status: 200,
+                raw: '{}',
+                parsed: {
+                  AcsEvent: {
+                    searchID: 'attendance_sync',
+                    responseStatusStrg: 'MORE',
+                    numOfMatches: 100,
+                    totalMatches: 232,
+                    InfoList: Array.from({ length: 100 }, (_, index) => ({
+                      serialNo: `S-${index + 101}`,
+                    })),
+                  },
+                },
+              };
+            }
+
+            return {
+              ok: true,
+              status: 200,
+              raw: '{}',
+              parsed: {
+                AcsEvent: {
+                  searchID: 'attendance_sync',
+                  responseStatusStrg: 'OK',
+                  numOfMatches: 32,
+                  totalMatches: 232,
+                  InfoList: Array.from({ length: 32 }, (_, index) => ({
+                    serialNo: `S-${index + 201}`,
+                  })),
+                },
+              },
+            };
+          },
+        );
+      jest
+        .spyOn(service as any, 'persistAttendanceEvents')
+        .mockImplementation(
+          (
+            _device: AttendanceDevice,
+            events: Array<Record<string, unknown>>,
+          ) => ({
+            received: events.length,
+            validPunchRecords: events.length,
+            skippedSystemEvents: 0,
+            created: events.length,
+            skipped: 0,
+            failed: 0,
+            updated: 0,
+            unmappedEmployees: 0,
+            rawLogIds: events.map((event) =>
+              Number(String(event.serialNo).slice(2)),
+            ),
+          }),
+        );
+      jest
+        .spyOn(service as any, 'persistSyncLogSafe')
+        .mockResolvedValue(undefined);
+      const markSynced = jest
+        .spyOn(service as any, 'markDeviceAttendanceSynced')
+        .mockResolvedValue(undefined);
+      let processingStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        processingStarted = resolve;
+      });
+      let finishProcessing!: () => void;
+      const processing = new Promise<void>((resolve) => {
+        finishProcessing = resolve;
+      });
+      attendanceRecalculationService.processDeviceLogs.mockImplementation(
+        async () => {
+          processingStarted();
+          await processing;
+          return {
+            status: processingStatus,
+            error: 'Summary processing failed',
+          };
+        },
+      );
+
+      const syncing = internals.syncByCondition(
+        7,
+        device,
+        {
+          searchID: 'attendance_sync',
+          searchResultPosition: 0,
+          maxResults: 100,
+          startTime: '2026-05-25T00:00:00+03:00',
+          endTime: '2026-05-26T23:59:59+03:00',
+        },
+        {
+          trigger: 'MANUAL',
+          updateSyncCursor: true,
+        },
+      );
+      await started;
+      expect(markSynced).not.toHaveBeenCalled();
+      expect(
+        attendanceRecalculationService.processDeviceLogs,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rawLogIds: Array.from({ length: 232 }, (_, index) => index + 1),
+        }),
+      );
+      finishProcessing();
+      const result = await syncing;
+      expect(markSynced).toHaveBeenCalledTimes(advancesCursor);
+
+      expect(requestedPositions).toEqual([0, 100, 200]);
+      expect(result.totalMatches).toBe(232);
+      expect(result.totalFetched).toBe(232);
+      expect(result.inserted).toBe(232);
+      expect(result.duplicatesSkipped).toBe(0);
+      expect(result.status).toBe(syncStatus);
+    },
+  );
+
+  it('can pull again when a previous sync stored a cursor in the future', () => {
+    const device = {
+      timezone: 'Africa/Dar_es_Salaam',
+      metadata: {
+        hikvision: {
+          attendance: { last_sync_at: '2026-06-12T23:59:59+03:00' },
+        },
+      },
+    } as AttendanceDevice;
+
+    expect(
+      internals.buildAutomaticSyncRange(
+        device,
+        new Date('2026-06-12T15:00:00Z'),
+      ),
+    ).toEqual({
+      startTime: '2026-06-12T17:50:00+03:00',
+      endTime: '2026-06-12T18:00:00+03:00',
+    });
+  });
+
+  it('overlaps the last automatic pull so a late device event can still be fetched', () => {
+    const device = {
+      timezone: 'Africa/Dar_es_Salaam',
+      metadata: {
+        hikvision: {
+          attendance: { last_sync_at: '2026-06-12T17:58:00+03:00' },
+        },
+      },
+    } as AttendanceDevice;
+    expect(
+      internals.buildAutomaticSyncRange(
+        device,
+        new Date('2026-06-12T15:00:00Z'),
+      ),
+    ).toEqual({
+      startTime: '2026-06-12T17:48:00+03:00',
+      endTime: '2026-06-12T18:00:00+03:00',
+    });
   });
 
   it('retains unmapped attendance events so employee mappings can be repaired later', async () => {
@@ -540,6 +631,7 @@ describe('HikvisionAttendanceSyncService', () => {
       failed: 0,
       updated: 0,
       unmappedEmployees: 1,
+      rawLogIds: [99],
     });
     expect(attendanceLogRepository.save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -606,6 +698,7 @@ describe('HikvisionAttendanceSyncService', () => {
       failed: 0,
       updated: 0,
       unmappedEmployees: 0,
+      rawLogIds: [],
     });
     expect(mapEvents).not.toHaveBeenCalled();
     expect(attendanceLogRepository.save).not.toHaveBeenCalled();

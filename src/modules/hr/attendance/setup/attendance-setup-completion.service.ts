@@ -88,7 +88,7 @@ export class AttendanceSetupCompletionService {
       },
     });
 
-    this.checkCalculationPolicy(activePolicy, completed, missing, warnings);
+    this.checkCalculationPolicy(activePolicy, completed, warnings);
 
     const [defaultTimetableCount, [{ assignmentCount }], activeCheckpoints] =
       await Promise.all([
@@ -206,34 +206,23 @@ export class AttendanceSetupCompletionService {
   private checkCalculationPolicy(
     policy: AttendancePolicy,
     completed: SetupStatusItem[],
-    missing: SetupStatusItem[],
     warnings: SetupStatusItem[],
   ) {
     if (!policy.auto_calculate_attendance) {
       warnings.push({
         code: 'AUTO_CALCULATION_DISABLED',
-        message:
-          'Attendance auto calculation is disabled. Attendance will not process automatically until it is enabled.',
+        message: 'Scheduled attendance updates are disabled for this policy.',
         severity: 'WARNING',
       });
+      return;
     }
 
-    if (
-      policy.calculation_time &&
-      /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(policy.calculation_time)
-    ) {
-      completed.push({
-        code: 'CALCULATION_TIME_CONFIGURED',
-        message: `Attendance calculation time configured: ${policy.calculation_time}.`,
-        severity: 'INFO',
-      });
-    } else {
-      missing.push({
-        code: 'CALCULATION_TIME_MISSING',
-        message: 'Attendance calculation time is missing or invalid.',
-        severity: 'ERROR',
-      });
-    }
+    completed.push({
+      code: 'AUTO_CALCULATION_ENABLED',
+      message:
+        'Attendance statuses are updated on each scheduled processing run.',
+      severity: 'INFO',
+    });
   }
 
   private checkCheckpointClarity(

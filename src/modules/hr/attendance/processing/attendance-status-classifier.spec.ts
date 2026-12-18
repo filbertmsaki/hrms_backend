@@ -35,7 +35,7 @@ describe('classifyAttendanceStatuses — spec matrix', () => {
     expect(hasArrivalGracePassed(at('08:15')!, 30, at('08:45')!)).toBe(false);
     expect(hasArrivalGracePassed(at('08:15')!, 30, at('08:46')!)).toBe(true);
   });
-  it('shows overdue arrival as pending while the processing window is open', () => {
+  it('shows overdue arrival as not yet checked in before the absence cutoff', () => {
     const result = classifyAttendanceStatuses(
       base({
         legacyStatus: L.ABSENT,
@@ -43,8 +43,8 @@ describe('classifyAttendanceStatuses — spec matrix', () => {
         arrivalCutoffPassed: true,
       }),
     );
-    expect(result.primaryStatus).toBe('PENDING');
-    expect(result.punchStatus).toBe('IN_PROGRESS');
+    expect(result.primaryStatus).toBe('NOT_YET_CHECKED_IN');
+    expect(result.punchStatus).toBe('NOT_YET_CHECKED_IN');
     expect(result.arrivalStatus).toBe('OVERDUE_CHECK_IN');
   });
 
@@ -56,8 +56,18 @@ describe('classifyAttendanceStatuses — spec matrix', () => {
         arrivalCutoffPassed: false,
       }),
     );
-    expect(result.primaryStatus).toBe('PENDING');
+    expect(result.primaryStatus).toBe('NOT_YET_CHECKED_IN');
     expect(result.arrivalStatus).toBe('NOT_YET_CHECKED_IN');
+  });
+  it('keeps a no-punch day pending after cutoff while a review can resolve it', () => {
+    expect(
+      classifyAttendanceStatuses(
+        base({ legacyStatus: L.PENDING, pendingReview: true }),
+      ),
+    ).toMatchObject({
+      primaryStatus: 'PENDING',
+      punchStatus: 'PENDING_REVIEW',
+    });
   });
   const cases: Array<
     [
@@ -194,9 +204,25 @@ describe('classifyAttendanceStatuses — edge rules', () => {
     const r = classifyAttendanceStatuses(
       base({ legacyStatus: L.ABSENT, cutoffPassed: false }),
     );
-    expect(r.primaryStatus).toBe('PENDING');
+    expect(r.primaryStatus).toBe('NOT_YET_CHECKED_IN');
     expect(r.arrivalStatus).toBe('NOT_YET_CHECKED_IN');
-    expect(r.punchStatus).toBe('IN_PROGRESS');
+    expect(r.punchStatus).toBe('NOT_YET_CHECKED_IN');
+  });
+
+  it('shows a policy-based absence while a late check-in still has an open checkout window', () => {
+    const result = classifyAttendanceStatuses(
+      base({
+        legacyStatus: L.ABSENT,
+        checkInAt: at('14:00'),
+        cutoffPassed: false,
+        absenceThresholdPassed: true,
+      }),
+    );
+    expect(result).toMatchObject({
+      primaryStatus: 'ABSENT',
+      punchStatus: 'IN_PROGRESS',
+      departureStatus: 'NOT_YET_CHECKED_OUT',
+    });
   });
 
   it('is undetermined when the policy does not auto-mark absence', () => {

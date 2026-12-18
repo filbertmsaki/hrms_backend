@@ -211,7 +211,7 @@ describe('AttendanceDailySummaryService', () => {
     );
   });
 
-  it('refreshes only summaries whose arrival grace has elapsed or is not recorded', async () => {
+  it('refreshes overdue arrivals and closes a no-show even with an older saved cutoff', async () => {
     const query = createQueryBuilderMock();
     dailySummaryRepository.createQueryBuilder.mockReturnValue(query);
     query.getMany.mockResolvedValue([
@@ -236,6 +236,41 @@ describe('AttendanceDailySummaryService', () => {
         scheduleStartAt: new Date('2026-06-12T08:00:00Z'),
         flags: {},
       },
+      {
+        companyId: 1,
+        employeeId: 4,
+        attendanceDate: '2026-06-12',
+        scheduleStartAt: new Date('2026-06-12T06:00:00Z'),
+        scheduleEndAt: new Date('2026-06-12T09:00:00Z'),
+        arrivalStatus: 'OVERDUE_CHECK_IN',
+        calculationVersion: 5,
+        flags: {
+          attendanceProcessingClosesAt: Date.parse('2026-06-12T21:00:00Z'),
+        },
+      },
+      {
+        companyId: 1,
+        employeeId: 5,
+        attendanceDate: '2026-06-12',
+        scheduleStartAt: new Date('2026-06-12T06:00:00Z'),
+        scheduleEndAt: new Date('2026-06-12T09:00:00Z'),
+        checkInAt: new Date('2026-06-12T06:00:00Z'),
+        flags: {
+          attendanceProcessingClosesAt: Date.parse('2026-06-12T21:00:00Z'),
+        },
+      },
+      {
+        companyId: 1,
+        employeeId: 6,
+        attendanceDate: '2026-06-12',
+        scheduleStartAt: new Date('2026-06-12T08:00:00Z'),
+        scheduleEndAt: new Date('2026-06-12T17:00:00Z'),
+        arrivalStatus: 'OVERDUE_CHECK_IN',
+        calculationVersion: 6,
+        flags: {
+          attendanceProcessingClosesAt: Date.parse('2026-06-12T09:00:00Z'),
+        },
+      },
     ]);
     const recompute = jest
       .spyOn(service, 'recomputeForEmployeeDate')
@@ -245,8 +280,10 @@ describe('AttendanceDailySummaryService', () => {
       new Date('2026-06-12T09:00:00Z'),
     );
     expect(recompute.mock.calls).toEqual([
-      [1, 1, '2026-06-12'],
-      [1, 3, '2026-06-12'],
+      [1, 1, '2026-06-12', true, true, true],
+      [1, 3, '2026-06-12', true, true, true],
+      [1, 4, '2026-06-12', true, true, true],
+      [1, 6, '2026-06-12', true, true, true],
     ]);
   });
 
@@ -278,22 +315,39 @@ describe('AttendanceDailySummaryService', () => {
     ]);
   });
 
-  it('waits until the post-shift processing window ends before marking a no-show absent', () => {
+  it('uses the configured absence threshold before the checkout window closes', () => {
     const closesAt = (
       service as unknown as {
         attendanceProcessingClosesAt: (
           schedule: ResolvedAttendanceSchedule,
+          hasPunch: boolean,
         ) => number | null;
       }
     ).attendanceProcessingClosesAt.bind(service);
     const schedule = buildSchedule({
       scheduleEndAt: new Date('2026-06-12T17:00:00.000Z'),
+      absentAfterMinutes: 240,
+      graceInMinutes: 15,
+      noShowGraceMinutes: 10,
+      missingCheckoutGraceMinutes: 30,
     });
 
-    expect(closesAt(schedule)).toBe(
-      new Date('2026-06-13T05:00:00.000Z').getTime(),
+    expect(closesAt(schedule, false)).toBe(
+      new Date('2026-06-12T12:15:00.000Z').getTime(),
     );
-    expect(closesAt(buildSchedule({ scheduleEndAt: null }))).toBeNull();
+    expect(closesAt({ ...schedule, absentAfterMinutes: 0 }, false)).toBe(
+      new Date('2026-06-12T17:10:00.000Z').getTime(),
+    );
+    expect(closesAt(schedule, true)).toBe(
+      new Date('2026-06-12T17:30:00.000Z').getTime(),
+    );
+    expect(
+      closesAt(
+        { ...schedule, flexibleStartTo: new Date('2026-06-12T09:00:00Z') },
+        false,
+      ),
+    ).toBe(new Date('2026-06-12T13:15:00Z').getTime());
+    expect(closesAt(buildSchedule({ scheduleEndAt: null }), false)).toBeNull();
   });
 
   it('keeps attendance adjustments and leave refresh inside the approval transaction', async () => {

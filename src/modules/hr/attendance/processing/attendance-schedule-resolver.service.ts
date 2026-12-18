@@ -74,6 +74,9 @@ type GlobalAttendanceConfiguration = {
   policyId?: number;
   policyVersionId?: string;
   absentAfterMinutes: number;
+  noShowGraceMinutes: number;
+  missingCheckoutGraceMinutes: number | null;
+  autoCalculateAttendance: boolean;
   allowEarlyCheckin: boolean;
   allowLateCheckout: boolean;
   allowOvertime: boolean;
@@ -569,6 +572,9 @@ export class AttendanceScheduleResolverService {
       source: 'NONE',
       policyId: globalConfig.policyId,
       policyVersionId: globalConfig.policyVersionId,
+      noShowGraceMinutes: globalConfig.noShowGraceMinutes,
+      missingCheckoutGraceMinutes: globalConfig.missingCheckoutGraceMinutes,
+      autoCalculateAttendance: globalConfig.autoCalculateAttendance,
       timezone: fallbackTimezone,
       shiftId: null,
       timetableId: null,
@@ -1214,6 +1220,9 @@ export class AttendanceScheduleResolverService {
         timetableId: null,
         policyId: globalConfig.policyId,
         policyVersionId: globalConfig.policyVersionId,
+        noShowGraceMinutes: globalConfig.noShowGraceMinutes,
+        missingCheckoutGraceMinutes: globalConfig.missingCheckoutGraceMinutes,
+        autoCalculateAttendance: globalConfig.autoCalculateAttendance,
         branchId,
         isOffDay: false,
         isHoliday: !!holiday,
@@ -1287,6 +1296,9 @@ export class AttendanceScheduleResolverService {
       timetableId: null,
       policyId: globalConfig.policyId,
       policyVersionId: globalConfig.policyVersionId,
+      noShowGraceMinutes: globalConfig.noShowGraceMinutes,
+      missingCheckoutGraceMinutes: globalConfig.missingCheckoutGraceMinutes,
+      autoCalculateAttendance: globalConfig.autoCalculateAttendance,
       shiftVersionId: version?.id,
       isNightShift: shift.isNightShift,
       unpaidBreakMinutes,
@@ -1379,6 +1391,10 @@ export class AttendanceScheduleResolverService {
       employeeId: input.employeeId,
       policyId: input.globalConfig.policyId,
       policyVersionId: input.globalConfig.policyVersionId,
+      noShowGraceMinutes: input.globalConfig.noShowGraceMinutes,
+      missingCheckoutGraceMinutes:
+        input.globalConfig.missingCheckoutGraceMinutes,
+      autoCalculateAttendance: input.globalConfig.autoCalculateAttendance,
       scheduleDate: input.scheduleDate,
       source: input.source,
       timezone: input.timezone,
@@ -1461,6 +1477,10 @@ export class AttendanceScheduleResolverService {
       policyId: policy?.id,
       policyVersionId: revision?.versionId,
       absentAfterMinutes: policy?.absent_after_minutes ?? 0,
+      noShowGraceMinutes: policy?.no_show_grace_minutes ?? 0,
+      missingCheckoutGraceMinutes:
+        policy?.missing_checkout_grace_minutes ?? null,
+      autoCalculateAttendance: policy?.auto_calculate_attendance ?? true,
       allowEarlyCheckin: policy?.allow_early_checkin ?? true,
       allowLateCheckout: policy?.allow_late_checkout ?? true,
       allowOvertime:

@@ -1,4 +1,4 @@
-import { Repository } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
 import { HikvisionAttendanceLog } from '../../../hikvision/entities/hikvision-attendance-log.entity';
 import { AttendanceDailySummaryService } from './attendance-daily-summary.service';
 import { AttendanceEmployeeResolverService } from './attendance-employee-resolver.service';
@@ -36,7 +36,10 @@ describe('AttendanceProcessingService', () => {
   let processedEventRepository: MockRepo;
   let employeeResolver: { resolveEmployeeId: jest.Mock };
   let exceptionService: { replaceForRawLog: jest.Mock };
-  let dailySummaryService: { rebuildSummariesForRange: jest.Mock };
+  let dailySummaryService: {
+    rebuildSummariesForRange: jest.Mock;
+    rebuildSummariesForEmployeeDates: jest.Mock;
+  };
   let directionResolver: { resolveHikvision: jest.Mock };
   let attendancePolicyRepository: MockRepo;
   let checkpointRepository: MockRepo;
@@ -51,6 +54,11 @@ describe('AttendanceProcessingService', () => {
       replaceForRawLog: jest.fn(() => Promise.resolve([])),
     };
     dailySummaryService = {
+      rebuildSummariesForEmployeeDates: jest.fn().mockResolvedValue({
+        summariesUpserted: 1,
+        employeeCount: 1,
+        daysComputed: 2,
+      }),
       rebuildSummariesForRange: jest.fn(() =>
         Promise.resolve({
           summariesUpserted: 0,
@@ -80,6 +88,62 @@ describe('AttendanceProcessingService', () => {
       checkpointRepository as unknown as Repository<AttendanceCheckpoint>,
     );
   });
+
+  it.each([false, true])(
+    'updates the fetched employee and overnight shift with a concurrent insert set to %s',
+    async (concurrentInsert) => {
+      const query = createQueryBuilderMock([
+        {
+          id: 42,
+          companyId: 5,
+          deviceId: 7,
+          employeeNo: '39',
+          eventTime: new Date('2026-06-12T00:30:00+03:00'),
+          rawPayload: { employeeNoString: '39' },
+        } as HikvisionAttendanceLog,
+      ]);
+      rawLogRepository.createQueryBuilder.mockReturnValue(query);
+      employeeResolver.resolveEmployeeId.mockResolvedValue({
+        employeeId: 101,
+        reason: 'ASSIGNMENT_MAP',
+      });
+      if (concurrentInsert) {
+        processedEventRepository.save.mockRejectedValueOnce(
+          new QueryFailedError(
+            'INSERT',
+            [],
+            Object.assign(new Error('Duplicate event'), { code: '23505' }),
+          ),
+        );
+      }
+
+      const result = await service.processRange(
+        5,
+        { start_date: '2026-06-12', end_date: '2026-06-12', device_id: 7 },
+        [42],
+      );
+
+      expect(query.andWhere).toHaveBeenCalledWith('log.id = ANY(:rawLogIds)', {
+        rawLogIds: [42],
+      });
+      expect(
+        dailySummaryService.rebuildSummariesForEmployeeDates,
+      ).toHaveBeenCalledWith({
+        companyId: 5,
+        employeeDates: [
+          { employeeId: 101, attendanceDate: '2026-06-12' },
+          { employeeId: 101, attendanceDate: '2026-06-11' },
+        ],
+      });
+      expect(
+        dailySummaryService.rebuildSummariesForRange,
+      ).not.toHaveBeenCalled();
+      expect(rawLogRepository.update).toHaveBeenCalledTimes(
+        concurrentInsert ? 0 : 1,
+      );
+      expect(result.summariesUpserted).toBe(1);
+    },
+  );
 
   it('does not rewrite an existing historical event after an explicit unlink', async () => {
     const rawLog = {

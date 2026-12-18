@@ -1,5 +1,4 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AttendanceDevice } from '../access-control/attendance-devices/entities/attendance-device.entity';
@@ -8,8 +7,8 @@ import { AttendanceDeviceSyncModeEnum } from '../access-control/attendance-devic
 import { HikvisionAttendanceSyncService } from './hikvision-attendance-sync.service';
 
 @Injectable()
-export class HikvisionAttendanceSyncCronService {
-  private readonly logger = new Logger(HikvisionAttendanceSyncCronService.name);
+export class HikvisionAttendancePullService {
+  private readonly logger = new Logger(HikvisionAttendancePullService.name);
 
   constructor(
     @InjectRepository(AttendanceDevice)
@@ -17,7 +16,6 @@ export class HikvisionAttendanceSyncCronService {
     private readonly attendanceSyncService: HikvisionAttendanceSyncService,
   ) {}
 
-  @Cron('*/2 * * * *')
   async syncAttendance(): Promise<void> {
     const automaticRange = this.resolveAutomaticSyncRange();
     const devices = await this.deviceRepository

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -17,8 +18,10 @@ import { AttendanceProcessingException } from './entities/attendance-processing-
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { SortDirection } from '../../../../common/dto/pagination.dto';
 import {
+  addDaysToDateOnly,
   buildDateOnlyRange,
   buildPaginationMeta,
+  DEFAULT_ATTENDANCE_TIMEZONE,
   normalizeDateInput,
   zonedDayBounds,
 } from '../../shared/hr.utils';
@@ -160,6 +163,8 @@ type SummaryCalculationResult = {
 
 @Injectable()
 export class AttendanceDailySummaryService {
+  private readonly logger = new Logger(AttendanceDailySummaryService.name);
+  private readonly calculationVersion = 6;
   private readonly duplicatePunchThresholdMs = 60 * 1000;
   private readonly preShiftWindowHours = 12;
   private readonly postShiftWindowHours = 12;
@@ -195,7 +200,7 @@ export class AttendanceDailySummaryService {
 
   private transactionManager?: EntityManager;
 
-  private inTransaction(manager: EntityManager): AttendanceDailySummaryService {
+  inTransaction(manager: EntityManager): AttendanceDailySummaryService {
     const scoped = new AttendanceDailySummaryService(
       manager.getRepository(AttendanceProcessedEvent),
       manager.getRepository(AttendanceDailySummary),
@@ -310,15 +315,48 @@ export class AttendanceDailySummaryService {
         attendanceDate,
       })),
       refreshLeaveBalances: false,
+      automatic: true,
     });
+  }
+
+  async reconcileScheduledSummaries() {
+    const companies = await this.dailySummaryRepository.manager.query<
+      { company_id: number; today: string }[]
+    >(
+      `SELECT c.id AS company_id, (now() AT TIME ZONE COALESCE(z.name, fallback.name, 'UTC'))::date::text AS today
+       FROM companies c LEFT JOIN pg_timezone_names z ON z.name = c.metadata->>'timezone'
+       LEFT JOIN pg_timezone_names fallback ON fallback.name = $1
+       WHERE c.status = 'active' ORDER BY c.id`,
+      [process.env.APP_TIMEZONE?.trim() || DEFAULT_ATTENDANCE_TIMEZONE],
+    );
+    for (const { company_id: companyId, today } of companies) {
+      try {
+        await this.buildMissingSummariesForDate(
+          companyId,
+          addDaysToDateOnly(today, -1),
+        );
+        await this.buildMissingSummariesForDate(companyId, today);
+        await this.refreshExpiredArrivalGrace([companyId]);
+      } catch (error) {
+        this.logger.error(
+          `Scheduled attendance reconciliation failed for company ${companyId}: ${(error as Error).message}`,
+        );
+      }
+    }
   }
 
   async rebuildSummariesForEmployeeDates(input: {
     companyId: number;
     employeeDates: Array<{ employeeId: number; attendanceDate: string }>;
     refreshLeaveBalances?: boolean;
+    automatic?: boolean;
   }) {
-    const { companyId, employeeDates, refreshLeaveBalances = true } = input;
+    const {
+      companyId,
+      employeeDates,
+      refreshLeaveBalances = true,
+      automatic = false,
+    } = input;
     const uniquePairs = new Map<
       string,
       { employeeId: number; attendanceDate: string }
@@ -366,6 +404,7 @@ export class AttendanceDailySummaryService {
         employeeDate.attendanceDate,
         false,
         false,
+        automatic,
       );
       if (changed) {
         summariesUpserted += 1;
@@ -421,6 +460,7 @@ export class AttendanceDailySummaryService {
     attendanceDate: string,
     refreshLeaveBalances = true,
     reconcileFollowingOvertimeDates = true,
+    automatic = false,
   ): Promise<boolean> {
     if (!this.transactionManager && this.dailySummaryRepository.manager) {
       return this.dailySummaryRepository.manager.transaction((manager) =>
@@ -430,6 +470,7 @@ export class AttendanceDailySummaryService {
           attendanceDate,
           refreshLeaveBalances,
           reconcileFollowingOvertimeDates,
+          automatic,
         ),
       );
     }
@@ -467,6 +508,15 @@ export class AttendanceDailySummaryService {
     });
 
     if (existing?.finalizedAt) return false;
+
+    const locked = await this.transactionManager?.query<{ locked: boolean }[]>(
+      `SELECT EXISTS (
+         SELECT 1 FROM attendance_periods WHERE company_id = $1 AND status = 'LOCKED'
+           AND $2::date BETWEEN start_date AND end_date
+       ) AS locked`,
+      [companyId, normalizedAttendanceDate],
+    );
+    if (locked?.[0]?.locked) return false;
 
     const history = await this.transactionManager?.query<
       Pick<Employee, 'hire_date' | 'exit_date' | 'employment_status'>[]
@@ -515,6 +565,8 @@ export class AttendanceDailySummaryService {
       normalizedAttendanceDate,
       preferredTimezone,
     );
+    if (automatic && baseSchedule.autoCalculateAttendance === false)
+      return false;
     const hasScheduleExpectation =
       !baseSchedule.isOffDay && !baseSchedule.isHoliday;
     const noScheduleFound =
@@ -664,12 +716,41 @@ export class AttendanceDailySummaryService {
         ) + (punchAnalysis.breakMinutes > 0 ? 0 : expectedBreakMinutes);
     }
     const now = new Date();
-    const processingClosesAt = this.attendanceProcessingClosesAt(schedule);
+    const effectiveCheckIn =
+      activeAdjustment?.checkInAtOverride ?? punchAnalysis.checkInAt;
+    const effectiveCheckOut =
+      activeAdjustment?.checkOutAtOverride ?? punchAnalysis.checkOutAt;
+    const correctedPair = Boolean(
+      (activeAdjustment?.checkInAtOverride ||
+        activeAdjustment?.checkOutAtOverride) &&
+      effectiveCheckIn &&
+      effectiveCheckOut &&
+      effectiveCheckOut > effectiveCheckIn,
+    );
+    const processingClosesAt = this.attendanceProcessingClosesAt(
+      schedule,
+      Boolean(effectiveCheckIn || effectiveCheckOut),
+    );
+    const pendingReview =
+      hasScheduleExpectation &&
+      !noScheduleFound &&
+      !isAttendanceExempt &&
+      !(effectiveCheckIn && effectiveCheckOut) &&
+      (await this.hasPendingAttendanceReview(
+        companyId,
+        employeeId,
+        normalizedAttendanceDate,
+        baseSchedule,
+      ));
     const cutoffPassed =
-      processingClosesAt !== null && now.getTime() > processingClosesAt;
+      processingClosesAt !== null && now.getTime() >= processingClosesAt;
+    const absenceThreshold = this.configuredAbsenceThreshold(schedule);
+    const cutoffPassedForCalculation = cutoffPassed && !pendingReview;
+    const manuallyMarkedAbsent =
+      activeAdjustment?.statusOverride === AttendanceDailyStatusEnum.ABSENT;
 
     const calculated = this.calculateSummaryValues({
-      cutoffPassed,
+      cutoffPassed: cutoffPassedForCalculation,
       schedule,
       checkInAt: punchAnalysis.checkInAt,
       checkOutAt: punchAnalysis.checkOutAt,
@@ -701,7 +782,7 @@ export class AttendanceDailySummaryService {
         breakMinutes: effectiveBreakMinutes,
       },
       {
-        cutoffPassed,
+        cutoffPassed: cutoffPassedForCalculation,
         leaveStatus,
         approvedDuty,
         eventCount: punchAnalysis.effectivePunches.length,
@@ -771,8 +852,10 @@ export class AttendanceDailySummaryService {
       worksOnRestDay: schedule.worksOnRestDay === true,
       policyId: schedule.policyId ?? null,
       attendanceProcessingClosesAt: processingClosesAt,
+      attendanceReviewPending: pendingReview,
+      lateAfterMinutes: schedule.lateAfterMinutes,
       processingLifecycle:
-        cutoffPassed ||
+        cutoffPassedForCalculation ||
         !hasScheduleExpectation ||
         noScheduleFound ||
         isAttendanceExempt ||
@@ -928,19 +1011,27 @@ export class AttendanceDailySummaryService {
       graceOutMinutes: schedule.graceOutMinutes,
       earlyLeaveAfterMinutes: schedule.earlyLeaveAfterMinutes,
       requiresCheckout: schedule.requiresCheckout,
-      autoAbsentIfNoCheckin: schedule.autoAbsentIfNoCheckin,
-      cutoffPassed,
+      autoAbsentIfNoCheckin:
+        schedule.autoAbsentIfNoCheckin || manuallyMarkedAbsent,
+      cutoffPassed: cutoffPassed || manuallyMarkedAbsent,
+      absenceThresholdPassed:
+        absenceThreshold !== null && now.getTime() >= absenceThreshold,
+      pendingReview: pendingReview && !manuallyMarkedAbsent,
       arrivalCutoffPassed: schedule.scheduleStartAt
         ? hasArrivalGracePassed(
             schedule.scheduleStartAt,
-            schedule.graceInMinutes,
+            Math.max(schedule.graceInMinutes, schedule.lateAfterMinutes),
             now,
           )
         : cutoffPassed,
       hasInvalidPunches:
-        punchAnalysis.invalidPunches.length > 0 ||
-        Boolean(punchAnalysis.incompleteShiftSessions) ||
-        punchAnalysis.hasSameTimeCheckInOut,
+        !correctedPair &&
+        (punchAnalysis.invalidPunches.length > 0 ||
+          Boolean(punchAnalysis.incompleteShiftSessions) ||
+          punchAnalysis.hasSameTimeCheckInOut ||
+          (summaryValues.checkInAt !== null &&
+            summaryValues.checkOutAt !== null &&
+            summaryValues.checkOutAt <= summaryValues.checkInAt)),
       attendanceExempt: isAttendanceExempt,
     });
 
@@ -964,7 +1055,7 @@ export class AttendanceDailySummaryService {
       overtimeMinutes: summaryValues.overtimeMinutes,
       attendanceStatus:
         summaryValues.attendanceStatus === AttendanceDailyStatusEnum.ABSENT &&
-        !cutoffPassed
+        statusDimensions.primaryStatus !== AttendanceStatus.ABSENT
           ? AttendanceDailyStatusEnum.PENDING
           : summaryValues.attendanceStatus,
       primaryStatus: statusDimensions.primaryStatus,
@@ -981,7 +1072,7 @@ export class AttendanceDailySummaryService {
       scheduleSnapshot,
       sourceFirstRawLogId: firstEvent?.rawLogId ?? null,
       sourceLastRawLogId: lastEvent?.rawLogId ?? null,
-      calculationVersion: 4,
+      calculationVersion: this.calculationVersion,
       isAdjusted: !!activeAdjustment,
       adjustedByCompanyUserId: activeAdjustment?.appliedByCompanyUserId ?? null,
       adjustedAt: activeAdjustment?.appliedAt ?? null,
@@ -1010,11 +1101,19 @@ export class AttendanceDailySummaryService {
             employeeNo: processedEvents[0]?.employeeNo ?? '',
             summaryId: savedSummary.id,
             coveredByDuty: summaryValues.flags?.coveredByDuty === true,
-            punchAnalysis,
+            punchAnalysis: {
+              ...punchAnalysis,
+              checkInAt: summaryValues.checkInAt,
+              checkOutAt: summaryValues.checkOutAt,
+              duplicatePunches: correctedPair
+                ? []
+                : punchAnalysis.duplicatePunches,
+              invalidPunches: correctedPair ? [] : punchAnalysis.invalidPunches,
+            },
             schedule,
             hasScheduleExpectation,
             noScheduleFound,
-            cutoffPassed,
+            cutoffPassed: cutoffPassedForCalculation,
           }),
     );
 
@@ -1343,7 +1442,7 @@ export class AttendanceDailySummaryService {
       .where('summary.company_id IN (:...companyIds)', { companyIds })
       .andWhere('summary.finalized_at IS NULL')
       .andWhere(
-        `(summary.punch_status = 'IN_PROGRESS' OR summary.primary_status = :pending
+        `(summary.punch_status IN ('IN_PROGRESS','NOT_YET_CHECKED_IN','PENDING_REVIEW') OR summary.primary_status = :pending
           OR summary.primary_status = :legacyWaiting)`,
         {
           pending: AttendanceStatus.PENDING,
@@ -1356,25 +1455,42 @@ export class AttendanceDailySummaryService {
       )
       .getMany();
     for (const row of rows) {
-      const grace = row.flags?.graceInMinutes;
+      const grace = Math.max(
+        Number(row.flags?.graceInMinutes) || 0,
+        Number(row.flags?.lateAfterMinutes) || 0,
+      );
       const closesAt = row.flags?.attendanceProcessingClosesAt;
       const legacyRecord = typeof closesAt !== 'number';
+      const hasPunch = !!row.checkInAt || !!row.checkOutAt;
+      const staleCalculation = row.calculationVersion < this.calculationVersion;
       const missedArrivalGrace =
-        !row.checkInAt &&
-        !row.checkOutAt &&
+        !hasPunch &&
         (legacyRecord ||
           row.arrivalStatus === AttendanceArrivalStatus.NOT_YET_CHECKED_IN) &&
-        (typeof grace !== 'number' ||
-          hasArrivalGracePassed(row.scheduleStartAt!, grace, now));
+        hasArrivalGracePassed(row.scheduleStartAt!, grace, now);
       const processingEnded = legacyRecord
-        ? !!row.scheduleEndAt && now > row.scheduleEndAt
-        : now.getTime() > closesAt;
-      if (!missedArrivalGrace && !processingEnded) continue;
-      await this.recomputeForEmployeeDate(
-        row.companyId,
-        row.employeeId,
-        row.attendanceDate,
-      );
+        ? !!row.scheduleEndAt && now >= row.scheduleEndAt
+        : now.getTime() >= closesAt;
+      if (
+        !staleCalculation &&
+        !missedArrivalGrace &&
+        (!processingEnded || row.flags?.attendanceReviewPending === true)
+      )
+        continue;
+      try {
+        await this.recomputeForEmployeeDate(
+          row.companyId,
+          row.employeeId,
+          row.attendanceDate,
+          true,
+          true,
+          true,
+        );
+      } catch (error) {
+        this.logger.error(
+          `Attendance transition failed for company ${row.companyId}, employee ${row.employeeId}, date ${row.attendanceDate}: ${(error as Error).message}`,
+        );
+      }
     }
   }
 
@@ -1489,6 +1605,10 @@ export class AttendanceDailySummaryService {
     if (!q.fromDate || q.fromDate !== q.toDate) return 0;
     if (
       q.status ||
+      q.primaryStatuses?.length ||
+      q.punchStatuses?.length ||
+      q.arrivalStatuses?.length ||
+      q.departureStatuses?.length ||
       q.checkInAfter ||
       q.checkInBefore ||
       q.shiftId ||
@@ -2449,14 +2569,76 @@ export class AttendanceDailySummaryService {
 
   private attendanceProcessingClosesAt(
     schedule: ResolvedAttendanceSchedule,
+    hasPunch: boolean,
   ): number | null {
     if (!schedule.scheduleEndAt) return null;
     const shiftEnd = schedule.scheduleEndAt.getTime();
-    return Math.max(
-      shiftEnd,
-      attendancePunchWindow(schedule, 'OUT').closesAt ??
-        shiftEnd + this.postShiftWindowHours * 60 * 60 * 1000,
+    const latestEnd =
+      shiftEnd +
+      Math.max(
+        0,
+        (schedule.flexibleStartTo?.getTime() ?? 0) -
+          (schedule.scheduleStartAt?.getTime() ?? 0),
+      );
+    if (!hasPunch) {
+      const absenceThreshold = schedule.autoAbsentIfNoCheckin
+        ? this.configuredAbsenceThreshold(
+            schedule,
+            schedule.flexibleStartTo ?? schedule.scheduleStartAt,
+          )
+        : null;
+      if (absenceThreshold !== null) return absenceThreshold;
+      return latestEnd + (schedule.noShowGraceMinutes ?? 0) * 60_000;
+    }
+    const lastSession = schedule.shiftSessions?.at(-1);
+    const checkoutWindow = attendancePunchWindow(
+      {
+        ...schedule,
+        punchWindows: lastSession?.punchWindows ?? schedule.punchWindows,
+      },
+      'OUT',
     );
+    return Math.max(
+      latestEnd,
+      checkoutWindow.closesAt ??
+        latestEnd +
+          (schedule.missingCheckoutGraceMinutes ?? schedule.graceOutMinutes) *
+            60_000,
+    );
+  }
+
+  private configuredAbsenceThreshold(
+    schedule: ResolvedAttendanceSchedule,
+    startAt = schedule.scheduleStartAt,
+  ): number | null {
+    if (!startAt || schedule.absentAfterMinutes <= 0) return null;
+    return (
+      startAt.getTime() +
+      (schedule.graceInMinutes + schedule.absentAfterMinutes) * 60_000
+    );
+  }
+
+  private async hasPendingAttendanceReview(
+    companyId: number,
+    employeeId: number,
+    date: string,
+    schedule: ResolvedAttendanceSchedule,
+  ): Promise<boolean> {
+    const window = this.buildEventWindow(schedule, date);
+    const rows = await this.transactionManager?.query<{ pending: boolean }[]>(
+      `SELECT EXISTS (
+         SELECT 1 FROM attendance_mobile_punches WHERE company_id = $1 AND employee_id = $2
+           AND attendance_date = $3 AND validation_status = 'PENDING_OVERRIDE'
+         UNION ALL
+         SELECT 1 FROM attendance_correction_requests WHERE company_id = $1 AND employee_id = $2
+           AND attendance_date = $3 AND status IN ('submitted','pending_manager_approval','pending_hr_approval','returned_for_correction')
+         UNION ALL
+         SELECT 1 FROM hikvision_attendance_logs WHERE company_id = $1 AND employee_id = $2
+           AND event_time BETWEEN $4::timestamp AND $5::timestamp AND processing_status IN ('PENDING','FAILED')
+       ) AS pending`,
+      [companyId, employeeId, date, window?.start ?? null, window?.end ?? null],
+    );
+    return rows?.[0]?.pending === true;
   }
 
   private async resolveScheduledBreakMinutes(
@@ -2931,8 +3113,6 @@ export class AttendanceDailySummaryService {
       // ── Priority 2: Approved leave (type-aware) ──────────────────────────────
     } else if (hasApprovedLeave) {
       attendanceStatus = leaveStatus!;
-    } else if (noScheduleFound) {
-      attendanceStatus = AttendanceDailyStatusEnum.NO_SHIFT_SCHEDULE;
 
       // ── Priority 3: Holiday ──────────────────────────────────────────────────
     } else if (
@@ -2947,6 +3127,8 @@ export class AttendanceDailySummaryService {
       // ── Priority 4: Off day ──────────────────────────────────────────────────
     } else if (schedule.isOffDay) {
       attendanceStatus = AttendanceDailyStatusEnum.OFF_DAY;
+    } else if (noScheduleFound) {
+      attendanceStatus = AttendanceDailyStatusEnum.NO_SHIFT_SCHEDULE;
 
       // ── Priority 6: Check-out exists but no check-in (orphan punch) ──────────
     } else if (!checkInAt && checkOutAt) {
@@ -3009,7 +3191,7 @@ export class AttendanceDailySummaryService {
         scheduleStart +
         Math.max(0, schedule.graceInMinutes, schedule.lateAfterMinutes) * 60000;
       const halfDayThreshold = baseline + schedule.halfDayAfterMinutes * 60000;
-      const absentThreshold = baseline + schedule.absentAfterMinutes * 60000;
+      const absentThreshold = this.configuredAbsenceThreshold(schedule);
 
       if (
         (schedule.lateAfterMinutes > 0 || schedule.graceInMinutes > 0) &&
@@ -3021,7 +3203,7 @@ export class AttendanceDailySummaryService {
       // Absent-by-lateness overrides PRESENT
       if (
         !useWorkedThresholds &&
-        schedule.absentAfterMinutes > 0 &&
+        absentThreshold !== null &&
         checkInAt.getTime() > absentThreshold &&
         !hasApprovedLeave &&
         !schedule.isHoliday &&

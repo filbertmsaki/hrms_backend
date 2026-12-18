@@ -30,7 +30,7 @@ export class WorkforceOverridesService {
        FROM workforce_schedule_overrides
        WHERE company_id = $1 AND employee_id = $2 AND revoked_at IS NULL
          AND effective_from <= $4::date AND (effective_to IS NULL OR effective_to >= $3::date)
-       ORDER BY precedence ASC, effective_from DESC, schedule_date DESC, recorded_at DESC, id DESC`,
+       ORDER BY precedence ASC, effective_from DESC, schedule_date DESC, recorded_at DESC, workforce_schedule_overrides.id DESC`,
       [companyId, employeeId, dateFrom, dateTo],
     );
   }

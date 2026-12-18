@@ -44,6 +44,12 @@ export class AttendancePolicy {
   @Column({ type: 'int', default: 480 })
   absent_after_minutes: number;
 
+  @Column({ type: 'int', default: 0 })
+  no_show_grace_minutes: number;
+
+  @Column({ type: 'int', nullable: true })
+  missing_checkout_grace_minutes: number | null;
+
   @Column({ default: true })
   allow_early_checkin: boolean;
 

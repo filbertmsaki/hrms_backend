@@ -121,9 +121,9 @@ export class WorkforceConfigurationVersionsService {
       }
       const lookup = async (id: number, day: string) => {
         const [row] = await manager.query<WorkforceConfigurationVersion[]>(
-          `SELECT id::text,configuration FROM workforce_configuration_versions
-           WHERE company_id=$1 AND kind=$2 AND configuration_id=$3 AND effective_on<=$4
-           ORDER BY effective_on DESC,id DESC LIMIT 1`,
+          `SELECT v.id::text,v.configuration FROM workforce_configuration_versions v
+           WHERE v.company_id=$1 AND v.kind=$2 AND v.configuration_id=$3 AND v.effective_on<=$4
+           ORDER BY v.effective_on DESC,v.id DESC LIMIT 1`,
           [companyId, kind, id, day],
         );
         return row;
@@ -226,9 +226,9 @@ export class WorkforceConfigurationVersionsService {
         [`${kind}:${targetId}`],
       );
       const [target] = await manager.query<WorkforceConfigurationVersion[]>(
-        `SELECT id::text,configuration FROM workforce_configuration_versions
-         WHERE company_id=$1 AND kind=$2 AND configuration_id=$3 AND effective_on<=$4
-         ORDER BY effective_on DESC,id DESC LIMIT 1`,
+        `SELECT v.id::text,v.configuration FROM workforce_configuration_versions v
+         WHERE v.company_id=$1 AND v.kind=$2 AND v.configuration_id=$3 AND v.effective_on<=$4
+         ORDER BY v.effective_on DESC,v.id DESC LIMIT 1`,
         [companyId, kind, targetId, effectiveOn],
       );
       if (!target?.configuration)
@@ -349,10 +349,10 @@ export class WorkforceConfigurationVersionsService {
         configuration_id: number;
       }[]
     >(
-      `SELECT id::text,company_id,kind,configuration_id FROM workforce_configuration_versions
-       WHERE changed_fields IS NOT NULL AND applied_at IS NULL
-         AND effective_on<=workforce_company_today(company_id)
-       ORDER BY effective_on,id`,
+      `SELECT v.id::text,v.company_id,v.kind,v.configuration_id FROM workforce_configuration_versions v
+       WHERE v.changed_fields IS NOT NULL AND v.applied_at IS NULL
+         AND v.effective_on<=workforce_company_today(v.company_id)
+       ORDER BY v.effective_on,v.id`,
     );
     for (const edit of due) {
       await this.dataSource.transaction(async (manager) => {
@@ -422,9 +422,10 @@ export class WorkforceConfigurationVersionsService {
     const [version] = await this.dataSource.query<
       WorkforceConfigurationVersion[]
     >(
-      `SELECT id::text, configuration FROM workforce_configuration_versions
-       WHERE company_id = $1 AND kind = $2 AND configuration_id = $3 AND effective_on <= $4::date
-       ORDER BY effective_on DESC, id DESC LIMIT 1`,
+      // A plain "id" in ORDER BY means the text column above, where '999' > '1000'.
+      `SELECT v.id::text, v.configuration FROM workforce_configuration_versions v
+       WHERE v.company_id = $1 AND v.kind = $2 AND v.configuration_id = $3 AND v.effective_on <= $4::date
+       ORDER BY v.effective_on DESC, v.id DESC LIMIT 1`,
       [companyId, kind, configurationId, workDate],
     );
     return version;
@@ -447,7 +448,7 @@ export class WorkforceConfigurationVersionsService {
        WHERE ($2 = 'WORK_SCHEDULE' AND configuration #>> '{master,status}' = 'ACTIVE'
                                    AND configuration #>> '{master,is_default}' = 'true')
           OR ($2 = 'POLICY' AND configuration #>> '{master,is_active}' = 'true')
-       ORDER BY CASE WHEN $2 = 'POLICY' THEN configuration_id END ASC, effective_on DESC, id DESC LIMIT 1`,
+       ORDER BY CASE WHEN $2 = 'POLICY' THEN configuration_id END ASC, effective_on DESC, version.id DESC LIMIT 1`,
       [companyId, kind, workDate],
     );
     return version;

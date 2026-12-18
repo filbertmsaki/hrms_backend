@@ -27,13 +27,12 @@ import { HikvisionSyncLog } from '../access-control/hikvision-sync-logs/entity/h
 import { HikvisionSyncLogDirectionEnum } from '../access-control/hikvision-sync-logs/enum/hikvision-sync-log-direction.enum';
 import { HikvisionSyncLogStatusEnum } from '../access-control/hikvision-sync-logs/enum/hikvision-sync-log-status.enum';
 import { HikvisionSyncLogTypeEnum } from '../access-control/hikvision-sync-logs/enum/hikvision-sync-log-type.enum';
-import { buildPaginationMeta } from '../hr/shared/hr.utils';
+import { addDaysToDateOnly, buildPaginationMeta } from '../hr/shared/hr.utils';
 import { createAttendanceHash } from '../hr/attendance/shared/attendance-hash.util';
 import { AttendanceEmployeeResolverService } from '../hr/attendance/processing/attendance-employee-resolver.service';
 import { AttendanceRecalculationService } from '../hr/attendance/processing/attendance-recalculation.service';
 import { AttendanceProcessingJobStatusEnum } from '../hr/attendance/processing/enums/attendance-processing-job-status.enum';
 import { AttendanceRawLogProcessingStatusEnum } from '../hr/attendance/processing/enums/attendance-raw-log-processing-status.enum';
-import { AttendanceRecalculationJob } from '../hr/attendance/processing/entities/attendance-recalculation-job.entity';
 import { Employee } from '../hr/employees/entities/employee.entity';
 import { AcsEventCondDto } from './dto/acs-event-cond.dto';
 import { QueryHikvisionAttendanceLogsDto } from './dto/query-hikvision-attendance-logs.dto';
@@ -83,6 +82,7 @@ type PersistResult = {
   failed: number;
   updated: number;
   unmappedEmployees: number;
+  rawLogIds: number[];
 };
 
 type MappedAttendanceRow = {
@@ -180,8 +180,6 @@ export class HikvisionAttendanceSyncService {
     private readonly attendanceLogRepository: Repository<HikvisionAttendanceLog>,
     @InjectRepository(Employee)
     private readonly employeeRepository: Repository<Employee>,
-    @InjectRepository(AttendanceRecalculationJob)
-    private readonly attendanceRecalculationJobRepository: Repository<AttendanceRecalculationJob>,
     @InjectRepository(HikvisionAttendanceSyncJob)
     private readonly attendanceSyncJobRepository: Repository<HikvisionAttendanceSyncJob>,
     @InjectRepository(HikvisionSyncLog)
@@ -397,7 +395,7 @@ export class HikvisionAttendanceSyncService {
       },
       {
         trigger: 'MANUAL',
-        updateSyncCursor: true,
+        updateSyncCursor: false,
         requestedByCompanyUserId,
         queueAttendanceRecalculation:
           options.queueAttendanceRecalculation ?? true,
@@ -1061,6 +1059,7 @@ export class HikvisionAttendanceSyncService {
     let pageNumber = 1;
     let failureReason: string | null = null;
     const visitedCursors = new Set<number>();
+    const rawLogIds = new Set<number>();
 
     this.logger.log(
       `Attendance sync started for device ${device.id}: start=${normalized.startTime ?? 'n/a'}, end=${normalized.endTime ?? 'n/a'}, employeeNo=${normalized.employeeNoString ?? 'ALL'}, maxResults=${normalized.maxResults ?? this.defaultAttendancePageSize}`,
@@ -1171,6 +1170,7 @@ export class HikvisionAttendanceSyncService {
       counters.recordsFailed += persisted.failed;
       counters.recordsUpdated += persisted.updated;
       counters.unmappedEmployees += persisted.unmappedEmployees;
+      for (const rawLogId of persisted.rawLogIds) rawLogIds.add(rawLogId);
 
       this.logger.log(
         `Attendance sync page ${pageNumber} fetched for device ${device.id}: pageMatches=${parsedPage.numOfMatches}, totalMatches=${parsedPage.totalMatches}, inserted=${persisted.created}, updated=${persisted.updated}, duplicatesSkipped=${persisted.skipped}, unmappedEmployees=${persisted.unmappedEmployees}`,
@@ -1222,7 +1222,32 @@ export class HikvisionAttendanceSyncService {
       pageNumber += 1;
     }
 
-    const syncCompletedAt = new Date();
+    if (
+      normalized.startTime &&
+      normalized.endTime &&
+      rawLogIds.size > 0 &&
+      options.queueAttendanceRecalculation !== false
+    ) {
+      try {
+        await this.processSyncedAttendance({
+          companyId,
+          deviceId: device.id,
+          employeeNo: normalized.employeeNoString ?? null,
+          startTime: normalized.startTime,
+          endTime: normalized.endTime,
+          requestedByCompanyUserId: options.requestedByCompanyUserId ?? null,
+          totals: counters,
+          rawLogIds: [...rawLogIds],
+        });
+      } catch (error) {
+        failureReason =
+          failureReason ||
+          `Attendance summary updates did not complete: ${(error as Error).message}`;
+        if (status === 'SUCCESS') {
+          status = 'PARTIAL';
+        }
+      }
+    }
 
     if (
       status === 'SUCCESS' &&
@@ -1232,39 +1257,12 @@ export class HikvisionAttendanceSyncService {
       try {
         await this.markDeviceAttendanceSynced(device, normalized.endTime);
       } catch (error) {
-        failureReason =
-          failureReason ||
-          `Attendance records were saved, but last_sync_at could not be updated: ${(error as Error).message}`;
+        failureReason = `Attendance records were saved, but last_sync_at could not be updated: ${(error as Error).message}`;
         status = 'PARTIAL';
       }
     }
 
-    if (
-      status !== 'FAILED' &&
-      normalized.startTime &&
-      normalized.endTime &&
-      (counters.recordsCreated > 0 || counters.recordsUpdated > 0) &&
-      options.queueAttendanceRecalculation !== false
-    ) {
-      try {
-        await this.queueAttendanceProcessingRecalculation({
-          companyId,
-          deviceId: device.id,
-          employeeNo: normalized.employeeNoString ?? null,
-          startTime: normalized.startTime,
-          endTime: normalized.endTime,
-          requestedByCompanyUserId: options.requestedByCompanyUserId ?? null,
-          totals: counters,
-        });
-      } catch (error) {
-        failureReason =
-          failureReason ||
-          `Attendance logs were synced, but attendance processing could not be prepared: ${(error as Error).message}`;
-        if (status === 'SUCCESS') {
-          status = 'PARTIAL';
-        }
-      }
-    }
+    const syncCompletedAt = new Date();
 
     await this.persistSyncLogSafe({
       companyId,
@@ -1328,6 +1326,7 @@ export class HikvisionAttendanceSyncService {
       failed: 0,
       updated: 0,
       unmappedEmployees: 0,
+      rawLogIds: [],
     };
 
     if (events.length === 0) {
@@ -1374,10 +1373,18 @@ export class HikvisionAttendanceSyncService {
           } else {
             counters.skipped += 1;
           }
+          if (
+            didUpdate ||
+            !existing.processedAt ||
+            existing.processingStatus ===
+              AttendanceRawLogProcessingStatusEnum.FAILED
+          ) {
+            counters.rawLogIds.push(existing.id);
+          }
           continue;
         }
 
-        await this.attendanceLogRepository.save(
+        const rawLog = await this.attendanceLogRepository.save(
           this.attendanceLogRepository.create({
             companyId: mapped.companyId,
             branchId: mapped.branchId,
@@ -1411,6 +1418,7 @@ export class HikvisionAttendanceSyncService {
             rawPayload: mapped.rawPayload,
           }),
         );
+        counters.rawLogIds.push(rawLog.id);
         counters.created += 1;
       } catch (error) {
         if (isDuplicateDbError(error)) {
@@ -1958,7 +1966,7 @@ export class HikvisionAttendanceSyncService {
     return `AcsEvent request failed on attendance sync page ${pageNumber} with HTTP ${statusCode}`;
   }
 
-  private async queueAttendanceProcessingRecalculation(input: {
+  private async processSyncedAttendance(input: {
     companyId: number;
     deviceId: number;
     employeeNo: string | null;
@@ -1966,6 +1974,7 @@ export class HikvisionAttendanceSyncService {
     endTime: string;
     requestedByCompanyUserId: number | null;
     totals: SyncAccumulator;
+    rawLogIds: number[];
   }): Promise<void> {
     const employeeId = input.employeeNo
       ? ((
@@ -1975,45 +1984,27 @@ export class HikvisionAttendanceSyncService {
         ).get(input.employeeNo) ?? null)
       : null;
 
-    const job = await this.attendanceRecalculationJobRepository.save(
-      this.attendanceRecalculationJobRepository.create({
-        companyId: input.companyId,
-        employeeId,
-        dateFrom: this.toDateOnly(input.startTime),
-        dateTo: this.toDateOnly(input.endTime),
-        reason: `Hikvision attendance sync for device ${input.deviceId}`,
-        status: AttendanceProcessingJobStatusEnum.PENDING,
-        attempts: 0,
-        requestedByCompanyUserId: input.requestedByCompanyUserId,
-        metadata: {
-          source: 'hikvision_attendance_sync',
-          deviceId: input.deviceId,
-          employeeNo: input.employeeNo,
-          totalMatches: input.totals.totalMatches,
-          pagesProcessed: input.totals.pagesProcessed,
-          inserted: input.totals.recordsCreated,
-          updated: input.totals.recordsUpdated,
-          duplicatesSkipped: input.totals.recordsSkipped,
-          unmappedEmployees: input.totals.unmappedEmployees,
-        },
-      }),
-    );
-    void this.startQueuedAttendanceRecalculationJob(job.id);
-
-    this.logger.log(
-      `Prepared attendance recalculation job for device ${input.deviceId}: dateFrom=${this.toDateOnly(input.startTime)}, dateTo=${this.toDateOnly(input.endTime)}, employeeNo=${input.employeeNo ?? 'ALL'}`,
-    );
-  }
-
-  private async startQueuedAttendanceRecalculationJob(
-    jobId: number,
-  ): Promise<void> {
-    try {
-      await this.attendanceRecalculationService.executeJob(jobId);
-    } catch (error) {
-      this.logger.warn(
-        `Queued attendance recalculation job ${jobId} will remain pending for scheduled retry: ${(error as Error).message}`,
-      );
+    const result = await this.attendanceRecalculationService.processDeviceLogs({
+      companyId: input.companyId,
+      employeeId,
+      deviceId: input.deviceId,
+      dateFrom: addDaysToDateOnly(this.toDateOnly(input.startTime), -1),
+      dateTo: this.toDateOnly(input.endTime),
+      requestedByCompanyUserId: input.requestedByCompanyUserId,
+      rawLogIds: input.rawLogIds,
+      metadata: {
+        source: 'hikvision_attendance_sync',
+        employeeNo: input.employeeNo,
+        totalMatches: input.totals.totalMatches,
+        pagesProcessed: input.totals.pagesProcessed,
+        inserted: input.totals.recordsCreated,
+        updated: input.totals.recordsUpdated,
+        duplicatesSkipped: input.totals.recordsSkipped,
+        unmappedEmployees: input.totals.unmappedEmployees,
+      },
+    });
+    if (result.status !== AttendanceProcessingJobStatusEnum.SUCCESS) {
+      throw new Error(result.error);
     }
   }
 
@@ -2189,6 +2180,7 @@ export class HikvisionAttendanceSyncService {
 
     if (
       currentAttendanceSyncAt &&
+      currentAttendanceSyncAt.getTime() <= Date.now() &&
       syncedAt.getTime() <= currentAttendanceSyncAt.getTime()
     ) {
       return;
@@ -2248,9 +2240,16 @@ export class HikvisionAttendanceSyncService {
         ? new Date(rangeEndLimit)
         : new Date(now);
     const lastAttendanceSyncAt = this.extractAttendanceLastSyncAt(device);
-    let startAt =
-      lastAttendanceSyncAt ??
-      new Date(endAt.getTime() - this.automaticSyncLookbackMinutes * 60 * 1000);
+    const cursor =
+      lastAttendanceSyncAt && lastAttendanceSyncAt <= now
+        ? lastAttendanceSyncAt
+        : null;
+    if (cursor && cursor >= endAt) return null;
+    // A reader can expose an event after the next poll has already started.
+    // Source-key deduplication makes the overlapping window safe to replay.
+    let startAt = new Date(
+      (cursor ?? endAt).getTime() - this.automaticSyncLookbackMinutes * 60_000,
+    );
 
     if (rangeStartLimit && startAt.getTime() < rangeStartLimit.getTime()) {
       startAt = new Date(rangeStartLimit);
