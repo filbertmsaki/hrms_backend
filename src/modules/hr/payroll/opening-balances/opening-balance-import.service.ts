@@ -37,6 +37,7 @@ const fatalCodes = new Set([
   'CUTOFF_DATE',
   'EARLIER_PAYROLL',
   'WORKBOOK_READ',
+  'WORKBOOK_PERIOD',
 ]);
 const modes = ['REPLACE', 'ADD_NEW', 'VALIDATE_ONLY'];
 type Summary = {
@@ -143,10 +144,12 @@ export class OpeningBalanceImportService {
         SELECT id,company_id FROM ob_import_jobs
         WHERE status='QUEUED' OR (status='VALIDATING' AND updated_at<now()-interval '15 minutes')
         ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED
+      ), claimed AS (
+        UPDATE ob_import_jobs job SET status='VALIDATING',progress=10,updated_at=clock_timestamp()
+        FROM next WHERE (job.company_id,job.id)=(next.company_id,next.id)
+        RETURNING job.id,job.company_id,job.batch_id,job.original_file,job.updated_at::text AS claim_token
       )
-      UPDATE ob_import_jobs job SET status='VALIDATING',progress=10,updated_at=clock_timestamp()
-      FROM next WHERE (job.company_id,job.id)=(next.company_id,next.id)
-      RETURNING job.id,job.company_id,job.batch_id,job.original_file,job.updated_at::text AS claim_token`);
+      SELECT * FROM claimed`);
     if (!job?.original_file) return;
     try {
       let parsed: ParsedWorkbook;
@@ -192,9 +195,12 @@ export class OpeningBalanceImportService {
         };
       const claimed = await this.opening.db.query<Job[]>(
         `
-        UPDATE ob_import_jobs SET progress=50
-        WHERE (company_id,id)=($1,$2) AND status='VALIDATING' AND updated_at=$3::timestamptz
-        RETURNING id`,
+        WITH claimed AS (
+          UPDATE ob_import_jobs SET progress=50
+          WHERE (company_id,id)=($1,$2) AND status='VALIDATING' AND updated_at=$3::timestamptz
+          RETURNING id
+        )
+        SELECT id FROM claimed`,
         [job.company_id, job.id, job.claim_token],
       );
       if (!claimed.length) return;
@@ -248,6 +254,7 @@ export class OpeningBalanceImportService {
     ]);
     const issues = [
       ...parsed.issues,
+      ...this.periodIssues(batch, parsed),
       ...cutoff,
       ...checked.flatMap((row) => row.issues),
     ];
@@ -276,6 +283,27 @@ export class OpeningBalanceImportService {
       errors: errors.size,
     };
     return { ...parsed, summary, issues };
+  }
+
+  private periodIssues(batch: Batch, parsed: ParsedWorkbook): Issue[] {
+    if (
+      !parsed.settings ||
+      (parsed.settings.year === batch.payroll_year &&
+        parsed.settings.cutoff === batch.cutoff_date)
+    )
+      return [];
+    return [
+      validationIssue(
+        'ERROR',
+        'Settings',
+        'cutoff_date',
+        'WORKBOOK_PERIOD',
+        'The workbook payroll year or cutoff differs from this batch.',
+        'Check the Settings sheet and use the period covered by the signed payroll register.',
+        null,
+        7,
+      ),
+    ];
   }
 
   async apply(actor: AuthenticatedUser, id: string, input: Input) {
@@ -317,6 +345,7 @@ export class OpeningBalanceImportService {
       );
       const issues = [
         ...parsed.issues,
+        ...this.periodIssues(batch, parsed),
         ...(await this.opening.cutoffIssues(
           manager,
           companyId,
@@ -395,17 +424,17 @@ export class OpeningBalanceImportService {
       LEFT JOIN payroll_settings s ON s.company_id=c.id WHERE c.id=$1`,
       [companyId],
     );
+    const defaultGoLive = company.opening_period_start ?? today;
+    const defaultCutoff = previousDay(defaultGoLive);
     const batch = batchId
       ? await this.opening.batch(manager, companyId, batchId)
       : ({
           id: 0,
           company_id: companyId,
-          payroll_year: Number(today.slice(0, 4)),
+          payroll_year: Number(defaultCutoff.slice(0, 4)),
           reference: '',
-          go_live_on: company.opening_period_start ?? today,
-          cutoff_date: company.opening_period_start
-            ? previousDay(company.opening_period_start)
-            : today,
+          go_live_on: defaultGoLive,
+          cutoff_date: defaultCutoff,
           go_live_period_id: null,
           currency: 'TZS',
           source: 'IMPORT',

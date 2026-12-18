@@ -85,11 +85,11 @@ export class OpeningBalanceWorkflowService {
   ) {
     await manager.query(
       `
-      UPDATE ob_batches SET status=$3,updated_by=$4,updated_at=now(),
-        submitted_at=CASE WHEN $3='SUBMITTED' THEN now() ELSE submitted_at END,
-        approved_by=CASE WHEN $3='APPROVED' THEN $4 ELSE approved_by END,
-        locked_at=CASE WHEN $3='LOCKED' THEN now() ELSE locked_at END,
-        review_comment=CASE WHEN $3 IN ('RETURNED','APPROVED') THEN $5 ELSE review_comment END
+      UPDATE ob_batches SET status=$3::text,updated_by=$4::int,updated_at=now(),
+        submitted_at=CASE WHEN $3::text='SUBMITTED' THEN now() ELSE submitted_at END,
+        approved_by=CASE WHEN $3::text='APPROVED' THEN $4::int ELSE approved_by END,
+        locked_at=CASE WHEN $3::text='LOCKED' THEN now() ELSE locked_at END,
+        review_comment=CASE WHEN $3::text IN ('RETURNED','APPROVED') THEN $5::text ELSE review_comment END
       WHERE (company_id,id)=($1,$2)`,
       [batch.company_id, batch.id, next, member, reason],
     );
@@ -216,7 +216,7 @@ export class OpeningBalanceWorkflowService {
       );
       await manager.query(
         'UPDATE payroll_periods SET automatic_calculation_attempted_on=NULL WHERE (company_id,id)=($1,$2)',
-        [companyId,batch.go_live_period_id],
+        [companyId, batch.go_live_period_id],
       );
       return this.transition(manager, approved, 'LOCKED', membershipId, reason);
     });
@@ -345,7 +345,7 @@ export class OpeningBalanceWorkflowService {
         );
         await manager.query(
           'UPDATE payroll_periods SET automatic_calculation_attempted_on=NULL WHERE (company_id,id)=($1,$2)',
-          [companyId,periodId],
+          [companyId, periodId],
         );
       }
       await this.audit.log(

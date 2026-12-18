@@ -17,6 +17,7 @@ import { EmployeeFinanceLedgerService } from '../../employee-finance/services/em
 import { Employee } from '../../employees/entities/employee.entity';
 import { LeaveBalance } from '../../leave/entities/leave-balance.entity';
 import { LeaveBalanceAdjustmentModeEnum as LeaveMode } from '../../leave/enums/leave-balance-adjustment-mode.enum';
+import { LeaveBalanceTransactionTypeEnum as LeaveTransaction } from '../../leave/enums/leave-balance-transaction-type.enum';
 import { LeaveBalanceLedgerService } from '../../leave/services/leave-balance-ledger.service';
 import { LeaveBalanceService } from '../../leave/services/leave-balance.service';
 import { calculateAvailableLeaveDays } from '../../leave/utils/leave-balance-rules.util';
@@ -179,20 +180,19 @@ export class OpeningBalancePostingService {
     const delta =
       Money.toCents(leave.balance) -
       Money.toCents(calculateAvailableLeaveDays(current));
-    if (delta !== 0n)
-      await this.adjustLeave(
-        manager,
-        batch,
-        member,
-        current,
-        delta,
-        `opening-balance:leave:${leave.id}`,
-      );
+    const entry = await this.adjustLeave(
+      manager,
+      batch,
+      member,
+      current,
+      delta,
+      `opening-balance:leave:${leave.id}`,
+    );
     await this.saveEffect(manager, batch, member, {
       entity: 'LEAVE',
       entity_id: leave.id,
       target_id: current.id,
-      detail: { delta: Money.fromCents(delta) },
+      detail: { delta: Money.fromCents(delta), entryId: entry.transaction.id },
     });
   }
 
@@ -203,6 +203,7 @@ export class OpeningBalancePostingService {
     balance: LeaveBalance,
     delta: bigint,
     key: string,
+    priorEntry?: number,
   ) {
     return this.leaveLedger.applyManualAdjustment(
       balance,
@@ -218,7 +219,13 @@ export class OpeningBalancePostingService {
         createdByCompanyUserId: member,
         idempotencyKey: key,
         reference: batch.reference,
-        metadata: { opening_balance_batch_id: batch.id },
+        transactionType: priorEntry
+          ? LeaveTransaction.MANUAL_CORRECTION
+          : LeaveTransaction.INITIAL_ALLOCATION,
+        metadata: {
+          opening_balance_batch_id: batch.id,
+          ...(priorEntry && { reverses_opening_entry: priorEntry }),
+        },
       },
       manager,
     );
@@ -290,7 +297,13 @@ export class OpeningBalancePostingService {
   private async firstPayment(manager: EntityManager, batch: Batch) {
     const [period] = await manager.query<{ payment_date: string }[]>(
       `
-      SELECT payment_date::text FROM payroll_periods WHERE (company_id,id)=($1,$2)`,
+      SELECT next.payment_date::text
+      FROM payroll_periods start
+      JOIN payroll_periods next ON (next.company_id,next.calendar_id)=(start.company_id,start.calendar_id)
+      WHERE (start.company_id,start.id)=($1,$2) AND (next.id=start.id OR next.start_date>start.start_date)
+        AND next.status IN ('SCHEDULED','OPEN','PROCESSING')
+        AND NOT EXISTS(SELECT 1 FROM payroll_runs r WHERE (r.company_id,r.period_id)=(next.company_id,next.id) AND r.status='LOCKED')
+      ORDER BY next.start_date,next.id LIMIT 1`,
       [batch.company_id, batch.go_live_period_id],
     );
     return period?.payment_date ?? batch.go_live_on;
@@ -519,9 +532,26 @@ export class OpeningBalancePostingService {
         [account.companyId, account.id, account.scheduleVersion],
       );
     const installments = manager.getRepository(EmployeeFinanceInstallment);
+    const outstanding = await this.loanLedger.calculateBalance(
+      account.companyId,
+      account.id,
+      manager,
+    );
+    let interest = Money.toCents(outstanding.interest);
+    let fees = Money.toCents(outstanding.fees);
+    if (interest < 0n || fees < 0n)
+      throw new ConflictException(
+        'Reconcile negative outstanding loan interest or fees before changing the schedule.',
+      );
     await installments.save(
-      schedule.map(({ number, date, amount }) =>
-        installments.create({
+      schedule.map(({ number, date, amount }) => {
+        const total = Money.toCents(amount);
+        const feeDue = fees < total ? fees : total;
+        const available = total - feeDue;
+        const interestDue = interest < available ? interest : available;
+        fees -= feeDue;
+        interest -= interestDue;
+        return installments.create({
           companyId: account.companyId,
           accountId: account.id,
           employeeId: account.employeeId,
@@ -529,12 +559,12 @@ export class OpeningBalancePostingService {
           installmentNumber: number,
           dueDate: date,
           originalDueDate: date,
-          principalDue: amount,
-          interestDue: '0.00',
-          feeDue: '0.00',
+          principalDue: Money.fromCents(available - interestDue),
+          interestDue: Money.fromCents(interestDue),
+          feeDue: Money.fromCents(feeDue),
           totalDue: amount,
-        }),
-      ),
+        });
+      }),
     );
     await manager.getRepository(EmployeeFinanceAccount).update(
       { companyId: account.companyId, id: account.id },
@@ -584,6 +614,7 @@ export class OpeningBalancePostingService {
             balance,
             delta,
             `opening-balance:leave:reverse:${effect.entity_id}`,
+            effect.detail.entryId,
           );
       } else if (effect.entity === 'LOAN') {
         const account = await manager

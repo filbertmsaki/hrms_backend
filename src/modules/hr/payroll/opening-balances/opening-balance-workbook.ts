@@ -110,6 +110,7 @@ export type ParsedWorkbook = {
   rows: EmployeeInput[];
   sheets: { sheet: InputSheet; rows: number }[];
   templateVersion: string;
+  settings?: { year: number; cutoff: string };
   issues: Issue[];
 };
 
@@ -205,15 +206,7 @@ function isExample(name: InputSheet, raw: Input, row: number) {
       Number(raw.taken_ytd) === 5 &&
       Number(raw.annual_entitlement) === 28
     );
-  return (
-    raw.employee_name === 'Juma A. Mushi' &&
-    Number(raw.basic) === 9000000 &&
-    Number(raw.pension_employee) === 900000 &&
-    Number(raw.paye) === 1398000 &&
-    Number(raw.months_covered) === 6 &&
-    Number(raw.housing_allowance ?? 0) === 0 &&
-    Number(raw.transport_allowance ?? 0) === 0
-  );
+  return raw.employee_name === 'Juma A. Mushi';
 }
 
 export function parseOpeningWorkbook(
@@ -344,7 +337,19 @@ export function parseOpeningWorkbook(
     });
     sheets.push({ sheet: name, rows: count });
   }
-  return { rows, sheets, templateVersion: marker || 'Legacy template', issues };
+  const settings = workbook.getWorksheet('Settings');
+  return {
+    rows,
+    sheets,
+    templateVersion: marker || 'Legacy template',
+    issues,
+    ...(settings && {
+      settings: {
+        year: Number(plain(settings.getCell('B6').value)),
+        cutoff: String(plain(settings.getCell('B7').value) ?? ''),
+      },
+    }),
+  };
 }
 
 type TemplateOptions = {
@@ -474,9 +479,15 @@ export async function generateOpeningWorkbook(options: TemplateOptions = {}) {
         else if (field === 'pension_fund' && value === 'NONE')
           cell.value = 'None';
         else if (field === 'loan_type')
-          cell.value = ({
-            BANK:'Bank Loan',SALARY_ADVANCE:'Salary Advance',STAFF_LOAN:'Staff Loan',OTHER:'Other',
-          } as Record<string,string>)[String(value)] ?? String(value);
+          cell.value =
+            (
+              {
+                BANK: 'Bank Loan',
+                SALARY_ADVANCE: 'Salary Advance',
+                STAFF_LOAN: 'Staff Loan',
+                OTHER: 'Other',
+              } as Record<string, string>
+            )[String(value)] ?? String(value);
         else
           cell.value =
             numberFields.has(field) &&

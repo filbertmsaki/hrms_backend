@@ -227,8 +227,10 @@ export class OpeningBalanceService {
       this.db.query<Period[]>(
         `
         SELECT id,name,start_date::text,end_date::text FROM payroll_periods
-        WHERE company_id=$1 AND status IN ('SCHEDULED','OPEN','PROCESSING')
-        ORDER BY start_date,id LIMIT 200`,
+          WHERE company_id=$1 AND status IN ('SCHEDULED','OPEN','PROCESSING','LOCKED','CLOSED')
+          ORDER BY CASE WHEN status IN ('SCHEDULED','OPEN','PROCESSING') THEN 0 ELSE 1 END,
+            CASE WHEN status IN ('LOCKED','CLOSED') THEN start_date END DESC,
+            start_date,id LIMIT 200`,
         [companyId],
       ),
       this.db.query(
@@ -616,8 +618,13 @@ export class OpeningBalanceService {
           scheme.employee_rate ? [[scheme.code, scheme.employee_rate]] : [],
         ),
       ),
-      pensionEmployer: new Map(schemes.flatMap((scheme) =>
-        scheme.employer_rate == null ? [] : [[scheme.code,scheme.employer_rate]])),
+      pensionEmployer: new Map(
+        schemes.flatMap((scheme) =>
+          scheme.employer_rate == null
+            ? []
+            : [[scheme.code, scheme.employer_rate]],
+        ),
+      ),
       sdl: sdl
         ? staff.headcount >=
           (sdl.eligibility_rules?.minimum_employer_headcount ?? 0)
@@ -702,7 +709,7 @@ export class OpeningBalanceService {
             )) &&
           (!eligibility?.employment_tax_categories?.length ||
             eligibility.employment_tax_categories.includes(
-              employee?.employment_tax_category ?? 'PRIMARY',
+              employee?.employment_tax_category ?? 'PRIMARY_EMPLOYMENT',
             ))
         );
       });

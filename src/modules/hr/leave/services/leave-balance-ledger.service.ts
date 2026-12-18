@@ -868,6 +868,9 @@ export class LeaveBalanceLedgerService {
       createdByCompanyUserId?: number | null;
       idempotencyKey: string;
       source?: LeaveBalanceAdjustmentSourceEnum;
+      transactionType?:
+        | LeaveBalanceTransactionTypeEnum.INITIAL_ALLOCATION
+        | LeaveBalanceTransactionTypeEnum.MANUAL_CORRECTION;
       importBatchId?: number | null;
       importRowId?: number | null;
       reference?: string | null;
@@ -917,7 +920,8 @@ export class LeaveBalanceLedgerService {
         leaveTypeId: params.leaveTypeId,
         leaveYear: params.leaveYear,
         effectiveDate: params.effectiveDate,
-        transactionType: LeaveBalanceTransactionTypeEnum.ADJUSTMENT,
+        transactionType:
+          params.transactionType ?? LeaveBalanceTransactionTypeEnum.ADJUSTMENT,
         idempotencyKey: params.idempotencyKey,
         amountDays: delta,
         previousBalanceDays: previousAvailableDays,

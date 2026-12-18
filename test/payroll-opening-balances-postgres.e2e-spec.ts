@@ -20,10 +20,14 @@ import {
 } from '../src/modules/hr/payroll/entities/payroll-calendar.entities';
 import { PayrollPeriodStatusEnum } from '../src/modules/hr/payroll/payroll.enums';
 import { OpeningBalanceImportService } from '../src/modules/hr/payroll/opening-balances/opening-balance-import.service';
+import { openingBalanceBlocked } from '../src/modules/hr/payroll/opening-balances/opening-balance-workflow.service';
 import { generateOpeningWorkbook } from '../src/modules/hr/payroll/opening-balances/opening-balance-workbook';
 import { getYtd } from '../src/modules/hr/payroll/opening-balances/payroll-ytd';
 import { generateMonthlyPeriods } from '../src/modules/hr/payroll/services/payroll-period-generator';
+import { EnrollmentReadinessService } from '../src/modules/hr/payroll/services/enrollment-readiness.service';
+import type { EmployeePayrollEnrollment } from '../src/modules/hr/payroll/entities/employee-payroll-enrollment.entities';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
+import { PermissionScope } from '../src/modules/permissions/enums/permission-scope.enum';
 import { User } from '../src/modules/users/entities/user.entity';
 import { createE2eApp } from './helpers/create-e2e-app';
 
@@ -46,7 +50,7 @@ describe('Payroll opening balances v2 (real PostgreSQL)', () => {
       await permissions.save({
         name: 'company_users:manage',
         display_name: 'Manage company users',
-        scope: 'company',
+        scope: PermissionScope.COMPANY,
         is_system_generated: true,
       });
   });
@@ -169,13 +173,11 @@ describe('Payroll opening balances v2 (real PostgreSQL)', () => {
       sequence: 3000,
       status: PayrollPeriodStatusEnum.OPEN,
     });
-    const leaveType = await db
-      .getRepository(LeaveType)
-      .save({
-        company_id: company.id,
-        name: 'Annual Test',
-        code: 'OB_TEST_ANNUAL',
-      });
+    const leaveType = await db.getRepository(LeaveType).save({
+      company_id: company.id,
+      name: 'Annual Test',
+      code: 'OB_TEST_ANNUAL',
+    });
     const leaveBalance = await db.getRepository(LeaveBalance).save({
       company_id: company.id,
       employee_id: employee.id,
@@ -274,7 +276,7 @@ describe('Payroll opening balances v2 (real PostgreSQL)', () => {
       .expect(200);
     for (
       let tries = 0;
-      tries < 20 && snapshot.body.status === 'VALIDATING';
+      tries < 60 && ['QUEUED', 'VALIDATING'].includes(snapshot.body.status);
       tries++
     ) {
       await new Promise((resolve) => setTimeout(resolve, 150));
@@ -353,6 +355,39 @@ describe('Payroll opening balances v2 (real PostgreSQL)', () => {
       total_due: '3000.00',
       due_date: period.paymentDate,
     });
+    expect(await openingBalanceBlocked(db.manager, company.id, period.id)).toBe(
+      false,
+    );
+    const readiness = app.get(EnrollmentReadinessService);
+    await db.query(
+      "UPDATE salary_components SET status='ACTIVE' WHERE (company_id,code)=($1,'STAFF_LOAN')",
+      [company.id],
+    );
+    const recoveries = await readiness['adjustments'](
+      db.manager,
+      {
+        companyId: company.id,
+        employeeId: employee.id,
+      } as EmployeePayrollEnrollment,
+      period.paymentDate,
+      period,
+      [],
+      true,
+    );
+    expect(recoveries.lines).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'STAFF_LOAN',
+          source: 'EMPLOYEE_FINANCE',
+          amount: '3000.00',
+        }),
+      ]),
+    );
+    const [{ count: payslips }] = await db.query<{ count: number }[]>(
+      'SELECT count(*)::int AS count FROM published_payslips WHERE company_id=$1',
+      [company.id],
+    );
+    expect(payslips).toBe(0);
     expect(
       (
         await db
@@ -370,22 +405,55 @@ describe('Payroll opening balances v2 (real PostgreSQL)', () => {
       `INSERT INTO payroll_runs(company_id,period_id,status,results,fingerprint,prepared_by,locked_by,version)
        VALUES ($1,$2,'LOCKED',$3::jsonb,'opening-balance-ytd-fixture',$4,$5,1)`,
       [
-        company.id,period.id,
-        JSON.stringify([{
-          employeeId:employee.id,currency:'TZS',grossSalary:'1000000.35',netSalary:'900000.10',
-          totalDeductions:'100000.25',employerContributions:'0.00',report:{taxableIncome:'1000000.35',statutory:[]},lines:[],
-        }]),maker.id,reviewer.id,
+        company.id,
+        period.id,
+        JSON.stringify([
+          {
+            employeeId: employee.id,
+            currency: 'TZS',
+            grossSalary: '1000000.35',
+            netSalary: '900000.10',
+            totalDeductions: '100000.25',
+            employerContributions: '0.00',
+            report: { taxableIncome: '1000000.35', statutory: [] },
+            lines: [],
+          },
+        ]),
+        maker.id,
+        reviewer.id,
       ],
     );
-    const [combined] = await getYtd(db,company.id,employee.id,2026,'2026-07-31');
-    expect(combined).toMatchObject({openingEntries:1,statements:1,gross:'2200000.35',net:'2100000.10'});
+    const [combined] = await getYtd(
+      db,
+      company.id,
+      employee.id,
+      2026,
+      '2026-07-31',
+    );
+    expect(combined).toMatchObject({
+      openingEntries: 1,
+      statements: 1,
+      gross: '2200000.35',
+      net: '2100000.10',
+    });
     await call()
       .post(`${root}/batches/${id}/reverse`)
       .set('Authorization', reviewer.token)
       .send({ confirm: true, comment: 'Reverse fictional opening amounts' })
       .expect(201);
-    const [after] = await getYtd(db,company.id,employee.id,2026,'2026-07-31');
-    expect(after).toMatchObject({openingEntries:0,statements:1,gross:'1000000.35',net:'900000.10'});
+    const [after] = await getYtd(
+      db,
+      company.id,
+      employee.id,
+      2026,
+      '2026-07-31',
+    );
+    expect(after).toMatchObject({
+      openingEntries: 0,
+      statements: 1,
+      gross: '1000000.35',
+      net: '900000.10',
+    });
     expect(
       (
         await db
