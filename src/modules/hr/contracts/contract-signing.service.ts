@@ -10,7 +10,14 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash, randomInt } from 'crypto';
 import { PDFDocument } from 'pdf-lib';
-import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  In,
+  IsNull,
+  MoreThan,
+  Repository,
+} from 'typeorm';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { hasPermission } from '../../../common/utils/permission.util';
 import { resolveAuditContext } from '../../../common/request-context/request-context';
@@ -65,8 +72,11 @@ import {
 import {
   CONTRACT_FIELD_METADATA,
   addressOverrideWarning,
-  taskDescriptionError,
 } from './contract-field-metadata';
+import {
+  contractClassificationErrors,
+  contractWorkAuthorizationErrors,
+} from './contract-classification-rules';
 import {
   ReassignSignatoryDto,
   SendContractDto,
@@ -187,7 +197,15 @@ export class ContractSigningService {
             automatic: context.automatic[token] ?? '',
             override: context.overrides[token] ?? null,
             value: context.values[token] ?? '',
-            used: used.has(token),
+            used:
+              used.has(token) ||
+              [
+                'fixed_term_reason',
+                'fixed_term_details',
+                'fixed_term_basis_end_date',
+                'task_completion_conditions',
+                'task_description',
+              ].includes(token),
             // Live drafts and frozen contracts: provenance and HR's reason.
             source: context.sources[token] ?? null,
             warning:
@@ -287,7 +305,14 @@ export class ContractSigningService {
     const employee = await this.dataSource
       .getRepository(Employee)
       .findOneByOrFail({ id: draft.employeeId, company_id: companyId });
-    const errors: Record<string, string> = {};
+    const errors = {
+      ...contractClassificationErrors(draft, true),
+      ...(await contractWorkAuthorizationErrors(
+        this.dataSource.manager,
+        draft,
+        employee.nationality,
+      )),
+    };
     if (isLiveMode(draft.particulars)) {
       try {
         assertLiveDraftRules({
@@ -311,13 +336,6 @@ export class ContractSigningService {
         else errors.draft = 'Some contract values need attention';
       }
     }
-    const taskError = isLiveMode(draft.particulars)
-      ? taskDescriptionError(
-          draft.contractType,
-          draft.particulars?.task_description,
-        )
-      : null;
-    if (taskError) errors.task_description = taskError;
     const tokenSections = draft.sections?.length
       ? draft.sections
       : (
@@ -433,6 +451,10 @@ export class ContractSigningService {
 
     const sent = await this.dataSource.transaction(async (manager) => {
       const current = await this.lock(manager, companyId, id);
+      if (current.updatedAt.getTime() !== draft.updatedAt.getTime())
+        throw new ConflictException(
+          'The draft changed during preparation. Refresh it before sending.',
+        );
       current.status = assertTransition(current.status, ContractAction.SEND);
       current.assignedSignatoryId = signatory.id;
       current.sections = sections; // frozen, fully resolved text
@@ -1156,6 +1178,15 @@ export class ContractSigningService {
         v.employment_basis === 'part-time' ? 'Part-time' : 'Full-time',
       ]);
     }
+    if (context.values.task_description) {
+      particulars.push(['Specific task', context.values.task_description]);
+    }
+    if (context.values.task_completion_conditions) {
+      particulars.push([
+        'Task completion conditions',
+        context.values.task_completion_conditions,
+      ]);
+    }
     const company = await this.dataSource
       .getRepository(Company)
       .findOneBy({ id: contract.companyId });
@@ -1193,6 +1224,23 @@ export class ContractSigningService {
     },
   ) {
     const companyId = current.companyId;
+    await manager.query('SELECT pg_advisory_xact_lock($1, $2)', [
+      companyId,
+      current.employeeId,
+    ]);
+    const newer = await manager.getRepository(EmploymentContract).existsBy({
+      companyId,
+      employeeId: current.employeeId,
+      version: MoreThan(current.version),
+      status: In([
+        EmploymentContractStatus.SIGNED,
+        EmploymentContractStatus.SUPERSEDED,
+      ]),
+    });
+    if (newer)
+      throw new ConflictException(
+        'A newer version has already been signed for this employee.',
+      );
     const all = await manager.getRepository(ContractSignature).find({
       where: { contractId: current.id },
       order: { signedAt: 'ASC', id: 'ASC' },
@@ -1355,15 +1403,23 @@ export class ContractSigningService {
         id: completed.id,
         version: completed.version,
       })
-      .andWhere('contract.status = :signed', {
-        signed: EmploymentContractStatus.SIGNED,
-      })
+      .andWhere(
+        `(contract.status = :signed OR
+        (contract.status = :superseded AND contract.superseded_effective_date > :effectiveDate))`,
+        {
+          signed: EmploymentContractStatus.SIGNED,
+          superseded: EmploymentContractStatus.SUPERSEDED,
+          effectiveDate: completed.startDate,
+        },
+      )
       .getMany();
     for (const previous of older) {
-      previous.status = assertTransition(
-        previous.status,
-        ContractAction.SUPERSEDE,
-      );
+      if (previous.status === EmploymentContractStatus.SIGNED)
+        previous.status = assertTransition(
+          previous.status,
+          ContractAction.SUPERSEDE,
+        );
+      previous.supersededEffectiveDate = completed.startDate;
       await repository.save(previous);
     }
     if (older.length)

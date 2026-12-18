@@ -76,9 +76,9 @@ export function assertLiveDraftRules(input: {
     errors.currency = 'Use a three-letter currency code, e.g. TZS.';
   if (overrides.probation_months !== undefined) {
     const months = Number(overrides.probation_months);
-    if (!Number.isInteger(months) || months < 0 || months > 24)
+    if (!Number.isInteger(months) || months < 0 || months > 12)
       errors.probation_months =
-        'Enter the probation period as whole months between 0 and 24.';
+        'Enter the initial probation period as whole months between 0 and 12.';
   }
 
   Object.assign(
@@ -207,6 +207,10 @@ export function draftAuditView(
     'place_of_recruitment',
     'job_description',
     'task_description',
+    'task_completion_conditions',
+    'fixed_term_reason',
+    'fixed_term_details',
+    'fixed_term_basis_end_date',
     'remuneration_method',
     'permanent_address',
     'employee_age',

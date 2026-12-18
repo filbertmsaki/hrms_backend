@@ -6,6 +6,7 @@ export enum EmploymentStatusEnum {
   RESIGNED = 'resigned',
   TERMINATED = 'terminated',
   RETIRED = 'retired',
+  CONTRACT_EXPIRED = 'contract_expired',
   DECEASED = 'deceased',
   EXITED = 'exited',
 }

@@ -5,13 +5,26 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
+import { Readable } from 'node:stream';
 import ExcelJS from 'exceljs';
 import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import {
+  classifyNationality,
+  EmployeeCategory,
+  WorkingArrangement,
+} from '../../shared/employment-classification';
+import { contractClassificationErrors } from '../../contracts/contract-classification-rules';
+import { CreateEmploymentContractDto } from '../../contracts/dto/create-employment-contract.dto';
+import { EmploymentContractsService } from '../../contracts/employment-contracts.service';
+import { EmploymentContractType } from '../../contracts/entities/employment-contract.entity';
+import { FixedTermReason } from '../../contracts/fixed-term-reason';
+import { EmployeeConfirmationStatusEnum } from '../enums/employee-confirmation-status.enum';
 import type { AuditRequestContext } from '../../../../common/interfaces/audit-request-context.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { CompaniesService } from '../../../companies/companies.service';
@@ -274,16 +287,38 @@ const TEMPLATE_COLUMNS = [
   'branch_code',
   'department_code',
   'position_code',
-  'employment_type',
+  'employee_category',
+  'working_arrangement',
+  'nationality',
+  'nationality_classification',
+  'contract_type',
+  'contract_start_date',
+  'contract_end_date',
+  'fixed_term_contract_reason',
+  'fixed_term_details',
+  'fixed_term_basis_end_date',
+  'task_description',
+  'task_completion_conditions',
   'access_device_codes',
   'device_employee_number',
+  'work_permit_number',
+  'work_permit_issue_date',
+  'work_permit_expiry_date',
+  'residence_permit_number',
+  'residence_permit_issue_date',
+  'residence_permit_expiry_date',
+  'employment_status',
+  'probation_status',
+  'probation_start_date',
+  'probation_end_date',
+  'confirmation_date',
 ] as const;
 
 const OPTIONAL_IMPORT_COLUMNS = [
+  'employment_type',
   'phone',
   'date_of_birth',
   'marital_status',
-  'nationality',
   'manager_employee_number',
   'grade_code',
   'cost_center_code',
@@ -295,7 +330,6 @@ const OPTIONAL_IMPORT_COLUMNS = [
   'tax_id',
   'social_security_number',
   'passport_number',
-  'work_permit_number',
   'address',
   'emergency_contact_name',
   'emergency_contact_phone',
@@ -319,6 +353,7 @@ const REQUIRED_COLUMNS: ImportColumn[] = [
 
 const HEADER_ALIASES: Record<string, ImportColumn> = {
   phone_number: 'phone',
+  fixed_term_reason: 'fixed_term_contract_reason',
 };
 
 @Injectable()
@@ -373,14 +408,26 @@ export class EmployeeImportService {
     private readonly branchesService: BranchesService,
     private readonly hikvisionImportSyncService: HikvisionImportSyncService,
     private readonly employeeAssignmentService: EmployeeAssignmentService,
+    @Optional()
+    private readonly employmentContracts?: EmploymentContractsService,
   ) {}
 
   async downloadTemplate(
     companyId: number,
     actor: AuthenticatedUser,
+    csv = false,
   ): Promise<{ buffer: Buffer; fileName: string }> {
     const workbook = new ExcelJS.Workbook();
     const employeeSheet = workbook.addWorksheet(EMPLOYEE_SHEET);
+    if (csv) {
+      employeeSheet.addRow(TEMPLATE_COLUMNS);
+      return {
+        buffer: Buffer.from(
+          await workbook.csv.writeBuffer({ sheetName: EMPLOYEE_SHEET }),
+        ),
+        fileName: `employee-import-template-${companyId}.csv`,
+      };
+    }
     const instructionsSheet = workbook.addWorksheet(INSTRUCTIONS_SHEET);
     const references = await this.loadReferenceData(companyId);
     const branchById = new Map(
@@ -500,7 +547,16 @@ export class EmployeeImportService {
       ],
       ['Date format', 'Use ISO date values like YYYY-MM-DD.'],
       ['Gender values', GENDER_VALUES.join(', ')],
-      ['Employment type values', Object.values(EmploymentTypeEnum).join(', ')],
+      ['Employee categories', Object.values(EmployeeCategory).join(', ')],
+      ['Working arrangements', Object.values(WorkingArrangement).join(', ')],
+      [
+        'Contract fields',
+        'For a new employee, an optional contract creates a draft for signature. Use the hire date as the first contract start date. Existing contracts are renewed or amended in Contracts.',
+      ],
+      [
+        'Permit dates',
+        'Use YYYY-MM-DD. The issue date must precede or equal the expiry date. Verify the documents in the employee profile before using them as contract evidence.',
+      ],
       [
         'Access devices',
         'Select a single device code from the dropdown, or enter multiple device codes as a comma-separated list using values from the Access Devices sheet. device_employee_number is required whenever access_device_codes are supplied and the same device employee number is applied to every selected device.',
@@ -544,9 +600,15 @@ export class EmployeeImportService {
     );
     this.addReferenceSheet(
       workbook,
-      'Employment Types',
+      'Employee Categories',
       ['value'],
-      Object.values(EmploymentTypeEnum).map((value) => ({ value })),
+      Object.values(EmployeeCategory).map((value) => ({ value })),
+    );
+    this.addReferenceSheet(
+      workbook,
+      'Working Arrangements',
+      ['value'],
+      Object.values(WorkingArrangement).map((value) => ({ value })),
     );
     this.addReferenceSheet(
       workbook,
@@ -594,13 +656,25 @@ export class EmployeeImportService {
     this.addListValidationFromSheet(
       workbook,
       employeeSheet,
-      'employment_type',
-      'Employment Types',
+      'employee_category',
+      'Employee Categories',
       1,
-      'EmploymentTypes',
+      'EmployeeCategories',
       {
-        promptTitle: 'Select employment type',
-        prompt: 'Choose a supported employment type from the list.',
+        promptTitle: 'Select employee category',
+        prompt: 'Choose a category from the Employee Categories sheet.',
+      },
+    );
+    this.addListValidationFromSheet(
+      workbook,
+      employeeSheet,
+      'working_arrangement',
+      'Working Arrangements',
+      1,
+      'WorkingArrangements',
+      {
+        promptTitle: 'Select working arrangement',
+        prompt: 'Choose full-time or part-time.',
       },
     );
     this.addListValidationFromSheet(
@@ -654,7 +728,10 @@ export class EmployeeImportService {
   ) {
     this.assertPhaseThreeImportPermissions(actor, dto);
     this.assertSupportedFile(file);
-    const workbook = await this.loadWorkbook(file.buffer);
+    const workbook = await this.loadWorkbook(
+      file.buffer,
+      file.originalname.toLowerCase().endsWith('.csv'),
+    );
     const employeeSheet = this.resolveEmployeeWorksheet(workbook);
     const { headers, unsupportedHeaders } = this.readHeaders(employeeSheet);
     const headerErrors = this.validateHeaders(headers, unsupportedHeaders);
@@ -683,6 +760,7 @@ export class EmployeeImportService {
         rawRow.values,
         dto,
         references,
+        hasPermission(actor.permissions, 'employment_contracts:manage'),
       ),
     );
 
@@ -883,6 +961,7 @@ export class EmployeeImportService {
           row.rawData,
           previewDto,
           references,
+          hasPermission(actor.permissions, 'employment_contracts:manage'),
         ),
       );
       this.applyBatchDuplicateValidation(previewRows);
@@ -1193,6 +1272,7 @@ export class EmployeeImportService {
         row.rawData,
         previewDto,
         references,
+        hasPermission(actor.permissions, 'employment_contracts:manage'),
       ),
     );
     this.applyBatchDuplicateValidation(previewRows);
@@ -1285,6 +1365,24 @@ export class EmployeeImportService {
               manager,
             );
             employeeId = creation.employeeId;
+            const contract = normalizedData.employment_contract as Omit<
+              CreateEmploymentContractDto,
+              'employee_id'
+            > | null;
+            if (contract) {
+              if (
+                !this.employmentContracts ||
+                !hasPermission(actor.permissions, 'employment_contracts:manage')
+              )
+                throw new ForbiddenException(
+                  'Contract management permission is required to import a contract draft.',
+                );
+              await this.employmentContracts.createDraft(
+                actor,
+                { ...contract, employee_id: employeeId },
+                manager,
+              );
+            }
           }
 
           const employee = await manager.getRepository(Employee).findOneOrFail({
@@ -1802,6 +1900,7 @@ export class EmployeeImportService {
     values: Record<string, unknown>,
     dto: EmployeeImportPreviewRequestDto,
     references: ReferenceData,
+    canManageContracts = false,
   ): PreviewRow {
     const identifier = this.buildPreviewIdentifier(values);
     const row: PreviewRow = {
@@ -1902,6 +2001,50 @@ export class EmployeeImportService {
         message,
       ),
     );
+    for (const [field, options] of [
+      ['employee_category', Object.values(EmployeeCategory)],
+      ['working_arrangement', Object.values(WorkingArrangement)],
+    ] as const) {
+      const raw = this.optionalString(values[field]);
+      const code = raw
+        ?.toUpperCase()
+        .replace(/[^A-Z0-9]+/g, '_')
+        .replace(/_EMPLOYEE$/, '');
+      const resolved = options.find((option) => option === code);
+      if (raw && !resolved)
+        this.addIssue(row, field, raw, `Choose one of: ${options.join(', ')}.`);
+      normalizedData[field] = resolved ?? null;
+    }
+    for (const permit of ['work_permit', 'residence_permit'] as const) {
+      const number = this.optionalString(values[`${permit}_number`]);
+      normalizedData[`${permit}_number`] = number;
+      const dates = ['issue_date', 'expiry_date'].map((suffix) => {
+        const field = `${permit}_${suffix}` as ImportColumn;
+        const problems: string[] = [];
+        const date = this.parseDate(values[field], field, problems);
+        if (
+          typeof values[field] === 'string' &&
+          date &&
+          values[field].trim() !== date
+        )
+          problems.push('Use the ISO date format YYYY-MM-DD.');
+        if (date && !number)
+          problems.push('Enter the permit number for these dates.');
+        problems.forEach((problem) =>
+          this.addIssue(row, field, values[field] ?? null, problem),
+        );
+        normalizedData[field] = date;
+        return date;
+      });
+      const [issued, expires] = dates;
+      if (issued && expires && expires < issued)
+        this.addIssue(
+          row,
+          `${permit}_expiry_date`,
+          expires,
+          'Expiry must be on or after the issue date.',
+        );
+    }
 
     const branch = this.resolveBranchReference(
       values.branch_code,
@@ -2303,9 +2446,26 @@ export class EmployeeImportService {
       this.optionalString(values.card_number) ?? null;
     normalizedData.notes = this.optionalString(values.notes) ?? null;
 
+    row.importAction = importAction;
+    this.validateEmploymentContractImport(
+      row,
+      normalizedData,
+      canManageContracts,
+    );
+    this.validateInitialEmploymentStatus(row, normalizedData, dto);
+    if (
+      importAction === 'UPDATE' &&
+      (normalizedData.work_permit_number ||
+        normalizedData.residence_permit_number)
+    )
+      this.addIssue(
+        row,
+        'work_permit_number',
+        normalizedData.work_permit_number,
+        'Update existing permit evidence on the employee profile to preserve verified documents.',
+      );
     row.normalizedData = normalizedData;
     row.warnings = warnings;
-    row.importAction = importAction;
     row.matchedEmployeeId = matchedEmployee?.employee.id ?? null;
     row.employeeNumber = employeeNumber;
     row.deviceEmployeeNumber = deviceEmployeeNumber;
@@ -2387,6 +2547,26 @@ export class EmployeeImportService {
         (this.optionalString(
           normalizedData.employment_type,
         ) as EmploymentTypeEnum | null) ?? undefined,
+      employee_category:
+        (normalizedData.employee_category as EmployeeCategory | null) ??
+        undefined,
+      working_arrangement:
+        (normalizedData.working_arrangement as WorkingArrangement | null) ??
+        undefined,
+      probation_required: normalizedData.probation_required as
+        | boolean
+        | undefined,
+      probation_start_date:
+        this.optionalString(normalizedData.probation_start_date) ?? undefined,
+      probation_end_date:
+        this.optionalString(normalizedData.probation_end_date) ?? undefined,
+      confirmation_due_date:
+        this.optionalString(normalizedData.probation_end_date) ?? undefined,
+      confirmation_date:
+        this.optionalString(normalizedData.confirmation_date) ?? undefined,
+      confirmation_status: normalizedData.confirmation_status as
+        | EmployeeConfirmationStatusEnum
+        | undefined,
       hire_date:
         this.optionalString(normalizedData.employment_date) ?? undefined,
       grade_id: this.toNumber(normalizedData.grade_id) ?? undefined,
@@ -2438,6 +2618,8 @@ export class EmployeeImportService {
         identification_type: IdentificationTypeEnum;
         identification_number: string;
         issued_country?: string;
+        issue_date?: string;
+        expiry_date?: string;
         is_primary: boolean;
       }>
     | undefined {
@@ -2449,7 +2631,8 @@ export class EmployeeImportService {
         | 'tax_id'
         | 'social_security_number'
         | 'passport_number'
-        | 'work_permit_number';
+        | 'work_permit_number'
+        | 'residence_permit_number';
       type: IdentificationTypeEnum;
       isPrimary: boolean;
     }> = [
@@ -2478,6 +2661,11 @@ export class EmployeeImportService {
         type: IdentificationTypeEnum.WORK_PERMIT,
         isPrimary: false,
       },
+      {
+        field: 'residence_permit_number',
+        type: IdentificationTypeEnum.RESIDENCE_PERMIT,
+        isPrimary: false,
+      },
     ];
 
     const inputs = identificationFields.flatMap((item) => {
@@ -2490,7 +2678,17 @@ export class EmployeeImportService {
         {
           identification_type: item.type,
           identification_number: value,
-          issued_country: issuedCountry,
+          issued_country:
+            item.type === IdentificationTypeEnum.WORK_PERMIT ||
+            item.type === IdentificationTypeEnum.RESIDENCE_PERMIT
+              ? 'Tanzania'
+              : issuedCountry,
+          issue_date:
+            this.optionalString(normalizedData[`${item.type}_issue_date`]) ??
+            undefined,
+          expiry_date:
+            this.optionalString(normalizedData[`${item.type}_expiry_date`]) ??
+            undefined,
           is_primary: item.isPrimary,
         },
       ];
@@ -2505,6 +2703,160 @@ export class EmployeeImportService {
     }
 
     return inputs;
+  }
+
+  private validateEmploymentContractImport(
+    row: PreviewRow,
+    normalizedData: Record<string, unknown>,
+    canManageContracts: boolean,
+  ): void {
+    const values = row.rawData;
+    const nationalityClassification = this.optionalString(
+      values.nationality_classification,
+    )
+      ?.toUpperCase()
+      .replace(/\s+EMPLOYEE$/, '');
+    if (
+      nationalityClassification &&
+      nationalityClassification !==
+        String(
+          classifyNationality(this.optionalString(values.nationality)) ?? '',
+        )
+    )
+      this.addIssue(
+        row,
+        'nationality_classification',
+        nationalityClassification,
+        'The classification must match the citizenship in the nationality column.',
+      );
+
+    const fields = [
+      'contract_type',
+      'contract_start_date',
+      'contract_end_date',
+      'fixed_term_contract_reason',
+      'fixed_term_details',
+      'fixed_term_basis_end_date',
+      'task_description',
+      'task_completion_conditions',
+    ] as const;
+    if (!fields.some((field) => this.optionalString(values[field]))) return;
+    if (!canManageContracts || row.importAction === 'UPDATE') {
+      this.addIssue(
+        row,
+        'contract_type',
+        values.contract_type ?? null,
+        canManageContracts
+          ? 'Renew or amend an existing employee contract in the contract workspace.'
+          : 'Contract management permission is required to import a draft.',
+      );
+      return;
+    }
+    const rawType = this.optionalString(values.contract_type);
+    const typeCode = rawType
+      ?.toUpperCase()
+      .replace(/[^A-Z]+/g, '_')
+      .replace(/_+$/, '');
+    const contractType =
+      typeCode === 'PERMANENT_UNSPECIFIED_PERIOD'
+        ? EmploymentContractType.PERMANENT
+        : Object.values(EmploymentContractType).find(
+            (type) => String(type) === typeCode,
+          );
+    if (!contractType) {
+      this.addIssue(
+        row,
+        'contract_type',
+        rawType,
+        'Select Permanent, Fixed-Term or Specific-Task.',
+      );
+      return;
+    }
+    const rawReason = this.optionalString(values.fixed_term_contract_reason);
+    const reasonCode = rawReason?.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+    const aliases: Record<string, FixedTermReason> = {
+      TEMPORARY_WORKLOAD_INCREASE: FixedTermReason.TEMPORARY_WORKLOAD,
+      EMPLOYMENT_AFTER_RETIREMENT: FixedTermReason.POST_RETIREMENT_EMPLOYMENT,
+    };
+    const fixedTermReason = reasonCode
+      ? (aliases[reasonCode] ??
+        Object.values(FixedTermReason).find(
+          (reason) => String(reason) === reasonCode,
+        ))
+      : undefined;
+    if (rawReason && !fixedTermReason)
+      this.addIssue(
+        row,
+        'fixed_term_contract_reason',
+        rawReason,
+        'Select a recognized fixed-term contract reason.',
+      );
+    const dates = Object.fromEntries(
+      (
+        [
+          'contract_start_date',
+          'contract_end_date',
+          'fixed_term_basis_end_date',
+        ] as const
+      ).map((field) => {
+        const issues: string[] = [];
+        const date = this.parseDate(values[field], field, issues);
+        if (
+          typeof values[field] === 'string' &&
+          date &&
+          values[field].trim() !== date
+        )
+          issues.push('Use the ISO date format YYYY-MM-DD.');
+        issues.forEach((issue) =>
+          this.addIssue(row, field, values[field] ?? null, issue),
+        );
+        return [field, date];
+      }),
+    );
+    const employmentDate = this.optionalString(normalizedData.employment_date);
+    const startDate = dates.contract_start_date ?? employmentDate ?? '';
+    if (startDate && employmentDate && startDate !== employmentDate)
+      this.addIssue(
+        row,
+        'contract_start_date',
+        startDate,
+        'The first contract start date must match the hire date.',
+      );
+    const particulars = {
+      fixed_term_reason: fixedTermReason,
+      fixed_term_details: this.optionalString(values.fixed_term_details),
+      fixed_term_basis_end_date: dates.fixed_term_basis_end_date,
+      task_description: this.optionalString(values.task_description),
+      task_completion_conditions: this.optionalString(
+        values.task_completion_conditions,
+      ),
+    };
+    const errors = contractClassificationErrors(
+      {
+        contractType,
+        startDate,
+        endDate: dates.contract_end_date,
+        particulars,
+      },
+      true,
+    );
+    for (const [key, message] of Object.entries(errors)) {
+      const field =
+        key === 'start_date' || key === 'end_date'
+          ? `contract_${key}`
+          : key === 'fixed_term_reason'
+            ? 'fixed_term_contract_reason'
+            : key;
+      this.addIssue(row, field, values[field] ?? null, message);
+    }
+    normalizedData.employment_date = startDate || employmentDate;
+    normalizedData.employment_contract = {
+      contract_type: contractType,
+      start_date: startDate,
+      end_date: dates.contract_end_date ?? undefined,
+      ...particulars,
+      mode: 'live',
+    };
   }
 
   private findCompanyDefaultTimetable(
@@ -2565,6 +2917,128 @@ export class EmployeeImportService {
     return null;
   }
 
+  private validateInitialEmploymentStatus(
+    row: PreviewRow,
+    normalized: Record<string, unknown>,
+    options: EmployeeImportPreviewRequestDto,
+  ): void {
+    const values = row.rawData;
+    const status = this.optionalString(values.employment_status)?.toUpperCase();
+    const expectedStatus =
+      options.activation_mode ===
+      EmployeeImportActivationModeEnum.MIGRATE_AS_ACTIVE
+        ? 'ACTIVE'
+        : 'ONBOARDING';
+    if (status && (row.importAction === 'UPDATE' || status !== expectedStatus))
+      this.addIssue(
+        row,
+        'employment_status',
+        status,
+        `For new employees, the import activation mode sets status to ${expectedStatus}. Use the lifecycle workflow to change an existing employee’s status.`,
+      );
+
+    const probation = this.optionalString(values.probation_status)
+      ?.toUpperCase()
+      .replace(/[ -]/g, '_');
+    const dateFields = [
+      'probation_start_date',
+      'probation_end_date',
+      'confirmation_date',
+    ] as const;
+    if (
+      !probation &&
+      !dateFields.some((field) => this.optionalString(values[field]))
+    )
+      return;
+    if (
+      row.importAction === 'UPDATE' ||
+      !['NOT_APPLICABLE', 'ON_PROBATION', 'CONFIRMED'].includes(probation ?? '')
+    ) {
+      this.addIssue(
+        row,
+        'probation_status',
+        values.probation_status ?? null,
+        'Use Not Applicable, On Probation or Confirmed for a new employee. Record extensions and outcomes for existing employees in Probation.',
+      );
+      return;
+    }
+    for (const field of dateFields) {
+      const problems: string[] = [];
+      const date = this.parseDate(values[field], field, problems);
+      if (
+        typeof values[field] === 'string' &&
+        date &&
+        values[field].trim() !== date
+      )
+        problems.push('Use the ISO date format YYYY-MM-DD.');
+      problems.forEach((problem) =>
+        this.addIssue(row, field, values[field] ?? null, problem),
+      );
+      normalized[field] = date;
+    }
+    const start = this.optionalString(normalized.probation_start_date);
+    const end = this.optionalString(normalized.probation_end_date);
+    const confirmation = this.optionalString(normalized.confirmation_date);
+    const hireDate = this.optionalString(normalized.employment_date);
+    if (probation === 'ON_PROBATION') {
+      const maxDays = Number(
+        this.configService.get('PROBATION_MAX_TOTAL_DAYS') ?? 365,
+      );
+      const days =
+        start && end
+          ? (Date.parse(end) - Date.parse(start)) / 86_400_000 + 1
+          : 0;
+      if (
+        !days ||
+        days < 1 ||
+        days > maxDays ||
+        (hireDate && start && start < hireDate)
+      )
+        this.addIssue(
+          row,
+          'probation_end_date',
+          end,
+          `Enter a probation period of 1 to ${maxDays} days starting on or after the hire date.`,
+        );
+      if (confirmation)
+        this.addIssue(
+          row,
+          'confirmation_date',
+          confirmation,
+          'Confirmation applies after a probation decision.',
+        );
+      normalized.probation_required = true;
+      normalized.confirmation_status = EmployeeConfirmationStatusEnum.PROBATION;
+    } else if (probation === 'CONFIRMED') {
+      if (
+        expectedStatus !== 'ACTIVE' ||
+        !confirmation ||
+        (hireDate && confirmation < hireDate) ||
+        confirmation > this.getTodayIsoDate() ||
+        start ||
+        end
+      )
+        this.addIssue(
+          row,
+          'confirmation_date',
+          confirmation,
+          'For an approved active migration, record a confirmation date from hire through today and leave the probation dates blank.',
+        );
+      normalized.confirmation_status = EmployeeConfirmationStatusEnum.CONFIRMED;
+    } else {
+      if (start || end || confirmation)
+        this.addIssue(
+          row,
+          'probation_status',
+          probation,
+          'Leave probation and confirmation dates blank when probation does not apply.',
+        );
+      normalized.probation_required = false;
+      normalized.confirmation_status =
+        EmployeeConfirmationStatusEnum.NOT_APPLICABLE;
+    }
+  }
+
   private getDayOfWeekFromIsoDate(dateText: string | null): number | null {
     if (!dateText) {
       return null;
@@ -2608,6 +3082,16 @@ export class EmployeeImportService {
         normalizedData.employment_type,
       ) as EmploymentTypeEnum;
     }
+    if (normalizedData.employee_category)
+      dto.employee_category =
+        normalizedData.employee_category as EmployeeCategory;
+    if (normalizedData.working_arrangement)
+      dto.working_arrangement =
+        normalizedData.working_arrangement as WorkingArrangement;
+    if (this.optionalString(normalizedData.nationality))
+      dto.nationality = String(normalizedData.nationality);
+    if (dto.employee_category || dto.working_arrangement)
+      dto.classification_change_reason = 'Employee import';
     if (normalizedData.employment_date !== null) {
       dto.hire_date =
         this.optionalString(normalizedData.employment_date) ?? undefined;
@@ -4183,17 +4667,27 @@ export class EmployeeImportService {
     return worksheet;
   }
 
-  private async loadWorkbook(buffer: Buffer): Promise<ExcelJS.Workbook> {
+  private async loadWorkbook(
+    buffer: Buffer,
+    csv = false,
+  ): Promise<ExcelJS.Workbook> {
     const workbook = new ExcelJS.Workbook();
     try {
       const arrayBuffer = buffer.buffer.slice(
         buffer.byteOffset,
         buffer.byteOffset + buffer.byteLength,
       ) as ArrayBuffer;
-      await workbook.xlsx.load(arrayBuffer);
+      if (csv) {
+        await workbook.csv.read(Readable.from([buffer]), {
+          sheetName: EMPLOYEE_SHEET,
+          map: (value: string) => value,
+        });
+      } else {
+        await workbook.xlsx.load(arrayBuffer);
+      }
     } catch {
       throw new BadRequestException(
-        'The uploaded Excel file could not be read',
+        'The uploaded employee import file could not be read',
       );
     }
     return workbook;
@@ -4203,12 +4697,17 @@ export class EmployeeImportService {
     if (!file) {
       throw new BadRequestException('Excel file is required');
     }
-    if (!file.originalname.toLowerCase().endsWith('.xlsx')) {
+    const csv = file.originalname.toLowerCase().endsWith('.csv');
+    if (!csv && !file.originalname.toLowerCase().endsWith('.xlsx')) {
       throw new BadRequestException(
-        'Only .xlsx employee import files are supported',
+        'Only .xlsx and .csv employee import files are supported',
       );
     }
-    if (!SUPPORTED_MIME_TYPES.has(file.mimetype)) {
+    const csvMimeTypes = ['text/csv', 'text/plain', 'application/csv'];
+    if (
+      !SUPPORTED_MIME_TYPES.has(file.mimetype) &&
+      !(csv && csvMimeTypes.includes(file.mimetype))
+    ) {
       throw new BadRequestException('Unsupported Excel MIME type');
     }
     if (!file.buffer?.length) {

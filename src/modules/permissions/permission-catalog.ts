@@ -613,6 +613,18 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     description: 'Allow updating employee profiles and documents',
   },
   {
+    name: 'external_workers:read',
+    displayName: 'View external workers',
+    description:
+      'View external worker engagements and agreements in the active company',
+  },
+  {
+    name: 'external_workers:manage',
+    displayName: 'Manage external workers',
+    description:
+      'Create and update external engagements and supporting documents in the active company',
+  },
+  {
     name: 'employment_contracts:read',
     displayName: 'View employment contracts',
     description:

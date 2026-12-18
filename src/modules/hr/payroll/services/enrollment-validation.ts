@@ -370,6 +370,7 @@ export function validateEnrollment(
         'terminated',
         'retired',
         'deceased',
+        'contract_expired',
         'exited',
         'inactive',
       ].includes(status),

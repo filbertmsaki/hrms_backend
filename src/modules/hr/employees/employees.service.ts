@@ -11,7 +11,20 @@ import {
   UnprocessableEntityException,
   Optional,
 } from '@nestjs/common';
-import { ContractExitService } from '../contracts/contract-exit.service';
+import {
+  ContractExitService,
+  todayInTanzania,
+} from '../contracts/contract-exit.service';
+import { EmploymentContract } from '../contracts/entities/employment-contract.entity';
+import { activeContractPredicate } from '../contracts/contract-lifecycle';
+import { EmployeeEmploymentEvent } from '../employment-history/entities/employee-employment-event.entity';
+import { EmploymentEventTypeEnum } from '../employment-history/enums/employment-event-type.enum';
+import {
+  classifyNationality,
+  classifyProbation,
+  EmployeeCategory,
+  WorkingArrangement,
+} from '../shared/employment-classification';
 import { recordEmployeeReconciliation } from '../../access-control/service/record-employee-reconciliation';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Raw, Repository } from 'typeorm';
@@ -169,6 +182,7 @@ const HISTORICAL_EMPLOYMENT_STATUSES = new Set<EmploymentStatusEnum>([
   EmploymentStatusEnum.RESIGNED,
   EmploymentStatusEnum.TERMINATED,
   EmploymentStatusEnum.RETIRED,
+  EmploymentStatusEnum.CONTRACT_EXPIRED,
   EmploymentStatusEnum.DECEASED,
   EmploymentStatusEnum.EXITED,
 ]);
@@ -1168,6 +1182,10 @@ export class EmployeesService {
       cost_center_id: employee.cost_center_id,
       employment_status: employee.employment_status,
       employment_type: employee.employment_type,
+      employee_category: employee.employee_category,
+      working_arrangement: employee.working_arrangement,
+      nationality_classification: classifyNationality(employee.nationality),
+      probation_status: classifyProbation(employee.confirmation_status),
       hire_date: employee.hire_date,
       probation_required: employee.probation_required,
       probation_start_date: employee.probation_start_date,
@@ -2275,6 +2293,8 @@ export class EmployeesService {
       marital_status: employee.marital_status ?? null,
       nationality: employee.nationality ?? null,
       employment_type: employee.employment_type ?? null,
+      employee_category: employee.employee_category ?? null,
+      working_arrangement: employee.working_arrangement ?? null,
       hire_date: employee.hire_date ?? null,
       notes: employee.notes ?? null,
       metadata: employee.metadata ?? null,
@@ -2385,6 +2405,8 @@ export class EmployeesService {
       'default_avatar_id',
       'employment_status',
       'employment_type',
+      'employee_category',
+      'working_arrangement',
       'hire_date',
       'probation_required',
       'probation_start_date',
@@ -2998,6 +3020,31 @@ export class EmployeesService {
     actor: AuthenticatedUser,
     manager?: EntityManager,
   ): Promise<Employee> {
+    const previousClassification = {
+      employee_category: employee.employee_category ?? null,
+      working_arrangement: employee.working_arrangement ?? null,
+    };
+    const existingEmployee = Boolean(employee.id);
+    const currentDate = todayInTanzania();
+    const classificationDate =
+      (dto as UpdateEmployeeDto).classification_effective_date ?? currentDate;
+    if (classificationDate < currentDate)
+      throw new BadRequestException(
+        'Use today or a future effective date for this change.',
+      );
+    const futureClassification = classificationDate > currentDate;
+    if (
+      existingEmployee &&
+      ((dto.employee_category !== undefined &&
+        dto.employee_category !== previousClassification.employee_category) ||
+        (dto.working_arrangement !== undefined &&
+          dto.working_arrangement !==
+            previousClassification.working_arrangement)) &&
+      !dto.classification_change_reason?.trim()
+    )
+      throw new BadRequestException(
+        'Enter a reason for changing the employment classification.',
+      );
     const lifecycleFields = dto as Partial<
       Pick<Employee, 'employment_status' | 'exit_date' | 'exit_reason'>
     >;
@@ -3136,7 +3183,35 @@ export class EmployeesService {
       primaryPosition,
       managerEmployee,
     );
+    const legacyType =
+      'employment_type' in dto ? dto.employment_type : undefined;
+    if (!existingEmployee && dto.employee_category === undefined) {
+      if (legacyType === EmploymentTypeEnum.INTERN)
+        payload.employee_category = EmployeeCategory.INTERN;
+      if (legacyType === EmploymentTypeEnum.TEMPORARY)
+        payload.employee_category = EmployeeCategory.TEMPORARY;
+    }
+    if (!existingEmployee && dto.working_arrangement === undefined) {
+      if (legacyType === EmploymentTypeEnum.FULL_TIME)
+        payload.working_arrangement = WorkingArrangement.FULL_TIME;
+      if (legacyType === EmploymentTypeEnum.PART_TIME)
+        payload.working_arrangement = WorkingArrangement.PART_TIME;
+    }
 
+    const proposedClassification = {
+      employee_category:
+        payload.employee_category === undefined
+          ? previousClassification.employee_category
+          : payload.employee_category,
+      working_arrangement:
+        payload.working_arrangement === undefined
+          ? previousClassification.working_arrangement
+          : payload.working_arrangement,
+    };
+    if (futureClassification) {
+      delete payload.employee_category;
+      delete payload.working_arrangement;
+    }
     Object.assign(employee, payload);
     employee.company_id = companyId;
     if ('grade_id' in dto) {
@@ -3211,6 +3286,39 @@ export class EmployeesService {
         : undefined;
 
     const saved = await this.getEmployeeRepository(manager).save(employee);
+    const newClassification = proposedClassification;
+    if (
+      newClassification.employee_category !==
+        previousClassification.employee_category ||
+      newClassification.working_arrangement !==
+        previousClassification.working_arrangement
+    ) {
+      const events = (manager ?? this.dataSource.manager).getRepository(
+        EmployeeEmploymentEvent,
+      );
+      await events.save(
+        events.create({
+          company_id: companyId,
+          employee_id: saved.id,
+          event_type: futureClassification
+            ? EmploymentEventTypeEnum.CLASSIFICATION_SCHEDULED
+            : EmploymentEventTypeEnum.CLASSIFICATION_CHANGED,
+          effective_date: existingEmployee
+            ? classificationDate
+            : (saved.hire_date ?? classificationDate),
+          title: existingEmployee
+            ? futureClassification
+              ? 'Employment classification scheduled'
+              : 'Employment classification changed'
+            : 'Employment classification recorded',
+          description: dto.classification_change_reason?.trim() || null,
+          source_module: 'employees',
+          old_values: previousClassification,
+          new_values: newClassification,
+          created_by_company_user_id: actor.companyMembershipId ?? null,
+        }),
+      );
+    }
 
     if ('departments' in dto || 'primary_department_id' in dto) {
       await this.saveDepartmentAssignments(saved.id, assignments, manager);
@@ -3325,6 +3433,13 @@ export class EmployeesService {
     actor: AuthenticatedUser,
     context: AuditRequestContext = EMPTY_AUDIT_CONTEXT,
   ) {
+    if (
+      createEmployeeDto.employment_status ===
+      EmploymentStatusEnum.CONTRACT_EXPIRED
+    )
+      throw new BadRequestException(
+        'Record a contract expiry through approved offboarding.',
+      );
     if (createEmployeeDto.employment_type === EmploymentTypeEnum.PROBATION) {
       throw new BadRequestException(
         'Select an employment type and set probation separately.',
@@ -4378,6 +4493,8 @@ export class EmployeesService {
       sortOrder = SortDirection.DESC,
       search,
       employment_status,
+      employee_category,
+      working_arrangement,
       branch_id,
       department_id,
       primary_position_id,
@@ -4422,6 +4539,8 @@ export class EmployeesService {
       .addSelect('manager.last_name', 'managerLastName')
       .addSelect('employee.employment_status', 'employmentStatus')
       .addSelect('employee.employment_type', 'employmentType')
+      .addSelect('employee.employee_category', 'employeeCategory')
+      .addSelect('employee.working_arrangement', 'workingArrangement')
       .addSelect('employee.hire_date', 'hireDate')
       .where('employee.company_id = :companyId', { companyId });
 
@@ -4430,6 +4549,14 @@ export class EmployeesService {
         employmentStatus: employment_status,
       });
     }
+    if (employee_category)
+      qb.andWhere('employee.employee_category = :employeeCategory', {
+        employeeCategory: employee_category,
+      });
+    if (working_arrangement)
+      qb.andWhere('employee.working_arrangement = :workingArrangement', {
+        workingArrangement: working_arrangement,
+      });
 
     if (typeof branch_id === 'number') {
       qb.andWhere(
@@ -4580,7 +4707,20 @@ export class EmployeesService {
   ) {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-    return this.mapEmployee(
+    const contract = await this.dataSource
+      .getRepository(EmploymentContract)
+      .createQueryBuilder('contract')
+      .where(
+        'contract.company_id = :companyId AND contract.employee_id = :employeeId',
+        { companyId, employeeId },
+      )
+      .andWhere(activeContractPredicate('contract', ':today'), {
+        today: todayInTanzania(),
+      })
+      .orderBy('contract.start_date', 'DESC')
+      .addOrderBy('contract.version', 'DESC')
+      .getOne();
+    const profile = await this.mapEmployee(
       employee,
       true,
       await this.familyContacts.canAccess(
@@ -4589,6 +4729,78 @@ export class EmployeesService {
         FAMILY_CONTACT_PERMISSIONS.read,
       ),
     );
+    return {
+      ...profile,
+      active_contract: contract
+        ? {
+            id: contract.id,
+            contract_type: contract.contractType,
+            start_date: contract.startDate,
+            end_date: contract.endDate,
+            fixed_term_reason: contract.particulars?.fixed_term_reason ?? null,
+          }
+        : null,
+    };
+  }
+
+  async classificationMigrationExceptions(
+    actor: AuthenticatedUser,
+    query: EmployeeQueryDto,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const scope = await this.hrAccessService.getAccessibleEmployeeIds(actor);
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    if (scope?.length === 0) return { data: [], total: 0, page, limit };
+    const records = await this.dataSource.query<
+      Array<{
+        employee_id: number;
+        contract_id: number | null;
+        employee_number: string;
+        source_value: string;
+        code: string;
+        count: string;
+      }>
+    >(
+      `
+      SELECT exception.employee_id, exception.contract_id, employee.employee_no AS employee_number,
+        exception.source_value, exception.code, count(*) OVER () AS count
+      FROM employment_classification_migration_exceptions exception
+      JOIN employees employee ON employee.company_id = exception.company_id AND employee.id = exception.employee_id
+      WHERE exception.company_id = $1 AND ($2::integer[] IS NULL OR employee.id = ANY($2::integer[]))
+        AND ($3::integer IS NULL OR employee.primary_branch_id = $3)
+        AND ($4::integer IS NULL OR employee.primary_department_id = $4)
+      ORDER BY exception.employee_id, exception.contract_id NULLS FIRST, exception.code LIMIT $5 OFFSET $6
+    `,
+      [
+        companyId,
+        scope,
+        query.branch_id ?? null,
+        query.department_id ?? null,
+        limit,
+        (page - 1) * limit,
+      ],
+    );
+    return {
+      data: records.map(
+        ({
+          employee_id,
+          contract_id,
+          employee_number,
+          source_value,
+          code,
+        }) => ({
+          employee_id,
+          contract_id,
+          employee_number,
+          source_value,
+          code,
+        }),
+      ),
+      total: Number(records[0]?.count ?? 0),
+      page,
+      limit,
+    };
   }
 
   async update(
@@ -4607,8 +4819,17 @@ export class EmployeesService {
 
     const updatedEmployeeId = await this.dataSource.transaction(
       async (manager) => {
+        if (
+          updateEmployeeDto.employee_category !== undefined ||
+          updateEmployeeDto.working_arrangement !== undefined
+        ) {
+          await this.getEmployeeRepository(manager).findOneOrFail({
+            where: { id: employeeId, company_id: companyId },
+            lock: { mode: 'pessimistic_write' },
+          });
+        }
         const employee = await this.getEmployeeRepository(manager).findOne({
-          where: { id: employeeId },
+          where: { id: employeeId, company_id: companyId },
           relations: {
             primary_branch: true,
             primary_department: {
@@ -4849,6 +5070,7 @@ export class EmployeesService {
         EmploymentStatusEnum.RESIGNED,
         EmploymentStatusEnum.TERMINATED,
         EmploymentStatusEnum.RETIRED,
+        EmploymentStatusEnum.CONTRACT_EXPIRED,
         EmploymentStatusEnum.DECEASED,
         EmploymentStatusEnum.EXITED,
       ].includes(employee.employment_status)
@@ -5775,9 +5997,7 @@ export class EmployeesService {
       if (dto.is_primary !== undefined)
         identification.is_primary = dto.is_primary;
       if (
-        (beforeIdentification.type === IdentificationTypeEnum.TAX_ID ||
-          identification.identification_type ===
-            IdentificationTypeEnum.TAX_ID) &&
+        identification.is_verified &&
         verificationFields.some(
           (field, index) =>
             identification[field] !== beforeVerificationFields[index],
@@ -5849,21 +6069,45 @@ export class EmployeesService {
       if (!identification || this.isArchivedIdentification(identification)) {
         throw new NotFoundException('Employee identification not found');
       }
+      const permitTypes = new Set([
+        IdentificationTypeEnum.WORK_PERMIT,
+        IdentificationTypeEnum.WORK_PERMIT_EXEMPTION,
+        IdentificationTypeEnum.RESIDENCE_PERMIT,
+      ]);
+      const isPermit = permitTypes.has(identification.identification_type);
       if (
+        !isPermit &&
         identification.identification_type !== IdentificationTypeEnum.TAX_ID
-      ) {
-        throw new BadRequestException('Select an employee tax ID to verify.');
-      }
+      )
+        throw new BadRequestException(
+          'Select an employee tax ID or permit to verify.',
+        );
       if (
         identification.updated_at.getTime() !== Date.parse(expectedUpdatedAt)
       ) {
         throw new ConflictException(
-          'The tax ID changed. Refresh the employee profile and review the record again.',
+          'The identification changed. Refresh the employee profile and review it again.',
         );
       }
-      if (!taxIdentificationDigits(identification.identification_number)) {
+      if (
+        !isPermit &&
+        !taxIdentificationDigits(identification.identification_number)
+      ) {
         throw new BadRequestException('TIN must contain 9 digits.');
       }
+      if (
+        isPermit &&
+        (!identification.document_url ||
+          !identification.issue_date ||
+          (identification.identification_type !==
+            IdentificationTypeEnum.WORK_PERMIT_EXEMPTION &&
+            !identification.expiry_date) ||
+          (identification.expiry_date &&
+            identification.expiry_date < identification.issue_date))
+      )
+        throw new BadRequestException(
+          'Attach the permit or exemption and record its valid issue and expiry dates before verification.',
+        );
       if (identification.is_verified)
         return this.mapIdentification(identification, companyId);
 

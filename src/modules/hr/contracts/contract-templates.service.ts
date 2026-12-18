@@ -51,6 +51,10 @@ export const CONTRACT_TOKENS = [
   'start_date',
   'end_date',
   'task_description',
+  'task_completion_conditions',
+  'fixed_term_reason',
+  'fixed_term_details',
+  'fixed_term_basis_end_date',
   'probation_months',
   'hours_of_work',
   'salary',
@@ -95,7 +99,7 @@ export function invalidContractTokens(sections: ContractSection[]): string[] {
 }
 
 export const CONTRACT_TYPE_LABELS: Record<EmploymentContractType, string> = {
-  [EmploymentContractType.UNSPECIFIED]: 'Contract for an unspecified period',
+  [EmploymentContractType.PERMANENT]: 'Permanent (unspecified period)',
   [EmploymentContractType.FIXED_TERM]: 'Fixed-term contract',
   [EmploymentContractType.SPECIFIC_TASK]: 'Contract for a specific task',
 };
@@ -567,6 +571,10 @@ export class ContractTemplatesService {
       start_date: str(contract.startDate),
       end_date: str(contract.endDate),
       task_description: str(particulars.task_description),
+      task_completion_conditions: str(particulars.task_completion_conditions),
+      fixed_term_reason: str(particulars.fixed_term_reason),
+      fixed_term_details: str(particulars.fixed_term_details),
+      fixed_term_basis_end_date: str(particulars.fixed_term_basis_end_date),
       probation_months:
         contract.probationMonths != null
           ? String(contract.probationMonths)

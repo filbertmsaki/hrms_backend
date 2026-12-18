@@ -201,7 +201,7 @@ describe('Onboarding readiness and activation (real PostgreSQL)', () => {
       companyId,
       employeeId: employee.id,
       version: 1,
-      contractType: EmploymentContractType.UNSPECIFIED,
+      contractType: EmploymentContractType.PERMANENT,
       startDate: '2026-01-01',
       particulars: {},
       status: EmploymentContractStatus.ISSUED,

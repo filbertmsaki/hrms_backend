@@ -309,9 +309,31 @@ describe('EmployeeImportService', () => {
       'branch_code',
       'department_code',
       'position_code',
-      'employment_type',
+      'employee_category',
+      'working_arrangement',
+      'nationality',
+      'nationality_classification',
+      'contract_type',
+      'contract_start_date',
+      'contract_end_date',
+      'fixed_term_contract_reason',
+      'fixed_term_details',
+      'fixed_term_basis_end_date',
+      'task_description',
+      'task_completion_conditions',
       'access_device_codes',
       'device_employee_number',
+      'work_permit_number',
+      'work_permit_issue_date',
+      'work_permit_expiry_date',
+      'residence_permit_number',
+      'residence_permit_issue_date',
+      'residence_permit_expiry_date',
+      'employment_status',
+      'probation_status',
+      'probation_start_date',
+      'probation_end_date',
+      'confirmation_date',
     ]);
     expect(employeeSheet?.views).toEqual(
       expect.arrayContaining([
@@ -323,7 +345,7 @@ describe('EmployeeImportService', () => {
         }),
       ]),
     );
-    expect(employeeSheet?.autoFilter).toBe('A1:M1');
+    expect(employeeSheet?.autoFilter).toBe('A1:AI1');
     expect(employeeSheet?.getColumn(1).width).toBe(16);
     expect(employeeSheet?.getColumn(5).width).toBe(31);
     expect(employeeSheet?.getCell('A2').value).toBeNull();
@@ -345,17 +367,17 @@ describe('EmployeeImportService', () => {
     ]);
     expect(employeeSheet?.getCell('K10').dataValidation.type).toBe('list');
     expect(employeeSheet?.getCell('K10').dataValidation.formulae).toEqual([
-      '=EmploymentTypes',
+      '=EmployeeCategories',
     ]);
     expect(employeeSheet?.getCell('F10').dataValidation.type).toBe('list');
     expect(employeeSheet?.getCell('F10').dataValidation.formulae).toEqual([
       '=GenderValues',
     ]);
-    expect(employeeSheet?.getCell('L10').dataValidation.type).toBe('list');
-    expect(employeeSheet?.getCell('L10').dataValidation.formulae).toEqual([
+    expect(employeeSheet?.getCell('W10').dataValidation.type).toBe('list');
+    expect(employeeSheet?.getCell('W10').dataValidation.formulae).toEqual([
       '=AccessDeviceCodes',
     ]);
-    expect(employeeSheet?.getCell('L10').dataValidation.errorTitle).toBe(
+    expect(employeeSheet?.getCell('W10').dataValidation.errorTitle).toBe(
       'Use device codes',
     );
     expect(workbook.definedNames.model).toEqual(
@@ -363,7 +385,14 @@ describe('EmployeeImportService', () => {
         { name: 'BranchCodes', ranges: ['Branches!$A$2'] },
         { name: 'DepartmentCodes', ranges: ['Departments!$A$2'] },
         { name: 'PositionCodes', ranges: ['Positions!$A$2'] },
-        { name: 'EmploymentTypes', ranges: ["'Employment Types'!$A$2:$A$8"] },
+        {
+          name: 'EmployeeCategories',
+          ranges: ["'Employee Categories'!$A$2:$A$13"],
+        },
+        {
+          name: 'WorkingArrangements',
+          ranges: ["'Working Arrangements'!$A$2:$A$3"],
+        },
         { name: 'GenderValues', ranges: ['Genders!$A$2:$A$3'] },
         { name: 'AccessDeviceCodes', ranges: ["'Access Devices'!$A$2"] },
       ]),
@@ -371,9 +400,15 @@ describe('EmployeeImportService', () => {
 
     const instructionsSheet = workbook.getWorksheet('Instructions');
     expect(instructionsSheet?.getCell('A2').text).toBe('Required columns');
-    expect(instructionsSheet?.getCell('B8').text).toContain(
-      'Select a single device code from the dropdown',
-    );
+    expect(
+      instructionsSheet
+        ?.getColumn(2)
+        .values.some(
+          (value) =>
+            typeof value === 'string' &&
+            value.includes('Select a single device code from the dropdown'),
+        ),
+    ).toBe(true);
   }, 30000);
 
   it('rejects unsupported file extensions before previewing', async () => {
@@ -381,7 +416,7 @@ describe('EmployeeImportService', () => {
       service.previewImport(
         10,
         {
-          originalname: 'employees.csv',
+          originalname: 'employees.txt',
           mimetype: 'text/csv',
           size: 12,
           buffer: Buffer.from('test'),
@@ -389,7 +424,26 @@ describe('EmployeeImportService', () => {
         {},
         actor,
       ),
-    ).rejects.toThrow('Only .xlsx employee import files are supported');
+    ).rejects.toThrow(
+      'Only .xlsx and .csv employee import files are supported',
+    );
+  });
+
+  it('reads CSV system codes and preserves leading zeroes in employee numbers', async () => {
+    const template = await service.downloadTemplate(10, actor, true);
+    expect(template.fileName).toBe('employee-import-template-10.csv');
+    expect(template.buffer.toString('utf8')).toContain(
+      'employee_category,working_arrangement',
+    );
+    const workbook = await service['loadWorkbook'](
+      Buffer.from(
+        'employee_number,employee_category,working_arrangement\r\n00007,REGULAR,PART_TIME\r\n',
+      ),
+      true,
+    );
+    const sheet = workbook.getWorksheet('Employees');
+    expect(sheet?.getCell('A2').value).toBe('00007');
+    expect(sheet?.getCell('C2').value).toBe('PART_TIME');
   });
 
   it('rejects workbooks with no employee worksheet', async () => {

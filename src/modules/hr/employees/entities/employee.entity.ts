@@ -35,6 +35,10 @@ import { EmployeeProfessionalQualification } from './employee-professional-quali
 import { EmployeeRelative } from './employee-relative.entity';
 import { ProfileImageSourceEnum } from '../enums/profile-image-source.enum';
 import { DefaultAvatar } from '../../default-avatars/entities/default-avatar.entity';
+import {
+  EmployeeCategory,
+  WorkingArrangement,
+} from '../../shared/employment-classification';
 
 // NAMING CONVENTION: This entity uses snake_case TypeScript property names that map
 // directly to snake_case DB columns (no explicit @Column({ name }) mapping needed).
@@ -49,6 +53,11 @@ import { DefaultAvatar } from '../../default-avatars/entities/default-avatar.ent
 @Index('IDX_employee_employee_no', ['employee_no'])
 @Index('UQ_employee_external_payroll_number', { synchronize: false })
 @Index('IDX_employee_employment_status', ['employment_status'])
+@Index('IDX_employee_company_category', ['company_id', 'employee_category'])
+@Index('IDX_employee_company_working_arrangement', [
+  'company_id',
+  'working_arrangement',
+])
 @Index('IDX_employee_primary_branch', ['primary_branch_id'])
 @Index('IDX_employee_primary_department', ['primary_department_id'])
 @Index('IDX_employee_primary_position', ['primary_position_id'])
@@ -136,6 +145,12 @@ export class Employee {
     default: EmploymentTypeEnum.FULL_TIME,
   })
   employment_type: EmploymentTypeEnum;
+
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  employee_category: EmployeeCategory | null;
+
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  working_arrangement: WorkingArrangement | null;
 
   @Column({ type: 'date', nullable: true })
   hire_date: string | null;

@@ -275,7 +275,10 @@ export class LeaveBalanceService {
       },
       {
         configured: policy.applicable_employment_type != null,
-        matches: policy.applicable_employment_type === employee.employment_type,
+        matches: matchesEmploymentPolicyType(
+          policy.applicable_employment_type,
+          employee,
+        ),
         weight: 2,
       },
       {
@@ -1866,3 +1869,4 @@ export class LeaveBalanceService {
     return changedBalances;
   }
 }
+import { matchesEmploymentPolicyType } from '../../shared/employment-classification';

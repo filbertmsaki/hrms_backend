@@ -2502,6 +2502,8 @@ export class OffboardingService {
         return EmploymentStatusEnum.RESIGNED;
       case OffboardingTypeEnum.RETIREMENT:
         return EmploymentStatusEnum.RETIRED;
+      case OffboardingTypeEnum.CONTRACT_END:
+        return EmploymentStatusEnum.CONTRACT_EXPIRED;
       case OffboardingTypeEnum.DECEASED:
         return EmploymentStatusEnum.DECEASED;
       default:

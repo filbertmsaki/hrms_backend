@@ -110,7 +110,7 @@ export class OffboardingNoticeService {
       policies.find((policy) => {
         if (
           policy.employment_type &&
-          String(policy.employment_type) !== String(employee.employment_type)
+          !matchesEmploymentPolicyType(policy.employment_type, employee)
         )
           return false;
         if (policy.grade_id && policy.grade_id !== employee.grade_id)
@@ -220,3 +220,4 @@ export class OffboardingNoticeService {
     };
   }
 }
+import { matchesEmploymentPolicyType } from '../../shared/employment-classification';

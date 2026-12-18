@@ -1208,8 +1208,7 @@ export class EmployeeFinanceEligibilityService {
         (!rule.departmentId ||
           rule.departmentId === employee.primary_department_id) &&
         (!rule.branchId || rule.branchId === employee.primary_branch_id) &&
-        (!rule.employmentType ||
-          String(rule.employmentType) === String(employee.employment_type)),
+        matchesEmploymentPolicyType(rule.employmentType, employee),
     );
   }
 }
@@ -6954,3 +6953,4 @@ export class EmployeeFinanceReconciliationService {
     };
   }
 }
+import { matchesEmploymentPolicyType } from '../../shared/employment-classification';

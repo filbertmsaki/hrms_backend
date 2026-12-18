@@ -162,7 +162,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
   const draftFor = (overrides: Record<string, unknown> = {}) =>
     service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
       ...overrides,
     });
@@ -172,7 +172,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
       companyId,
       employeeId: employee.id,
       version: 1,
-      contractType: EmploymentContractType.UNSPECIFIED,
+      contractType: EmploymentContractType.PERMANENT,
       startDate: '2026-01-01',
       particulars: {},
       status: EmploymentContractStatus.SIGNED,
@@ -349,7 +349,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
   const prepareSent = async () => {
     const signatory = await setupCompany();
     await app.get(ContractTemplatesService).upsert(hr, {
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       title: 'Contract of Employment',
       sections: [
         {
@@ -394,13 +394,13 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
     const templates = app.get(ContractTemplatesService);
     await expect(
       templates.upsert(hr, {
-        contract_type: EmploymentContractType.UNSPECIFIED,
+        contract_type: EmploymentContractType.PERMANENT,
         title: 'Contract of Employment',
         sections: [{ id: 'x', heading: 'Bad', body: 'Hello {{nope}}' }],
       }),
     ).rejects.toThrow('Unknown contract field');
     const template = await templates.upsert(hr, {
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       title: 'Contract of Employment',
       sections: [
         {
@@ -774,7 +774,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
       companyId,
       employeeId: employee.id,
       version: 1,
-      contractType: EmploymentContractType.UNSPECIFIED,
+      contractType: EmploymentContractType.PERMANENT,
       startDate: '2025-01-01',
       status: EmploymentContractStatus.SIGNED,
       issuedByCompanyUserId: hr.companyMembershipId!,
@@ -805,7 +805,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
     await expect(
       service.createDraft(noPayroll, {
         employee_id: employee.id,
-        contract_type: EmploymentContractType.UNSPECIFIED,
+        contract_type: EmploymentContractType.PERMANENT,
         start_date: '2026-01-01',
         mode: 'live',
         field_overrides: { salary: '1' },
@@ -842,7 +842,7 @@ describe('Employment contract lifecycle (e2e, real Postgres)', () => {
     expect(renewal.particulars.snapshot).toBeUndefined();
     const duplicate = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-01-01',
       from_contract_id: signed.id,
       mode: 'live',

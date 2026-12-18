@@ -2229,7 +2229,7 @@ describe('Payroll enrollment through activation (real Postgres)', () => {
       companyId,
       employeeId,
       version: 2,
-      contractType: EmploymentContractType.UNSPECIFIED,
+      contractType: EmploymentContractType.PERMANENT,
       startDate: start,
       particulars: {},
       issuedByCompanyUserId: hr.companyUserId,

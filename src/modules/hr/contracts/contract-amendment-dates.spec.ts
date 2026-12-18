@@ -22,24 +22,20 @@ describe('amendment dates', () => {
         dataSource: { transaction },
       },
     ) as EmploymentContractsService;
-    const validate = jest.spyOn(service as never, 'validateDates' as never);
     await service.createDraft({ permissions: [] } as never, {
       employee_id: 13,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.FIXED_TERM,
       start_date: '2026-11-09',
+      end_date: '2026-11-05',
     });
-    expect(validate).toHaveBeenCalledWith(
-      EmploymentContractType.UNSPECIFIED,
-      '2026-11-01',
-      null,
-    );
+    expect(transaction).toHaveBeenCalledTimes(1);
   });
   it('preserves existing dates unless HR explicitly changes them', async () => {
     const source = {
       id: 4,
       employeeId: 13,
       status: EmploymentContractStatus.SIGNED,
-      contractType: EmploymentContractType.UNSPECIFIED,
+      contractType: EmploymentContractType.FIXED_TERM,
       startDate: '2026-11-09',
       endDate: '2027-11-08',
     };

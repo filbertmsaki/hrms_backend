@@ -1,4 +1,5 @@
 import { ContractExitModule } from '../contracts/contract-exit.module';
+import { EmploymentContractsModule } from '../contracts/employment-contracts.module';
 import { forwardRef, Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { FilesModule } from '../../files/files.module';
@@ -34,6 +35,7 @@ import { EmployeeNumberController } from './employee-number.controller';
 import { EmployeeNumberService } from './employee-number.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
 import { EmployeesService } from './employees.service';
+import { EmploymentClassificationCronService } from './employment-classification-cron.service';
 import { EmployeeProfileRecordsService } from './employee-profile-records.service';
 import { FamilyContactsModule } from './family-contacts.module';
 import {
@@ -74,6 +76,7 @@ import { ConditionalBullModule } from '../../../infrastructure/queues/conditiona
 @Module({
   imports: [
     ContractExitModule,
+    EmploymentContractsModule,
     TypeOrmModule.forFeature([
       Employee,
       EmployeeProfileRecordChange,
@@ -137,6 +140,7 @@ import { ConditionalBullModule } from '../../../infrastructure/queues/conditiona
   ],
   providers: [
     EmployeesService,
+    EmploymentClassificationCronService,
     EmployeeProfileRecordsService,
     EmployeePermanentDeletionService,
     EmployeeImportService,

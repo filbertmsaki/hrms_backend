@@ -11,6 +11,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  MaxLength,
   ValidateNested,
 } from 'class-validator';
 import { EmployeeAddressInputDto } from './employee-address-input.dto';
@@ -24,6 +25,10 @@ import { EmployeeProfessionalQualificationInputDto } from './employee-profession
 import { EmployeeRelativeInputDto } from './employee-relative-input.dto';
 import { EmploymentStatusEnum } from '../enums/employment-status.enum';
 import { EmploymentTypeEnum } from '../enums/employment-type.enum';
+import {
+  EmployeeCategory,
+  WorkingArrangement,
+} from '../../shared/employment-classification';
 import { EmployeeOnboardingInputDto } from '../../onboarding/dtos/employee-onboarding-input.dto';
 import { EmployeeConfirmationStatusEnum } from '../enums/employee-confirmation-status.enum';
 import { ProfileImageSourceEnum } from '../enums/profile-image-source.enum';
@@ -154,6 +159,19 @@ export class CreateEmployeeDto {
   @IsEnum(EmploymentTypeEnum)
   @IsOptional()
   employment_type?: EmploymentTypeEnum;
+
+  @IsOptional()
+  @IsEnum(EmployeeCategory)
+  employee_category?: EmployeeCategory | null;
+
+  @IsOptional()
+  @IsEnum(WorkingArrangement)
+  working_arrangement?: WorkingArrangement | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  classification_change_reason?: string;
 
   @IsDateString()
   @IsOptional()

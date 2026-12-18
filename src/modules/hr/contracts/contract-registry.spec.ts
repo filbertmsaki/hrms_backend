@@ -149,7 +149,7 @@ describe('contract field registry', () => {
       taskDescriptionError(EmploymentContractType.SPECIFIC_TASK, 'Build'),
     ).toBeNull();
     expect(
-      taskDescriptionError(EmploymentContractType.UNSPECIFIED, ''),
+      taskDescriptionError(EmploymentContractType.PERMANENT, ''),
     ).toBeNull();
   });
   it('warns only for an explicit address override matching the resolved company address', () => {

@@ -8,7 +8,7 @@ import {
 } from 'typeorm';
 
 export enum EmploymentContractType {
-  UNSPECIFIED = 'UNSPECIFIED',
+  PERMANENT = 'PERMANENT',
   FIXED_TERM = 'FIXED_TERM',
   SPECIFIC_TASK = 'SPECIFIC_TASK',
 }
@@ -95,6 +95,9 @@ export class EmploymentContract {
 
   @Column({ name: 'end_date', type: 'date', nullable: true })
   endDate: string | null;
+
+  @Column({ name: 'superseded_effective_date', type: 'date', nullable: true })
+  supersededEffectiveDate: string | null;
 
   /** ELRA s.15 written particulars snapshot (kept for backward compatibility). */
   @Column({ type: 'jsonb' })

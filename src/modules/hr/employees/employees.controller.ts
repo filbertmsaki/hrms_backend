@@ -52,7 +52,10 @@ import { UpdateEmployeeAddressDto } from './dtos/update-employee-address.dto';
 import { UpdateEmployeeAcademicQualificationDto } from './dtos/update-employee-academic-qualification.dto';
 import { UpdateEmployeeBankAccountDto } from './dtos/update-employee-bank-account.dto';
 import { UpdateEmployeeContactDto } from './dtos/update-employee-contact.dto';
-import { UpdateEmployeeDto } from './dtos/update-employee.dto';
+import {
+  UpdateEmployeeDto,
+  UpdateMyEmployeeDto,
+} from './dtos/update-employee.dto';
 import { UpdateEmployeeExperienceDto } from './dtos/update-employee-experience.dto';
 import {
   UpdateEmployeeIdentificationDto,
@@ -139,21 +142,42 @@ export class EmployeesController {
   async downloadImportTemplate(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Res() res: Response,
+    @Query('format') format?: string,
   ) {
+    const csv = format === 'csv';
     const result = await this.employeeImportService.downloadTemplate(
       req.user.companyId!,
       req.user,
+      csv,
     );
 
     res.setHeader(
       'Content-Type',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      csv
+        ? 'text/csv; charset=utf-8'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
     res.setHeader(
       'Content-Disposition',
       `attachment; filename=${result.fileName}`,
     );
     res.send(result.buffer);
+  }
+
+  @Get('classification/migration-exceptions')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:update')
+  @ApiOperationSummary(
+    'List unresolved employment classification migration exceptions',
+  )
+  classificationMigrationExceptions(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Query() query: EmployeeQueryDto,
+  ) {
+    return this.employeesService.classificationMigrationExceptions(
+      req.user,
+      query,
+    );
   }
 
   @Post('import')
@@ -309,7 +333,7 @@ export class EmployeesController {
   updateMe(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @CurrentAuditContext() context: AuditRequestContext,
-    @Body() updateEmployeeDto: UpdateEmployeeDto,
+    @Body() updateEmployeeDto: UpdateMyEmployeeDto,
   ) {
     return this.employeesService.updateMyProfile(
       req.user.companyId!,
@@ -1230,7 +1254,7 @@ export class EmployeesController {
   @Post(':employeeId/identifications/:identificationId/verify')
   @UseGuards(PermissionsGuard)
   @Permissions('employees:update')
-  @ApiOperationSummary('Verify an employee tax identification number')
+  @ApiOperationSummary('Verify an employee tax identification number or permit')
   @ApiAuthRequired()
   verifyTaxIdentification(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },

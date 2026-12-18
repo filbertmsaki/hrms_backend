@@ -11,6 +11,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { hasPermission } from '../../../common/utils/permission.util';
+import { narrowActorToPermissions } from '../../../common/utils/access-grants.util';
 import { SecurityEventsService } from '../../security/security-events.service';
 import { SecurityEventType } from '../../security/enums/security-event-type.enum';
 import { SecurityEventOutcome } from '../../security/enums/security-event-outcome.enum';
@@ -26,6 +27,7 @@ import {
   EmployeeCompensationVersionStatusEnum,
 } from '../employee-movements/entities/employee-compensation-version.entity';
 import { HrAccessService } from '../shared/hr-access.service';
+import { WorkingArrangement } from '../shared/employment-classification';
 import {
   CancelEmploymentContractDto,
   CreateEmploymentContractDto,
@@ -66,6 +68,7 @@ import {
   deriveValidity,
   formatContractReference,
   nextStatus,
+  signedForDatePredicate,
 } from './contract-lifecycle';
 import { ContractSigningChallenge } from './entities/contract-signing-challenge.entity';
 import { Document } from '../documents/entities/document.entity';
@@ -87,6 +90,12 @@ import {
 import { AppNotification } from '../../notifications/entities/app-notification.entity';
 import { EmploymentHistoryService } from '../employment-history/employment-history.service';
 import { EmploymentEventTypeEnum } from '../employment-history/enums/employment-event-type.enum';
+import {
+  assertContractClassification,
+  assertContractDates,
+  contractClassificationErrors,
+  contractWorkAuthorizationErrors,
+} from './contract-classification-rules';
 
 const TIME_ZONE = 'Africa/Dar_es_Salaam';
 
@@ -348,17 +357,6 @@ export class EmploymentContractsService {
 
   // ───────────────────────────── drafts ─────────────────────────────
 
-  private validateDates(
-    contractType: EmploymentContractType,
-    startDate: string,
-    endDate: string | null,
-  ) {
-    if (contractType === EmploymentContractType.FIXED_TERM && !endDate)
-      throw new BadRequestException('Fixed-term contracts require an end date');
-    if (endDate && endDate < startDate)
-      throw new BadRequestException('Contract end date precedes start date');
-  }
-
   private buildParticulars(
     prefill: ContractPrefill,
     contract: EmploymentContract,
@@ -412,9 +410,21 @@ export class EmploymentContractsService {
       permanent_address: pick('permanent_address', prefill.permanent_address),
       place_of_recruitment: pick('place_of_recruitment', null),
       job_description: pick('job_description', contract.jobTitle),
-      ...(dto.task_description !== undefined ||
-      previous.task_description !== undefined
-        ? { task_description: pick('task_description', null) }
+      ...(contract.contractType === EmploymentContractType.SPECIFIC_TASK
+        ? {
+            task_description: pick('task_description', null),
+            task_completion_conditions: pick(
+              'task_completion_conditions',
+              null,
+            ),
+          }
+        : {}),
+      ...(contract.contractType === EmploymentContractType.FIXED_TERM
+        ? {
+            fixed_term_reason: pick('fixed_term_reason', null),
+            fixed_term_details: pick('fixed_term_details', null),
+            fixed_term_basis_end_date: pick('fixed_term_basis_end_date', null),
+          }
         : {}),
       place_of_work: pick('place_of_work', contract.workLocation),
       hours_of_work: contract.hoursOfWork,
@@ -431,9 +441,19 @@ export class EmploymentContractsService {
   async createDraft(
     actor: AuthenticatedUser,
     dto: CreateEmploymentContractDto,
+    transactionManager?: EntityManager,
   ) {
+    if (transactionManager) {
+      actor = narrowActorToPermissions(actor, ['employment_contracts:manage']);
+      if (!hasPermission(actor.permissions, 'employment_contracts:manage'))
+        throw new ForbiddenException(
+          'Contract management permission is required.',
+        );
+    }
     const companyId = this.access.ensureActorCompanyId(actor);
-    const employee = await this.employees.findOne({
+    const employees =
+      transactionManager?.getRepository(Employee) ?? this.employees;
+    const employee = await employees.findOne({
       where: { id: dto.employee_id, company_id: companyId },
       relations: {
         primary_position: true,
@@ -461,9 +481,13 @@ export class EmploymentContractsService {
       throw new ForbiddenException(
         'Salary permission is required to supply salary changes',
       );
-    this.validateDates(dto.contract_type, dto.start_date, dto.end_date ?? null);
-
-    return this.dataSource.transaction(async (manager) => {
+    assertContractDates({
+      contractType: dto.contract_type,
+      startDate: dto.start_date,
+      endDate: dto.end_date ?? null,
+      particulars: {},
+    });
+    const persist = async (manager: EntityManager) => {
       await manager.query('SELECT pg_advisory_xact_lock($1, $2)', [
         companyId,
         employee.id,
@@ -575,9 +599,21 @@ export class EmploymentContractsService {
       );
       await this.assertRefsInCompany(manager, companyId, dto.refs);
       draft.particulars = this.buildParticulars(prefill, draft, dto, {
+        part_time:
+          employee.working_arrangement === WorkingArrangement.PART_TIME,
         ...inherited,
         ...(live ? { mode: LIVE_MODE } : {}),
       });
+      if (
+        source &&
+        draft.particulars.fixed_term_reason &&
+        source.particulars?.fixed_term_reason ===
+          draft.particulars.fixed_term_reason
+      ) {
+        draft.particulars.fixed_term_basis_start_date =
+          source.particulars.fixed_term_basis_start_date ?? source.startDate;
+      }
+      assertContractDates(draft);
       if (live) {
         assertLiveDraftRules({
           dto: {},
@@ -592,7 +628,10 @@ export class EmploymentContractsService {
       await repository.update(saved.id, { referenceNo: saved.referenceNo });
       await this.auditDraft(actor, saved, 'draft_create', null, manager);
       return saved;
-    });
+    };
+    return transactionManager
+      ? persist(transactionManager)
+      : this.dataSource.transaction(persist);
   }
 
   async updateDraft(
@@ -825,12 +864,6 @@ export class EmploymentContractsService {
     }
     if (dto.assigned_signatory_id !== undefined)
       contract.assignedSignatoryId = dto.assigned_signatory_id ?? null;
-    this.validateDates(
-      contract.contractType,
-      contract.startDate,
-      contract.endDate,
-    );
-
     const full = await manager.getRepository(Employee).findOneOrFail({
       where: { id: employee.id, company_id: companyId },
       relations: {
@@ -840,12 +873,22 @@ export class EmploymentContractsService {
       },
     });
     const prefill = await this.buildPrefill(manager, companyId, full);
+    const previousReason = contract.particulars?.fixed_term_reason;
+    const previousBasisStart =
+      contract.particulars?.fixed_term_basis_start_date;
     contract.particulars = this.buildParticulars(
       prefill,
       contract,
       dto,
       contract.particulars,
     );
+    if (
+      previousReason &&
+      previousReason === contract.particulars.fixed_term_reason &&
+      previousBasisStart
+    )
+      contract.particulars.fixed_term_basis_start_date = previousBasisStart;
+    assertContractDates(contract);
     if (live) {
       assertLiveDraftRules({
         dto: {},
@@ -1158,11 +1201,13 @@ export class EmploymentContractsService {
     const expiring = new Date(`${today}T00:00:00Z`);
     expiring.setUTCDate(expiring.getUTCDate() + 30);
     const through = expiring.toISOString().slice(0, 10);
-    const signed = `contract.status = '${EmploymentContractStatus.SIGNED}'`;
+    const signed = signedForDatePredicate('contract', ':today');
     switch (validity) {
       case 'SUPERSEDED':
         qb.andWhere(
-          `contract.status = '${EmploymentContractStatus.SUPERSEDED}'`,
+          `contract.status = '${EmploymentContractStatus.SUPERSEDED}' AND
+            (contract.superseded_effective_date IS NULL OR contract.superseded_effective_date <= :today)`,
+          { today },
         );
         break;
       case 'NOT_EFFECTIVE':
@@ -1578,6 +1623,11 @@ export class EmploymentContractsService {
       from_contract_id: source.id,
       mode: LIVE_MODE,
       override_reasons: dto.override_reasons,
+      fixed_term_reason: dto.fixed_term_reason,
+      fixed_term_details: dto.fixed_term_details,
+      fixed_term_basis_end_date: dto.fixed_term_basis_end_date,
+      task_description: dto.task_description,
+      task_completion_conditions: dto.task_completion_conditions,
     });
     const reason = `${dto.kind === 'RENEWAL' ? 'Renewal' : 'Amendment'}: ${dto.reason.trim()}`;
     await this.contracts.update(draft.id, {
@@ -1728,6 +1778,14 @@ export class EmploymentContractsService {
     const replacing = nextStatus(contract.status, ContractAction.LEGACY_ATTACH)
       ? false
       : !!assertTransition(contract.status, ContractAction.REPLACE_DOCUMENT);
+    assertContractClassification({
+      ...contractClassificationErrors(contract, true),
+      ...(await contractWorkAuthorizationErrors(
+        this.dataSource.manager,
+        contract,
+        employee.nationality,
+      )),
+    });
     const sha256 = createHash('sha256')
       .update(
         Buffer.from(

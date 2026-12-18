@@ -20,6 +20,7 @@ export const EXITED_EMPLOYMENT_STATUSES: EmploymentStatusEnum[] = [
   EmploymentStatusEnum.RETIRED,
   EmploymentStatusEnum.DECEASED,
   EmploymentStatusEnum.EXITED,
+  EmploymentStatusEnum.CONTRACT_EXPIRED,
 ];
 
 const UNFINISHED = [
@@ -70,7 +71,11 @@ export class ContractExitService {
       where: {
         companyId: input.companyId,
         employeeId: input.employeeId,
-        status: In([EmploymentContractStatus.SIGNED, ...UNFINISHED]),
+        status: In([
+          EmploymentContractStatus.SIGNED,
+          EmploymentContractStatus.SUPERSEDED,
+          ...UNFINISHED,
+        ]),
       },
       lock: { mode: 'pessimistic_write' },
     });
@@ -83,7 +88,16 @@ export class ContractExitService {
 
     for (const contract of contracts) {
       const previousStatus = contract.status;
-      if (contract.status === EmploymentContractStatus.SIGNED) {
+      if (
+        previousStatus === EmploymentContractStatus.SUPERSEDED &&
+        (!contract.supersededEffectiveDate ||
+          contract.supersededEffectiveDate <= input.exitDate)
+      )
+        continue;
+      const signed =
+        previousStatus === EmploymentContractStatus.SIGNED ||
+        previousStatus === EmploymentContractStatus.SUPERSEDED;
+      if (signed) {
         contract.endedAt = input.exitDate;
         contract.endReason = reason;
         contract.offboardingRequestId =
@@ -108,12 +122,11 @@ export class ContractExitService {
         cancelled.push(contract.id);
       }
       await repository.save(contract);
-      const title =
-        previousStatus !== EmploymentContractStatus.SIGNED
-          ? 'Unsigned contract cancelled on exit'
-          : contract.status === EmploymentContractStatus.TERMINATED
-            ? 'Contract terminated on exit'
-            : `Contract scheduled to end on ${input.exitDate}`;
+      const title = !signed
+        ? 'Unsigned contract cancelled on exit'
+        : contract.status === EmploymentContractStatus.TERMINATED
+          ? 'Contract terminated on exit'
+          : `Contract scheduled to end on ${input.exitDate}`;
       await this.history.record(
         {
           companyId: input.companyId,
@@ -186,7 +199,10 @@ export class ContractExitService {
       const repository = manager.getRepository(EmploymentContract);
       const due = await repository.find({
         where: {
-          status: EmploymentContractStatus.SIGNED,
+          status: In([
+            EmploymentContractStatus.SIGNED,
+            EmploymentContractStatus.SUPERSEDED,
+          ]),
           endedAt: Not(IsNull()) as never,
         },
         lock: { mode: 'pessimistic_write' },
@@ -195,6 +211,7 @@ export class ContractExitService {
       for (const contract of due.filter(
         (row) => row.endedAt && row.endedAt <= today,
       )) {
+        const previousStatus = contract.status;
         contract.status = assertTransition(
           contract.status,
           ContractAction.TERMINATE,
@@ -210,7 +227,7 @@ export class ContractExitService {
             sourceModule: 'contracts',
             sourceEntityType: 'EMPLOYMENT_CONTRACT',
             sourceEntityId: contract.id,
-            oldValues: { status: EmploymentContractStatus.SIGNED },
+            oldValues: { status: previousStatus },
             newValues: {
               status: contract.status,
               reference_no: contract.referenceNo,
