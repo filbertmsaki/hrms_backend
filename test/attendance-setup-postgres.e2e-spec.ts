@@ -56,6 +56,7 @@ describe('Attendance setup against PostgreSQL', () => {
   let colleagueId: number;
   let today: string;
   let tomorrow: string;
+  const everyDay = [0, 1, 2, 3, 4, 5, 6];
 
   const repo = <Entity extends ObjectLiteral>(
     entity: EntityTarget<Entity>,
@@ -200,6 +201,7 @@ describe('Attendance setup against PostgreSQL', () => {
       scope_type: 'EMPLOYEE',
       scope_id: employee,
       shift_id: shiftId,
+      working_days: everyDay,
       effective_from: from,
       reason: 'Assigned for the test',
     } as never);
@@ -461,6 +463,7 @@ describe('Attendance setup against PostgreSQL', () => {
       scope_type: 'EMPLOYEE',
       scope_id: employeeId,
       shift_id: second.id,
+      working_days: everyDay,
       effective_from: today,
       reason: 'New hours',
       supersede_open_assignment: true,

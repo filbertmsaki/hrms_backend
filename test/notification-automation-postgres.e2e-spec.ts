@@ -125,6 +125,11 @@ describe('Notification automation with PostgreSQL', () => {
     unrelated = await db
       .getRepository(Company)
       .save({ name: 'Unrelated test', slug: 'nt2-' + key });
+    await db.query(
+      `INSERT INTO employee_number_sequences (company_id, prefix)
+       VALUES ($1, 'NT'), ($2, 'NTX')`,
+      [company.id, unrelated.id],
+    );
     employee = await membership(company, 1);
     colleague = await membership(company, 2);
     outsider = await membership(unrelated, 3);
