@@ -309,6 +309,7 @@ describe('UsersService employee import provisioning', () => {
     create: jest.Mock;
     manager: {
       getRepository: jest.Mock;
+      transaction: jest.Mock;
     };
   };
   let companyUserRepository: {
@@ -334,8 +335,14 @@ describe('UsersService employee import provisioning', () => {
           if (entity === CompanyUser) {
             return companyUserRepository;
           }
+          if (entity === User) {
+            return userRepository;
+          }
           return {};
         }),
+        transaction: jest.fn((execute: (manager: unknown) => unknown) =>
+          execute(userRepository.manager),
+        ),
       },
     };
     companiesService = {
@@ -405,8 +412,9 @@ describe('UsersService employee import provisioning', () => {
       71,
       10,
       { roleNames: ['EMPLOYEE'] },
-      undefined,
+      userRepository.manager,
     );
+    expect(userRepository.manager.transaction).toHaveBeenCalledTimes(1);
     expect(result.action).toBe('CREATED');
     expect(result.membership.user_id).toBe(71);
   });
@@ -441,7 +449,7 @@ describe('UsersService employee import provisioning', () => {
       81,
       10,
       { roleNames: ['EMPLOYEE'] },
-      undefined,
+      userRepository.manager,
     );
     expect(result.action).toBe('REUSED');
     expect(result.membership.user_id).toBe(81);

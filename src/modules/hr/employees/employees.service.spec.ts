@@ -3,6 +3,7 @@ import type { AuthenticatedUser } from '../../../common/interfaces/authenticated
 import { EmploymentStatusEnum } from './enums/employment-status.enum';
 import { ContactTypeEnum } from './enums/contact-type.enum';
 import { ConflictException } from '@nestjs/common';
+import type { EntityManager } from 'typeorm';
 import { EmployeesService } from './employees.service';
 
 const actor: AuthenticatedUser = {
@@ -302,6 +303,9 @@ describe('EmployeesService attendance activation readiness', () => {
 
 describe('EmployeesService employee account verification', () => {
   it('creates an invited employee account with email verification pending', async () => {
+    const manager = {
+      query: jest.fn().mockResolvedValue([]),
+    } as unknown as EntityManager;
     const userRepository = {
       findOne: jest.fn().mockResolvedValue(null),
       create: jest.fn((value) => value),
@@ -332,23 +336,28 @@ describe('EmployeesService employee account verification', () => {
 
     const result = await EmployeesService.prototype[
       'resolveCompanyMembershipForEmployeeCreation'
-    ].call(service, 12, {
-      first_name: 'Amina',
-      last_name: 'Moshi',
-      gender: 'female',
-      contacts: [
-        {
-          contact_type: ContactTypeEnum.WORK,
-          email: 'amina@example.com',
-          is_primary: true,
-        },
-        {
-          contact_type: ContactTypeEnum.MOBILE,
-          phone_number: '+255712345678',
-          is_primary: true,
-        },
-      ],
-    });
+    ].call(
+      service,
+      12,
+      {
+        first_name: 'Amina',
+        last_name: 'Moshi',
+        gender: 'female',
+        contacts: [
+          {
+            contact_type: ContactTypeEnum.WORK,
+            email: 'amina@example.com',
+            is_primary: true,
+          },
+          {
+            contact_type: ContactTypeEnum.MOBILE,
+            phone_number: '+255712345678',
+            is_primary: true,
+          },
+        ],
+      },
+      manager,
+    );
 
     expect(userRepository.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -358,6 +367,7 @@ describe('EmployeesService employee account verification', () => {
       }),
     );
     expect(result).toBe(membership);
+    expect(service.usersService.generateUserNo).toHaveBeenCalledWith(manager);
   });
 });
 
@@ -422,6 +432,9 @@ describe('EmployeesService registration role reach and dates', () => {
   });
 
   it('forwards roleScopes to addUserToCompany', async () => {
+    const manager = {
+      query: jest.fn().mockResolvedValue([]),
+    } as unknown as EntityManager;
     const membership = {
       id: 88,
       company_id: 12,
@@ -470,7 +483,7 @@ describe('EmployeesService registration role reach and dates', () => {
           },
         ],
       },
-      undefined,
+      manager,
       { roleIds: [7], roleScopes, actor },
     );
 
@@ -478,7 +491,7 @@ describe('EmployeesService registration role reach and dates', () => {
       77,
       12,
       { roleIds: [7], roleScopes, actor },
-      undefined,
+      manager,
     );
   });
 });
