@@ -233,6 +233,8 @@ describe('Payroll opening balance workbooks', () => {
     const book = await readOpeningWorkbook(await readFile(fixture));
     expect(book.worksheets).toHaveLength(7);
     expect(parseOpeningWorkbook(book)).toMatchObject({ rows: [], issues: [] });
+    book.getWorksheet('Settings')!.getCell('E1').value = 'HRMS-OB-1';
+    expect(parseOpeningWorkbook(book)).toMatchObject({ rows: [], issues: [] });
     const sheet = book.getWorksheet('Opening_Balances')!;
     for (let column = 1; column <= 27; column++)
       sheet.getCell(6, column).value = sheet.getCell(5, column).value;
@@ -246,6 +248,76 @@ describe('Payroll opening balance workbooks', () => {
     ).toBe('OK');
   });
 
+  it('downloads a plain, empty template with live calculations and company dropdowns', async () => {
+    const book = await readOpeningWorkbook(
+      await generateOpeningWorkbook({
+        company: 'Fixture company',
+        year: 2026,
+        cutoff: '2026-06-30',
+        tolerance: '1200',
+        leave: [{ id: 1, name: 'Company annual leave' }],
+      }),
+    );
+    const balances = book.getWorksheet('Opening_Balances')!;
+    const loans = book.getWorksheet('Loans')!;
+    const leave = book.getWorksheet('Leave')!;
+    for (const sheet of [balances, loans, leave]) {
+      expect(sheet.getCell('A3').value).toBeNull();
+      expect(sheet.getCell('A4').fill).toMatchObject({ pattern: 'none' });
+      expect(sheet.getCell('A4').note).toBeUndefined();
+      expect(sheet.getCell('A5').value).toBeNull();
+    }
+    expect(balances.getCell('G5').value).toBeNull();
+    expect(balances.getCell('N5').formula).toContain('SUM(G5:M5)');
+    expect(balances.getCell('AA5').value).toBeNull();
+    expect(loans.getCell('K5').formula).toContain('ROUNDUP');
+    expect(leave.getCell('H5').formula).toContain('N(E5)+N(F5)-N(G5)');
+    expect(balances.getCell('D5').dataValidation.type).toBe('list');
+    expect(loans.getCell('C5').dataValidation.type).toBe('list');
+    expect(leave.getCell('C5').dataValidation.formulae).toEqual([
+      'Lookups!$C$2:$C$2',
+    ]);
+    expect(book.getWorksheet('Lookups')!.state).toBe('hidden');
+    expect(book.getWorksheet('Lookups')!.getCell('C2').value).toBe(
+      'Company annual leave',
+    );
+    expect(book.getWorksheet('Lookups')!.getCell('C3').value).toBeNull();
+    expect(book.getWorksheet('Settings')!.getCell('B10').value).toBe(1200);
+    expect(
+      book.getWorksheet('Reconciliation')!.getCell('E9').formula,
+    ).toContain('Settings!$B$10');
+    expect(parseOpeningWorkbook(book)).toMatchObject({
+      templateVersion: 'HRMS-OB-1',
+      rows: [],
+      issues: [],
+      settings: { year: 2026, cutoff: '2026-06-30' },
+    });
+  });
+
+  it('imports a real employee matching the former example from the new first row', async () => {
+    const employeeNo = 'EMP-0045';
+    const book = await readOpeningWorkbook(
+      await generateOpeningWorkbook({
+        employees: [
+          {
+            ...employee,
+            employee_no: employeeNo,
+            first_name: 'Juma A.',
+            last_name: 'Mushi',
+          },
+        ],
+        data: [{ employeeNo, ytd: sample }],
+      }),
+    );
+    const sheet = book.getWorksheet('Opening_Balances')!;
+    expect(sheet.getCell('A5').value).toBe(employeeNo);
+    expect(sheet.getCell('A6').value).toBeNull();
+    expect(parseOpeningWorkbook(book)).toMatchObject({
+      rows: [{ employeeNo, ytd: { row: 5, basic: 9000000 } }],
+      issues: [],
+    });
+  });
+
   it('reads headers by name and reports both incompatible headers and workbook versions', async () => {
     const book = await readOpeningWorkbook(await generateOpeningWorkbook());
     const sheet = book.getWorksheet('Opening_Balances')!;
@@ -255,11 +327,8 @@ describe('Payroll opening balance workbooks', () => {
     ];
     sheet.getCell('C4').value = original;
     sheet.getCell('A4').value = tin;
-    const sampleNo = sheet.getCell('A5').value;
-    sheet.getCell('A5').value = sheet.getCell('C5').value;
-    sheet.getCell('C5').value = sampleNo;
-    sheet.getCell('C6').value = 'EMP-TEST';
-    sheet.getCell('G6').value = '9,000,000';
+    sheet.getCell('C5').value = 'EMP-TEST';
+    sheet.getCell('G5').value = '9,000,000';
     expect(parseOpeningWorkbook(book)).toMatchObject({
       issues: [],
       rows: [{ employeeNo: 'EMP-TEST', ytd: { basic: '9,000,000' } }],

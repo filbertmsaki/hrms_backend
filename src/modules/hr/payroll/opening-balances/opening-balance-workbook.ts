@@ -9,10 +9,10 @@ import {
   type EmployeeInput,
   type Input,
   type Issue,
-  type Rates,
 } from './opening-balance-validation';
 
 const version = 'HRMS-OB-1';
+const sampleFreeMarker = 'NO_EXAMPLE_ROW';
 const filename = 'Payroll_Opening_Balance_Template.xlsx';
 const tabs = [
   'Instructions',
@@ -93,6 +93,17 @@ const derived = new Set([
   'tin',
 ]);
 const entrySheets = Object.keys(headerMap) as InputSheet[];
+const entryTitles: Record<InputSheet, string> = {
+  Opening_Balances: 'Payroll opening balances',
+  Loans: 'Loan balances',
+  Leave: 'Leave balances',
+};
+const entryNotes: Record<InputSheet, string> = {
+  Opening_Balances:
+    'Enter one row per employee. Amounts are in TZS. Fields marked * are required.',
+  Loans: 'Enter one row per employee and loan. Amounts are in TZS.',
+  Leave: 'Enter one row per employee and leave type. Balances are in days.',
+};
 const numberFields = new Set([
   ...moneyFields,
   'months_covered',
@@ -215,9 +226,10 @@ export function parseOpeningWorkbook(
   workbook: ExcelJS.Workbook,
 ): ParsedWorkbook {
   const issues: Issue[] = [];
-  const marker = String(
-    plain(workbook.getWorksheet('Settings')?.getCell('E1').value) ?? '',
-  );
+  const settings = workbook.getWorksheet('Settings');
+  const marker = String(plain(settings?.getCell('E1').value) ?? '');
+  const hasExampleRow =
+    plain(settings?.getCell('F1').value) !== sampleFreeMarker;
   const missing = tabs.filter((sheet) => !workbook.getWorksheet(sheet));
   if (missing.length || (marker && marker !== version))
     issues.push(
@@ -268,7 +280,7 @@ export function parseOpeningWorkbook(
       );
       if (!Object.values(input).some((value) => value != null && value !== ''))
         return;
-      if (isExample(name, raw, rowNumber)) return;
+      if (hasExampleRow && isExample(name, raw, rowNumber)) return;
       count++;
       const employeeNo =
         typeof input.employee_no === 'string' ||
@@ -343,7 +355,6 @@ export function parseOpeningWorkbook(
     });
     sheets.push({ sheet: name, rows: count });
   }
-  const settings = workbook.getWorksheet('Settings');
   return {
     rows,
     sheets,
@@ -366,7 +377,7 @@ type TemplateOptions = {
   cutoff?: string;
   goLive?: string;
   leave?: { id: number; name: string }[];
-  rates?: Rates;
+  tolerance?: string;
   filings?: Record<string, string>;
 };
 
@@ -395,37 +406,158 @@ function entryRow(sheet: ExcelJS.Worksheet, row: number, last: number) {
   return target;
 }
 
+function simplifyOpeningTemplate(book: ExcelJS.Workbook) {
+  const instructions = book.getWorksheet('Instructions')!;
+  instructions.eachRow((row) => {
+    row.values = [];
+  });
+  instructions.getColumn('A').width = 100;
+  [
+    'Payroll opening balance instructions',
+    '',
+    'Confirm the payroll year and cutoff date on Settings.',
+    'Enter employee balances from row 5. Include leavers with balances in the payroll year.',
+    'Enter zero for a required amount that was zero. Use the employee number from HRMS.',
+    'Use Loans and Leave when applicable. Calculated columns fill in automatically.',
+    'Keep the sheet names and headers. Upload the .xlsx under Payroll → Opening balances → Import.',
+    'Review the validation results in HRMS before saving the draft.',
+  ].forEach((line, index) => {
+    instructions.getCell(index + 1, 1).value = line || null;
+  });
+
+  for (const name of entrySheets) {
+    const sheet = book.getWorksheet(name)!;
+    const statusColumn = headerMap[name].length;
+    sheet.unMergeCells(3, 1, 3, statusColumn);
+    sheet.getRow(3).values = [];
+    sheet.getRow(4).values = headerMap[name].map(([, label]) => label);
+    sheet.getCell('A1').value = entryTitles[name];
+    sheet.getCell('A2').value = entryNotes[name];
+    sheet.getRow(5).eachCell((cell) => {
+      if (!cell.formula) cell.value = null;
+    });
+    sheet.getColumn(statusColumn).width = 16;
+    sheet.getColumn(statusColumn).eachCell((cell, row) => {
+      if (row > 4) cell.value = null;
+    });
+    headerMap[name].forEach(([field], index) => {
+      const column = sheet.getColumn(index + 1);
+      if (
+        ['employee_no', 'tin', 'pension_member_no', 'reference_no'].includes(
+          field,
+        )
+      )
+        column.numFmt = '@';
+      if (
+        numberFields.has(field) ||
+        [
+          'gross',
+          'taxable_income',
+          'net_pay',
+          'balance',
+          'months_remaining',
+        ].includes(field)
+      )
+        column.numFmt = ['months_covered', 'months_remaining'].includes(field)
+          ? '0'
+          : '#,##0.00';
+    });
+  }
+
+  const reconciliation = book.getWorksheet('Reconciliation')!;
+  reconciliation.getCell('A1').value = 'Payroll reconciliation';
+  reconciliation.getCell('A2').value =
+    'Enter the totals from the payroll register or filings in column C.';
+  reconciliation.getRow(14).values = [];
+  reconciliation.getRow(15).values = [];
+  for (let row = 5; row <= 13; row++) {
+    const status = reconciliation.getCell(`E${row}`);
+    status.value = {
+      formula: status.formula
+        .replace('"ENTER FILED TOTAL"', '""')
+        .replace('Settings!$B$17', 'Settings!$B$10'),
+    };
+  }
+
+  const config = book.getWorksheet('Settings')!;
+  config.getCell('A1').value = 'Payroll settings';
+  config.getCell('A2').value = null;
+  config.getCell('A7').value = 'Cutoff date';
+  config.getColumn('C').eachCell((cell) => {
+    cell.value = null;
+  });
+  for (let row = 11; row <= 17; row++) config.getRow(row).values = [];
+  config.getCell('A10').value = 'Reconciliation tolerance (TZS)';
+  config.getCell('B10').numFmt = '#,##0.00';
+
+  const lookups = book.getWorksheet('Lookups')!;
+  lookups.state = 'hidden';
+  lookups.getCell('F1').value = null;
+
+  for (const sheet of book.worksheets) {
+    sheet.removeConditionalFormatting(undefined);
+    delete (sheet.properties as Partial<ExcelJS.WorksheetProperties>).tabColor;
+    sheet.views = sheet.views.map((view) => ({ ...view, showGridLines: true }));
+    sheet.eachRow((row, index) => {
+      row.height =
+        index === 1
+          ? 19
+          : index === 4 && sheet.name !== 'Instructions'
+            ? row.height
+            : 15;
+      row.eachCell({ includeEmpty: true }, (cell) => {
+        const header = index === 4 && sheet.name !== 'Instructions';
+        const { numFmt, alignment } = cell.style;
+        cell.style = {
+          numFmt,
+          alignment: {
+            ...alignment,
+            vertical: 'middle',
+            ...(header && { horizontal: 'center', wrapText: true }),
+          },
+          font: {
+            name: 'Arial',
+            size: index === 1 ? 14 : 10,
+            bold: index === 1 || header,
+          },
+          ...(header &&
+            cell.value != null && {
+              border: {
+                bottom: { style: 'thin', color: { argb: 'FFD0D0D0' } },
+              },
+            }),
+        };
+        // Drop the cached values from the old example row and its totals.
+        if (cell.formula) cell.value = { formula: cell.formula };
+      });
+    });
+  }
+}
+
 export async function generateOpeningWorkbook(options: TemplateOptions = {}) {
   const file = await readFile(join(__dirname, 'assets', filename));
   const book = await readOpeningWorkbook(file);
+  simplifyOpeningTemplate(book);
   const config = book.getWorksheet('Settings')!;
   config.getCell('E1').value = version;
   config.getColumn('E').hidden = true;
-  if (options.company) config.getCell('B5').value = options.company;
-  if (options.year) config.getCell('B6').value = options.year;
-  if (options.cutoff)
-    config.getCell('B7').value = new Date(options.cutoff + 'T00:00:00Z');
-  if (options.goLive) config.getCell('B8').value = options.goLive;
-  if (options.rates) {
-    const rateRows = [
-      [10, options.rates.sdl],
-      [11, options.rates.wcf],
-      [12, options.rates.pension.get('NSSF')],
-      [13, options.rates.pensionEmployer?.get('NSSF')],
-      [14, options.rates.pension.get('PSSSF')],
-      [15, options.rates.pensionEmployer?.get('PSSSF')],
-      [16, options.rates.heslb],
-    ] as const;
-    for (const [row, rate] of rateRows)
-      config.getCell(`B${row}`).value =
-        rate == null ? null : Number(rate) / 100;
-    config.getCell('B17').value = excelMoney(options.rates.tolerance);
-  }
+  config.getCell('F1').value = sampleFreeMarker;
+  config.getColumn('F').hidden = true;
+  config.getCell('B5').value = options.company ?? null;
+  config.getCell('B6').value = options.year ?? null;
+  config.getCell('B7').value = options.cutoff
+    ? new Date(options.cutoff + 'T00:00:00Z')
+    : null;
+  config.getCell('B8').value = options.goLive ?? null;
+  config.getCell('B10').value = excelMoney(options.tolerance ?? '1000');
   const lookups = book.getWorksheet('Lookups')!;
-  if (options.leave?.length) {
-    for (let row = 2; row <= Math.max(7, options.leave.length + 1); row++)
-      lookups.getCell(`C${row}`).value = options.leave[row - 2]?.name ?? null;
-  }
+  const leaveTypes = options.leave ?? [];
+  for (
+    let row = 2;
+    row <= Math.max(lookups.rowCount, leaveTypes.length + 1);
+    row++
+  )
+    lookups.getCell(`C${row}`).value = leaveTypes[row - 2]?.name ?? null;
   const employeeMap = new Map(
     options.employees?.map((employee) => [employee.employee_no, employee]),
   );
@@ -465,12 +597,12 @@ export async function generateOpeningWorkbook(options: TemplateOptions = {}) {
   }
   const last = Math.max(
     504,
-    ...entrySheets.map((sheet) => rows[sheet].length + 5),
+    ...entrySheets.map((sheet) => rows[sheet].length + 4),
   );
   for (const name of entrySheets) {
     const sheet = book.getWorksheet(name)!;
     rows[name].forEach((entry, index) => {
-      const row = entryRow(sheet, index + 6, last);
+      const row = entryRow(sheet, index + 5, last);
       headerMap[name].forEach(([field], column) => {
         if (!['employee_name', 'tin'].includes(field) && derived.has(field))
           return;
@@ -507,12 +639,13 @@ export async function generateOpeningWorkbook(options: TemplateOptions = {}) {
               : String(value);
       });
     });
-    if (name === 'Leave' && options.leave?.length)
+    if (name === 'Leave')
       for (let row = 5; row <= last; row++)
         sheet.getCell(row, 3).dataValidation = {
           type: 'list',
           allowBlank: true,
-          formulae: [`Lookups!$C$2:$C$${options.leave.length + 1}`],
+          showErrorMessage: leaveTypes.length > 0,
+          formulae: [`Lookups!$C$2:$C$${Math.max(2, leaveTypes.length + 1)}`],
         };
     if (last > 504) {
       for (let row = 5; row <= last; row++)

@@ -471,7 +471,7 @@ export class OpeningBalanceImportService {
       cutoff: batch.cutoff_date,
       goLive: batch.go_live_on,
       leave: lookups.leave,
-      rates: lookups.rates,
+      tolerance: lookups.rates.tolerance,
       filings: Object.fromEntries(
         (reconciliation?.rows ?? []).flatMap((row) =>
           row.filed_amount == null ? [] : [[row.field, row.filed_amount]],

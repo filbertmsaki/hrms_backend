@@ -232,6 +232,8 @@ describe('Payroll opening balances v2 (real PostgreSQL)', () => {
       .set('Authorization', outsider.token)
       .expect(404);
     const workbook = await generateOpeningWorkbook({
+      year: 2026,
+      cutoff: '2026-06-30',
       leave: [leaveType],
       data: [
         {

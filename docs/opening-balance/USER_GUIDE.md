@@ -6,7 +6,7 @@ Use **Payroll → Opening balances** to bring in prior payroll totals when the c
 
 1. Choose **New batch** and select the first live payroll period. The cutoff comes from that period.
 2. Select **Download with employees** to fill in employee numbers, names, and available verified identifiers and pension details. Use **Download template** for the blank workbook.
-3. Enter the cumulative amounts from the legacy payroll register on **Opening_Balances**. Enter explicit zeros for required amounts that were zero. Add separate records on **Loans** and **Leave**. Keep the workbook sheet names and row 4 headers. Leave calculated amounts to HRMS.
+3. Enter the cumulative amounts from the legacy payroll register on **Opening_Balances**, starting at row 5. Enter explicit zeros for required amounts that were zero. Add separate records on **Loans** and **Leave**. Keep the sheet names and row 4 headers. Review the upload results in HRMS with **Status** available in the downloadable error report.
 4. Select **Import from Excel** and upload the workbook. Review the detected sheets, results and preview. Download the error workbook for cell-level issues and upload the corrected file. Choose **Replace draft values**, **Only add new employees**, or **Validate only**. Use **Skip employees with row errors** only when you intend to complete those employee records later.
 5. For manual entry, filter the employee list to **Not loaded**, choose **Add**, and enter earnings, deductions and employer contributions. Add loan and leave rows where needed. The summary and checks update as you work. Explain changes to saved records and select **Save & validate**.
 
