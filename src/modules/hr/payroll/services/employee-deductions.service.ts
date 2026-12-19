@@ -1164,7 +1164,7 @@ export class EmployeeDeductionsService {
           { account_id: number; status: PayrollRecordStatusEnum }[]
         >(
           `
-          SELECT l.account_id,a.status FROM payroll_cutover_lines l JOIN payroll_gl_accounts a
+          SELECT l.account_id,a.status FROM payroll_opening_obligation_lines l JOIN payroll_gl_accounts a
             ON (a.company_id,a.id)=(l.company_id,l.account_id)
           WHERE (l.company_id,l.target_id,l.kind)=($1,$2,'RECOVERY')`,
           [company, id],
@@ -1175,7 +1175,7 @@ export class EmployeeDeductionsService {
             opening.account_id === mapping.debitAccountId)
         )
           throw new ConflictException(
-            'The cutover recovery needs an active receivable distinct from the cash account.',
+            'The opening recovery needs an active receivable distinct from the cash account.',
           );
         journal = opening
           ? {

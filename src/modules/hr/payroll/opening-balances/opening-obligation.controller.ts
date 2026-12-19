@@ -22,75 +22,75 @@ import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import {
-  CutoverBatchDto,
-  CutoverDecisionDto,
-  CutoverRemittanceDto,
-} from '../dto/payroll-cutover.dto';
+  OpeningObligationBatchDto,
+  OpeningObligationDecisionDto,
+  OpeningObligationRemittanceDto,
+} from './opening-obligation.dto';
 import {
-  cutoverRead,
-  cutoverReview,
-  PayrollCutoverService,
-} from '../services/payroll-cutover.service';
+  obligationRead,
+  obligationReview,
+  OpeningObligationService,
+} from './opening-obligation.service';
 
 type Authed = Request & { user: AuthenticatedUser };
 
-@Controller('payroll/cutover')
+@Controller('opening-balances/obligations')
 @UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
 @RequireCompanyWidePermissions()
-export class PayrollCutoverController {
-  constructor(private readonly cutover: PayrollCutoverService) {}
+export class OpeningObligationController {
+  constructor(private readonly obligations: OpeningObligationService) {}
 
   @Get()
-  @PermissionsAny(...cutoverRead)
+  @PermissionsAny(...obligationRead)
   @Header('Cache-Control', 'private, no-store')
   workspace(@Req() req: Authed) {
-    return this.cutover.workspace(req.user);
+    return this.obligations.workspace(req.user);
   }
 
   @Get('batches/:id')
-  @PermissionsAny(...cutoverRead)
+  @PermissionsAny(...obligationRead)
   @Header('Cache-Control', 'private, no-store')
   detail(
     @Req() req: Authed,
     @Param('id', ParseIntPipe) id: number,
     @Query('after_id', new ParseIntPipe({ optional: true })) after?: number,
   ) {
-    return this.cutover.detail(req.user, id, after);
+    return this.obligations.detail(req.user, id, after);
   }
 
   @Get('batches/:id/evidence')
-  @PermissionsAny(...cutoverRead)
+  @PermissionsAny(...obligationRead)
   @Header('Cache-Control', 'private, no-store')
   async evidence(@Req() req: Authed, @Param('id', ParseIntPipe) id: number) {
-    const exported = await this.cutover.evidence(req.user, id);
+    const exported = await this.obligations.evidence(req.user, id);
     return new StreamableFile(Buffer.from(JSON.stringify(exported, null, 2)), {
       type: 'application/json',
-      disposition: `attachment; filename="payroll-cutover-${id}.json"`,
+      disposition: `attachment; filename="payroll-opening-obligations-${id}.json"`,
     });
   }
 
   @Post('validate')
   @Permissions('payroll:accounting')
   @Header('Cache-Control', 'private, no-store')
-  dryRun(@Req() req: Authed, @Body() dto: CutoverBatchDto) {
-    return this.cutover.dryRun(req.user, dto);
+  dryRun(@Req() req: Authed, @Body() dto: OpeningObligationBatchDto) {
+    return this.obligations.dryRun(req.user, dto);
   }
 
   @Post('batches')
   @Permissions('payroll:accounting')
   @Header('Cache-Control', 'private, no-store')
-  stage(@Req() req: Authed, @Body() dto: CutoverBatchDto) {
-    return this.cutover.stage(req.user, dto);
+  stage(@Req() req: Authed, @Body() dto: OpeningObligationBatchDto) {
+    return this.obligations.stage(req.user, dto);
   }
 
   @Post('batches/:id/decision')
-  @PermissionsAny(...cutoverReview)
+  @PermissionsAny(...obligationReview)
   decide(
     @Req() req: Authed,
     @Param('id', ParseIntPipe) id: number,
-    @Body() dto: CutoverDecisionDto,
+    @Body() dto: OpeningObligationDecisionDto,
   ) {
-    return this.cutover.decide(req.user, id, dto);
+    return this.obligations.decide(req.user, id, dto);
   }
 
   @Post('liabilities/:id/remittances')
@@ -98,8 +98,8 @@ export class PayrollCutoverController {
   remittance(
     @Req() req: Authed,
     @Param('id', ParseIntPipe) id: number,
-    @Body() dto: CutoverRemittanceDto,
+    @Body() dto: OpeningObligationRemittanceDto,
   ) {
-    return this.cutover.remittance(req.user, id, dto);
+    return this.obligations.remittance(req.user, id, dto);
   }
 }

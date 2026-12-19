@@ -185,7 +185,7 @@ export class MyFinanceOverviewService {
         SELECT l.currency,COUNT(*)::int AS entries,SUM(l.amount)::text AS gross,
           SUM((l.detail#>>'{ytd,net}')::numeric)::text AS net,SUM((l.detail#>>'{ytd,deductions}')::numeric)::text AS deductions,
           SUM((l.detail#>>'{ytd,employer_contributions}')::numeric)::text AS "employerContributions"
-        FROM payroll_cutover_lines l JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+        FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
         WHERE (l.company_id,l.employee_id)=($1,$2) AND l.kind='YTD' AND b.status='POSTED' AND l.source_on BETWEEN $3 AND $4
         GROUP BY l.currency ORDER BY l.currency`,
             [

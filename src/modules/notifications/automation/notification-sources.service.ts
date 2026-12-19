@@ -163,7 +163,7 @@ export const NOTIFICATION_SOURCES = {
     entityType: 'PAYROLL_REMITTANCE',
     route: (id) =>
       id.startsWith('OPENING:')
-        ? '/dashboard/payroll/cutover?batch=' +
+        ? '/dashboard/payroll/opening-balances/obligations?batch=' +
           encodeURIComponent(id.split(':')[1])
         : payrollPeriodRoute(id),
     allowedAudiences: FINANCE,
@@ -199,9 +199,9 @@ export const NOTIFICATION_SOURCES = {
     ), 0)
     UNION ALL
     SELECT concat_ws(':','OPENING',b.id,l.id),l.detail->>'due_on',NULL::int,NULL::int,l.detail->>'due_on'
-    FROM payroll_cutover_lines l JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+    FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
     WHERE l.company_id=$1 AND b.status='POSTED' AND l.kind='STATUTORY' AND l.amount>COALESCE((
-      SELECT SUM(CASE WHEN r.reverses_id IS NULL THEN r.amount ELSE -r.amount END) FROM payroll_cutover_remittances r
+      SELECT SUM(CASE WHEN r.reverses_id IS NULL THEN r.amount ELSE -r.amount END) FROM payroll_opening_obligation_remittances r
       WHERE (r.company_id,r.liability_id)=(l.company_id,l.id)),0)`,
   },
   'hr.performance.self_assessment_due': {

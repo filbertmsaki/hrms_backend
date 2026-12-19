@@ -46,7 +46,7 @@ For each review, record the source reference, currency, approved amount or count
 
 ### Rehearsal evidence available for review
 
-The fictional November 2026 PostgreSQL rehearsal provides the following reference checks for the live comparison. The employer acceptance record is awaiting an approved company and period with evidence and reviewer decisions. [Cutover rehearsal](../test/payroll-cutover-postgres.e2e-spec.ts)
+The fictional November 2026 PostgreSQL rehearsal provides the following reference checks for the live comparison. The employer acceptance record is awaiting an approved company and period with evidence and reviewer decisions. [Opening obligations rehearsal](../test/payroll-opening-obligation-postgres.e2e-spec.ts)
 
 | Fictional control | Observed result |
 |---|---:|

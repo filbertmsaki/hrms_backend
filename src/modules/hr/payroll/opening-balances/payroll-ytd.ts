@@ -151,7 +151,7 @@ export function getYtdForCompany(
       UNION ALL
       SELECT l.employee_id,l.currency,COALESCE(migrated.coverage_from,(l.detail->>'coverage_from')::date),
         COALESCE(migrated.source_on,l.source_on),${selectAmounts(legacyFields)}
-      FROM payroll_cutover_lines l JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+      FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
       CROSS JOIN flags
       LEFT JOIN ob_legacy_ytd_sources migrated ON flags.enabled AND
         (migrated.company_id,migrated.legacy_line_id)=(l.company_id,l.id)

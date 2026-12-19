@@ -729,8 +729,8 @@ export class OpeningBalanceService {
         SELECT employee_id FROM ob_employee_ytd_locks
         WHERE company_id=$1 AND payroll_year=$2 AND batch_id<>$3 AND reversal_batch_id IS NULL
         UNION
-        SELECT l.employee_id FROM payroll_cutover_lines l
-        JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+        SELECT l.employee_id FROM payroll_opening_obligation_lines l
+        JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
         WHERE b.company_id=$1 AND b.status='POSTED' AND l.kind='YTD' AND l.employee_id IS NOT NULL
           AND l.source_on>=make_date($2,1,1) AND l.source_on<make_date($2+1,1,1)
           AND NOT EXISTS (

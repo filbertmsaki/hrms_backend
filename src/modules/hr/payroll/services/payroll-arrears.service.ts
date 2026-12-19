@@ -2609,7 +2609,7 @@ export class PayrollArrearsService {
       FROM payroll_arrears a
       JOIN payroll_periods original ON (original.company_id, original.id) = (a.company_id, a.source_period_id)
       JOIN payroll_periods start ON (start.company_id, start.id) = (a.company_id, a.start_period_id)
-      LEFT JOIN payroll_cutover_lines opening ON (opening.company_id,opening.target_id,opening.kind)=(a.company_id,a.id,'ARREARS')
+      LEFT JOIN payroll_opening_obligation_lines opening ON (opening.company_id,opening.target_id,opening.kind)=(a.company_id,a.id,'ARREARS')
       LEFT JOIN LATERAL (
         SELECT sum(amount) AS posted FROM payroll_arrears_allocation_status
         WHERE (company_id, arrears_id) = (a.company_id,a.id)

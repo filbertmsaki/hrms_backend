@@ -23,9 +23,9 @@ import {
   PayrollPeriod,
 } from '../src/modules/hr/payroll/entities/payroll-calendar.entities';
 import type {
-  CutoverBatchDto,
-  CutoverLineDto,
-} from '../src/modules/hr/payroll/dto/payroll-cutover.dto';
+  OpeningObligationBatchDto,
+  OpeningObligationLineDto,
+} from '../src/modules/hr/payroll/opening-balances/opening-obligation.dto';
 import {
   EmployeePayrollEnrollmentStatusEnum,
   PayrollPeriodStatusEnum,
@@ -45,8 +45,8 @@ describe('Payroll cutover (real Postgres)', () => {
   let other: Company;
   const users: number[] = [];
   const suffix = Date.now().toString();
-  const password = 'CutoverFixture!927';
-  const root = '/api/payroll/cutover';
+  const password = 'OpeningObligationFixture!927';
+  const root = '/api/opening-balances/obligations';
   const call = () => request(app.getHttpServer() as App);
 
   async function login(
@@ -59,7 +59,7 @@ describe('Payroll cutover (real Postgres)', () => {
     const person = await db.getRepository(User).save({
       email,
       user_no: `cut-${suffix.slice(-9)}-${label}`,
-      first_name: 'Cutover',
+      first_name: 'OpeningObligation',
       last_name: label,
       phone: '+2557' + suffix.slice(-8) + users.length,
       password: encoded,
@@ -127,7 +127,7 @@ describe('Payroll cutover (real Postgres)', () => {
         await db.transaction(async (manager) => {
           for (const [table, trigger] of [
             [
-              'payroll_cutover_remittances_legacy',
+              'payroll_opening_obligation_remittances',
               'payroll_cutover_remittance_immutable',
             ],
             [
@@ -162,8 +162,8 @@ describe('Payroll cutover (real Postgres)', () => {
             'payroll_wage_adjustments',
             'payroll_arrears',
             'payroll_employee_deductions',
-            'payroll_cutover_lines',
-            'payroll_cutover_batches',
+            'payroll_opening_obligation_lines',
+            'payroll_opening_obligation_batches',
             'payroll_deduction_categories',
             'payroll_arrears_policies',
             'payroll_ledger_periods',
@@ -362,16 +362,16 @@ describe('Payroll cutover (real Postgres)', () => {
       deductions: '150.00',
       net: '850.00',
     };
-    const lines: CutoverLineDto[] = [
-      {
-        ...base,
-        kind: 'YTD',
-        source_reference: 'LEGACY-OCT',
-        coverage_from: '2026-10-01',
-        amount: '1000.00',
-        employee_id: employee.id,
-        ytd,
-      },
+    const historical = {
+      ...base,
+      kind: 'YTD',
+      source_reference: 'LEGACY-OCT',
+      coverage_from: '2026-10-01',
+      amount: '1000.00',
+      employee_id: employee.id,
+      ytd,
+    };
+    const lines: OpeningObligationLineDto[] = [
       {
         ...base,
         kind: 'STATUTORY',
@@ -441,7 +441,7 @@ describe('Payroll cutover (real Postgres)', () => {
         account_id: account('SALARY_PAYABLE'),
       },
     ];
-    const dto: CutoverBatchDto = {
+    const dto: OpeningObligationBatchDto = {
       reference: 'FIXTURE-NOV-CUTOVER',
       cutover_on: '2026-11-01',
       source_evidence: 'Fictional certified legacy register',
@@ -450,15 +450,67 @@ describe('Payroll cutover (real Postgres)', () => {
         { kind: 'GL', currency: 'TZS', count: 4, amount: '175.00' },
         ...lines
           .filter((line) => line.kind !== 'GL')
-          .map(({ kind, currency, amount, ytd }) => ({
+          .map(({ kind, currency, amount }) => ({
             kind,
             currency,
             amount,
             count: 1,
-            ...(ytd && { ytd }),
           })),
       ],
     };
+    await call()
+      .get('/api/payroll/cutover')
+      .set('Authorization', maker.token)
+      .expect(404);
+    await call()
+      .post(`${root}/batches`)
+      .set('Authorization', maker.token)
+      .send({ ...dto, lines: [historical] })
+      .expect(400);
+    const controls = JSON.stringify([
+      { kind: 'YTD', currency: 'TZS', count: 1, amount: '1000.00', ytd },
+    ]);
+    // Use the original view to reproduce posted historical YTD from the
+    // preceding release. Obligations must leave its source row untouched.
+    const [{ id: historyId }] = await db.query<{ id: number }[]>(
+      `INSERT INTO payroll_cutover_batches(company_id,reference,cutover_on,source_evidence,payload_hash,controls,
+        status,prepared_by,reviewed_by,review_evidence,reviewed_at)
+       VALUES($1,'ARCHIVED-YTD',$2,'Archived register',repeat('0',64),$3,'POSTED',$4,$5,'Reviewed register',now())
+       RETURNING id`,
+      [company.id, dto.cutover_on, controls, maker.id, reviewer.id],
+    );
+    await db.query(
+      `INSERT INTO payroll_cutover_lines(company_id,batch_id,source_reference,kind,currency,source_on,employee_id,amount,detail)
+       VALUES($1,$2,$3,'YTD','TZS',$4,$5,$6,$7)`,
+      [
+        company.id,
+        historyId,
+        historical.source_reference,
+        historical.source_on,
+        employee.id,
+        historical.amount,
+        JSON.stringify(historical),
+      ],
+    );
+    await db.query(
+      `INSERT INTO payroll_audit_logs(company_id,actor_company_user_id,action,entity_type,entity_id,summary)
+       VALUES($1,$2,'payroll.cutover.posted','PAYROLL_CUTOVER',$3,'{"source":"archived register"}')`,
+      [company.id, reviewer.id, historyId],
+    );
+    await call()
+      .get(`${root}/batches/${historyId}/evidence`)
+      .set('Authorization', reviewer.token)
+      .expect(200)
+      .expect(({ body }) => {
+        expect(body.batch).toMatchObject({
+          id: historyId,
+          has_historical_ytd: true,
+        });
+        expect(body.lines).toMatchObject([{ source: historical }]);
+        expect(body.audit).toMatchObject([
+          { action: 'payroll.cutover.posted' },
+        ]);
+      });
     const invalid = await call()
       .post(`${root}/validate`)
       .set('Authorization', maker.token)
@@ -475,10 +527,10 @@ describe('Payroll cutover (real Postgres)', () => {
     expect(valid.body.issues).toEqual([]);
     expect(
       await db.query(
-        'SELECT count(*)::int AS n FROM payroll_cutover_batches WHERE company_id=$1',
+        'SELECT count(*)::int AS n FROM payroll_opening_obligation_batches WHERE company_id=$1',
         [company.id],
       ),
-    ).toEqual([{ n: 0 }]);
+    ).toEqual([{ n: 1 }]);
     const staged = (
       await call()
         .post(`${root}/batches`)
@@ -515,6 +567,14 @@ describe('Payroll cutover (real Postgres)', () => {
       .set('Authorization', reviewer.token)
       .send(review)
       .expect(201, { id: staged.id, status: 'POSTED' });
+    const duplicate = await call()
+      .post(`${root}/validate`)
+      .set('Authorization', maker.token)
+      .send({ ...dto, reference: 'ANOTHER-OPENING' })
+      .expect(201);
+    expect(duplicate.body.issues).toContain(
+      'This company already has posted opening obligations.',
+    );
     await expect(
       db.query(
         'SELECT opening_period_start::text AS start FROM payroll_settings WHERE company_id=$1',
@@ -561,7 +621,8 @@ describe('Payroll cutover (real Postgres)', () => {
     ]);
 
     const liability = posted.lines.find(
-      (line: { detail: CutoverLineDto }) => line.detail.kind === 'STATUTORY',
+      (line: { detail: OpeningObligationLineDto }) =>
+        line.detail.kind === 'STATUTORY',
     ).id as number;
     const reminders = app.get(NotificationSourcesService);
     await expect(
@@ -610,6 +671,21 @@ describe('Payroll cutover (real Postgres)', () => {
     expect(
       reconciled.lines.find((line: { id: number }) => line.id === liability),
     ).toMatchObject({ remaining: '100.00' });
+    await remit()
+      .send({ ...payment, reference: 'BANK-PARTIAL', amount: '40.00' })
+      .expect(201);
+    await remit()
+      .send({ ...payment, reference: 'BANK-EXCESS', amount: '60.01' })
+      .expect(409);
+    await call()
+      .get(detailPath)
+      .set('Authorization', reviewer.token)
+      .expect(200)
+      .expect(({ body }) => {
+        expect(
+          body.lines.find((line: { id: number }) => line.id === liability),
+        ).toMatchObject({ remaining: '60.00' });
+      });
     await expect(
       reminders.read(company.id, 'hr.payroll.statutory_remittance_due', {}),
     ).resolves.toContainEqual(
@@ -681,7 +757,8 @@ describe('Payroll cutover (real Postgres)', () => {
       .expect(201);
     const runPath = `/api/payroll/runs/periods/${period.id}`;
     const hold = posted.lines.find(
-      (line: { detail: CutoverLineDto }) => line.detail.kind === 'HOLD',
+      (line: { detail: OpeningObligationLineDto }) =>
+        line.detail.kind === 'HOLD',
     );
     const release = (
       await call()

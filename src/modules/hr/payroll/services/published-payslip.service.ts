@@ -217,8 +217,8 @@ export class PublishedPayslipService {
         facts?.end ?? proration?.periodEnd ?? this.monthEnd(values.period);
       const [{ overlap }] = await manager.query<{ overlap: boolean }[]>(
         `
-        SELECT EXISTS(SELECT 1 FROM payroll_cutover_lines l
-          JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+        SELECT EXISTS(SELECT 1 FROM payroll_opening_obligation_lines l
+          JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
           WHERE (l.company_id,l.employee_id,l.currency)=($1,$2,$3) AND l.kind='YTD' AND b.status='POSTED'
           AND l.source_on>=$4 AND (l.detail->>'coverage_from')::date<=$5
           AND NOT EXISTS (SELECT 1 FROM ob_legacy_ytd_sources s
@@ -818,7 +818,7 @@ export class PublishedPayslipService {
         UNION ALL
         SELECT l.id,l.source_on,l.amount,(l.detail#>>'{ytd,taxable}')::numeric,(l.detail#>>'{ytd,net}')::numeric,
           '[]'::jsonb,true,(l.detail#>>'{ytd,paye}')::numeric,(l.detail#>>'{ytd,employee_contributions}')::numeric
-        FROM payroll_cutover_lines l JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+        FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
         WHERE (l.company_id,l.employee_id,l.currency)=($1,$2,$3) AND l.kind='YTD' AND b.status='POSTED' AND b.cutover_on<=$6
       )
       SELECT w.basis,w.starts::text AS "from",$6::date::text AS through,

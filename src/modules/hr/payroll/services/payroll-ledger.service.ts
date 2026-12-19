@@ -513,14 +513,14 @@ export class PayrollLedgerService {
       if (manualOriginal?.source_kind === 'OPENING') {
         const [{ linked }] = await manager.query<{ linked: boolean }[]>(
           `
-          SELECT EXISTS(SELECT 1 FROM payroll_cutover_lines l
-          JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+          SELECT EXISTS(SELECT 1 FROM payroll_opening_obligation_lines l
+          JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
           WHERE l.company_id=$1 AND l.kind='GL' AND l.target_id=$2 AND b.status='POSTED') AS linked`,
           [company, reversing.id],
         );
         if (linked)
           throw new ConflictException(
-            'Use a reviewed adjustment linked to the approved payroll cutover.',
+            'Use a reviewed adjustment linked to the approved opening obligations.',
           );
       }
       if (dto.posting_on < reversing.posting_on)

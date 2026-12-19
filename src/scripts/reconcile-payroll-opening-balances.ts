@@ -104,7 +104,7 @@ async function main() {
         `
         SELECT $1::int AS company_id,count(*)::int AS legacy_rows,count(mapped.legacy_line_id)::int AS copied_rows,
           count(*) FILTER(WHERE mapped.batch_id IS NOT NULL AND slot.ytd_id IS NULL)::int AS unallocated_rows
-        FROM payroll_cutover_lines l JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+        FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
         LEFT JOIN ob_legacy_ytd_sources mapped ON (mapped.company_id,mapped.legacy_line_id)=(l.company_id,l.id)
         LEFT JOIN ob_employee_ytd_locks slot ON (slot.company_id,slot.batch_id,slot.employee_id)=(mapped.company_id,mapped.batch_id,mapped.employee_id)
         WHERE l.company_id=$1 AND l.kind='YTD' AND b.status='POSTED'
@@ -121,14 +121,14 @@ async function main() {
                 (field) => `(l.detail#>>'{ytd,${field}}')::numeric AS ${field}`,
               )
               .join(',')}
-          FROM payroll_cutover_lines l JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+          FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
           WHERE l.company_id=$1 AND l.kind='YTD' AND b.status='POSTED'
             AND l.source_on BETWEEN make_date($2,1,1) AND $3::date
         ), migrated AS (
           SELECT s.employee_id,b.currency,${columns.map((field) => `s.${field}`).join(',')}
           FROM ob_legacy_ytd_sources s
           JOIN ob_batches b ON (b.company_id,b.id)=(s.company_id,s.batch_id)
-          JOIN payroll_cutover_batches original ON (original.company_id,original.id)=(b.company_id,b.legacy_batch_id)
+          JOIN payroll_opening_obligation_batches original ON (original.company_id,original.id)=(b.company_id,b.legacy_batch_id)
           WHERE s.company_id=$1 AND original.status='POSTED'
             AND s.source_on BETWEEN make_date($2,1,1) AND $3::date
         ), previous AS (
@@ -171,7 +171,7 @@ async function main() {
             (l.detail#>>'{ytd,net}')::numeric,(l.detail#>>'{ytd,deductions}')::numeric,
             (l.detail#>>'{ytd,paye}')::numeric,(l.detail#>>'{ytd,employee_contributions}')::numeric,
             (l.detail#>>'{ytd,employer_contributions}')::numeric
-          FROM payroll_cutover_lines l JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+          FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
           WHERE l.company_id=$1 AND l.kind='YTD' AND b.status='POSTED' AND b.cutover_on<=$3::date
             AND l.source_on BETWEEN make_date($2,1,1) AND $3::date
         )

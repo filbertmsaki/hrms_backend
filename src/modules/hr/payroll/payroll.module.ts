@@ -28,8 +28,8 @@ import { PayrollSetupController } from './controllers/payroll-setup.controller';
 import { PayrollRunsController } from './controllers/payroll-runs.controller';
 import { PayrollPaymentBatchController } from './controllers/payroll-payment-batch.controller';
 import { PayrollLedgerController } from './controllers/payroll-ledger.controller';
-import { PayrollCutoverController } from './controllers/payroll-cutover.controller';
-import { PayrollCutoverService } from './services/payroll-cutover.service';
+import { OpeningObligationController } from './opening-balances/opening-obligation.controller';
+import { OpeningObligationService } from './opening-balances/opening-obligation.service';
 import { PublishedPayslipsController } from './controllers/published-payslip.controller';
 import { PayslipIssuanceController } from './controllers/payslip-issuance.controller';
 import {
@@ -192,7 +192,7 @@ export const PAYROLL_ENTITIES = [
     PayslipIssuanceController,
     PayrollRunsController,
     PayrollPaymentBatchController,
-    PayrollCutoverController,
+    OpeningObligationController,
     PayrollLedgerController,
     PayeCertificatesController,
     OpeningBalanceController,
@@ -231,7 +231,7 @@ export const PAYROLL_ENTITIES = [
     PayrollProcessingScheduleService,
     PayrollSettlementService,
     PayrollPaymentBatchService,
-    PayrollCutoverService,
+    OpeningObligationService,
     PayrollLedgerService,
     PayrollWageAdjustmentsService,
     FinalSettlementPostingService,

@@ -2,7 +2,9 @@
 
 ## Verification and rollout status
 
-The migration is additive. The source cutover tables are retained as `*_legacy` with their original IDs, constraints and operational links. Compatibility views keep the original SQL names available to the legacy accounting, hold, arrears, recovery and remittance workflows. Legacy aggregate YTD amounts and original coverage dates are copied to the migration evidence table. Ambiguous component splits continue to require source registers.
+The original migration retained the source cutover tables with their original IDs, constraints, and operational links. The follow-up moves the backing tables to `payroll_opening_obligation_*` in place, with those links intact. The original SQL views remain available for application rollback. Legacy aggregate YTD amounts and original coverage dates are copied to the migration evidence table. Ambiguous component splits continue to require source registers.
+
+Finance can view historical batches and remittances under **Opening obligations**. One posted history-only batch and one posted obligations batch may coexist for a company. The older schema supported only one posted record, so schema rollback stops if both records exist. The evidence download includes historical and current audit events. Existing Cutover bookmarks redirect to the obligations page.
 
 An isolated PostgreSQL rehearsal used a posted gross opening of TZS 9,000,000.00 with net TZS 4,752,000.00 and a subsequent locked run. The gross and net matched at exact cents. Replaying backfill produced one active opening record. Reversing the schema and backfill in the rehearsal preserved the original source record.
 

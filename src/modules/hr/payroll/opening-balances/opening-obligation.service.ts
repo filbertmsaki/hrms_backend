@@ -6,24 +6,25 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource, EntityManager, In } from 'typeorm';
 import { companyPermissionDecision } from '../../../../common/authorization/company-action-authorization';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { stableStringify } from '../../shared/hr.utils';
+import { PayrollAuditLog } from '../entities/payroll-audit-log.entity';
 import type {
-  CutoverBatchDto,
-  CutoverDecisionDto,
-  CutoverLineDto,
-  CutoverRemittanceDto,
-} from '../dto/payroll-cutover.dto';
-import { PayrollAuditService } from './payroll-audit.service';
-import { lockPayrollLifecycle } from './payroll-change-window';
+  OpeningObligationBatchDto,
+  OpeningObligationDecisionDto,
+  OpeningObligationLineDto,
+  OpeningObligationRemittanceDto,
+} from './opening-obligation.dto';
+import { PayrollAuditService } from '../services/payroll-audit.service';
+import { lockPayrollLifecycle } from '../services/payroll-change-window';
 import {
-  cutoverAccountTotals,
-  requireCleanCutover,
-  validateCutover,
-  type CutoverPeriod,
-} from './payroll-cutover-validation';
+  obligationAccountTotals,
+  requireCleanOpeningObligation,
+  validateOpeningObligation,
+  type OpeningObligationPeriod,
+} from './opening-obligation-validation';
 import {
   journalLines,
   monthOf,
@@ -31,22 +32,22 @@ import {
   postJournal,
   reverseLines,
   type LedgerLine,
-} from './payroll-ledger-posting';
-import { PayrollMoney as Money } from './payroll-money.util';
-import { payrollBusinessDate } from './payroll-setup.helpers';
+} from '../services/payroll-ledger-posting';
+import { PayrollMoney as Money } from '../services/payroll-money.util';
+import { payrollBusinessDate } from '../services/payroll-setup.helpers';
 
-export const cutoverWrite = ['payroll:accounting'];
-export const cutoverReview = [
+export const obligationWrite = ['payroll:accounting'];
+export const obligationReview = [
   'payroll:runs-approve',
   'payroll:workflow-manage',
 ];
-export const cutoverRead = [
-  ...cutoverWrite,
-  ...cutoverReview,
+export const obligationRead = [
+  ...obligationWrite,
+  ...obligationReview,
   'payroll:payments-confirm',
 ];
 type Batch = Pick<
-  CutoverBatchDto,
+  OpeningObligationBatchDto,
   'reference' | 'cutover_on' | 'controls' | 'source_evidence'
 > & {
   id: number;
@@ -55,9 +56,14 @@ type Batch = Pick<
   prepared_by: number;
   reviewed_by: number | null;
   review_evidence: string | null;
+  has_historical_ytd: boolean;
 };
-type SavedLine = { id: number; detail: CutoverLineDto };
-type Remittance = Omit<CutoverRemittanceDto, 'reverses_id'> & {
+type SavedLine = {
+  id: number;
+  kind: OpeningObligationLineDto['kind'] | 'YTD';
+  detail: OpeningObligationLineDto;
+};
+type Remittance = Omit<OpeningObligationRemittanceDto, 'reverses_id'> & {
   id: number;
   liability_id: number;
   journal_id: number;
@@ -68,7 +74,7 @@ const cents = (value: string | number | null | undefined) =>
 const money = (value: bigint) => Money.fromCents(value);
 
 @Injectable()
-export class PayrollCutoverService {
+export class OpeningObligationService {
   constructor(
     private readonly db: DataSource,
     private readonly audit: PayrollAuditService,
@@ -79,11 +85,11 @@ export class PayrollCutoverService {
   }
 
   async workspace(actor: AuthenticatedUser) {
-    const { companyId, membershipId } = this.company(actor, cutoverRead);
+    const { companyId, membershipId } = this.company(actor, obligationRead);
     const [batches, periods, accounts] = await Promise.all([
       this.db.query<Batch[]>(
         `SELECT id,reference,cutover_on::text,status,prepared_by,reviewed_by,review_evidence,
-        source_evidence,controls,prepared_at,reviewed_at FROM payroll_cutover_batches WHERE company_id=$1 ORDER BY id DESC LIMIT 50`,
+        source_evidence,controls,prepared_at,reviewed_at FROM payroll_opening_obligation_batches WHERE company_id=$1 ORDER BY id DESC LIMIT 50`,
         [companyId],
       ),
       this.db.query<
@@ -111,7 +117,7 @@ export class PayrollCutoverService {
   }
 
   async detail(actor: AuthenticatedUser, id: number, after?: number) {
-    const { companyId } = this.company(actor, cutoverRead);
+    const { companyId } = this.company(actor, obligationRead);
     const batch = await this.requireBatch(this.db.manager, companyId, id);
     const rows = await this.db.query<{ id: number }[]>(
       `
@@ -123,7 +129,7 @@ export class PayrollCutoverService {
           WHEN 'RECOVERY' THEN l.amount-COALESCE(recovered.direct,0)-COALESCE(recovered.payroll,0)
         END)::text END remaining,
         COALESCE(remitted.entries,'[]'::jsonb) AS remittances
-      FROM payroll_cutover_lines l JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+      FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
       LEFT JOIN employees e ON (e.company_id,e.id)=(l.company_id,l.employee_id)
       LEFT JOIN payroll_recovery_balances recovered ON (recovered.company_id,recovered.deduction_id)=(l.company_id,l.target_id) AND l.kind='RECOVERY'
       LEFT JOIN LATERAL (SELECT SUM(amount) FILTER (WHERE paid) AS total FROM payroll_arrears_allocation_status a
@@ -133,7 +139,7 @@ export class PayrollCutoverService {
       LEFT JOIN LATERAL (SELECT SUM(CASE WHEN r.reverses_id IS NULL THEN amount ELSE -amount END) AS total,
         jsonb_agg(jsonb_build_object('id',r.id,'reference',r.reference,'paid_on',r.paid_on,'amount',r.amount::text,
           'journal_id',r.journal_id,'bank_account_id',r.bank_account_id,'reverses_id',r.reverses_id) ORDER BY r.id) AS entries
-        FROM payroll_cutover_remittances r WHERE (r.company_id,r.liability_id)=(l.company_id,l.id)) remitted ON true
+        FROM payroll_opening_obligation_remittances r WHERE (r.company_id,r.liability_id)=(l.company_id,l.id)) remitted ON true
       WHERE (l.company_id,l.batch_id)=($1,$2) AND l.id>$3 ORDER BY l.id LIMIT 101`,
       [companyId, id, after ?? 0],
     );
@@ -144,22 +150,26 @@ export class PayrollCutoverService {
     };
   }
 
-  async dryRun(actor: AuthenticatedUser, dto: CutoverBatchDto) {
-    const { companyId } = this.company(actor, cutoverWrite);
+  async dryRun(actor: AuthenticatedUser, dto: OpeningObligationBatchDto) {
+    const { companyId } = this.company(actor, obligationWrite);
     const validation = await this.db.transaction('REPEATABLE READ', (manager) =>
-      validateCutover(manager, companyId, dto),
+      validateOpeningObligation(manager, companyId, dto),
     );
     return { issues: validation.issues, totals: validation.totals };
   }
 
   async evidence(actor: AuthenticatedUser, id: number) {
-    const { companyId } = this.company(actor, cutoverRead);
+    const { companyId } = this.company(actor, obligationRead);
     return this.db.transaction('REPEATABLE READ', async (manager) => {
       const batch = await this.requireBatch(manager, companyId, id);
       const lines = await manager.query<
-        { id: number; source: CutoverLineDto; target_id: number | null }[]
+        {
+          id: number;
+          source: OpeningObligationLineDto;
+          target_id: number | null;
+        }[]
       >(
-        `SELECT id,detail AS source,target_id FROM payroll_cutover_lines
+        `SELECT id,detail AS source,target_id FROM payroll_opening_obligation_lines
         WHERE (company_id,batch_id)=($1,$2) ORDER BY id`,
         [companyId, id],
       );
@@ -170,16 +180,25 @@ export class PayrollCutoverService {
           recorded_at: Date;
         })[]
       >(
-        `SELECT r.* FROM payroll_cutover_remittances r JOIN payroll_cutover_lines l
+        `SELECT r.* FROM payroll_opening_obligation_remittances r JOIN payroll_opening_obligation_lines l
         ON (l.company_id,l.id)=(r.company_id,r.liability_id) WHERE (l.company_id,l.batch_id)=($1,$2) ORDER BY r.id`,
         [companyId, id],
       );
-      return { batch, lines, remittances };
+      const audit = await manager.getRepository(PayrollAuditLog).find({
+        select: ['actorCompanyUserId', 'action', 'summary', 'createdAt'],
+        where: {
+          companyId,
+          entityId: String(id),
+          entityType: In(['PAYROLL_CUTOVER', 'PAYROLL_OPENING_OBLIGATIONS']),
+        },
+        order: { createdAt: 'ASC', id: 'ASC' },
+      });
+      return { batch, lines, remittances, audit };
     });
   }
 
-  async stage(actor: AuthenticatedUser, dto: CutoverBatchDto) {
-    const { companyId, membershipId } = this.company(actor, cutoverWrite);
+  async stage(actor: AuthenticatedUser, dto: OpeningObligationBatchDto) {
+    const { companyId, membershipId } = this.company(actor, obligationWrite);
     const hash = createHash('sha256')
       .update(
         stableStringify({
@@ -196,21 +215,25 @@ export class PayrollCutoverService {
     return this.db.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, companyId);
       const [existing] = await manager.query<Batch[]>(
-        'SELECT id,status,payload_hash FROM payroll_cutover_batches WHERE (company_id,reference)=($1,$2)',
+        'SELECT id,status,payload_hash FROM payroll_opening_obligation_batches WHERE (company_id,reference)=($1,$2)',
         [companyId, dto.reference],
       );
       if (existing) {
         if (hash !== existing.payload_hash)
           throw new ConflictException(
-            'Use a new cutover reference for a changed source file.',
+            'Use a new opening obligations reference for a changed source file.',
           );
         return { id: existing.id, status: existing.status };
       }
-      const { issues, totals } = await validateCutover(manager, companyId, dto);
-      requireCleanCutover(issues);
+      const { issues, totals } = await validateOpeningObligation(
+        manager,
+        companyId,
+        dto,
+      );
+      requireCleanOpeningObligation(issues);
       const [{ id }] = await manager.query<{ id: number }[]>(
         `
-        INSERT INTO payroll_cutover_batches(company_id,reference,cutover_on,source_evidence,payload_hash,controls,prepared_by)
+        INSERT INTO payroll_opening_obligation_batches(company_id,reference,cutover_on,source_evidence,payload_hash,controls,prepared_by)
         VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
         [
           companyId,
@@ -224,7 +247,7 @@ export class PayrollCutoverService {
       );
       await manager.query(
         `
-        INSERT INTO payroll_cutover_lines(company_id,batch_id,source_reference,kind,currency,source_on,employee_id,account_id,amount,detail)
+        INSERT INTO payroll_opening_obligation_lines(company_id,batch_id,source_reference,kind,currency,source_on,employee_id,account_id,amount,detail)
         SELECT $1,$2,z.row->>'source_reference',z.row->>'kind',z.row->>'currency',(z.row->>'source_on')::date,
           (z.row->>'employee_id')::int,(z.row->>'account_id')::int,(z.row->>'amount')::numeric,z.row
         FROM jsonb_array_elements($3::jsonb) z(row)`,
@@ -239,14 +262,18 @@ export class PayrollCutoverService {
     });
   }
 
-  async decide(actor: AuthenticatedUser, id: number, dto: CutoverDecisionDto) {
-    const { companyId, membershipId } = this.company(actor, cutoverReview);
+  async decide(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: OpeningObligationDecisionDto,
+  ) {
+    const { companyId, membershipId } = this.company(actor, obligationReview);
     return this.db.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, companyId);
       const batch = await this.requireBatch(manager, companyId, id);
       if (batch.prepared_by === membershipId)
         throw new ForbiddenException(
-          'A separate Finance reviewer must decide the cutover.',
+          'A separate Finance reviewer must decide the opening obligations batch.',
         );
       const next = dto.decision === 'POST' ? 'POSTED' : 'REJECTED';
       if (batch.status !== 'STAGED') {
@@ -256,18 +283,25 @@ export class PayrollCutoverService {
           batch.review_evidence === dto.evidence.trim()
         )
           return { id, status: next };
-        throw new ConflictException('This cutover has already been decided.');
+        throw new ConflictException('This batch has already been decided.');
       }
       if (next === 'POSTED') {
         const lines = await manager.query<SavedLine[]>(
-          'SELECT id,detail FROM payroll_cutover_lines WHERE (company_id,batch_id)=($1,$2) ORDER BY id',
+          'SELECT id,kind,detail FROM payroll_opening_obligation_lines WHERE (company_id,batch_id)=($1,$2) ORDER BY id',
           [companyId, id],
         );
-        const result = await validateCutover(manager, companyId, {
+        if (
+          batch.has_historical_ytd ||
+          lines.some(({ kind }) => kind === 'YTD')
+        )
+          throw new ConflictException(
+            'Reject this historical batch and submit historical YTD and opening obligations in their respective imports.',
+          );
+        const result = await validateOpeningObligation(manager, companyId, {
           ...batch,
           lines: lines.map(({ detail }) => detail),
         });
-        requireCleanCutover(result.issues);
+        requireCleanOpeningObligation(result.issues);
         const journalIds = await this.openingJournals(
           manager,
           companyId,
@@ -289,7 +323,7 @@ export class PayrollCutoverService {
           );
           if (target)
             await manager.query(
-              'UPDATE payroll_cutover_lines SET target_id=$3 WHERE (company_id,id)=($1,$2)',
+              'UPDATE payroll_opening_obligation_lines SET target_id=$3 WHERE (company_id,id)=($1,$2)',
               [companyId, line.id, target],
             );
         }
@@ -300,13 +334,13 @@ export class PayrollCutoverService {
         );
       }
       await manager.query(
-        `UPDATE payroll_cutover_batches SET status=$3,reviewed_by=$4,review_evidence=$5,reviewed_at=now()
+        `UPDATE payroll_opening_obligation_batches SET status=$3,reviewed_by=$4,review_evidence=$5,reviewed_at=now()
         WHERE (company_id,id)=($1,$2)`,
         [companyId, id, next, membershipId, dto.evidence.trim()],
       );
       await this.log(manager, actor, companyId, id, next.toLowerCase(), {
         reference: batch.reference,
-        cutoverOn: batch.cutover_on,
+        goLiveOn: batch.cutover_on,
       });
       return { id, status: next };
     });
@@ -318,10 +352,12 @@ export class PayrollCutoverService {
     id: number,
   ) {
     const [batch] = await manager.query<Batch[]>(
-      'SELECT *,cutover_on::text FROM payroll_cutover_batches WHERE (company_id,id)=($1,$2)',
+      `SELECT *,cutover_on::text, controls @> '[{"kind":"YTD"}]' AS has_historical_ytd
+       FROM payroll_opening_obligation_batches WHERE (company_id,id)=($1,$2)`,
       [companyId, id],
     );
-    if (!batch) throw new NotFoundException('Payroll cutover batch not found.');
+    if (!batch)
+      throw new NotFoundException('Opening obligations batch not found.');
     return batch;
   }
 
@@ -343,10 +379,10 @@ export class PayrollCutoverService {
         [companyId, currency],
       );
       if (opening) {
-        const existing = cutoverAccountTotals(
+        const existing = obligationAccountTotals(
           await journalLines(manager, companyId, opening.id),
         );
-        const incoming = cutoverAccountTotals(lines);
+        const incoming = obligationAccountTotals(lines);
         if (
           opening.reversed ||
           existing.size !== incoming.size ||
@@ -355,7 +391,7 @@ export class PayrollCutoverService {
           )
         )
           throw new ConflictException(
-            `The existing ${currency} opening journal does not match the cutover controls.`,
+            `The existing ${currency} opening journal does not match the obligation controls.`,
           );
         result.set(currency, opening.id);
       } else {
@@ -369,7 +405,7 @@ export class PayrollCutoverService {
             source_on: batch.cutover_on,
             posting_on: monthOf(batch.cutover_on),
             reference: batch.reference,
-            description: 'Approved payroll cutover opening balances',
+            description: 'Approved payroll opening obligations',
             evidence: batch.source_evidence.slice(0, 300),
             posted_by: member,
           },
@@ -393,18 +429,18 @@ export class PayrollCutoverService {
     reviewer: number,
     saved: SavedLine,
     journals: Map<string, number>,
-    periods: Map<number, CutoverPeriod>,
+    periods: Map<number, OpeningObligationPeriod>,
     anchors: Map<string, number>,
   ) {
     const line = saved.detail;
     if (line.kind === 'GL') return journals.get(line.currency);
-    if (line.kind === 'YTD' || line.kind === 'STATUTORY') return;
+    if (line.kind === 'STATUTORY') return;
     const period = line.start_period_id
       ? periods.get(line.start_period_id)
       : undefined;
     if (!period)
       throw new ConflictException('The opening payroll period is unavailable.');
-    const reference = `CUTOVER-${saved.id}`;
+    const reference = `OPENING-${saved.id}`;
     const reason = `Legacy source ${line.source_reference}. ${line.authority_reference}`;
     if (line.kind === 'RECOVERY') {
       const [{ id }] = await manager.query<{ id: number }[]>(
@@ -443,7 +479,7 @@ export class PayrollCutoverService {
         `
         INSERT INTO payroll_arrears(company_id,employee_id,source_period_id,start_period_id,source_module,source_reference,
           earning_code,component_code,currency,original,corrected,previously_adjusted,amount,installment,reason,evidence_id,status,prepared_by,decided_by)
-        VALUES($1,$2,$3,$4,'CUTOVER',$5,$6,$7,$8,0,$9,0,$9,$10,$11,$12,'APPROVED',$13,$14) RETURNING id`,
+        VALUES($1,$2,$3,$4,'OPENING_OBLIGATION',$5,$6,$7,$8,0,$9,0,$9,$10,$11,$12,'APPROVED',$13,$14) RETURNING id`,
         [
           company,
           line.employee_id,
@@ -479,7 +515,7 @@ export class PayrollCutoverService {
         line.authority_reference,
         batch.prepared_by,
         reviewer,
-        'Approved payroll cutover',
+        'Approved opening obligation',
         line.due_on,
         saved.id,
       ],
@@ -527,7 +563,7 @@ export class PayrollCutoverService {
   async remittance(
     actor: AuthenticatedUser,
     liabilityId: number,
-    dto: CutoverRemittanceDto,
+    dto: OpeningObligationRemittanceDto,
   ) {
     const { companyId: company, membershipId: member } = this.company(actor, [
       'payroll:payments-confirm',
@@ -535,7 +571,7 @@ export class PayrollCutoverService {
     return this.db.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, company);
       const [previous] = await manager.query<Remittance[]>(
-        `SELECT *,paid_on::text FROM payroll_cutover_remittances
+        `SELECT *,paid_on::text FROM payroll_opening_obligation_remittances
         WHERE (company_id,reference)=($1,$2)`,
         [company, dto.reference],
       );
@@ -564,8 +600,8 @@ export class PayrollCutoverService {
       >(
         `
         SELECT b.id AS batch_id,b.cutover_on::text,l.account_id,l.currency,(l.amount-COALESCE((SELECT SUM(CASE WHEN r.reverses_id IS NULL
-          THEN r.amount ELSE -r.amount END) FROM payroll_cutover_remittances r WHERE (r.company_id,r.liability_id)=(l.company_id,l.id)),0))::text remaining
-        FROM payroll_cutover_lines l JOIN payroll_cutover_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+          THEN r.amount ELSE -r.amount END) FROM payroll_opening_obligation_remittances r WHERE (r.company_id,r.liability_id)=(l.company_id,l.id)),0))::text remaining
+        FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
         WHERE (l.company_id,l.id)=($1,$2) AND l.kind='STATUTORY' AND b.status='POSTED'`,
         [company, liabilityId],
       );
@@ -578,7 +614,7 @@ export class PayrollCutoverService {
         dto.paid_on > payrollBusinessDate()
       )
         throw new BadRequestException(
-          'Use a positive payment and a verified date from cutover through today.',
+          'Use a positive payment and a verified date from go-live through today.',
         );
       const [bank] = await manager.query<{ valid: boolean }[]>(
         `SELECT EXISTS(SELECT 1 FROM payroll_gl_accounts
@@ -590,9 +626,9 @@ export class PayrollCutoverService {
       let original: Remittance | undefined;
       if (dto.reverses_id) {
         [original] = await manager.query<Remittance[]>(
-          `SELECT r.*,r.paid_on::text FROM payroll_cutover_remittances r
+          `SELECT r.*,r.paid_on::text FROM payroll_opening_obligation_remittances r
           WHERE (r.company_id,r.liability_id,r.id)=($1,$2,$3) AND r.reverses_id IS NULL
-          AND NOT EXISTS(SELECT 1 FROM payroll_cutover_remittances x WHERE x.reverses_id=r.id)`,
+          AND NOT EXISTS(SELECT 1 FROM payroll_opening_obligation_remittances x WHERE x.reverses_id=r.id)`,
           [company, liabilityId, dto.reverses_id],
         );
         if (
@@ -634,7 +670,7 @@ export class PayrollCutoverService {
       if (!journalId)
         throw new ConflictException('This bank reference is already posted.');
       const [{ id }] = await manager.query<{ id: number }[]>(
-        `INSERT INTO payroll_cutover_remittances(company_id,liability_id,
+        `INSERT INTO payroll_opening_obligation_remittances(company_id,liability_id,
         reference,paid_on,evidence,amount,bank_account_id,reverses_id,journal_id,recorded_by)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
         [
@@ -674,9 +710,9 @@ export class PayrollCutoverService {
       {
         actor,
         companyId,
-        entityType: 'PAYROLL_CUTOVER',
+        entityType: 'PAYROLL_OPENING_OBLIGATIONS',
         entityId: id,
-        action: `payroll.cutover.${action}`,
+        action: `payroll.opening_obligations.${action}`,
         summary,
       },
       manager,
