@@ -729,17 +729,11 @@ export class OpeningBalanceService {
         SELECT employee_id FROM ob_employee_ytd_locks
         WHERE company_id=$1 AND payroll_year=$2 AND batch_id<>$3 AND reversal_batch_id IS NULL
         UNION
-        SELECT l.employee_id FROM payroll_opening_obligation_lines l
-        JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
-        WHERE b.company_id=$1 AND b.status='POSTED' AND l.kind='YTD' AND l.employee_id IS NOT NULL
-          AND l.source_on>=make_date($2,1,1) AND l.source_on<make_date($2+1,1,1)
-          AND NOT EXISTS (
-            SELECT 1 FROM ob_legacy_ytd_sources s JOIN ob_batches target ON
-              (target.company_id,target.id)=(s.company_id,s.batch_id)
-            WHERE (s.company_id,s.legacy_line_id)=(l.company_id,l.id)
-              AND (target.id=$3 OR EXISTS (SELECT 1 FROM ob_batches r
-                WHERE (r.company_id,r.reverses_batch_id)=(target.company_id,target.id) AND r.status='LOCKED'))
-          )`,
+        SELECT o.employee_id FROM ob_reported_payroll_totals o
+        WHERE o.company_id=$1 AND o.posted AND o.batch_id IS DISTINCT FROM $3
+          AND o.source_on>=make_date($2,1,1) AND o.source_on<make_date($2+1,1,1)
+          AND NOT EXISTS (SELECT 1 FROM ob_batches r
+            WHERE (r.company_id,r.reverses_batch_id)=(o.company_id,o.batch_id) AND r.status='LOCKED')`,
         [batch.company_id, batch.payroll_year, batch.id],
       ),
     ]);

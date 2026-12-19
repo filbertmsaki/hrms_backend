@@ -217,14 +217,13 @@ export class PublishedPayslipService {
         facts?.end ?? proration?.periodEnd ?? this.monthEnd(values.period);
       const [{ overlap }] = await manager.query<{ overlap: boolean }[]>(
         `
-        SELECT EXISTS(SELECT 1 FROM payroll_opening_obligation_lines l
-          JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
-          WHERE (l.company_id,l.employee_id,l.currency)=($1,$2,$3) AND l.kind='YTD' AND b.status='POSTED'
-          AND l.source_on>=$4 AND (l.detail->>'coverage_from')::date<=$5
-          AND NOT EXISTS (SELECT 1 FROM ob_legacy_ytd_sources s
-            JOIN ob_batches reversal ON (reversal.company_id,reversal.reverses_batch_id)=(s.company_id,s.batch_id)
-            JOIN ob_company_settings config ON config.company_id=s.company_id AND config.opening_balance_v2
-            WHERE (s.company_id,s.legacy_line_id)=(l.company_id,l.id) AND reversal.status='LOCKED')) AS overlap`,
+        SELECT EXISTS(SELECT 1 FROM ob_reported_payroll_totals o
+          WHERE (o.company_id,o.employee_id,o.currency)=($1,$2,$3) AND o.posted
+          AND o.source_on>=$4 AND o.coverage_from<=$5
+          AND NOT EXISTS (SELECT 1 FROM ob_batches reversal
+            JOIN ob_company_settings config ON config.company_id=reversal.company_id AND config.opening_balance_v2
+            WHERE (reversal.company_id,reversal.reverses_batch_id)=(o.company_id,o.batch_id)
+              AND reversal.status='LOCKED')) AS overlap`,
         [companyId, employeeId, values.currency, statementStart, statementEnd],
       );
       if (
@@ -816,10 +815,10 @@ export class PublishedPayslipService {
         FROM published_payslips
         WHERE (company_id,employee_id,currency)=($1,$2,$3) AND release_at IS NOT NULL
         UNION ALL
-        SELECT l.id,l.source_on,l.amount,(l.detail#>>'{ytd,taxable}')::numeric,(l.detail#>>'{ytd,net}')::numeric,
-          '[]'::jsonb,true,(l.detail#>>'{ytd,paye}')::numeric,(l.detail#>>'{ytd,employee_contributions}')::numeric
-        FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
-        WHERE (l.company_id,l.employee_id,l.currency)=($1,$2,$3) AND l.kind='YTD' AND b.status='POSTED' AND b.cutover_on<=$6
+        SELECT o.id,o.source_on,o.gross,o.taxable,o.net,
+          '[]'::jsonb,true,o.paye,o.employee_contributions
+        FROM ob_reported_payroll_totals o
+        WHERE (o.company_id,o.employee_id,o.currency)=($1,$2,$3) AND o.posted AND o.available_on<=$6
       )
       SELECT w.basis,w.starts::text AS "from",$6::date::text AS through,
         COUNT(e.id) FILTER(WHERE NOT opening)::int AS statements,COUNT(e.id) FILTER(WHERE opening)::int AS "openingEntries",

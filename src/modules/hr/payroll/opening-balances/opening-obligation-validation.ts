@@ -168,24 +168,24 @@ export async function validateOpeningObligation(
       }[]
     >(
       `SELECT
-    EXISTS(SELECT 1 FROM payroll_opening_obligation_batches WHERE company_id=$1 AND status='POSTED' AND controls @? '$[*] ? (@.kind != "YTD")') AS posted,
+    EXISTS(SELECT 1 FROM payroll_opening_obligation_batches WHERE company_id=$1 AND status='POSTED') AS posted,
     EXISTS(SELECT 1 FROM payroll_runs r JOIN payroll_periods p ON (p.company_id,p.id)=(r.company_id,r.period_id)
       WHERE r.company_id=$1 AND r.status='LOCKED' AND p.end_date >= $2) AS locked,
     (SELECT starts_on::text FROM payroll_ledger_settings WHERE company_id=$1) AS starts_on,
     EXISTS(SELECT 1 FROM payroll_ledger_periods WHERE company_id=$1 AND month_start=$3 AND closed_at IS NULL) AS first_open,
     (SELECT opening_period_start::text FROM payroll_settings WHERE company_id=$1) AS opening_on`,
-      [companyId, dto.cutover_on, monthOf(dto.cutover_on)],
+      [companyId, dto.go_live_on, monthOf(dto.go_live_on)],
     );
   if (posted)
     issues.push('This company already has posted opening obligations.');
-  if (opening_on && opening_on !== dto.cutover_on)
+  if (opening_on && opening_on !== dto.go_live_on)
     issues.push('Use the first live date configured in Payroll settings.');
   if (locked)
     issues.push(
       'Payroll is already locked for a period that reaches the proposed go-live date.',
     );
   const journal = obligationGl(dto.lines);
-  if (journal.size && (starts_on !== monthOf(dto.cutover_on) || !first_open))
+  if (journal.size && (starts_on !== monthOf(dto.go_live_on) || !first_open))
     issues.push(
       'Open the first internal ledger month for the proposed go-live date.',
     );
@@ -197,7 +197,7 @@ export async function validateOpeningObligation(
     if (seen.has(line.source_reference))
       issue('The source reference is duplicated.');
     seen.add(line.source_reference);
-    if (line.source_on >= dto.cutover_on)
+    if (line.source_on >= dto.go_live_on)
       issue('The source date must precede go-live.');
     if (cents(line.amount) <= 0n) issue('Enter a positive opening balance.');
 
@@ -239,14 +239,14 @@ export async function validateOpeningObligation(
         : undefined;
       if (
         !period ||
-        period.start_on < dto.cutover_on ||
+        period.start_on < dto.go_live_on ||
         !['SCHEDULED', 'OPEN', 'PROCESSING'].includes(period.status)
       )
         issue(
           'Choose an eligible payroll period starting at or after go-live.',
         );
       if (!line.authority_reference)
-        issue('Provide verified case authority or legacy evidence.');
+        issue('Provide verified case authority or source evidence.');
     }
     if (line.kind === 'HOLD' && (!line.due_on || line.due_on < line.source_on))
       issue('Record the original held-wage release deadline.');

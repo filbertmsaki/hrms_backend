@@ -59,7 +59,7 @@ export class OpeningObligationControlDto {
 
 export class OpeningObligationBatchDto {
   @Matches(reference) reference: string;
-  @Matches(date) @IsDateString({ strict: true }) cutover_on: string;
+  @Matches(date) @IsDateString({ strict: true }) go_live_on: string;
   @Matches(/\S/) @MaxLength(500) source_evidence: string;
   @ArrayMinSize(1)
   @ArrayMaxSize(25000)

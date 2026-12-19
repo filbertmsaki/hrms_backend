@@ -2,29 +2,13 @@ import { AppDataSource } from '../database/data-source';
 import { getYtdForCompany } from '../modules/hr/payroll/opening-balances/payroll-ytd';
 import { PayrollMoney } from '../modules/hr/payroll/services/payroll-money.util';
 
-const columns = [
-  'gross',
-  'basic',
-  'taxable',
-  'paye',
-  'employee_contributions',
-  'employer_contributions',
-  'deductions',
-  'net',
-] as const;
-type Summary = {
-  company_id: number;
-  legacy_rows: number;
-  copied_rows: number;
-  unallocated_rows: number;
-};
 type Difference = {
   scope: 'EMPLOYEE' | 'COMPANY';
   employee_id: number | null;
   currency: string;
   field: string;
-  legacy: string | null;
-  migrated: string | null;
+  released: string | null;
+  processed: string | null;
 };
 const reportFields = [
   'gross',
@@ -50,13 +34,13 @@ function compareReportTotals(
   const next = new Map(current.map((row) => [key(row), row]));
   const keys = new Set([...old.keys(), ...next.keys()]);
   return [...keys].flatMap((entry) => {
-    const legacy = old.get(entry);
-    const migrated = next.get(entry);
-    const identity = (legacy ?? migrated)!;
+    const released = old.get(entry);
+    const processed = next.get(entry);
+    const identity = (released ?? processed)!;
     const employee_id = identity.employee_id || null;
     return reportFields.flatMap((field) => {
-      const before = legacy?.[field] ?? null;
-      const after = migrated?.[field] ?? null;
+      const before = released?.[field] ?? null;
+      const after = processed?.[field] ?? null;
       if (before === null && after === null) return [];
       if (
         before !== null &&
@@ -71,8 +55,8 @@ function compareReportTotals(
           employee_id,
           currency: identity.currency,
           field,
-          legacy: before,
-          migrated: after,
+          released: before,
+          processed: after,
         },
       ];
     });
@@ -100,56 +84,6 @@ async function main() {
   try {
     await AppDataSource.transaction('REPEATABLE READ', async (manager) => {
       await manager.query('SET TRANSACTION READ ONLY');
-      const [summary] = await manager.query<Summary[]>(
-        `
-        SELECT $1::int AS company_id,count(*)::int AS legacy_rows,count(mapped.legacy_line_id)::int AS copied_rows,
-          count(*) FILTER(WHERE mapped.batch_id IS NOT NULL AND slot.ytd_id IS NULL)::int AS unallocated_rows
-        FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
-        LEFT JOIN ob_legacy_ytd_sources mapped ON (mapped.company_id,mapped.legacy_line_id)=(l.company_id,l.id)
-        LEFT JOIN ob_employee_ytd_locks slot ON (slot.company_id,slot.batch_id,slot.employee_id)=(mapped.company_id,mapped.batch_id,mapped.employee_id)
-        WHERE l.company_id=$1 AND l.kind='YTD' AND b.status='POSTED'
-          AND l.source_on BETWEEN make_date($2,1,1) AND $3::date`,
-        [company, year, through],
-      );
-      const differences = await manager.query<Difference[]>(
-        `
-        WITH legacy AS (
-          SELECT l.employee_id,l.currency,l.amount AS gross,
-            ${columns
-              .slice(1)
-              .map(
-                (field) => `(l.detail#>>'{ytd,${field}}')::numeric AS ${field}`,
-              )
-              .join(',')}
-          FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
-          WHERE l.company_id=$1 AND l.kind='YTD' AND b.status='POSTED'
-            AND l.source_on BETWEEN make_date($2,1,1) AND $3::date
-        ), migrated AS (
-          SELECT s.employee_id,b.currency,${columns.map((field) => `s.${field}`).join(',')}
-          FROM ob_legacy_ytd_sources s
-          JOIN ob_batches b ON (b.company_id,b.id)=(s.company_id,s.batch_id)
-          JOIN payroll_opening_obligation_batches original ON (original.company_id,original.id)=(b.company_id,b.legacy_batch_id)
-          WHERE s.company_id=$1 AND original.status='POSTED'
-            AND s.source_on BETWEEN make_date($2,1,1) AND $3::date
-        ), previous AS (
-          SELECT CASE WHEN grouping(employee_id)=1 THEN 'COMPANY' ELSE 'EMPLOYEE' END AS scope,
-            COALESCE(employee_id,0) AS employee_id,currency,${columns.map((field) => `sum(${field}) AS ${field}`).join(',')}
-          FROM legacy GROUP BY GROUPING SETS ((employee_id,currency),(currency))
-        ), copied AS (
-          SELECT CASE WHEN grouping(employee_id)=1 THEN 'COMPANY' ELSE 'EMPLOYEE' END AS scope,
-            COALESCE(employee_id,0) AS employee_id,currency,${columns.map((field) => `sum(${field}) AS ${field}`).join(',')}
-          FROM migrated GROUP BY GROUPING SETS ((employee_id,currency),(currency))
-        )
-        SELECT COALESCE(previous.scope,copied.scope) AS scope,NULLIF(COALESCE(previous.employee_id,copied.employee_id),0) AS employee_id,
-          COALESCE(previous.currency,copied.currency) AS currency,diff.field,diff.legacy::text,diff.migrated::text
-        FROM previous FULL JOIN copied USING (scope,employee_id,currency)
-        CROSS JOIN LATERAL (VALUES
-          ${columns.map((field) => `('${field}',previous.${field},copied.${field})`).join(',')}
-        ) diff(field,legacy,migrated)
-        WHERE diff.legacy IS DISTINCT FROM diff.migrated
-        ORDER BY scope,currency,employee_id,field`,
-        [company, year, through],
-      );
       const previousYtd = await manager.query<ReportTotals[]>(
         `
         WITH entries AS (
@@ -167,13 +101,10 @@ async function main() {
             AND COALESCE(p.statement_end,((p.period||'-01')::date+interval '1 month - 1 day')::date)
               BETWEEN make_date($2,1,1) AND $3::date
           UNION ALL
-          SELECT l.employee_id,l.currency,l.amount,(l.detail#>>'{ytd,taxable}')::numeric,
-            (l.detail#>>'{ytd,net}')::numeric,(l.detail#>>'{ytd,deductions}')::numeric,
-            (l.detail#>>'{ytd,paye}')::numeric,(l.detail#>>'{ytd,employee_contributions}')::numeric,
-            (l.detail#>>'{ytd,employer_contributions}')::numeric
-          FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
-          WHERE l.company_id=$1 AND l.kind='YTD' AND b.status='POSTED' AND b.cutover_on<=$3::date
-            AND l.source_on BETWEEN make_date($2,1,1) AND $3::date
+          SELECT o.employee_id,o.currency,o.gross,o.taxable,o.net,o.deductions,o.paye,o.employee_contributions,o.employer_contributions
+          FROM ob_reported_payroll_totals o
+          WHERE o.company_id=$1 AND o.posted AND o.available_on<=$3::date
+            AND o.source_on BETWEEN make_date($2,1,1) AND $3::date
         )
         SELECT employee_id,currency,
           ${reportFields
@@ -206,8 +137,6 @@ async function main() {
             company,
             year,
             through,
-            ...summary,
-            differences,
             ytdDifferences,
             currentYtd: ytd,
           },
@@ -215,12 +144,7 @@ async function main() {
           2,
         ),
       );
-      if (
-        differences.length ||
-        ytdDifferences.length ||
-        summary.legacy_rows !== summary.copied_rows
-      )
-        process.exitCode = 2;
+      if (ytdDifferences.length) process.exitCode = 2;
     });
   } finally {
     await AppDataSource.destroy();

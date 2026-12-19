@@ -1076,7 +1076,7 @@ export class PayrollWageAdjustmentsService {
         SELECT id,compensation_version_id FROM employee_payroll_enrollments
         WHERE (company_id,employee_id)=(h.company_id,h.employee_id) AND compensation_version_id IS NOT NULL
         ORDER BY id DESC LIMIT 1
-      ) e ON true WHERE (h.company_id,h.id)=($1,$2) AND h.opening_cutover_line_id IS NOT NULL`,
+      ) e ON true WHERE (h.company_id,h.id)=($1,$2) AND h.opening_obligation_line_id IS NOT NULL`,
           [companyId, holdId],
         );
     if (!original && !opening)

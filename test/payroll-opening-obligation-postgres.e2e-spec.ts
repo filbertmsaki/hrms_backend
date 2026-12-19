@@ -38,7 +38,7 @@ import { Permission } from '../src/modules/permissions/entities/permission.entit
 import { User } from '../src/modules/users/entities/user.entity';
 import { createE2eApp } from './helpers/create-e2e-app';
 
-describe('Payroll cutover (real Postgres)', () => {
+describe('Payroll opening obligations (real PostgreSQL)', () => {
   let app: INestApplication;
   let db: DataSource;
   let company: Company;
@@ -55,7 +55,7 @@ describe('Payroll cutover (real Postgres)', () => {
     grants: string[],
     encoded: string,
   ) {
-    const email = `cutover-${label}-${suffix}@example.test`;
+    const email = `obligation-${label}-${suffix}@example.test`;
     const person = await db.getRepository(User).save({
       email,
       user_no: `cut-${suffix.slice(-9)}-${label}`,
@@ -98,19 +98,19 @@ describe('Payroll cutover (real Postgres)', () => {
 
   beforeAll(async () => {
     process.env.FIELD_ENCRYPTION_KEYS =
-      'cutover-test:' + Buffer.alloc(32, 38).toString('base64');
-    process.env.FIELD_ENCRYPTION_ACTIVE_KEY = 'cutover-test';
+      'opening-obligation-test:' + Buffer.alloc(32, 38).toString('base64');
+    process.env.FIELD_ENCRYPTION_ACTIVE_KEY = 'opening-obligation-test';
     app = await createE2eApp();
     db = app.get(DataSource);
     [company, other] = await db.getRepository(Company).save([
       {
         name: 'Fictional legacy payroll',
-        slug: `cutover-${suffix}`,
+        slug: `obligation-${suffix}`,
         status: 'active',
       },
       {
         name: 'Fictional unrelated company',
-        slug: `other-cutover-${suffix}`,
+        slug: `other-obligation-${suffix}`,
         status: 'active',
       },
     ]);
@@ -126,9 +126,10 @@ describe('Payroll cutover (real Postgres)', () => {
       if (db?.isInitialized && company)
         await db.transaction(async (manager) => {
           for (const [table, trigger] of [
+            ['ob_reported_payroll_totals', 'ob_protect_reported_totals'],
             [
               'payroll_opening_obligation_remittances',
-              'payroll_cutover_remittance_immutable',
+              'payroll_opening_obligation_remittance_immutable',
             ],
             [
               'payroll_wage_release_receipts',
@@ -254,7 +255,7 @@ describe('Payroll cutover (real Postgres)', () => {
       ...dates,
       companyId: company.id,
       calendarId: calendar.id,
-      code: 'NOV-CUTOVER',
+      code: 'NOV-OPENING',
       sequence: 1,
       status: PayrollPeriodStatusEnum.OPEN,
     });
@@ -442,8 +443,8 @@ describe('Payroll cutover (real Postgres)', () => {
       },
     ];
     const dto: OpeningObligationBatchDto = {
-      reference: 'FIXTURE-NOV-CUTOVER',
-      cutover_on: '2026-11-01',
+      reference: 'FIXTURE-NOV-OPENING',
+      go_live_on: '2026-11-01',
       source_evidence: 'Fictional certified legacy register',
       lines,
       controls: [
@@ -458,59 +459,29 @@ describe('Payroll cutover (real Postgres)', () => {
           })),
       ],
     };
-    await call()
-      .get('/api/payroll/cutover')
-      .set('Authorization', maker.token)
-      .expect(404);
-    await call()
-      .post(`${root}/batches`)
-      .set('Authorization', maker.token)
-      .send({ ...dto, lines: [historical] })
-      .expect(400);
-    const controls = JSON.stringify([
-      { kind: 'YTD', currency: 'TZS', count: 1, amount: '1000.00', ytd },
-    ]);
-    // Use the original view to reproduce posted historical YTD from the
-    // preceding release. Obligations must leave its source row untouched.
-    const [{ id: historyId }] = await db.query<{ id: number }[]>(
-      `INSERT INTO payroll_cutover_batches(company_id,reference,cutover_on,source_evidence,payload_hash,controls,
-        status,prepared_by,reviewed_by,review_evidence,reviewed_at)
-       VALUES($1,'ARCHIVED-YTD',$2,'Archived register',repeat('0',64),$3,'POSTED',$4,$5,'Reviewed register',now())
-       RETURNING id`,
-      [company.id, dto.cutover_on, controls, maker.id, reviewer.id],
-    );
     await db.query(
-      `INSERT INTO payroll_cutover_lines(company_id,batch_id,source_reference,kind,currency,source_on,employee_id,amount,detail)
-       VALUES($1,$2,$3,'YTD','TZS',$4,$5,$6,$7)`,
+      `
+      INSERT INTO ob_reported_payroll_totals(company_id,employee_id,currency,available_on,posted,
+        coverage_from,source_on,gross,basic,taxable,paye,employee_contributions,employer_contributions,
+        deductions,net,created_by,updated_by)
+      VALUES($1,$2,'TZS',$3,true,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14)`,
       [
         company.id,
-        historyId,
-        historical.source_reference,
-        historical.source_on,
         employee.id,
+        dto.go_live_on,
+        historical.coverage_from,
+        historical.source_on,
         historical.amount,
-        JSON.stringify(historical),
+        ytd.basic,
+        ytd.taxable,
+        ytd.paye,
+        ytd.employee_contributions,
+        ytd.employer_contributions,
+        ytd.deductions,
+        ytd.net,
+        reviewer.id,
       ],
     );
-    await db.query(
-      `INSERT INTO payroll_audit_logs(company_id,actor_company_user_id,action,entity_type,entity_id,summary)
-       VALUES($1,$2,'payroll.cutover.posted','PAYROLL_CUTOVER',$3,'{"source":"archived register"}')`,
-      [company.id, reviewer.id, historyId],
-    );
-    await call()
-      .get(`${root}/batches/${historyId}/evidence`)
-      .set('Authorization', reviewer.token)
-      .expect(200)
-      .expect(({ body }) => {
-        expect(body.batch).toMatchObject({
-          id: historyId,
-          has_historical_ytd: true,
-        });
-        expect(body.lines).toMatchObject([{ source: historical }]);
-        expect(body.audit).toMatchObject([
-          { action: 'payroll.cutover.posted' },
-        ]);
-      });
     const invalid = await call()
       .post(`${root}/validate`)
       .set('Authorization', maker.token)
@@ -530,7 +501,7 @@ describe('Payroll cutover (real Postgres)', () => {
         'SELECT count(*)::int AS n FROM payroll_opening_obligation_batches WHERE company_id=$1',
         [company.id],
       ),
-    ).toEqual([{ n: 1 }]);
+    ).toEqual([{ n: 0 }]);
     const staged = (
       await call()
         .post(`${root}/batches`)
@@ -771,7 +742,7 @@ describe('Payroll cutover (real Postgres)', () => {
           value: '50.00',
           currency: 'TZS',
           reference: 'FIRST-RELEASE',
-          reason: 'Fictional cutover wages now due',
+          reason: 'Fictional opening wages now due',
           authority_reference: 'Fictional approved bank record',
         })
         .expect(201)

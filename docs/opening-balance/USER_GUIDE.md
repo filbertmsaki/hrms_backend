@@ -23,9 +23,9 @@ For HESLB, use the reference on the employee’s verified payroll membership. Ot
 
 ## Carry forward unpaid obligations
 
-Open **Payroll → Opening balances → Opening obligations**. Finance prepares one obligations batch per company. Download a JSON example, enter verified source references and independent counts and amounts by type and currency, validate the file, and submit it for independent approval. Use the company’s first live date in the `cutover_on` field. The file supports unpaid statutory liabilities, held wages, historical arrears, employee recoveries, and opening general ledger lines. Post balanced debits and credits that reconcile to the affected liability and receivable accounts.
+Open **Payroll → Opening balances → Opening obligations**. Finance prepares one obligations batch per company. Download a JSON example, enter verified source references and independent counts and amounts by type and currency, validate the file, and submit it for independent approval. Use the company’s first live date in the `go_live_on` field. The file supports unpaid statutory liabilities, held wages, historical arrears, employee recoveries, and opening general ledger lines. Post balanced debits and credits that reconcile to the affected liability and receivable accounts.
 
-After posting, use the existing payroll workflows to release wages, pay arrears, and collect recoveries. Use **Record remittance** on an opening statutory liability to enter a verified payment or reverse one. The workspace shows outstanding balances and can download the source, posting and remittance evidence. Historical YTD belongs in the Excel import. For a historical draft containing YTD, download its evidence, reject it, and submit the YTD and obligation rows in their respective imports.
+After posting, use the existing payroll workflows to release wages, pay arrears, and collect recoveries. Use **Record remittance** on an opening statutory liability to enter a verified payment or reverse one. The workspace shows outstanding balances and can download the source, posting and remittance evidence. Enter historical YTD with the Opening balances Excel import.
 
 ## Go-live settings
 

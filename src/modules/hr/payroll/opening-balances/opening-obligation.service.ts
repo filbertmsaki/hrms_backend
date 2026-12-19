@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { DataSource, EntityManager, In } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { companyPermissionDecision } from '../../../../common/authorization/company-action-authorization';
 import type { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { stableStringify } from '../../shared/hr.utils';
@@ -48,7 +48,7 @@ export const obligationRead = [
 ];
 type Batch = Pick<
   OpeningObligationBatchDto,
-  'reference' | 'cutover_on' | 'controls' | 'source_evidence'
+  'reference' | 'go_live_on' | 'controls' | 'source_evidence'
 > & {
   id: number;
   status: 'STAGED' | 'POSTED' | 'REJECTED';
@@ -56,11 +56,9 @@ type Batch = Pick<
   prepared_by: number;
   reviewed_by: number | null;
   review_evidence: string | null;
-  has_historical_ytd: boolean;
 };
 type SavedLine = {
   id: number;
-  kind: OpeningObligationLineDto['kind'] | 'YTD';
   detail: OpeningObligationLineDto;
 };
 type Remittance = Omit<OpeningObligationRemittanceDto, 'reverses_id'> & {
@@ -88,7 +86,7 @@ export class OpeningObligationService {
     const { companyId, membershipId } = this.company(actor, obligationRead);
     const [batches, periods, accounts] = await Promise.all([
       this.db.query<Batch[]>(
-        `SELECT id,reference,cutover_on::text,status,prepared_by,reviewed_by,review_evidence,
+        `SELECT id,reference,go_live_on::text,status,prepared_by,reviewed_by,review_evidence,
         source_evidence,controls,prepared_at,reviewed_at FROM payroll_opening_obligation_batches WHERE company_id=$1 ORDER BY id DESC LIMIT 50`,
         [companyId],
       ),
@@ -189,7 +187,7 @@ export class OpeningObligationService {
         where: {
           companyId,
           entityId: String(id),
-          entityType: In(['PAYROLL_CUTOVER', 'PAYROLL_OPENING_OBLIGATIONS']),
+          entityType: 'PAYROLL_OPENING_OBLIGATIONS',
         },
         order: { createdAt: 'ASC', id: 'ASC' },
       });
@@ -233,12 +231,12 @@ export class OpeningObligationService {
       requireCleanOpeningObligation(issues);
       const [{ id }] = await manager.query<{ id: number }[]>(
         `
-        INSERT INTO payroll_opening_obligation_batches(company_id,reference,cutover_on,source_evidence,payload_hash,controls,prepared_by)
+        INSERT INTO payroll_opening_obligation_batches(company_id,reference,go_live_on,source_evidence,payload_hash,controls,prepared_by)
         VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
         [
           companyId,
           dto.reference,
-          dto.cutover_on,
+          dto.go_live_on,
           dto.source_evidence.trim(),
           hash,
           JSON.stringify(dto.controls),
@@ -287,16 +285,9 @@ export class OpeningObligationService {
       }
       if (next === 'POSTED') {
         const lines = await manager.query<SavedLine[]>(
-          'SELECT id,kind,detail FROM payroll_opening_obligation_lines WHERE (company_id,batch_id)=($1,$2) ORDER BY id',
+          'SELECT id,detail FROM payroll_opening_obligation_lines WHERE (company_id,batch_id)=($1,$2) ORDER BY id',
           [companyId, id],
         );
-        if (
-          batch.has_historical_ytd ||
-          lines.some(({ kind }) => kind === 'YTD')
-        )
-          throw new ConflictException(
-            'Reject this historical batch and submit historical YTD and opening obligations in their respective imports.',
-          );
         const result = await validateOpeningObligation(manager, companyId, {
           ...batch,
           lines: lines.map(({ detail }) => detail),
@@ -330,7 +321,7 @@ export class OpeningObligationService {
         await manager.query(
           `UPDATE payroll_settings SET opening_period_start=$2,version=version+1,updated_at=now()
           WHERE company_id=$1 AND opening_period_start IS NULL`,
-          [companyId, batch.cutover_on],
+          [companyId, batch.go_live_on],
         );
       }
       await manager.query(
@@ -340,7 +331,7 @@ export class OpeningObligationService {
       );
       await this.log(manager, actor, companyId, id, next.toLowerCase(), {
         reference: batch.reference,
-        goLiveOn: batch.cutover_on,
+        goLiveOn: batch.go_live_on,
       });
       return { id, status: next };
     });
@@ -352,7 +343,7 @@ export class OpeningObligationService {
     id: number,
   ) {
     const [batch] = await manager.query<Batch[]>(
-      `SELECT *,cutover_on::text, controls @> '[{"kind":"YTD"}]' AS has_historical_ytd
+      `SELECT *,go_live_on::text
        FROM payroll_opening_obligation_batches WHERE (company_id,id)=($1,$2)`,
       [companyId, id],
     );
@@ -402,8 +393,8 @@ export class OpeningObligationService {
             currency,
             source_kind: 'OPENING',
             source_key: 'BALANCES',
-            source_on: batch.cutover_on,
-            posting_on: monthOf(batch.cutover_on),
+            source_on: batch.go_live_on,
+            posting_on: monthOf(batch.go_live_on),
             reference: batch.reference,
             description: 'Approved payroll opening obligations',
             evidence: batch.source_evidence.slice(0, 300),
@@ -441,7 +432,7 @@ export class OpeningObligationService {
     if (!period)
       throw new ConflictException('The opening payroll period is unavailable.');
     const reference = `OPENING-${saved.id}`;
-    const reason = `Legacy source ${line.source_reference}. ${line.authority_reference}`;
+    const reason = `Source register ${line.source_reference}. ${line.authority_reference}`;
     if (line.kind === 'RECOVERY') {
       const [{ id }] = await manager.query<{ id: number }[]>(
         `
@@ -466,11 +457,11 @@ export class OpeningObligationService {
       );
       return id;
     }
-    const legacy = await this.legacyPeriod(
+    const legacy = await this.openingSourcePeriod(
       manager,
       company,
       period.calendar_id,
-      batch.cutover_on,
+      batch.go_live_on,
       line.source_on,
       anchors,
     );
@@ -502,7 +493,7 @@ export class OpeningObligationService {
     const [{ id }] = await manager.query<{ id: number }[]>(
       `
       INSERT INTO payroll_wage_adjustments(company_id,employee_id,period_id,status,entry_mode,value,currency,reference,reason,
-        authority_reference,requested_by,decided_by,decision_reason,decided_at,posted_amount,release_due_on,opening_cutover_line_id)
+        authority_reference,requested_by,decided_by,decision_reason,decided_at,posted_amount,release_due_on,opening_obligation_line_id)
       VALUES($1,$2,$3,'APPROVED','AMOUNT',$4,$5,$6,$7,$8,$9,$10,$11,now(),$4,$12,$13) RETURNING id`,
       [
         company,
@@ -523,11 +514,11 @@ export class OpeningObligationService {
     return id;
   }
 
-  private async legacyPeriod(
+  private async openingSourcePeriod(
     manager: EntityManager,
     company: number,
     calendar: number,
-    cutover: string,
+    goLiveOn: string,
     source: string,
     anchors: Map<string, number>,
   ) {
@@ -537,7 +528,7 @@ export class OpeningObligationService {
     const [existing] = await manager.query<{ id: number }[]>(
       `SELECT id FROM payroll_periods WHERE (company_id,calendar_id)=($1,$2)
       AND start_date<=$3 AND end_date>=$3 AND end_date<$4 ORDER BY sequence DESC LIMIT 1`,
-      [company, calendar, source, cutover],
+      [company, calendar, source, goLiveOn],
     );
     if (existing) {
       anchors.set(key, existing.id);
@@ -552,8 +543,8 @@ export class OpeningObligationService {
         company,
         calendar,
         source,
-        `LEGACY-${source}`,
-        `Legacy reference ${source}`,
+        `SOURCE-${source}`,
+        `Source payroll date ${source}`,
       ],
     );
     anchors.set(key, id);
@@ -592,14 +583,14 @@ export class OpeningObligationService {
       const [liability] = await manager.query<
         {
           batch_id: number;
-          cutover_on: string;
+          go_live_on: string;
           account_id: number;
           currency: string;
           remaining: string;
         }[]
       >(
         `
-        SELECT b.id AS batch_id,b.cutover_on::text,l.account_id,l.currency,(l.amount-COALESCE((SELECT SUM(CASE WHEN r.reverses_id IS NULL
+        SELECT b.id AS batch_id,b.go_live_on::text,l.account_id,l.currency,(l.amount-COALESCE((SELECT SUM(CASE WHEN r.reverses_id IS NULL
           THEN r.amount ELSE -r.amount END) FROM payroll_opening_obligation_remittances r WHERE (r.company_id,r.liability_id)=(l.company_id,l.id)),0))::text remaining
         FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
         WHERE (l.company_id,l.id)=($1,$2) AND l.kind='STATUTORY' AND b.status='POSTED'`,
@@ -610,7 +601,7 @@ export class OpeningObligationService {
       const amount = cents(dto.amount);
       if (
         amount <= 0n ||
-        dto.paid_on < liability.cutover_on ||
+        dto.paid_on < liability.go_live_on ||
         dto.paid_on > payrollBusinessDate()
       )
         throw new BadRequestException(

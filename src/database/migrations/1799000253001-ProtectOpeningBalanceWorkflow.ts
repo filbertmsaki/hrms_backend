@@ -1,6 +1,6 @@
 import type { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class ProtectPayrollOpeningBalanceWorkflow1799000253000 implements MigrationInterface {
+export class ProtectOpeningBalanceWorkflow1799000253001 implements MigrationInterface {
   async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`
       ALTER TABLE ob_company_settings ADD COLUMN go_live_period_id integer,
@@ -82,7 +82,7 @@ export class ProtectPayrollOpeningBalanceWorkflow1799000253000 implements Migrat
         FOR EACH ROW EXECUTE FUNCTION ob_protect_batch_rows();
       CREATE TRIGGER ob_protect_audit BEFORE UPDATE OR DELETE ON ob_audit_log
         FOR EACH ROW EXECUTE FUNCTION ob_reject_immutable_change();
-      CREATE TRIGGER ob_protect_legacy BEFORE UPDATE OR DELETE ON ob_legacy_ytd_sources
+      CREATE TRIGGER ob_protect_reported_totals BEFORE UPDATE OR DELETE ON ob_reported_payroll_totals
         FOR EACH ROW EXECUTE FUNCTION ob_reject_immutable_change();
     `);
   }
@@ -103,7 +103,7 @@ export class ProtectPayrollOpeningBalanceWorkflow1799000253000 implements Migrat
       DROP TRIGGER ob_protect_leave ON ob_leave;
       DROP TRIGGER ob_protect_reconciliation ON ob_reconciliation;
       DROP TRIGGER ob_protect_audit ON ob_audit_log;
-      DROP TRIGGER ob_protect_legacy ON ob_legacy_ytd_sources;
+      DROP TRIGGER ob_protect_reported_totals ON ob_reported_payroll_totals;
       DROP FUNCTION ob_protect_locked_batch(),ob_protect_batch_rows(),ob_reject_immutable_change();
       DROP TABLE ob_posting_effects;
       ALTER TABLE ob_company_settings DROP COLUMN go_live_period_id;

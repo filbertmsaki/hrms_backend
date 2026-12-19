@@ -69,17 +69,14 @@ const nativeFields: Partial<Record<Amount, string>> = {
   heslb_deducted: 'y.heslb_deducted',
   non_cash_benefits: 'y.non_taxable_benefits',
 };
-const legacyFields: Partial<Record<Amount, string>> = {
-  gross: 'COALESCE(migrated.gross,l.amount)',
-  taxable: "COALESCE(migrated.taxable,(l.detail#>>'{ytd,taxable}')::numeric)",
-  net: "COALESCE(migrated.net,(l.detail#>>'{ytd,net}')::numeric)",
-  paye: "COALESCE(migrated.paye,(l.detail#>>'{ytd,paye}')::numeric)",
-  deductions:
-    "COALESCE(migrated.deductions,(l.detail#>>'{ytd,deductions}')::numeric)",
-  employee_contributions:
-    "COALESCE(migrated.employee_contributions,(l.detail#>>'{ytd,employee_contributions}')::numeric)",
-  employer_contributions:
-    "COALESCE(migrated.employer_contributions,(l.detail#>>'{ytd,employer_contributions}')::numeric)",
+const reportedFields: Partial<Record<Amount, string>> = {
+  gross: 'o.gross',
+  taxable: 'o.taxable',
+  net: 'o.net',
+  paye: 'o.paye',
+  deductions: 'o.deductions',
+  employee_contributions: 'o.employee_contributions',
+  employer_contributions: 'o.employer_contributions',
 };
 const processedFields: Partial<Record<Amount, string>> = {
   gross: "(j.payload->>'grossSalary')::numeric",
@@ -145,22 +142,21 @@ export function getYtdForCompany(
       JOIN ob_batches b ON (b.company_id,b.id)=(slot.company_id,slot.batch_id)
       JOIN employees e ON (e.company_id,e.id)=(y.company_id,y.employee_id)
       CROSS JOIN flags
-      WHERE flags.enabled AND b.company_id=$1 AND b.status='LOCKED' AND b.source<>'MIGRATED'
+      WHERE flags.enabled AND b.company_id=$1 AND b.status='LOCKED'
+        AND NOT EXISTS (SELECT 1 FROM ob_reported_payroll_totals o
+          WHERE (o.company_id,o.batch_id,o.employee_id)=(y.company_id,y.batch_id,y.employee_id) AND o.posted)
         AND slot.reversal_batch_id IS NULL
         AND ($4::int[] IS NULL OR y.employee_id=ANY($4)) AND ($5::text IS NULL OR b.currency=$5)
       UNION ALL
-      SELECT l.employee_id,l.currency,COALESCE(migrated.coverage_from,(l.detail->>'coverage_from')::date),
-        COALESCE(migrated.source_on,l.source_on),${selectAmounts(legacyFields)}
-      FROM payroll_opening_obligation_lines l JOIN payroll_opening_obligation_batches b ON (b.company_id,b.id)=(l.company_id,l.batch_id)
+      SELECT o.employee_id,o.currency,o.coverage_from,o.source_on,${selectAmounts(reportedFields)}
+      FROM ob_reported_payroll_totals o
       CROSS JOIN flags
-      LEFT JOIN ob_legacy_ytd_sources migrated ON flags.enabled AND
-        (migrated.company_id,migrated.legacy_line_id)=(l.company_id,l.id)
-      WHERE l.company_id=$1 AND b.status='POSTED' AND l.kind='YTD'
-        AND ($4::int[] IS NULL OR l.employee_id=ANY($4)) AND ($5::text IS NULL OR l.currency=$5)
+      WHERE o.company_id=$1 AND o.posted
+        AND ($4::int[] IS NULL OR o.employee_id=ANY($4)) AND ($5::text IS NULL OR o.currency=$5)
         AND NOT EXISTS (
-          SELECT 1 FROM ob_legacy_ytd_sources mapped JOIN ob_batches reversal
-            ON (reversal.company_id,reversal.reverses_batch_id)=(mapped.company_id,mapped.batch_id)
-          WHERE flags.enabled AND (mapped.company_id,mapped.legacy_line_id)=(l.company_id,l.id) AND reversal.status='LOCKED'
+          SELECT 1 FROM ob_batches reversal
+          WHERE flags.enabled AND (reversal.company_id,reversal.reverses_batch_id)=(o.company_id,o.batch_id)
+            AND reversal.status='LOCKED'
         )
     ), results AS MATERIALIZED (
       SELECT p.start_date AS starts,p.end_date AS ends,r.id AS run_id,j.payload,
@@ -276,7 +272,9 @@ export async function overlapsNativeOpening(
       JOIN ob_company_settings c ON c.company_id=b.company_id AND c.opening_balance_v2
       JOIN employees e ON (e.company_id,e.id)=(l.company_id,l.employee_id)
       WHERE (l.company_id,l.employee_id,b.currency)=($1,$2,$3) AND l.reversal_batch_id IS NULL
-        AND b.source<>'MIGRATED' AND b.status='LOCKED'
+        AND b.status='LOCKED'
+        AND NOT EXISTS (SELECT 1 FROM ob_reported_payroll_totals o
+          WHERE (o.company_id,o.batch_id,o.employee_id)=(l.company_id,l.batch_id,l.employee_id) AND o.posted)
         AND b.cutoff_date>=$4::date AND GREATEST(make_date(b.payroll_year,1,1),e.hire_date)<=$5::date
     ) AS overlap`,
     [companyId, employeeId, currency, start, end],
