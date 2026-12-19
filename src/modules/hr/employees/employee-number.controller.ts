@@ -1,4 +1,12 @@
-import { Body, Controller, Get, Put, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Put,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import type { Request } from 'express';
 import { companyPermissionDecision } from '../../../common/authorization/company-action-authorization';
@@ -21,8 +29,12 @@ export class EmployeeNumberController {
   getConfiguration(
     @Req()
     request: Request & { user: AuthenticatedUser },
+    @Query('prefix') draftPrefix?: string,
   ) {
-    return this.employeeNumberService.getConfiguration(request.user.companyId!);
+    return this.employeeNumberService.getConfiguration(
+      request.user.companyId!,
+      draftPrefix,
+    );
   }
 
   @Put()

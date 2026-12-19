@@ -15,8 +15,15 @@ import { EmployeeNumberSequence } from './entities/employee-number-sequence.enti
 
 export const EMPLOYEE_NUMBER_PREFIX = /^[A-Za-z0-9]{2,20}$/;
 
-export function formatEmployeeNumber(prefix: string, number: number | string) {
-  return `${prefix}-${String(number).padStart(4, '0')}`;
+function formatEmployeeNumber(prefix: string, nextNumber: string) {
+  return `${prefix}-${nextNumber.padStart(4, '0')}`;
+}
+
+function normalizePrefix(prefix: string) {
+  if (typeof prefix !== 'string' || !EMPLOYEE_NUMBER_PREFIX.test(prefix)) {
+    throw new BadRequestException('Enter a prefix of 2–20 letters or digits.');
+  }
+  return prefix.toUpperCase();
 }
 
 @Injectable()
@@ -28,13 +35,20 @@ export class EmployeeNumberService {
     private readonly securityEventsService: SecurityEventsService,
   ) {}
 
-  async getConfiguration(companyId: number) {
+  async getConfiguration(companyId: number, draftPrefix?: string) {
+    const requestedPrefix =
+      draftPrefix === undefined ? null : normalizePrefix(draftPrefix);
     const settings = await this.sequences.findOneBy({ company_id: companyId });
+    const previewPrefix = requestedPrefix ?? settings?.prefix;
+    const nextNumber = settings?.next_number ?? '1';
     return {
       id: settings?.id ?? null,
       company_id: companyId,
       prefix: settings?.prefix ?? null,
-      next_number: settings?.next_number ?? '1',
+      next_number: nextNumber,
+      preview: previewPrefix
+        ? formatEmployeeNumber(previewPrefix, nextNumber)
+        : null,
       updated_at: settings?.updated_at ?? null,
     };
   }
@@ -45,11 +59,7 @@ export class EmployeeNumberService {
     actor: AuthenticatedUser,
     context: AuditRequestContext,
   ) {
-    if (!EMPLOYEE_NUMBER_PREFIX.test(dto.prefix)) {
-      throw new BadRequestException(
-        'Enter a prefix of 2–20 letters or digits.',
-      );
-    }
+    const prefix = normalizePrefix(dto.prefix);
     return this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(EmployeeNumberSequence);
       await manager.query(
@@ -61,8 +71,12 @@ export class EmployeeNumberService {
         where: { company_id: companyId },
         lock: { mode: 'pessimistic_write' },
       });
-      const prefix = dto.prefix.toUpperCase();
-      if (settings.prefix === prefix) return settings;
+      if (settings.prefix === prefix) {
+        return {
+          ...settings,
+          preview: formatEmployeeNumber(prefix, settings.next_number),
+        };
+      }
       await claimEmployeeNumberPrefix(manager, companyId, prefix);
       const oldValues = { prefix: settings.prefix };
       settings.prefix = prefix;
@@ -82,7 +96,10 @@ export class EmployeeNumberService {
         },
         manager,
       );
-      return saved;
+      return {
+        ...saved,
+        preview: formatEmployeeNumber(prefix, saved.next_number),
+      };
     });
   }
 

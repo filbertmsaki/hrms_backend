@@ -213,8 +213,34 @@ describe('Employee number sequence (e2e, real Postgres)', () => {
       .set('Authorization', `Bearer ${token}`)
       .expect(200)
       .expect(({ body }) =>
-        expect(body).toMatchObject({ prefix: null, next_number: '1' }),
+        expect(body).toMatchObject({
+          prefix: null,
+          next_number: '1',
+          preview: null,
+        }),
       );
+    await api
+      .get('/api/employee-numbering')
+      .query({ prefix: 'sample' })
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).toMatchObject({
+          prefix: null,
+          next_number: '1',
+          preview: 'SAMPLE-0001',
+        }),
+      );
+    expect(
+      await dataSource
+        .getRepository(EmployeeNumberSequence)
+        .existsBy({ company_id: companyId }),
+    ).toBe(false);
+    await api
+      .get('/api/employee-numbering')
+      .query({ prefix: 'invalid prefix' })
+      .set('Authorization', `Bearer ${token}`)
+      .expect(400);
     await api
       .put('/api/employee-numbering')
       .set('Authorization', `Bearer ${token}`)
@@ -269,7 +295,11 @@ describe('Employee number sequence (e2e, real Postgres)', () => {
       .send({ prefix: 'future' })
       .expect(200)
       .expect(({ body }) =>
-        expect(body).toMatchObject({ prefix: 'FUTURE', next_number: '3' }),
+        expect(body).toMatchObject({
+          prefix: 'FUTURE',
+          next_number: '3',
+          preview: 'FUTURE-0003',
+        }),
       );
     expect(
       (
@@ -320,6 +350,18 @@ describe('Employee number sequence (e2e, real Postgres)', () => {
       await numbering.allocateNext(companyId, manager),
     ]);
     expect(numbers).toEqual(['FUTURE-9999', 'FUTURE-10000']);
+    await api
+      .get('/api/employee-numbering')
+      .query({ prefix: 'draft' })
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).toMatchObject({
+          prefix: 'FUTURE',
+          next_number: '10001',
+          preview: 'DRAFT-10001',
+        }),
+      );
     const other = await dataSource.getRepository(Company).save({
       name: `Separate sequence ${companyId}`,
       slug: `separate-number-${companyId}`,
