@@ -56,7 +56,6 @@ import { EmployeeImportResponseDto } from './dto/employee-import-response.dto';
 import { EmployeeImportActivationModeEnum } from './enums/employee-import-activation-mode.enum';
 import { EmployeeImportBatchStatusEnum } from './enums/employee-import-batch-status.enum';
 import { EmployeeImportModeEnum } from './enums/employee-import-mode.enum';
-import { EmployeeImportNumberModeEnum } from './enums/employee-import-number-mode.enum';
 import { EmployeeImportOutboxEventType } from './enums/employee-import-outbox-event-type.enum';
 import { EmployeeImportRowStatusEnum } from './enums/employee-import-row-status.enum';
 import { EmployeeImportExecutionModeEnum } from './dto/employee-import-confirm.dto';
@@ -2033,8 +2032,6 @@ export class EmployeeImportService {
       validationSummary: this.buildValidationSummary(rows),
       metadata: {
         process_valid_rows_only: dto.process_valid_rows_only ?? true,
-        employee_number_mode:
-          dto.employee_number_mode ?? EmployeeImportNumberModeEnum.GENERATE,
         activation_mode:
           dto.activation_mode ??
           EmployeeImportActivationModeEnum.CREATE_ONBOARDING,
@@ -2718,11 +2715,6 @@ export class EmployeeImportService {
       });
     }
 
-    const numberMode =
-      (this.optionalString(
-        batch.metadata?.employee_number_mode,
-      ) as EmployeeImportNumberModeEnum | null) ??
-      EmployeeImportNumberModeEnum.GENERATE;
     const activationMode =
       (this.optionalString(
         batch.metadata?.activation_mode,
@@ -2734,10 +2726,6 @@ export class EmployeeImportService {
       this.optionalString(normalizedData.probation_end_date) ?? undefined;
 
     return {
-      employee_no:
-        numberMode === EmployeeImportNumberModeEnum.PRESERVE_SOURCE
-          ? (this.optionalString(normalizedData.employee_number) ?? undefined)
-          : undefined,
       first_name: String(normalizedData.first_name),
       middle_name: this.optionalString(normalizedData.middle_name) ?? undefined,
       last_name: String(normalizedData.last_name),
@@ -3845,9 +3833,9 @@ export class EmployeeImportService {
     const sequence = await sequenceRepository.findOne({
       where: { company_id: companyId },
     });
-    if (!sequence) {
+    if (!sequence?.prefix) {
       throw new BadRequestException(
-        'Configure the employee number format before confirming employee imports that create employees.',
+        'Set the Employee Number Prefix in company setup before confirming an import that creates employees.',
       );
     }
   }
@@ -3891,11 +3879,6 @@ export class EmployeeImportService {
   ): EmployeeImportPreviewRequestDto {
     return {
       import_mode: batch.importMode,
-      employee_number_mode:
-        (this.optionalString(
-          batch.metadata?.employee_number_mode,
-        ) as EmployeeImportNumberModeEnum | null) ??
-        EmployeeImportNumberModeEnum.GENERATE,
       activation_mode:
         (this.optionalString(
           batch.metadata?.activation_mode,
@@ -4073,16 +4056,6 @@ export class EmployeeImportService {
     actor: AuthenticatedUser,
     dto: EmployeeImportPreviewRequestDto,
   ): void {
-    if (
-      dto.employee_number_mode ===
-        EmployeeImportNumberModeEnum.PRESERVE_SOURCE &&
-      !hasPermission(actor.permissions, 'employees:override-number')
-    ) {
-      throw new ForbiddenException(
-        'You are not allowed to keep employee numbers from the file. Choose "Generate new numbers", or ask an administrator for the employees:override-number permission.',
-      );
-    }
-
     if (
       dto.activation_mode ===
         EmployeeImportActivationModeEnum.MIGRATE_AS_ACTIVE &&

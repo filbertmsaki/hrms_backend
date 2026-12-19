@@ -34,7 +34,6 @@ import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user
 import { resolveAuditContext } from '../../../common/request-context/request-context';
 import type { AuditRequestContext } from '../../../common/interfaces/audit-request-context.interface';
 import { hashPassword } from '../../../common/utils/hash.util';
-import { hasPermission } from '../../../common/utils/permission.util';
 import { normalizeTanzaniaOrUgandaPhone } from '../../../common/utils/tanzania-phone.util';
 import { taxIdentificationDigits } from '../../../common/utils/tax-identification.util';
 import { lockPayrollLifecycle } from '../payroll/services/payroll-change-window';
@@ -160,6 +159,7 @@ import { ProfileImageSourceEnum } from './enums/profile-image-source.enum';
 import { EmployeeAssignmentService } from './employee-assignment.service';
 import { EmployeeLifecycleService } from './employee-lifecycle.service';
 import { EmployeeNumberService } from './employee-number.service';
+import { employeeNumberMatches } from './employee-number-lookup';
 import { looksMasked } from '../../../common/crypto/field-encryption';
 
 type EmployeeMutationDto = CreateEmployeeDto | UpdateEmployeeDto;
@@ -1475,7 +1475,7 @@ export class EmployeesService {
   private async resolveCompanyMembershipForEmployeeCreation(
     companyId: number,
     createEmployeeDto: CreateEmployeeDto,
-    manager?: EntityManager,
+    manager: EntityManager,
     roleAssignment?: {
       roleIds: number[];
       roleScopes?: Record<number, RoleAssignmentScopeDto>;
@@ -1501,15 +1501,13 @@ export class EmployeesService {
     // Serialise concurrent registrations for the same email/phone until this
     // transaction commits, so the second one finds and reuses the new user
     // instead of failing on the unique constraint.
-    if (manager) {
-      for (const lockKey of [
-        `user-email:${email.trim().toLowerCase()}`,
-        `user-phone:${phone}`,
-      ].sort()) {
-        await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-          lockKey,
-        ]);
-      }
+    for (const lockKey of [
+      `user-email:${email.trim().toLowerCase()}`,
+      `user-phone:${phone}`,
+    ].sort()) {
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        lockKey,
+      ]);
     }
 
     // Emails are matched case-insensitively: not every path that creates
@@ -1622,70 +1620,6 @@ export class EmployeesService {
     }
 
     return employee;
-  }
-
-  private async generateNextEmployeeNo(
-    companyId: number,
-    manager?: EntityManager,
-  ): Promise<string> {
-    const repository = this.getEmployeeRepository(manager);
-    const databaseType = this.dataSource.options.type;
-    const numericPatternCondition =
-      databaseType === 'postgres'
-        ? "employee.employee_no ~ '^[0-9]+$'"
-        : "employee.employee_no REGEXP '^[0-9]+$'";
-    const numericCastExpression =
-      databaseType === 'postgres'
-        ? 'MAX(CAST(employee.employee_no AS INTEGER))'
-        : 'MAX(CAST(employee.employee_no AS UNSIGNED))';
-
-    const result = await repository
-      .createQueryBuilder('employee')
-      .innerJoin('employee.company_user', 'membership')
-      .where('membership.company_id = :companyId', { companyId })
-      .andWhere(numericPatternCondition)
-      .select(numericCastExpression, 'max')
-      .getRawOne<{ max: number | null }>();
-
-    const nextSeq = result?.max ? result.max + 1 : 1;
-
-    return String(nextSeq).padStart(6, '0');
-  }
-
-  private async assertUniqueEmployeeNumber(
-    companyId: number,
-    employeeNo: string,
-    excludeEmployeeId?: number,
-    manager?: EntityManager,
-  ): Promise<void> {
-    const repository = this.getEmployeeRepository(manager);
-    const qb = repository
-      .createQueryBuilder('employee')
-      .innerJoin('employee.company_user', 'membership')
-      .where('membership.company_id = :companyId', { companyId })
-      .andWhere('employee.employee_no = :employeeNo', { employeeNo });
-
-    if (excludeEmployeeId) {
-      qb.andWhere('employee.id != :employeeId', {
-        employeeId: excludeEmployeeId,
-      });
-    }
-
-    const existing = await qb.getOne();
-    if (existing) {
-      throw new ConflictException(
-        `Employee number "${employeeNo}" already exists in this company`,
-      );
-    }
-  }
-
-  private normalizeOptionalEmployeeNumber(value: string | null | undefined) {
-    if (typeof value !== 'string') {
-      return undefined;
-    }
-
-    const normalized = value.trim();
-    return normalized.length > 0 ? normalized : undefined;
   }
 
   private normalizeDepartmentInputs(
@@ -2390,7 +2324,6 @@ export class EmployeesService {
     const payload: Partial<Employee> = {};
 
     const directFields: Array<keyof Employee> = [
-      'employee_no',
       'first_name',
       'middle_name',
       'last_name',
@@ -3047,8 +2980,6 @@ export class EmployeesService {
     const lifecycleFields = dto as Partial<
       Pick<Employee, 'employment_status' | 'exit_date' | 'exit_reason'>
     >;
-    const numberedFields = dto as { employee_no?: string | null };
-
     const normalizedStatus = this.normalizeStatusFields({
       employment_status: lifecycleFields.employment_status,
       exit_date: lifecycleFields.exit_date,
@@ -3155,26 +3086,9 @@ export class EmployeesService {
           )
         : null;
 
-    const normalizedEmployeeNo = this.normalizeOptionalEmployeeNumber(
-      numberedFields.employee_no,
-    );
-
-    if ('employee_no' in dto && normalizedEmployeeNo) {
-      await this.assertUniqueEmployeeNumber(
-        companyId,
-        normalizedEmployeeNo,
-        employee.id || undefined,
-        manager,
-      );
-    }
-
     const payload = this.buildEmployeeEntityPayload(
       {
         ...dto,
-        employee_no:
-          'employee_no' in dto
-            ? normalizedEmployeeNo
-            : numberedFields.employee_no,
         ...normalizedStatus,
       },
       branch,
@@ -3772,29 +3686,10 @@ export class EmployeesService {
         throw new ConflictException('Position headcount is full');
     }
 
-    const requestedEmployeeNo = this.normalizeOptionalEmployeeNumber(
-      createEmployeeDto.employee_no,
+    const employeeNo = await this.employeeNumberService.allocateNext(
+      companyId,
+      manager,
     );
-    let employeeNo: string;
-
-    if (requestedEmployeeNo) {
-      if (!hasPermission(actor.permissions, 'employees:override-number')) {
-        throw new ForbiddenException(
-          'Manual employee numbers require the employees:override-number permission',
-        );
-      }
-
-      employeeNo = await this.employeeNumberService.reserveImportedNumber(
-        companyId,
-        requestedEmployeeNo,
-        manager,
-      );
-    } else {
-      employeeNo = await this.employeeNumberService.allocateNext(
-        companyId,
-        manager,
-      );
-    }
 
     const employee = this.getEmployeeRepository(manager).create({
       company_id: companyId,
@@ -4652,11 +4547,15 @@ export class EmployeesService {
       ? sortBy
       : 'created_at';
     const direction = sortOrder === SortDirection.ASC ? 'ASC' : 'DESC';
+    const sortExpression =
+      safeSortBy === 'employee_no'
+        ? "substring(employee.employee_no FROM '[0-9]+$')::numeric"
+        : `employee.${safeSortBy}`;
     const skip = (page - 1) * limit;
 
     const total = await qb.clone().getCount();
     const rows = await qb
-      .orderBy(`employee.${safeSortBy}`, direction)
+      .orderBy(sortExpression, direction)
       .addOrderBy('employee.id', 'DESC')
       .offset(skip)
       .limit(limit)
@@ -4692,6 +4591,19 @@ export class EmployeesService {
       data: resolvedRows.map((row) => EmployeeListResponseDto.fromRow(row)),
       meta: buildPaginationMeta(total, resolvedRows.length, limit, page),
     };
+  }
+
+  async findByNumber(
+    companyId: number,
+    employeeNumber: string,
+    actor: AuthenticatedUser,
+  ) {
+    const [employee] = await this.dataSource.query<{ id: number }[]>(
+      `SELECT e.id FROM employees e WHERE e.company_id=$1 AND ${employeeNumberMatches('e', '$2')}`,
+      [companyId, employeeNumber.trim()],
+    );
+    if (!employee) throw new NotFoundException('Employee not found');
+    return this.findOne(companyId, employee.id, actor);
   }
 
   async findOne(

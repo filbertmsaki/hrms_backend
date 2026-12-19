@@ -11,6 +11,7 @@ import {
 import { AuthGuard } from '@nestjs/passport';
 import { Type } from 'class-transformer';
 import {
+  IsBoolean,
   IsDateString,
   IsIn,
   IsInt,
@@ -61,6 +62,7 @@ export class DecideIntercompanyHandoffDto {
   @IsInt()
   @Min(1)
   receiving_employee_id?: number;
+  @IsOptional() @IsBoolean() register_receiving_employee?: boolean;
   @IsOptional() @IsString() @MaxLength(200) legal_employer_reference?: string;
   @IsOptional()
   @Type(() => Number)

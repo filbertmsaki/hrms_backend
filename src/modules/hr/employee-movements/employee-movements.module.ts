@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Employee } from '../employees/entities/employee.entity';
+import { EmployeesModule } from '../employees/employees.module';
 import { EmployeeBranchAssignment } from '../employees/entities/employee-branch-assignment.entity';
 import { EmployeeDepartmentAssignmentHistory } from '../employees/entities/employee-department-assignment-history.entity';
 import { EmployeeDepartment } from '../employees/entities/employee-department.entity';
@@ -70,6 +71,7 @@ import { SalaryProgressionScheduleService } from './services/salary-progression-
     EmploymentHistoryModule,
     FilesModule,
     CompaniesModule,
+    EmployeesModule,
     ActionInboxModule,
   ],
   controllers: [EmployeeMovementsController, IntercompanyEmploymentController],

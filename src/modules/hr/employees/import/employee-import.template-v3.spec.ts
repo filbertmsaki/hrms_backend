@@ -62,7 +62,7 @@ const actor: AuthenticatedUser = {
   companyId: 10,
   companyMembershipId: 33,
   roles: [],
-  permissions: ['employees:change-status', 'employees:override-number'],
+  permissions: ['employees:change-status'],
 };
 
 function buildReferences(overrides: Record<string, unknown> = {}) {
@@ -510,9 +510,7 @@ describe('EmployeeImportService (v3 template regressions)', () => {
         }),
       ]);
 
-      await preview(buffer, {
-        dto: { employee_number_mode: 'PRESERVE_SOURCE' },
-      });
+      await preview(buffer);
       const [first, second] = previewRows;
 
       expect(first.normalizedData.phone).toBe('0712345678');
@@ -537,7 +535,6 @@ describe('EmployeeImportService (v3 template regressions)', () => {
 
       await preview(Buffer.from(csv), {
         fileName: 'employees.csv',
-        dto: { employee_number_mode: 'PRESERVE_SOURCE' },
       });
       const row = previewRows[0];
 
@@ -873,14 +870,12 @@ describe('EmployeeImportService (v3 template regressions)', () => {
       const rows = [
         validateRow(
           validRow({ employee_number: 'E-1', manager_employee_number: 'e-2' }),
-          { employee_number_mode: 'PRESERVE_SOURCE' },
         ),
         validateRow(
           validRow({
             email: 'boss@example.com',
             employee_number: 'E-2',
           }),
-          { employee_number_mode: 'PRESERVE_SOURCE' },
         ),
         validateRow(
           validRow({
@@ -888,7 +883,6 @@ describe('EmployeeImportService (v3 template regressions)', () => {
             employee_number: 'E-3',
             manager_employee_number: 'E-99',
           }),
-          { employee_number_mode: 'PRESERVE_SOURCE' },
         ),
       ];
       rows.forEach((row: any, index) => (row.rowNumber = index + 2));

@@ -31,6 +31,7 @@ import { UpdateUserDto } from './dtos/update-user.dto';
 import { UpdateDashboardCardStyleDto } from './dtos/update-dashboard-card-style.dto';
 import { UserProfileDto } from './dtos/user-profile-dto';
 import { User } from './entities/user.entity';
+import { allocateUserNumber } from './user-number';
 import { createEmployeeImportPlaceholderEmail } from './employee-import-placeholder-email.util';
 import { DefaultAvatarsService } from '../hr/default-avatars/default-avatars.service';
 import { Employee } from '../hr/employees/entities/employee.entity';
@@ -409,29 +410,8 @@ export class UsersService {
       : randomBytes(24).toString('base64url');
   }
 
-  async generateUserNo(manager?: EntityManager): Promise<string> {
-    const repository = manager?.getRepository(User) ?? this.userRepository;
-    const year = new Date().getFullYear();
-    const prefix = `USER-${year}-`;
-
-    const qb = repository
-      .createQueryBuilder('user')
-      .where('user.user_no LIKE :prefix', { prefix: `${prefix}%` })
-      .orderBy('user.user_no', 'DESC')
-      .limit(1);
-
-    const lastUser = await qb.getOne();
-
-    let nextNumber = 1;
-    if (lastUser?.user_no) {
-      const numPart = lastUser.user_no.substring(prefix.length);
-      const parsed = Number(numPart);
-      if (!isNaN(parsed)) {
-        nextNumber = parsed + 1;
-      }
-    }
-
-    return `${prefix}${String(nextNumber).padStart(5, '0')}`;
+  generateUserNo(manager: EntityManager): Promise<string> {
+    return allocateUserNumber(manager);
   }
 
   private async generateImportPlaceholderPhone(
@@ -467,10 +447,13 @@ export class UsersService {
     },
     manager?: EntityManager,
   ): Promise<EmployeeImportAccountResult> {
-    const repository = manager?.getRepository(User) ?? this.userRepository;
-    const membershipRepository =
-      manager?.getRepository(CompanyUser) ??
-      this.userRepository.manager.getRepository(CompanyUser);
+    if (!manager) {
+      return this.userRepository.manager.transaction((transaction) =>
+        this.ensureEmployeeImportAccount(companyId, input, transaction),
+      );
+    }
+    const repository = manager.getRepository(User);
+    const membershipRepository = manager.getRepository(CompanyUser);
 
     const realEmail = input.email?.trim().toLowerCase() || null;
     let user = realEmail
@@ -653,19 +636,17 @@ export class UsersService {
 
     const mustSetPassword = !(await this.hasAdminRole(roleIds));
     const hashedPassword = await hashPassword(password);
-    const user = this.userRepository.create({
-      ...userData,
-      password: hashedPassword,
-      user_no: userData.user_no ?? (await this.generateUserNo()),
-      status: userData.status ?? 'active',
-      user_type: 'COMPANY_USER',
-      is_email_verified: false,
-      must_set_password: mustSetPassword,
-    });
-
     const { account, membership } =
       await this.userRepository.manager.transaction(async (manager) => {
-        const account = await manager.getRepository(User).save(user);
+        const account = await manager.getRepository(User).save({
+          ...userData,
+          password: hashedPassword,
+          user_no: userData.user_no ?? (await this.generateUserNo(manager)),
+          status: userData.status ?? 'active',
+          user_type: 'COMPANY_USER',
+          is_email_verified: false,
+          must_set_password: mustSetPassword,
+        });
         const membership = await this.companiesService.addUserToCompany(
           account.id,
           companyId,

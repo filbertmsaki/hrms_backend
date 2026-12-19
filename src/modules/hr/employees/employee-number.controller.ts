@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Put, Req, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import type { Request } from 'express';
+import { companyPermissionDecision } from '../../../common/authorization/company-action-authorization';
 import { CurrentAuditContext } from '../../../common/decorators/audit-request-context.decorator';
 import { Permissions } from '../../../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
@@ -32,8 +33,13 @@ export class EmployeeNumberController {
     @CurrentAuditContext() context: AuditRequestContext,
     @Body() dto: ConfigureEmployeeNumberDto,
   ) {
+    const { companyId } = companyPermissionDecision(
+      request.user,
+      [['employee_numbering:update']],
+      'company',
+    );
     return this.employeeNumberService.configure(
-      request.user.companyId!,
+      companyId,
       dto,
       request.user,
       context,

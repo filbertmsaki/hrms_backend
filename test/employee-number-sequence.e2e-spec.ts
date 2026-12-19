@@ -15,6 +15,8 @@ import { CompanyUser } from '../src/modules/companies/entities/company-user.enti
 import { CompanyUserPermission } from '../src/modules/companies/entities/company-user-permission.entity';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { EmployeeNumberSequence } from '../src/modules/hr/employees/entities/employee-number-sequence.entity';
+import { EmployeeNumberService } from '../src/modules/hr/employees/employee-number.service';
+import { EmploymentStatusEnum } from '../src/modules/hr/employees/enums/employment-status.enum';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
 import { User } from '../src/modules/users/entities/user.entity';
 import { createE2eApp } from './helpers/create-e2e-app';
@@ -58,6 +60,10 @@ describe('Employee number sequence (e2e, real Postgres)', () => {
       await dataSource
         .getRepository(EmployeeNumberSequence)
         .delete({ company_id: companyId });
+      await dataSource.query(
+        'DELETE FROM employee_number_prefixes WHERE company_id=$1',
+        [companyId],
+      );
       await dataSource.query(
         'DELETE FROM company_users WHERE company_id = $1',
         [companyId],
@@ -127,6 +133,7 @@ describe('Employee number sequence (e2e, real Postgres)', () => {
     const requiredPermissionNames = [
       'employee_numbering:read',
       'employee_numbering:update',
+      'employee_movements:intercompany-review',
       'employees:create',
       'employees:read',
       'data_scope:company',
@@ -142,6 +149,7 @@ describe('Employee number sequence (e2e, real Postgres)', () => {
         dataSource.getRepository(CompanyUserPermission).create({
           company_user_id: companyUserId,
           permission_id: permission.id,
+          scope_type: 'company',
         }),
       );
     }
@@ -197,46 +205,242 @@ describe('Employee number sequence (e2e, real Postgres)', () => {
     return response.body as { id: number; employee_no: string };
   }
 
-  it('generates sequential employee numbers with the configured company prefix', async () => {
+  it('allocates concurrent registrations, retains the sequence on prefix changes and grows past four digits', async () => {
     const token = await login();
-
-    await request(app.getHttpServer() as App)
-      .put('/api/employee-numbering')
-      .set('Authorization', `Bearer ${token}`)
-      .send({
-        prefix: 'AICL',
-        padding: 3,
-        next_number: 1,
-      })
-      .expect(200);
-
-    const firstEmployee = await createEmployee(token, {
-      firstName: 'Amina',
-      lastName: 'One',
-      emailAddress: `amina.one.${Date.now()}@example.com`,
-      phone: '+255712000001',
-    });
-    const secondEmployee = await createEmployee(token, {
-      firstName: 'Neema',
-      lastName: 'Two',
-      emailAddress: `neema.two.${Date.now()}@example.com`,
-      phone: '+255712000002',
-    });
-
-    expect(firstEmployee.employee_no).toBe('AICL/001');
-    expect(secondEmployee.employee_no).toBe('AICL/002');
-
-    const numberingResponse = await request(app.getHttpServer() as App)
+    const api = request(app.getHttpServer() as App);
+    await api
       .get('/api/employee-numbering')
       .set('Authorization', `Bearer ${token}`)
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).toMatchObject({ prefix: null, next_number: '1' }),
+      );
+    await api
+      .put('/api/employee-numbering')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ prefix: 'Test /' })
+      .expect(400);
+    await api
+      .post('/api/employees')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        first_name: 'Number',
+        last_name: 'Required',
+        gender: 'female',
+        contacts: [
+          {
+            contact_type: 'work',
+            email: 'unconfigured.fixture@example.com',
+            phone_number: '+255712000000',
+            is_primary: true,
+          },
+        ],
+      })
+      .expect(400)
+      .expect(({ body }) =>
+        expect(body.message).toContain('Employee Number Prefix'),
+      );
+    await api
+      .put('/api/employee-numbering')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ prefix: 'sample' })
       .expect(200);
 
-    expect(numberingResponse.body).toEqual(
-      expect.objectContaining({
-        prefix: 'AICL',
-        padding: 3,
-        next_number: 3,
+    const [firstEmployee, secondEmployee] = await Promise.all([
+      createEmployee(token, {
+        firstName: 'Amina',
+        lastName: 'One',
+        emailAddress: `amina.one.${Date.now()}@example.com`,
+        phone: '+255712000001',
       }),
+      createEmployee(token, {
+        firstName: 'Neema',
+        lastName: 'Two',
+        emailAddress: `neema.two.${Date.now()}@example.com`,
+        phone: '+255712000002',
+      }),
+    ]);
+    expect(
+      [firstEmployee.employee_no, secondEmployee.employee_no].sort(),
+    ).toEqual(['SAMPLE-0001', 'SAMPLE-0002']);
+    await api
+      .put('/api/employee-numbering')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ prefix: 'future' })
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).toMatchObject({ prefix: 'FUTURE', next_number: '3' }),
+      );
+    expect(
+      (
+        await dataSource
+          .getRepository(Employee)
+          .findOneByOrFail({ id: firstEmployee.id })
+      ).employee_no,
+    ).toBe(firstEmployee.employee_no);
+    await dataSource.query(
+      'INSERT INTO employee_number_history (company_id,employee_id,previous_number,employee_number) VALUES ($1,$2,$3,$4)',
+      [companyId, firstEmployee.id, 'SOURCE/001', firstEmployee.employee_no],
     );
+    await api
+      .get('/api/employees/by-number/SOURCE%2F001')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).toMatchObject({
+          id: firstEmployee.id,
+          employee_no: firstEmployee.employee_no,
+        }),
+      );
+    await dataSource.getRepository(Employee).update(firstEmployee.id, {
+      employment_status: EmploymentStatusEnum.TERMINATED,
+    });
+    await dataSource.getRepository(Employee).delete(secondEmployee.id);
+    const numbering = app.get(EmployeeNumberService);
+    await expect(
+      dataSource.transaction(async (manager) => {
+        expect(await numbering.allocateNext(companyId, manager)).toBe(
+          'FUTURE-0003',
+        );
+        throw new Error('Rollback registration');
+      }),
+    ).rejects.toThrow('Rollback registration');
+    await api
+      .get('/api/employee-numbering')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).toMatchObject({ prefix: 'FUTURE', next_number: '3' }),
+      );
+    await dataSource
+      .getRepository(EmployeeNumberSequence)
+      .update({ company_id: companyId }, { next_number: '9999' });
+    const numbers = await dataSource.transaction(async (manager) => [
+      await numbering.allocateNext(companyId, manager),
+      await numbering.allocateNext(companyId, manager),
+    ]);
+    expect(numbers).toEqual(['FUTURE-9999', 'FUTURE-10000']);
+    const other = await dataSource.getRepository(Company).save({
+      name: `Separate sequence ${companyId}`,
+      slug: `separate-number-${companyId}`,
+      status: 'active',
+    });
+    try {
+      await expect(
+        dataSource.transaction((manager) =>
+          numbering.allocateNext(other.id, manager),
+        ),
+      ).rejects.toThrow('Employee Number Prefix');
+      await dataSource.query(
+        'INSERT INTO employee_number_prefixes (company_id,prefix) VALUES ($1,$2)',
+        [other.id, 'OTHER'],
+      );
+      await dataSource
+        .getRepository(EmployeeNumberSequence)
+        .insert({ company_id: other.id, prefix: 'OTHER' });
+      await expect(
+        dataSource.transaction((manager) =>
+          numbering.allocateNext(other.id, manager),
+        ),
+      ).resolves.toBe('OTHER-0001');
+      await expect(
+        dataSource.query(
+          'INSERT INTO employee_number_prefixes (company_id,prefix) VALUES ($1,$2)',
+          [other.id, 'SAMPLE'],
+        ),
+      ).rejects.toThrow('duplicate key');
+    } finally {
+      await dataSource
+        .getRepository(EmployeeNumberSequence)
+        .delete({ company_id: other.id });
+      await dataSource.query(
+        'DELETE FROM employee_number_prefixes WHERE company_id=$1',
+        [other.id],
+      );
+      await dataSource.getRepository(Company).delete(other.id);
+    }
+  });
+
+  it('assigns a receiving-company number during an intercompany handoff', async () => {
+    const token = await login();
+    const api = request(app.getHttpServer() as App);
+    await api
+      .put('/api/employee-numbering')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ prefix: 'RECEIVE' })
+      .expect(200);
+    const origin = await dataSource.getRepository(Company).save({
+      name: `Origin ${companyId}`,
+      slug: `number-origin-${companyId}`,
+      status: 'active',
+    });
+    const employeeEmail = `number.transfer.${companyId}@example.com`;
+    const person = await dataSource.getRepository(User).save({
+      user_no: `NUMBER-XFER-${companyId}`,
+      phone: `+255766${String(companyId).padStart(6, '0')}`,
+      email: employeeEmail,
+      first_name: 'Transfer',
+      last_name: 'Fixture',
+      password: await hashPassword(password),
+      status: 'active',
+      user_type: 'COMPANY_USER',
+      is_email_verified: true,
+    });
+    createdUserEmails.push(employeeEmail);
+    const membershipRepository = dataSource.getRepository(CompanyUser);
+    const [source] = await membershipRepository.save([
+      { company_id: origin.id, user_id: person.id, status: 'active' },
+      { company_id: companyId, user_id: person.id, status: 'active' },
+    ]);
+    const original = await dataSource.getRepository(Employee).save({
+      company_id: origin.id,
+      company_user_id: source.id,
+      employee_no: 'ORIGIN-0042',
+      first_name: person.first_name,
+      last_name: person.last_name,
+      gender: 'female',
+      employment_status: EmploymentStatusEnum.ACTIVE,
+    });
+    const [{ id }] = await dataSource.query<{ id: number }[]>(
+      `INSERT INTO intercompany_employment_handoffs (source_company_id,receiving_company_id,source_employee_id,
+        mode,status,effective_date,source_employer_reference,requested_by_user_id)
+       VALUES ($1,$2,$3,'SAME_EMPLOYER','SOURCE_APPROVED',current_date,'FIXTURE',$4) RETURNING id`,
+      [origin.id, companyId, original.id, person.id],
+    );
+    try {
+      const response = await api
+        .post(`/api/intercompany-employment-handoffs/${id}/decisions`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          action: 'ACCEPT_RECEIVING',
+          register_receiving_employee: true,
+          legal_employer_reference: 'FIXTURE',
+          evidence_reference: 'Verified transfer',
+        })
+        .expect(201);
+      const receivingId = response.body.employee_id as number;
+      createdEmployeeIds.push(receivingId);
+      await expect(
+        dataSource.getRepository(Employee).findOneByOrFail({ id: receivingId }),
+      ).resolves.toMatchObject({
+        employee_no: 'RECEIVE-0001',
+        company_id: companyId,
+        employment_status: EmploymentStatusEnum.ONBOARDING,
+      });
+      await expect(
+        dataSource.getRepository(Employee).findOneByOrFail({ id: original.id }),
+      ).resolves.toMatchObject({
+        employee_no: 'ORIGIN-0042',
+        company_id: origin.id,
+      });
+    } finally {
+      await dataSource.query(
+        'DELETE FROM intercompany_employment_handoffs WHERE id=$1',
+        [id],
+      );
+      await dataSource.getRepository(Employee).delete(original.id);
+      await membershipRepository.delete(source.id);
+      await dataSource.getRepository(Company).delete(origin.id);
+    }
   });
 });

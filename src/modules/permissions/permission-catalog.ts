@@ -691,12 +691,6 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
       'Allow applying exit-related employee statuses outside the offboarding workflow',
   },
   {
-    name: 'employees:override-number',
-    displayName: 'Override employee number',
-    description:
-      'Allow manually supplying or reserving employee numbers during approved migration operations',
-  },
-  {
     name: 'employee_numbering:read',
     displayName: 'Read employee numbering',
     description:
@@ -706,7 +700,7 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     name: 'employee_numbering:update',
     displayName: 'Update employee numbering',
     description:
-      'Allow configuring company employee-number prefixes, padding and next sequence values',
+      'Allow configuring the employee number prefix for the active company',
   },
   {
     name: 'employee_assignments:read',

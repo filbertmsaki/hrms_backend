@@ -45,7 +45,7 @@ Headers are Title Case. Matching ignores case, spaces, underscores, punctuation 
 | 7 | Email | Email **or** Phone | Valid email, unique in the file; it is the sign-in | amina.mollel@example.co.tz | user login + work contact |
 | 8 | Phone Number | Email **or** Phone | Digits, may start with +; Text cell | +255712345678 | work contact |
 | **Job details** ||||||
-| 9 | Employee Number | Optional | Text, max 50. Saved only with "Keep numbers from the file"; also used to match existing employees and managers | ALC-0142 | `employees.employee_no` |
+| 9 | Employee Number | Optional | Text, max 50. Use the current employee number to match existing employees or to reference a manager in the file. The system assigns the number for new employees. | ALC-0142 | Employee lookup |
 | 10 | Hire Date | **Required** (new employees) | DD/MM/YYYY, today or earlier | 01/03/2021 | `employees.hire_date`; start of the default work schedule |
 | 11 | Probation End Date | Optional | DD/MM/YYYY, after the Hire Date, at most `PROBATION_MAX_TOTAL_DAYS` (365) days from it; new employees only | 31/08/2026 | `employees.probation_*`, `confirmation_due_date` |
 | 12 | Branch | **Required** (new employees) | Code from the Branches sheet | HQ | `employees.primary_branch_id` |
@@ -163,12 +163,11 @@ ledger call, Probation End Date, and the schema-version guard.
 
 ## 8. Import options (frontend)
 
-Step 2 of the wizard has two new options. Before this change the screen never sent them, so every import ran as
-onboarding with generated numbers:
+Step 2 of the wizard asks whether the employees are new hires or existing staff:
 - **Employees are:** "New hires (onboarding)" (default) or "Existing staff (Active)". Active needs the
   `employees:change-status` permission. Annual Leave Balance is imported only with Active.
-- **Employee numbers:** "Generate new numbers" (default) or "Keep numbers from the file". Keeping them needs the
-  `employees:override-number` permission.
+
+New employees receive numbers from the company sequence. Configure **Employee Number Prefix** under **Structure → Employee numbering** before importing new employees. [Employee numbering](employee-numbering.md)
 
 The preview shows file warnings (ignored columns) in an amber notice above the rows, issue labels use the template
 header, and the device summary under each name is replaced by the annual leave days, when given.

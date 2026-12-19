@@ -694,6 +694,20 @@ export class EmployeesController {
     );
   }
 
+  @Get('by-number/:employeeNumber')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:read')
+  findByNumber(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('employeeNumber') employeeNumber: string,
+  ) {
+    return this.employeesService.findByNumber(
+      req.user.companyId!,
+      employeeNumber,
+      req.user,
+    );
+  }
+
   @Get(':id')
   @UseGuards(PermissionsGuard)
   @Permissions('employees:read')

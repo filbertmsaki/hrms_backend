@@ -51,6 +51,7 @@ import {
 } from './role-conflicts';
 import { CompanyUserPermission } from './entities/company-user-permission.entity';
 import { initializeCompany } from './company-initialization';
+import { allocateUserNumber } from '../users/user-number';
 import { AddCompanyUserDto } from './dtos/add-company-user.dto';
 import { AssignCompanyUserPermissionDto } from './dtos/assign-company-user-permission.dto';
 import { UpdateCompanyDto } from './dtos/update-company.dto';
@@ -480,25 +481,6 @@ export class CompaniesService {
     };
   }
 
-  private async generateUserNo(manager?: EntityManager): Promise<string> {
-    const repository = this.getUserRepository(manager);
-    const year = new Date().getFullYear();
-    const prefix = `USER-${year}-`;
-
-    const lastUser = await repository
-      .createQueryBuilder('user')
-      .where('user.user_no LIKE :prefix', { prefix: `${prefix}%` })
-      .orderBy('user.user_no', 'DESC')
-      .limit(1)
-      .getOne();
-
-    const nextNumber = lastUser?.user_no
-      ? Number(lastUser.user_no.substring(prefix.length)) + 1
-      : 1;
-
-    return `${prefix}${String(nextNumber || 1).padStart(5, '0')}`;
-  }
-
   async createCompany(
     name: string,
     requestedSlug?: string,
@@ -618,7 +600,7 @@ export class CompaniesService {
         manager,
       );
       const hashedPassword = await hashPassword(admin_password);
-      const userNo = await this.generateUserNo(manager);
+      const userNo = await allocateUserNumber(manager);
 
       const administrator = await userRepository.save(
         userRepository.create({

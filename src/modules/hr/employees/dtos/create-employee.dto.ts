@@ -34,23 +34,6 @@ import { EmployeeConfirmationStatusEnum } from '../enums/employee-confirmation-s
 import { ProfileImageSourceEnum } from '../enums/profile-image-source.enum';
 
 export class CreateEmployeeDto {
-  @ApiPropertyOptional({
-    description:
-      'System generated. Only approved migration operations may supply this value.',
-    example: '00001',
-  })
-  @Transform(({ value }: TransformFnParams): unknown => {
-    if (typeof value !== 'string') {
-      return value;
-    }
-
-    const normalized = value.trim();
-    return normalized.length > 0 ? normalized : undefined;
-  })
-  @IsString()
-  @IsOptional()
-  employee_no?: string;
-
   @IsString()
   @IsNotEmpty()
   first_name: string;

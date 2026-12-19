@@ -2,7 +2,6 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
-  NotFoundException,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
@@ -12,56 +11,32 @@ import { SecurityEventOutcome } from '../../security/enums/security-event-outcom
 import { SecurityEventType } from '../../security/enums/security-event-type.enum';
 import { SecurityEventsService } from '../../security/security-events.service';
 import { ConfigureEmployeeNumberDto } from './dtos/configure-employee-number.dto';
-import { Employee } from './entities/employee.entity';
 import { EmployeeNumberSequence } from './entities/employee-number-sequence.entity';
+
+export const EMPLOYEE_NUMBER_PREFIX = /^[A-Za-z0-9]{2,20}$/;
+
+export function formatEmployeeNumber(prefix: string, number: number | string) {
+  return `${prefix}-${String(number).padStart(4, '0')}`;
+}
 
 @Injectable()
 export class EmployeeNumberService {
   constructor(
-    @InjectDataSource()
-    private readonly dataSource: DataSource,
+    @InjectDataSource() private readonly dataSource: DataSource,
     @InjectRepository(EmployeeNumberSequence)
-    private readonly sequenceRepository: Repository<EmployeeNumberSequence>,
-    @InjectRepository(Employee)
-    private readonly employeeRepository: Repository<Employee>,
+    private readonly sequences: Repository<EmployeeNumberSequence>,
     private readonly securityEventsService: SecurityEventsService,
   ) {}
 
-  private normalizePrefix(prefix: string): string {
-    return prefix.trim().toUpperCase();
-  }
-
-  private buildEmployeeNumberFormat(
-    sequence: Pick<EmployeeNumberSequence, 'prefix' | 'padding'>,
-  ): string {
-    const paddedNumber = '0'.repeat(sequence.padding);
-    return sequence.prefix
-      ? `${sequence.prefix}/${paddedNumber}`
-      : paddedNumber;
-  }
-
-  private formatEmployeeNumber(
-    sequence: Pick<EmployeeNumberSequence, 'prefix' | 'padding'>,
-    number: number,
-  ): string {
-    const paddedNumber = String(number).padStart(sequence.padding, '0');
-    return sequence.prefix
-      ? `${sequence.prefix}/${paddedNumber}`
-      : paddedNumber;
-  }
-
-  async getConfiguration(companyId: number): Promise<EmployeeNumberSequence> {
-    const configuration = await this.sequenceRepository.findOne({
-      where: { company_id: companyId },
-    });
-
-    if (!configuration) {
-      throw new NotFoundException(
-        'Employee number configuration has not been created for this company',
-      );
-    }
-
-    return configuration;
+  async getConfiguration(companyId: number) {
+    const settings = await this.sequences.findOneBy({ company_id: companyId });
+    return {
+      id: settings?.id ?? null,
+      company_id: companyId,
+      prefix: settings?.prefix ?? null,
+      next_number: settings?.next_number ?? '1',
+      updated_at: settings?.updated_at ?? null,
+    };
   }
 
   async configure(
@@ -69,52 +44,30 @@ export class EmployeeNumberService {
     dto: ConfigureEmployeeNumberDto,
     actor: AuthenticatedUser,
     context: AuditRequestContext,
-  ): Promise<EmployeeNumberSequence> {
-    const normalizedPrefix = this.normalizePrefix(dto.prefix);
-
+  ) {
+    if (!EMPLOYEE_NUMBER_PREFIX.test(dto.prefix)) {
+      throw new BadRequestException(
+        'Enter a prefix of 2–20 letters or digits.',
+      );
+    }
     return this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(EmployeeNumberSequence);
-      let configuration = await repository
-        .createQueryBuilder('sequence')
-        .setLock('pessimistic_write')
-        .where('sequence.company_id = :companyId', { companyId })
-        .getOne();
-
-      if (!configuration) {
-        configuration = repository.create({
-          company_id: companyId,
-          prefix: normalizedPrefix,
-          padding: dto.padding ?? 3,
-          next_number: dto.next_number ?? 1,
-          updated_by_company_user_id: actor.companyMembershipId ?? null,
-        });
-
-        return repository.save(configuration);
-      }
-
-      if (
-        dto.next_number !== undefined &&
-        dto.next_number < configuration.next_number
-      ) {
-        throw new BadRequestException(
-          `next_number cannot be reduced below ${configuration.next_number}`,
-        );
-      }
-
-      const oldValues = {
-        prefix: configuration.prefix,
-        padding: configuration.padding,
-        next_number: configuration.next_number,
-      };
-
-      configuration.prefix = normalizedPrefix;
-      configuration.padding = dto.padding ?? configuration.padding;
-      configuration.next_number = dto.next_number ?? configuration.next_number;
-      configuration.updated_by_company_user_id =
-        actor.companyMembershipId ?? null;
-
-      const saved = await repository.save(configuration);
-
+      await manager.query(
+        `INSERT INTO employee_number_sequences (company_id) VALUES ($1)
+         ON CONFLICT (company_id) DO NOTHING`,
+        [companyId],
+      );
+      const settings = await repository.findOneOrFail({
+        where: { company_id: companyId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      const prefix = dto.prefix.toUpperCase();
+      if (settings.prefix === prefix) return settings;
+      await claimEmployeeNumberPrefix(manager, companyId, prefix);
+      const oldValues = { prefix: settings.prefix };
+      settings.prefix = prefix;
+      settings.updated_by_company_user_id = actor.companyMembershipId ?? null;
+      const saved = await repository.save(settings);
       await this.securityEventsService.log(
         {
           eventType: SecurityEventType.EMPLOYEE_NUMBER_CONFIGURATION_UPDATED,
@@ -124,118 +77,56 @@ export class EmployeeNumberService {
           resourceType: 'employee_number_sequence',
           resourceId: saved.id,
           oldValues,
-          newValues: {
-            prefix: saved.prefix,
-            padding: saved.padding,
-            next_number: saved.next_number,
-          },
+          newValues: { prefix },
           context,
         },
         manager,
       );
-
       return saved;
     });
   }
 
-  // Pass the caller's manager so a rolled-back create also rolls back the
-  // number (the sequence row lock is then held until the caller commits).
   async allocateNext(
-    companyId: number,
-    outerManager?: EntityManager,
-  ): Promise<string> {
-    if (outerManager) return this.allocateNextWith(companyId, outerManager);
-    return this.dataSource.transaction('SERIALIZABLE', (manager) =>
-      this.allocateNextWith(companyId, manager),
-    );
-  }
-
-  private async allocateNextWith(
     companyId: number,
     manager: EntityManager,
   ): Promise<string> {
-    {
-      const repository = manager.getRepository(EmployeeNumberSequence);
-      const sequence = await repository
-        .createQueryBuilder('sequence')
-        .setLock('pessimistic_write')
-        .where('sequence.company_id = :companyId', { companyId })
-        .getOne();
-
-      if (!sequence) {
-        throw new BadRequestException(
-          'Configure the employee number format before creating employees',
-        );
-      }
-
-      const allocatedNumber = sequence.next_number;
-      const employeeNumber = this.formatEmployeeNumber(
-        sequence,
-        allocatedNumber,
+    const [allocated] = await manager.query<
+      { prefix: string; number: string }[]
+    >(
+      `WITH allocated AS (
+         UPDATE employee_number_sequences
+         SET next_number=next_number+1, updated_at=now()
+         WHERE company_id=$1 AND prefix IS NOT NULL
+         RETURNING prefix, (next_number-1)::text AS number
+       ) SELECT prefix, number FROM allocated`,
+      [companyId],
+    );
+    if (!allocated) {
+      throw new BadRequestException(
+        'Set the Employee Number Prefix in company setup before registering employees.',
       );
-      sequence.next_number = allocatedNumber + 1;
-
-      await repository.save(sequence);
-      return employeeNumber;
     }
+    return formatEmployeeNumber(allocated.prefix, allocated.number);
   }
+}
 
-  async reserveImportedNumber(
-    companyId: number,
-    employeeNumber: string,
-    outerManager?: EntityManager,
-  ): Promise<string> {
-    const normalized = employeeNumber.trim().toUpperCase();
-
-    const run = async (manager: EntityManager) => {
-      const sequence = await manager
-        .getRepository(EmployeeNumberSequence)
-        .createQueryBuilder('sequence')
-        .setLock('pessimistic_write')
-        .where('sequence.company_id = :companyId', { companyId })
-        .getOne();
-
-      if (!sequence) {
-        throw new BadRequestException(
-          'Employee number configuration is missing',
-        );
-      }
-
-      const pattern = sequence.prefix
-        ? new RegExp(`^${sequence.prefix}/(\\d+)$`)
-        : /^(\d+)$/;
-      const match = normalized.match(pattern);
-      if (!match) {
-        throw new BadRequestException(
-          `Imported employee number must use format ${this.buildEmployeeNumberFormat(sequence)}`,
-        );
-      }
-
-      const numericValue = Number(match[1]);
-      if (!Number.isInteger(numericValue) || numericValue < 1) {
-        throw new BadRequestException('Invalid employee number');
-      }
-
-      const existing = await manager.getRepository(Employee).findOne({
-        where: { company_id: companyId, employee_no: normalized },
-        select: ['id'],
-      });
-
-      if (existing) {
-        throw new ConflictException(
-          `Employee number "${normalized}" already exists`,
-        );
-      }
-
-      if (numericValue >= sequence.next_number) {
-        sequence.next_number = numericValue + 1;
-        await manager.getRepository(EmployeeNumberSequence).save(sequence);
-      }
-
-      return normalized;
-    };
-
-    if (outerManager) return run(outerManager);
-    return this.dataSource.transaction('SERIALIZABLE', run);
+export async function claimEmployeeNumberPrefix(
+  manager: EntityManager,
+  companyId: number,
+  prefix: string,
+) {
+  await manager.query(
+    `INSERT INTO employee_number_prefixes (prefix, company_id) VALUES ($1,$2)
+     ON CONFLICT (prefix) DO NOTHING`,
+    [prefix, companyId],
+  );
+  const [owner] = await manager.query<{ company_id: number }[]>(
+    'SELECT company_id FROM employee_number_prefixes WHERE prefix=$1',
+    [prefix],
+  );
+  if (owner?.company_id !== companyId) {
+    throw new ConflictException(
+      'This employee number prefix is already reserved by another company.',
+    );
   }
 }

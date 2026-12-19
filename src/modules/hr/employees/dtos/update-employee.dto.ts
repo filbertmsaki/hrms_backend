@@ -3,7 +3,6 @@ import { CreateEmployeeDto } from './create-employee.dto';
 import { IsDateString, IsOptional, Matches } from 'class-validator';
 
 class MutableEmployeeProfileDto extends OmitType(CreateEmployeeDto, [
-  'employee_no',
   'employment_status',
   'exit_date',
   'exit_reason',

@@ -44,11 +44,6 @@ const ALLIANCE_OVERRIDES: CompanyTemplateOverrides = {
 const OFFICE_POLICY = 'Standard Office Attendance Policy';
 const LEGACY_OFFICE_POLICY = 'Alliance Standard Attendance Policy';
 
-function positiveInteger(value: string | undefined, fallback: number): number {
-  const parsed = Number.parseInt(value?.trim() ?? '', 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
 /**
  * Alliance Insurance Corporation Limited: company profile, the default
  * templates (active, with Alliance overrides), administrator access,
@@ -72,14 +67,7 @@ export async function seedAlliance(
       ...ALLIANCE_OVERRIDES,
       attendance: { ...ALLIANCE_OVERRIDES.attendance, policyName },
     },
-    employeeNumbering: {
-      prefix: process.env.EMPLOYEE_NUMBER_DEFAULT_PREFIX ?? '',
-      padding: positiveInteger(process.env.EMPLOYEE_NUMBER_DEFAULT_PADDING, 5),
-      nextNumber: positiveInteger(
-        process.env.EMPLOYEE_NUMBER_DEFAULT_NEXT_NUMBER,
-        1,
-      ),
-    },
+    employeeNumberPrefix: process.env.EMPLOYEE_NUMBER_DEFAULT_PREFIX?.trim(),
     dryRun: context.dryRun,
     log: context.log,
   });

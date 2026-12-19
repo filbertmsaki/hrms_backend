@@ -11,6 +11,8 @@ import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user
 import { narrowActorToPermissions } from '../../../common/utils/access-grants.util';
 import { hasPermission } from '../../../common/utils/permission.util';
 import { Company } from '../../companies/entities/company.entity';
+import { CompanyUser } from '../../companies/entities/company-user.entity';
+import { EmployeesService } from '../employees/employees.service';
 import { Employee } from '../employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import { EmploymentHistoryService } from '../employment-history/employment-history.service';
@@ -62,6 +64,7 @@ export class IntercompanyEmploymentService {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly access: HrAccessService,
     private readonly history: EmploymentHistoryService,
+    private readonly employees: EmployeesService,
   ) {}
 
   private scope(actor: AuthenticatedUser, permission: string) {
@@ -118,6 +121,51 @@ export class IntercompanyEmploymentService {
       [company],
     );
     return rows.map((row) => this.view(row, company));
+  }
+
+  private async registerReceivingEmployee(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    row: Handoff,
+  ) {
+    const company = this.scope(actor, 'employees:create');
+    const source = await manager.getRepository(Employee).findOneByOrFail({
+      id: row.source_employee_id,
+      company_id: row.source_company_id,
+    });
+    const memberships = manager.getRepository(CompanyUser);
+    const identity = await memberships.findOneBy({
+      id: source.company_user_id ?? 0,
+      company_id: row.source_company_id,
+    });
+    const destination =
+      identity &&
+      (await memberships.findOneBy({
+        user_id: identity.user_id,
+        company_id: company,
+        status: 'active',
+      }));
+    if (!destination) {
+      throw new BadRequestException(
+        'Add the employee’s existing user account to the receiving company before registering their profile.',
+      );
+    }
+    const { employeeId } = await this.employees.createForCompanyUser(
+      company,
+      destination.id,
+      {
+        first_name: source.first_name,
+        middle_name: source.middle_name ?? undefined,
+        last_name: source.last_name,
+        gender: source.gender,
+        hire_date: row.effective_date,
+      },
+      actor,
+      manager,
+    );
+    return manager
+      .getRepository(Employee)
+      .findOneByOrFail({ company_id: company, id: employeeId });
   }
 
   async submit(actor: AuthenticatedUser, dto: SubmitIntercompanyHandoffDto) {
@@ -311,14 +359,23 @@ export class IntercompanyEmploymentService {
             'The receiving reviewer must act independently.',
           );
         }
-        const target = await manager.getRepository(Employee).findOneBy({
-          id: dto.receiving_employee_id ?? 0,
-          company_id: company,
-        });
         const employer = dto.legal_employer_reference?.trim().toUpperCase();
         if (
-          !target ||
           !employer ||
+          (dto.register_receiving_employee && dto.receiving_employee_id)
+        ) {
+          throw new BadRequestException(
+            'Choose an existing receiving employee or register a new profile, and enter the employer reference.',
+          );
+        }
+        const target = dto.register_receiving_employee
+          ? await this.registerReceivingEmployee(manager, actor, row)
+          : await manager.getRepository(Employee).findOneBy({
+              id: dto.receiving_employee_id ?? 0,
+              company_id: company,
+            });
+        if (
+          !target ||
           (row.mode !== 'SECONDMENT' &&
             row.mode !== 'SAME_EMPLOYER' &&
             target.hire_date !== row.effective_date)
@@ -407,6 +464,9 @@ export class IntercompanyEmploymentService {
           [row.source_company_id, row.source_employee_id],
           [row.receiving_company_id, row.receiving_employee_id!],
         ]) {
+          const employee = await manager
+            .getRepository(Employee)
+            .findOneByOrFail({ company_id: companyId, id: employeeId });
           await this.history.record(
             {
               companyId,
@@ -421,6 +481,7 @@ export class IntercompanyEmploymentService {
               actorCompanyUserId:
                 companyId === company ? actor.companyMembershipId : undefined,
               newValues: {
+                employee_no: employee.employee_no,
                 mode: row.mode,
                 effective_date: row.effective_date,
                 end_date: row.end_date,

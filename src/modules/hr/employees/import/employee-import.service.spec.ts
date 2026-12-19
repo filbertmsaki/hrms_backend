@@ -608,7 +608,11 @@ describe('EmployeeImportService', () => {
     batchRepository.save.mockImplementation(async (value: unknown) => value);
     outboxRepository.create.mockImplementation((value: unknown) => value);
     outboxRepository.save.mockImplementation(async (value: unknown) => value);
-    sequenceRepository.findOne.mockResolvedValue({ id: 1, company_id: 10 });
+    sequenceRepository.findOne.mockResolvedValue({
+      id: 1,
+      company_id: 10,
+      prefix: 'FIXTURE',
+    });
     (
       service as unknown as {
         dataSource: { transaction: jest.Mock };
@@ -753,7 +757,11 @@ describe('EmployeeImportService', () => {
     batchRepository.save.mockImplementation(async (value: unknown) => value);
     outboxRepository.create.mockImplementation((value: unknown) => value);
     outboxRepository.save.mockImplementation(async (value: unknown) => value);
-    sequenceRepository.findOne.mockResolvedValue({ id: 1, company_id: 10 });
+    sequenceRepository.findOne.mockResolvedValue({
+      id: 1,
+      company_id: 10,
+      prefix: 'FIXTURE',
+    });
     (
       service as unknown as {
         dataSource: { transaction: jest.Mock };
@@ -994,7 +1002,7 @@ describe('EmployeeImportService', () => {
     await expect(
       service.confirmImport(10, { preview_token: 'preview-token' }, actor),
     ).rejects.toThrow(
-      'Configure the employee number format before confirming employee imports that create employees.',
+      'Set the Employee Number Prefix in company setup before confirming an import that creates employees.',
     );
     expect(outboxRepository.save).not.toHaveBeenCalled();
   });

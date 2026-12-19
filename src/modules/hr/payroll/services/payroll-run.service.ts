@@ -44,6 +44,7 @@ import {
 } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import { employeePayrollNumber } from '../../employees/employee-payroll-source';
+import { employeeNumberMatches } from '../../employees/employee-number-lookup';
 import { HrAccessService } from '../../shared/hr-access.service';
 import {
   addDaysToDateOnly,
@@ -320,7 +321,7 @@ export class PayrollRunService {
         employees.andWhere('employee.id = :id', { id: dto.employee_id });
       else
         employees.andWhere(
-          'COALESCE(employee.payroll_external_number, employee.employee_no) = :number',
+          `(employee.payroll_external_number=:number OR (employee.payroll_external_number IS NULL AND ${employeeNumberMatches('employee', ':number')}))`,
           { number: dto.payroll_number?.trim() },
         );
       const matches = await employees.take(2).getMany();
