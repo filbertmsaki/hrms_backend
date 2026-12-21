@@ -37,6 +37,7 @@ import { Role } from '../../../roles/entities/role.entity';
 import { UsersService } from '../../../users/users.service';
 import { User } from '../../../users/entities/user.entity';
 import { selectDefaultEmployeeTimetable } from '../../attendance/shared/attendance-domain.utils';
+import { TimetableStatusEnum } from '../../attendance/timetable/timetables/enums/timetable-status.enum';
 import { ShiftStatusEnum } from '../../attendance/shift/shifts/enums/shift-status.enum';
 import { Shift } from '../../attendance/shift/shifts/entities/shift.entity';
 import { Timetable } from '../../attendance/timetable/timetables/entities/timetable.entity';
@@ -2499,7 +2500,11 @@ export class EmployeeImportService {
     const resolvedTimetable =
       importAction === 'CREATE'
         ? selectDefaultEmployeeTimetable(
-            references.timetables,
+            references.timetables.filter(
+              (timetable) =>
+                timetable.isDefault &&
+                timetable.status === TimetableStatusEnum.ACTIVE,
+            ),
             branch?.id ?? null,
           )
         : null;

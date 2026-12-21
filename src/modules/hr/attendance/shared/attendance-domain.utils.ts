@@ -2,17 +2,14 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Employee } from '../../employees/entities/employee.entity';
 import { ObjectLiteral, Repository, SelectQueryBuilder } from 'typeorm';
 import type { Timetable } from '../timetable/timetables/entities/timetable.entity';
-import { TimetableStatusEnum } from '../timetable/timetables/enums/timetable-status.enum';
 
 export const OPEN_ENDED_DATE_ONLY = '9999-12-31';
 
 export function selectDefaultEmployeeTimetable(
-  timetables: readonly Timetable[],
+  activeDefaults: readonly Timetable[],
   branchId: number | null,
 ): Timetable | null {
-  const defaults = timetables
-    .filter((row) => row.isDefault && row.status === TimetableStatusEnum.ACTIVE)
-    .sort((left, right) => left.id - right.id);
+  const defaults = [...activeDefaults].sort((left, right) => left.id - right.id);
   return (
     defaults.find((row) => branchId !== null && row.branchId === branchId) ??
     defaults.find((row) => row.branchId === null) ??
