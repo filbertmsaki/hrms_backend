@@ -18,7 +18,7 @@ Code:
 
 | # | Decision |
 |---|---|
-| D1 | Annual Leave Balance is imported only when employees are migrated as **Active** ("Existing staff"). New hires get their balance from the leave policy. |
+| D1 | Annual and sick leave balances can be imported for **Existing staff (Active)** during registration and for active employees already in HRMS. Onboarding uses the leave policy. |
 | D2 | National ID, TIN and NSSF are removed. They belong to the payroll import. |
 | D3 | One optional **Probation End Date** column is kept for migrated staff still on probation. |
 | D4 | Hire Date, Branch, Department and Position are **required** for new employees. |
@@ -56,8 +56,8 @@ Headers are Title Case. Matching ignores case, spaces, underscores, punctuation 
 | 17 | Contract Type | Optional | Permanent, Fixed Term, or Specific Task | Fixed Term | `employees.proposed_contract_type` |
 | 18 | Manager Employee Number | Optional | Employee Number of the line manager: an existing employee or another row in the file | ALC-0007 | `reports_to`, through an assignment change |
 | **Leave details** ||||||
-| 19 | Annual Leave Balance | Optional | Days available today, 0–365, max 2 decimals; Active migration only | 12.5 | leave ledger, see §4 |
-| 20 | Sick Leave Balance | Optional | Days available in the active employee’s current leave cycle, 0–365, up to 2 decimal places | 8 | leave ledger, see §4 |
+| 19 | Annual Leave Balance | Optional | Available days in the current annual leave cycle, −365 to 365, up to 2 decimals | 12.5 | Leave ledger, see §4 |
+| 20 | Sick Leave Balance | Optional | Available days in the current sick leave cycle, −365 to 365, up to 2 decimals | -2.5 | Leave ledger, see §4 |
 
 An imported Contract Type appears under **Proposed contract type** on the employee profile and preselects the type when HR starts a new contract. Actual contract records are created through **Employees › Contracts**. Leaving the column blank preserves any previously recorded type.
 
@@ -87,37 +87,11 @@ where to enter the data instead. The rest of the file imports normally.
 
 ## 4. Leave balances
 
-### Annual Leave Balance
+Enter the available days on the import date for each leave type’s current cycle. Use up to two decimal places. A negative amount records a deficit, `0` sets the balance to zero, and a blank keeps the current balance or policy default.
 
-Meaning: the annual leave days the employee has **available on the import date**, in the **current leave year**.
-Accrual continues on top of it.
+For new rows, select **Existing staff (Active)**. For employees already in HRMS, the employee must be active and the importer must have `leave_balances:import`. The company needs an active leave type for each balance supplied, with codes `ANNUAL` and `SICK`. The leave policy governs new leave requests.
 
-| Rule | Message |
-|---|---|
-| Blank | Allowed. The leave policy calculates the balance. |
-| Not a number | `Annual Leave Balance "abc" is not a number. Enter days, for example 12 or 12.5.` |
-| Negative | `Annual Leave Balance cannot be negative. Enter 0 if the employee has no days left.` |
-| More than 2 decimals | `Annual Leave Balance can have at most 2 decimal places, for example 12.5 or 12.25.` |
-| More than 365 | `Annual Leave Balance cannot be more than 365 days.` |
-| Existing employee | `Annual Leave Balance is only imported for new employees. Change an existing employee's balance in Leave Management › Balance Import.` |
-| Not an Active migration | `Annual Leave Balance is only imported when employees are migrated as Active. …` |
-| No active ANNUAL leave type | `No active Annual leave type (code ANNUAL) is set up for this company. …` |
-
-Where it is saved: in the transaction that creates the employee, `ensureBalanceForEmployee` (ANNUAL type, current
-leave year), then `applyManualAdjustment` with mode `SET` and source `EMPLOYEE_IMPORT`. This is the same path as
-Leave Balance Import. The value lands in `leave_balances.adjusted_days`, which recalculation keeps, with an adjustment
-row and a ledger entry. It is **not** written to `opening_balance_days`, because recalculation overwrites that from
-carried-forward days. The idempotency key is `employee-import:<batch id>:row:<row id>:annual-opening`, so a retried
-row cannot apply it twice. If saving fails, the whole row rolls back.
-
-The policy's maximum accumulation is not checked at preview: the employee's policy is only known once the employee
-exists.
-
-### Sick Leave Balance
-
-Enter the sick leave days each employee has available on the import date. The import applies the value to the current cycle under the employee’s sick leave policy. Enter `0` to record zero available days. A blank leaves the current balance or policy default in place.
-
-For new rows, select **Existing staff (Active)**. For employees already in HRMS, the employee must be active and the importer must have `leave_balances:import`. The company needs an active leave type with code `SICK`. The leave ledger records the adjustment and applies the configured maximum accumulation on credits.
+The import calculates the current available balance, then records the difference between the supplied figure and that balance. The adjustment is saved in `leave_balances.adjusted_days` with an `EMPLOYEE_IMPORT` ledger entry. Later accrual and usage build on the resulting balance. The ledger uses a separate idempotency key for each employee import row and leave type. Posting checks sick leave credits and annual leave credits for existing employees against the configured maximum accumulation.
 
 ## 5. Employees without an email
 
@@ -177,7 +151,7 @@ ledger call, Probation End Date, and the schema-version guard.
 
 Step 2 of the wizard asks whether the employees are new hires or existing staff:
 - **Employees are:** "New hires (onboarding)" (default) or "Existing staff (Active)". Active needs the
-  `employees:change-status` permission. Annual Leave Balance is imported only with Active.
+  `employees:change-status` permission. Annual and sick leave balances require Active for new rows.
 
 New employees receive numbers from the company sequence. Configure **Employee Number Prefix** under **Structure → Employee numbering** before importing new employees. [Employee numbering](employee-numbering.md)
 
@@ -206,4 +180,4 @@ header, and the device summary under each name is replaced by the annual leave d
 - In update mode, `employeesService.update` and `changeAssignment` run without the row's transaction manager, so
   they may commit even if a later step of the same row fails. This was already the case before this change.
 - Placeholder addresses are visible in user administration until HR adds the real email.
-- The policy's maximum accumulation is not checked against Annual Leave Balance at preview.
+- The policy’s maximum accumulation is checked when posting the applicable leave balance credits.

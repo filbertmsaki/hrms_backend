@@ -884,7 +884,13 @@ export class LeaveBalanceLedgerService {
     },
     manager?: EntityManager,
   ): Promise<LedgerMutationResult> {
-    if (params.amount < 0) {
+    const source = params.source ?? LeaveBalanceAdjustmentSourceEnum.MANUAL;
+    // Employee imports may record an existing deficit as the target balance.
+    if (
+      params.amount < 0 &&
+      (params.mode !== LeaveBalanceAdjustmentModeEnum.SET ||
+        source !== LeaveBalanceAdjustmentSourceEnum.EMPLOYEE_IMPORT)
+    ) {
       throw new BadRequestException('Adjustment amount cannot be negative');
     }
     // Lock the row so concurrent credits cannot both pass the cap check.
@@ -905,7 +911,6 @@ export class LeaveBalanceLedgerService {
     } else if (params.mode === LeaveBalanceAdjustmentModeEnum.SET) {
       delta = params.amount - previousAvailableDays;
     }
-    const source = params.source ?? LeaveBalanceAdjustmentSourceEnum.MANUAL;
     const capMetadata = assertWithinAccumulationCap(
       previousAvailableDays,
       delta,

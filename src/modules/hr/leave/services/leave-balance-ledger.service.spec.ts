@@ -92,6 +92,78 @@ describe('LeaveBalanceLedgerService.applyManualAdjustment', () => {
     );
   });
 
+  it.each([
+    ['14.00', '-14.25'],
+    ['0.00', '-0.25'],
+  ])(
+    'records an imported deficit with %s days accrued',
+    async (accrued, delta) => {
+      const balance = {
+        ...monthlyBalance(),
+        policy_id: 7,
+        accrued_days: accrued,
+        used_days: '1.50',
+        pending_days: '0.75',
+      };
+
+      const result = await service.applyManualAdjustment(balance, {
+        companyId: 10,
+        employeeId: 101,
+        leaveTypeId: 1,
+        leaveYear: '2026',
+        effectiveDate: '2026-09-26',
+        mode: LeaveBalanceAdjustmentModeEnum.SET,
+        amount: -2.5,
+        reason: 'Opening balance from employee import',
+        idempotencyKey: 'employee-import:7:row:3:annual-opening',
+        source: LeaveBalanceAdjustmentSourceEnum.EMPLOYEE_IMPORT,
+      });
+
+      expect(calculateAvailableLeaveDays(result.balance)).toBe(-2.5);
+      expect(adjustments.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          new_balance_days: '-2.50',
+          adjustment_amount_days: delta,
+        }),
+      );
+      expect(
+        calculateAvailableLeaveDays({
+          ...result.balance,
+          accrued_days: String(Number(accrued) + 1.75),
+          used_days: '1.50',
+          pending_days: '1.25',
+        }),
+      ).toBe(-1.25);
+    },
+  );
+
+  it.each([
+    [
+      LeaveBalanceAdjustmentModeEnum.SET,
+      LeaveBalanceAdjustmentSourceEnum.MANUAL,
+    ],
+    [
+      LeaveBalanceAdjustmentModeEnum.ADD,
+      LeaveBalanceAdjustmentSourceEnum.EMPLOYEE_IMPORT,
+    ],
+  ])('rejects a negative %s amount from %s', async (mode, source) => {
+    await expect(
+      service.applyManualAdjustment(monthlyBalance(), {
+        companyId: 10,
+        employeeId: 101,
+        leaveTypeId: 1,
+        leaveYear: '2026',
+        effectiveDate: '2026-09-26',
+        mode,
+        amount: -1,
+        reason: 'Test adjustment',
+        idempotencyKey: 'test-negative-amount',
+        source,
+      }),
+    ).rejects.toThrow('Adjustment amount cannot be negative');
+    expect(transactions.create).not.toHaveBeenCalled();
+  });
+
   it('records bulk import provenance on the adjustment and ledger entry', async () => {
     await service.applyManualAdjustment(monthlyBalance(), {
       companyId: 10,

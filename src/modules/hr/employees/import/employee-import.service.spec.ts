@@ -1589,14 +1589,21 @@ describe('EmployeeImportService', () => {
     jest
       .spyOn(service as any, 'applyManagerAssignments')
       .mockResolvedValue(undefined);
-    const sickDays = edit ? 0 : 8.25;
-    const appliedSickBalance = {
-      days: sickDays,
+    const annualDays = -2.5;
+    const sickDays = edit ? -3.25 : 0;
+    const appliedAnnualBalance = {
+      days: annualDays,
       leave_year: '2026',
       leave_balance_id: 50,
     };
+    const appliedSickBalance = {
+      days: sickDays,
+      leave_year: '2026',
+      leave_balance_id: 51,
+    };
     const applyLeaveOpeningBalance = jest
       .spyOn(service as any, 'applyLeaveOpeningBalance')
+      .mockResolvedValueOnce(appliedAnnualBalance)
       .mockResolvedValue(appliedSickBalance);
     jest
       .spyOn(service as any, 'validatePreviewRow')
@@ -1611,6 +1618,7 @@ describe('EmployeeImportService', () => {
             gender: 'female',
             employee_number: null,
             contract_type: 'FIXED_TERM',
+            annual_leave_balance: annualDays,
             sick_leave_balance: sickDays,
             employee_status: EmploymentStatusEnum.ACTIVE,
           },
@@ -1653,6 +1661,16 @@ describe('EmployeeImportService', () => {
     expect(applyLeaveOpeningBalance).toHaveBeenCalledWith(
       10,
       expect.objectContaining({ id: 37 }),
+      'annual_leave_balance',
+      annualDays,
+      storedBatch,
+      storedRow,
+      expect.objectContaining({ id: actor.id }),
+      txManager,
+    );
+    expect(applyLeaveOpeningBalance).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({ id: 37 }),
       'sick_leave_balance',
       sickDays,
       storedBatch,
@@ -1660,9 +1678,10 @@ describe('EmployeeImportService', () => {
       expect.objectContaining({ id: actor.id }),
       txManager,
     );
-    expect(storedRow.resultData?.sick_leave_balance).toEqual(
-      appliedSickBalance,
-    );
+    expect(storedRow.resultData).toMatchObject({
+      annual_leave_balance: appliedAnnualBalance,
+      sick_leave_balance: appliedSickBalance,
+    });
     if (edit) {
       expect(assertCanAccessEmployee).toHaveBeenCalledWith(
         expect.objectContaining({ id: actor.id }),

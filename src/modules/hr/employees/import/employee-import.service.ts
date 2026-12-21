@@ -499,7 +499,7 @@ const EMPLOYEE_IMPORT_COLUMNS: readonly ImportColumnSpec[] = [
     key: 'annual_leave_balance',
     header: 'Annual Leave Balance',
     required: false,
-    format: `Annual leave days available today, 0 to ${LEAVE_BALANCE_MAX_DAYS}, up to 2 decimals. Only when migrating employees as Active; blank lets the leave policy calculate it.`,
+    format: `Annual leave days available today, -${LEAVE_BALANCE_MAX_DAYS} to ${LEAVE_BALANCE_MAX_DAYS}, up to 2 decimals. For active employees. Blank keeps the current or policy balance.`,
     example: '12.5',
     width: 22,
     section: 'Leave details',
@@ -510,7 +510,7 @@ const EMPLOYEE_IMPORT_COLUMNS: readonly ImportColumnSpec[] = [
     key: 'sick_leave_balance',
     header: 'Sick Leave Balance',
     required: false,
-    format: `Sick leave days available today, 0 to ${LEAVE_BALANCE_MAX_DAYS}, up to 2 decimals. For active employees. Blank keeps the current or policy balance.`,
+    format: `Sick leave days available today, -${LEAVE_BALANCE_MAX_DAYS} to ${LEAVE_BALANCE_MAX_DAYS}, up to 2 decimals. For active employees. Blank keeps the current or policy balance.`,
     example: '8',
     width: 22,
     section: 'Leave details',
@@ -854,12 +854,8 @@ export class EmployeeImportService {
         "Use the manager's Employee Number. The manager can be an existing employee or another row in this file, above or below. Managers are linked after all rows are imported.",
       ],
       [
-        'Annual Leave Balance',
-        'Only when migrating employees as Active. It is the number of annual leave days available on the import date, for the current leave year. Leave it blank to let the leave policy calculate it. To change the balance of an existing employee, use Leave Management › Balance Import.',
-      ],
-      [
-        'Sick Leave Balance',
-        'Enter the days available in the employee’s current leave cycle. For new rows choose Existing staff (Active). You can also update active employees if you have permission to import leave balances. Zero sets the balance to zero. Blank keeps the current or policy balance.',
+        'Annual and Sick Leave Balances',
+        'Enter the days available in the current cycle for each leave type. Use a negative value, such as -2.5, for a deficit. Zero sets the balance to zero. A blank keeps the current or policy balance. Choose Existing staff (Active) for new rows. Updating active employees requires permission to import leave balances.',
       ],
       [
         'Existing employees',
@@ -1601,6 +1597,14 @@ export class EmployeeImportService {
       await this.rowRepository.save(storedRow);
 
       try {
+        const leaveBalanceIssue = (previewRow.issues ?? []).find(
+          ({ field }) =>
+            field === 'annual_leave_balance' || field === 'sick_leave_balance',
+        );
+        if (leaveBalanceIssue) {
+          throw new BadRequestException(leaveBalanceIssue.message);
+        }
+
         const result = await this.dataSource.transaction(async (manager) => {
           const normalizedData = previewRow.normalizedData ?? {};
           const importAction = previewRow.importAction ?? 'CREATE';
@@ -1678,14 +1682,27 @@ export class EmployeeImportService {
             manager,
           );
 
+          const annualLeaveDays = normalizedData.annual_leave_balance;
+          const sickLeaveDays = normalizedData.sick_leave_balance;
+          const proposedContractType = Object.values(
+            EmploymentContractType,
+          ).find((value) => value === normalizedData.contract_type);
+          if (
+            importAction === 'UPDATE' &&
+            (typeof annualLeaveDays === 'number' ||
+              typeof sickLeaveDays === 'number' ||
+              proposedContractType)
+          ) {
+            await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+          }
+
           const annualLeaveBalance =
-            importAction === 'CREATE' &&
-            typeof normalizedData.annual_leave_balance === 'number'
+            typeof annualLeaveDays === 'number'
               ? await this.applyLeaveOpeningBalance(
                   jobData.companyId,
                   employee,
                   'annual_leave_balance',
-                  normalizedData.annual_leave_balance,
+                  annualLeaveDays,
                   batch,
                   storedRow,
                   actor,
@@ -1693,16 +1710,6 @@ export class EmployeeImportService {
                 )
               : null;
 
-          const sickLeaveDays = normalizedData.sick_leave_balance;
-          const proposedContractType = Object.values(
-            EmploymentContractType,
-          ).find((value) => value === normalizedData.contract_type);
-          if (
-            importAction === 'UPDATE' &&
-            (typeof sickLeaveDays === 'number' || proposedContractType)
-          ) {
-            await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-          }
           const sickLeaveBalance =
             typeof sickLeaveDays === 'number'
               ? await this.applyLeaveOpeningBalance(
@@ -2540,6 +2547,7 @@ export class EmployeeImportService {
       normalizedData,
       dto,
       references.annualLeaveType,
+      actor,
     );
     this.validateLeaveOpeningBalance(
       'sick_leave_balance',
@@ -2688,13 +2696,7 @@ export class EmployeeImportService {
     const parsed = parseLeaveBalanceDecimal(text);
     if (parsed.kind === 'invalid' || parsed.kind === 'empty') {
       add(
-        `${label} "${text}" is not a number. Enter days, for example 12 or 12.5.`,
-      );
-      return;
-    }
-    if (parsed.value < 0) {
-      add(
-        `${label} cannot be negative. Enter 0 if the employee has no days left.`,
+        `${label} "${text}" is not a number. Enter days, for example 12 or -2.5.`,
       );
       return;
     }
@@ -2704,18 +2706,14 @@ export class EmployeeImportService {
       );
       return;
     }
-    if (parsed.value > LEAVE_BALANCE_MAX_DAYS) {
-      add(`${label} cannot be more than ${LEAVE_BALANCE_MAX_DAYS} days.`);
+    if (Math.abs(parsed.value) > LEAVE_BALANCE_MAX_DAYS) {
+      add(
+        `${label} must be between -${LEAVE_BALANCE_MAX_DAYS} and ${LEAVE_BALANCE_MAX_DAYS} days.`,
+      );
       return;
     }
     const isAnnual = field === 'annual_leave_balance';
     if (row.importAction === 'UPDATE') {
-      if (isAnnual) {
-        add(
-          `${label} is only imported for new employees. Change an existing employee's balance in Leave Management › Balance Import.`,
-        );
-        return;
-      }
       if (
         !hasPermission(actor?.permissions, LEAVE_BALANCE_BULK_IMPORT_PERMISSION)
       ) {
@@ -2747,7 +2745,6 @@ export class EmployeeImportService {
       return;
     }
     if (
-      !isAnnual &&
       !isEmployeeEligibleForLeaveType(
         { gender: this.optionalString(normalized.gender) },
         leaveType,
@@ -2786,39 +2783,34 @@ export class EmployeeImportService {
       );
     }
     if (
-      !isAnnual &&
-      (employee.employment_status !== EmploymentStatusEnum.ACTIVE ||
-        !isEmployeeEligibleForLeaveType(employee, leaveType))
+      employee.employment_status !== EmploymentStatusEnum.ACTIVE ||
+      !isEmployeeEligibleForLeaveType(employee, leaveType)
     ) {
       throw new BadRequestException(
-        'Sick Leave Balance can only be set for active employees eligible for the configured leave type.',
+        `${columnLabel(field)} can only be set for active employees eligible for the configured leave type.`,
       );
     }
     const today = this.getTodayIsoDate();
-    const assignment = isAnnual
-      ? null
-      : await this.leaveBalanceService.resolvePolicyAssignment(
-          companyId,
-          employee,
-          leaveType.id,
-          manager,
-          undefined,
-          today,
-        );
-    const leaveYear = isAnnual
-      ? this.leaveBalanceService.getFiscalYearFromDate(today)
-      : this.leaveBalanceService.cycleForDate(
-          this.leaveBalanceService.effectiveAccrual(assignment),
-          today,
-          employee,
-        ).label;
+    const assignment = await this.leaveBalanceService.resolvePolicyAssignment(
+      companyId,
+      employee,
+      leaveType.id,
+      manager,
+      undefined,
+      today,
+    );
+    const leaveYear = this.leaveBalanceService.cycleForDate(
+      this.leaveBalanceService.effectiveAccrual(assignment),
+      today,
+      employee,
+    ).label;
     const balance = await this.leaveBalanceService.ensureBalanceForEmployee(
       companyId,
       employee,
       leaveType.id,
       leaveYear,
       manager,
-      isAnnual ? { leaveType } : { leaveType, asOfDate: today },
+      { leaveType, asOfDate: today, forceRecalculate: true },
     );
     await this.leaveBalanceLedgerService.applyManualAdjustment(
       balance,
@@ -2834,7 +2826,7 @@ export class EmployeeImportService {
         createdByCompanyUserId: actor.companyMembershipId ?? null,
         idempotencyKey: `employee-import:${batch.id}:row:${row.id}:${isAnnual ? 'annual' : 'sick'}-opening`,
         source: LeaveBalanceAdjustmentSourceEnum.EMPLOYEE_IMPORT,
-        ...(isAnnual
+        ...(isAnnual && row.importAction !== 'UPDATE'
           ? {}
           : {
               accumulationCap: {
@@ -4764,14 +4756,15 @@ export class EmployeeImportService {
             type: 'decimal',
             operator: 'between',
             allowBlank: true,
-            formulae: [0, LEAVE_BALANCE_MAX_DAYS],
+            formulae: [-LEAVE_BALANCE_MAX_DAYS, LEAVE_BALANCE_MAX_DAYS],
             showInputMessage: true,
             promptTitle: column.header,
-            prompt: `Days available today, 0 to ${LEAVE_BALANCE_MAX_DAYS}. Blank keeps the current or policy balance.`,
+            prompt:
+              'Enter available days. Use a negative value for a deficit. Blank keeps the current or policy balance.',
             showErrorMessage: true,
             errorStyle: 'stop',
             errorTitle: column.header,
-            error: `Enter a number of days from 0 to ${LEAVE_BALANCE_MAX_DAYS}, for example 12 or 12.5.`,
+            error: `Enter days from -${LEAVE_BALANCE_MAX_DAYS} to ${LEAVE_BALANCE_MAX_DAYS}, for example 12 or -2.5.`,
           };
         }
       });
