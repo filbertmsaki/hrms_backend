@@ -1636,6 +1636,7 @@ export class EmployeeImportService {
                 assignmentChange,
                 actor,
                 context,
+                'employee-import',
               );
             }
           } else {

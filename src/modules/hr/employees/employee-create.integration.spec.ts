@@ -31,6 +31,7 @@ import { OnboardingWorkflowStep } from '../onboarding/entities/onboarding-workfl
 import { OnboardingStepTypeEnum } from '../onboarding/enums/onboarding-step-type.enum';
 import { Timetable } from '../attendance/timetable/timetables/entities/timetable.entity';
 import { EmployeeTimetable } from '../attendance/timetable/employee-timetables/entities/employee-timetable.entity';
+import { Position } from '../positions/entities/position.entity';
 
 jest.mock('digest-fetch', () => ({ __esModule: true, default: jest.fn() }));
 
@@ -79,6 +80,7 @@ describe('Employee and onboarding creation HTTP contract', () => {
     const employeeRepo = {
       findOne: jest.fn(async () => employee),
       create: jest.fn((value) => value),
+      countBy: jest.fn().mockResolvedValue(1),
     };
     const requestRepo = {
       create: jest.fn((value) => value),
@@ -100,6 +102,16 @@ describe('Employee and onboarding creation HTTP contract', () => {
     approvalsSave = jest.fn(async (value) => value);
     const repositories = new Map<any, any>([
       [Employee, employeeRepo],
+      [
+        Position,
+        {
+          createQueryBuilder: jest.fn(() => ({
+            setLock: jest.fn().mockReturnThis(),
+            where: jest.fn().mockReturnThis(),
+            getOne: jest.fn().mockResolvedValue({ id: 8, headcount: 1 }),
+          })),
+        },
+      ],
       [CompanyUser, { findOne: jest.fn(async () => membership) }],
       [
         User,
@@ -268,6 +280,25 @@ describe('Employee and onboarding creation HTTP contract', () => {
 
   afterEach(async () => {
     await app?.close();
+  });
+
+  it('registers an employee in a position that has reached its headcount', async () => {
+    await request(app.getHttpServer())
+      .post('/api/employees')
+      .send({
+        ...body,
+        primary_position_id: 8,
+        employment_status: 'onboarding',
+      })
+      .expect(201);
+
+    expect(persistEmployee).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({ employment_status: 'onboarding' }),
+      expect.objectContaining({ primary_position_id: 8 }),
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it('derives the preferred name and opens the selected probation range for an active hire', async () => {

@@ -1,4 +1,5 @@
 import { writeWorkforceAssignment } from '../attendance/shared/write-workforce-assignment';
+import { allowStaffingIntake } from '../shared/department-staffing';
 import { ReopenOnboardingRequestDto } from './dtos/reopen-onboarding-request.dto';
 import { recordEmployeeReconciliation } from '../../access-control/service/record-employee-reconciliation';
 import {
@@ -4968,6 +4969,7 @@ export class OnboardingService {
         'EMPLOYEE_STATUS',
         formatDateOnly(new Date()),
       );
+      await allowStaffingIntake(manager);
     }
     employee.employment_status = EmploymentStatusEnum.ACTIVE;
     if (!employee.hire_date) {

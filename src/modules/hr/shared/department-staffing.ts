@@ -4,6 +4,14 @@ import { Employee } from '../employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import { Position } from '../positions/entities/position.entity';
 
+export async function allowStaffingIntake(
+  manager: EntityManager,
+): Promise<void> {
+  await manager.query(
+    "SELECT set_config('hrms.staffing_intake', 'true', true)",
+  );
+}
+
 export async function departmentSeatUsage(
   manager: EntityManager,
   companyId: number,

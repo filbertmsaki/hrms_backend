@@ -1780,6 +1780,9 @@ describe('OnboardingService', () => {
         expect.stringContaining('INSERT INTO access_reconciliation_operations'),
         expect.arrayContaining(['EMPLOYEE_STATUS']),
       );
+      expect(manager.query).toHaveBeenCalledWith(
+        "SELECT set_config('hrms.staffing_intake', 'true', true)",
+      );
 
       expect(employeeRepo.save).toHaveBeenCalledWith(
         expect.objectContaining({

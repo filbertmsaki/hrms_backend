@@ -301,7 +301,6 @@ export class EmployeeInvitationsService {
         return query.getCount();
       })(),
     ]);
-    const company = await this.companyRepository.findOneBy({ id: companyId });
     const headcount = mapping?.headcount ?? position.headcount;
     const available = headcount - filled - pendingInvitations;
     return {
@@ -312,7 +311,7 @@ export class EmployeeInvitationsService {
       available: Math.max(available, 0),
       // True when one more acceptance would exceed the approved headcount.
       will_overfill: available <= 0,
-      enforced: company?.metadata?.enforce_staffing_limit === true,
+      enforced: false,
     };
   }
 
@@ -739,7 +738,6 @@ export class EmployeeInvitationsService {
         },
         actor,
         manager,
-        { allowPositionOverfill: true },
       );
       const user = await this.findUserByEmail(
         manager.getRepository(User),

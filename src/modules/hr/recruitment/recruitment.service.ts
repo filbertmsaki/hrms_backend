@@ -900,8 +900,6 @@ export class RecruitmentService {
     });
     if (!position.branch_id || !position.department_id)
       throw new BadRequestException('Position assignment is incomplete');
-    if ((await this.availableHeadcount(request)) < 1)
-      throw new ConflictException('Position headcount is full');
     let invitation = candidate.invitationId
       ? await this.invitationRepository.findOneBy({
           id: candidate.invitationId,

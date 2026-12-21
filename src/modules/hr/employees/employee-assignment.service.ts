@@ -16,6 +16,7 @@ import { Department } from '../departments/entities/department.entity';
 import { EmployeeGrade } from '../grades/entities/employee-grade.entity';
 import { lockPayrollLifecycle } from '../payroll/services/payroll-change-window';
 import { Position } from '../positions/entities/position.entity';
+import { allowStaffingIntake } from '../shared/department-staffing';
 import { HrAccessService } from '../shared/hr-access.service';
 import { addDaysToDateOnly } from '../shared/hr.utils';
 import { PositionAvailabilityService } from '../shared/position-availability.service';
@@ -245,6 +246,7 @@ export class EmployeeAssignmentService {
     dto: ChangeEmployeeAssignmentDto,
     actor: AuthenticatedUser,
     context: AuditRequestContext,
+    source: 'manual' | 'employee-import' = 'manual',
   ) {
     const existing = await this.employeeRepository.findOne({
       where: { id: employeeId, company_id: companyId },
@@ -563,6 +565,10 @@ export class EmployeeAssignmentService {
 
             employee.cost_center_id = costCenter.id;
           }
+        }
+
+        if (source === 'employee-import') {
+          await allowStaffingIntake(manager);
         }
 
         const savedEmployee = await manager

@@ -1,6 +1,5 @@
 import { writeWorkforceAssignment } from '../attendance/shared/write-workforce-assignment';
 import { selectDefaultEmployeeTimetable } from '../attendance/shared/attendance-domain.utils';
-import { departmentSeatUsage } from '../shared/department-staffing';
 import {
   BadRequestException,
   ConflictException,
@@ -3498,7 +3497,6 @@ export class EmployeesService {
     createEmployeeDto: CreateEmployeeDto,
     actor: AuthenticatedUser,
     manager: EntityManager,
-    options: { allowPositionOverfill?: boolean } = {},
   ) {
     const membership = await this.resolveCompanyMembershipForEmployeeCreation(
       companyId,
@@ -3512,7 +3510,6 @@ export class EmployeesService {
       actor,
       EMPTY_AUDIT_CONTEXT,
       manager,
-      options,
     );
   }
 
@@ -3628,7 +3625,6 @@ export class EmployeesService {
     actor: AuthenticatedUser,
     context: AuditRequestContext,
     manager: EntityManager,
-    options: { allowPositionOverfill?: boolean } = {},
   ): Promise<{
     employeeId: number;
     onboardingRequestId: number | null;
@@ -3653,33 +3649,6 @@ export class EmployeesService {
           last_name: existingEmployee.last_name,
         },
       });
-    }
-
-    const positionId =
-      createEmployeeDto.primary_position_id ?? createEmployeeDto.position_id;
-    if (positionId) {
-      const position = await this.getPositionRepository(manager)
-        .createQueryBuilder('position')
-        .setLock('pessimistic_write')
-        .where(
-          'position.id = :positionId AND position.company_id = :companyId',
-          { positionId, companyId },
-        )
-        .getOne();
-      if (!position) throw new BadRequestException('Position is not available');
-      const departmentId =
-        createEmployeeDto.primary_department_id ??
-        createEmployeeDto.departments?.find((d) => d.is_primary)
-          ?.department_id ??
-        createEmployeeDto.departments?.[0]?.department_id;
-      const usage = await departmentSeatUsage(
-        manager,
-        companyId,
-        position,
-        departmentId,
-      );
-      if (usage.filled >= usage.headcount && !options.allowPositionOverfill)
-        throw new ConflictException('Position headcount is full');
     }
 
     const employeeNo = await this.employeeNumberService.allocateNext(

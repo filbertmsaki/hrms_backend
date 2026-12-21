@@ -24,6 +24,7 @@ Code:
 | D4 | Hire Date, Branch, Department and Position are **required** for new employees. |
 | D5 | **Email or Phone Number** is required on each row (not Email alone), so that employees without an email can be loaded. See §5. |
 | D6 | Unknown columns are **ignored with a warning**, not a reason to reject the file. |
+| D7 | Headcount is used for staffing planning. Imports can assign a valid position when its planned headcount is full. |
 
 ---
 
