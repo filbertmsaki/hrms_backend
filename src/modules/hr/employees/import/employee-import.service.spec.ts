@@ -1583,7 +1583,7 @@ describe('EmployeeImportService', () => {
         linkedUserId: 41,
         userAction: 'CREATE_NEW_USER',
       });
-    jest
+    const applyDefaultWorkSchedule = jest
       .spyOn(service as any, 'applyDefaultWorkSchedule')
       .mockResolvedValue(undefined);
     jest
@@ -1683,6 +1683,7 @@ describe('EmployeeImportService', () => {
       sick_leave_balance: appliedSickBalance,
     });
     if (edit) {
+      expect(applyDefaultWorkSchedule).not.toHaveBeenCalled();
       expect(assertCanAccessEmployee).toHaveBeenCalledWith(
         expect.objectContaining({ id: actor.id }),
         expect.objectContaining({ id: 37 }),

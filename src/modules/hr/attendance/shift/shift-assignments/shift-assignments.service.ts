@@ -175,17 +175,17 @@ export class ShiftAssignmentsService {
 
     const qb = this.shiftAssignmentRepository
       .createQueryBuilder('assignment')
-      .where('assignment.company_id = :companyId', { companyId });
+      .where('assignment.companyId = :companyId', { companyId });
     if (scope)
-      qb.andWhere('assignment.employee_id IN (:...scope)', {
+      qb.andWhere('assignment.employeeId IN (:...scope)', {
         scope: scope.length ? scope : [0],
       });
     if (employee_id)
-      qb.andWhere('assignment.employee_id = :employeeId', {
+      qb.andWhere('assignment.employeeId = :employeeId', {
         employeeId: employee_id,
       });
     if (shift_id)
-      qb.andWhere('assignment.shift_id = :shiftId', { shiftId: shift_id });
+      qb.andWhere('assignment.shiftId = :shiftId', { shiftId: shift_id });
     if (status) qb.andWhere('assignment.status = :status', { status });
 
     const sortFieldMap: Record<string, string> = {

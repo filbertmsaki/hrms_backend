@@ -10,11 +10,20 @@ import { WorkforceOverridesService } from '../src/modules/hr/attendance/processi
 import { WorkforceOrganizationService } from '../src/modules/hr/attendance/processing/workforce-organization.service';
 import { WorkforceWorkingTimeController } from '../src/modules/hr/attendance/processing/workforce-working-time.controller';
 import { WorkforceAssignmentOrigin } from '../src/modules/hr/attendance/processing/dtos/create-attendance-scope-assignment.dto';
+import { AttendanceAssignmentDomainService } from '../src/modules/hr/attendance/shared/attendance-assignment-domain.service';
 import { writeWorkforceAssignment } from '../src/modules/hr/attendance/shared/write-workforce-assignment';
 import { ShiftAssignment } from '../src/modules/hr/attendance/shift/shift-assignments/entities/shift-assignment.entity';
+import { ShiftAssignmentsService } from '../src/modules/hr/attendance/shift/shift-assignments/shift-assignments.service';
+import { ShiftRotationGroup } from '../src/modules/hr/attendance/shift/shift-rotation-groups/entities/shift-rotation-group.entity';
+import { Shift } from '../src/modules/hr/attendance/shift/shifts/entities/shift.entity';
+import { EmployeeTimetable } from '../src/modules/hr/attendance/timetable/employee-timetables/entities/employee-timetable.entity';
+import { EmployeeTimetableStatusEnum } from '../src/modules/hr/attendance/timetable/employee-timetables/enums/employee-timetable-status.enum';
+import { EmployeeTimetablesService } from '../src/modules/hr/attendance/timetable/employee-timetables/employee-timetables.service';
+import { Timetable } from '../src/modules/hr/attendance/timetable/timetables/entities/timetable.entity';
 import { AttendanceRotationService } from '../src/modules/hr/attendance/schedules/attendance-rotation.service';
 import { AttendanceScheduleAuditService } from '../src/modules/hr/attendance/schedules/attendance-schedule-audit.service';
 import { AttendanceScheduleAuditLog } from '../src/modules/hr/attendance/schedules/entities/attendance-schedule-audit-log.entity';
+import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { HrAccessService } from '../src/modules/hr/shared/hr-access.service';
 import { EnrollmentReadinessService } from '../src/modules/hr/payroll/services/enrollment-readiness.service';
 import type { ResolvedSalaryStructure } from '../src/modules/hr/payroll/services/salary-structures.service';
@@ -133,6 +142,93 @@ describe('Attendance closing and import against PostgreSQL', () => {
 
   afterAll(async () => {
     if (AppDataSource.isInitialized) await AppDataSource.destroy();
+  });
+
+  it('assigns a default timetable and shift using the workforce assignment schema', async () => {
+    const companyId = actor.companyId!;
+    await runner.query(
+      'UPDATE employees SET company_user_id = $1 WHERE id = $2',
+      [actor.companyMembershipId, employeeId],
+    );
+    const [shift] = await runner.query<{ id: number }[]>(
+      `INSERT INTO shifts (company_id,name,code,shift_type,start_time,end_time,status)
+       VALUES ($1,'Office hours','IMPORT-OFFICE','FIXED','08:15','17:15','ACTIVE') RETURNING id`,
+      [companyId],
+    );
+    const [timetable] = await runner.query<{ id: number }[]>(
+      `INSERT INTO timetables (company_id,name,code,timetable_type,timezone,is_default)
+       VALUES ($1,'Office schedule','IMPORT-SCHEDULE','FIXED','Africa/Dar_es_Salaam',true) RETURNING id`,
+      [companyId],
+    );
+    const manager = runner.manager;
+    const shiftRepo = manager.getRepository(ShiftAssignment);
+    const timetableRepo = manager.getRepository(EmployeeTimetable);
+    const employeeRepo = manager.getRepository(Employee);
+    const assignmentDomain = new AttendanceAssignmentDomainService(
+      shiftRepo,
+      timetableRepo,
+    );
+    const shiftAssignments = new ShiftAssignmentsService(
+      shiftRepo,
+      manager.getRepository(Shift),
+      employeeRepo,
+      manager.getRepository(ShiftRotationGroup),
+      assignmentDomain,
+    );
+    const employeeTimetables = new EmployeeTimetablesService(
+      timetableRepo,
+      manager.getRepository(Timetable),
+      employeeRepo,
+      assignmentDomain,
+    );
+
+    const assignment = { employee_id: employeeId, effective_from: day };
+    await employeeTimetables.create(
+      companyId,
+      {
+        ...assignment,
+        timetable_id: timetable.id,
+        effective_from: '2026-01-01',
+        status: EmployeeTimetableStatusEnum.INACTIVE,
+      },
+      manager,
+    );
+    const active = await employeeTimetables.create(
+      companyId,
+      { ...assignment, timetable_id: timetable.id },
+      manager,
+    );
+    const shiftAssignment = await shiftAssignments.create(
+      companyId,
+      { ...assignment, shift_id: shift.id },
+      manager,
+    );
+
+    const filter = { employee_id: employeeId };
+    const scope = [employeeId];
+    expect(
+      (await employeeTimetables.findAll(companyId, filter, scope)).data,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: active.id, employeeId }),
+      ]),
+    );
+    expect(
+      (await shiftAssignments.findAll(companyId, filter, scope)).data,
+    ).toEqual([
+      expect.objectContaining({ id: shiftAssignment.id, employeeId }),
+    ]);
+    await expect(
+      employeeTimetables.create(
+        companyId,
+        {
+          ...assignment,
+          timetable_id: timetable.id,
+          effective_from: '2026-01-06',
+        },
+        manager,
+      ),
+    ).rejects.toThrow('overlaps an existing timetable assignment');
   });
 
   it('uses one assignment store for onboarding retries and admin changes', async () => {

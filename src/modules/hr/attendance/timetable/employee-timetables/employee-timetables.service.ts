@@ -151,17 +151,17 @@ export class EmployeeTimetablesService {
 
     const qb = this.employeeTimetableRepository
       .createQueryBuilder('employeeTimetable')
-      .where('employeeTimetable.company_id = :companyId', { companyId });
+      .where('employeeTimetable.companyId = :companyId', { companyId });
     if (scope)
-      qb.andWhere('employeeTimetable.employee_id IN (:...scope)', {
+      qb.andWhere('employeeTimetable.employeeId IN (:...scope)', {
         scope: scope.length ? scope : [0],
       });
     if (employee_id)
-      qb.andWhere('employeeTimetable.employee_id = :employeeId', {
+      qb.andWhere('employeeTimetable.employeeId = :employeeId', {
         employeeId: employee_id,
       });
     if (timetable_id)
-      qb.andWhere('employeeTimetable.timetable_id = :timetableId', {
+      qb.andWhere('employeeTimetable.timetableId = :timetableId', {
         timetableId: timetable_id,
       });
     if (status) qb.andWhere('employeeTimetable.status = :status', { status });

@@ -160,15 +160,15 @@ export function applyActiveAssignmentOverlapFilter<T extends ObjectLiteral>(
     ignoreId?: number;
   },
 ): SelectQueryBuilder<T> {
-  qb.where(`${alias}.company_id = :companyId`, { companyId: input.companyId })
-    .andWhere(`${alias}.employee_id = :employeeId`, {
+  qb.andWhere(`${alias}.companyId = :companyId`, { companyId: input.companyId })
+    .andWhere(`${alias}.employeeId = :employeeId`, {
       employeeId: input.employeeId,
     })
-    .andWhere(`${alias}.effective_from <= :candidateEnd`, {
+    .andWhere(`${alias}.effectiveFrom <= :candidateEnd`, {
       candidateEnd: input.effectiveTo ?? OPEN_ENDED_DATE_ONLY,
     })
     .andWhere(
-      `(${alias}.effective_to IS NULL OR ${alias}.effective_to >= :candidateStart)`,
+      `(${alias}.effectiveTo IS NULL OR ${alias}.effectiveTo >= :candidateStart)`,
       {
         candidateStart: input.effectiveFrom,
       },

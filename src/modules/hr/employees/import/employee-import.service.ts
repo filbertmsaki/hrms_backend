@@ -557,7 +557,7 @@ const PROBATION_LATER =
 const DEVICES_LATER =
   'Assign devices in Access Control › Access Groups after the import.';
 const SCHEDULES_LATER =
-  'Employees get the company default work schedule; change it in Attendance › Work Schedules.';
+  'New employees get the company default work schedule. Manage schedules in Attendance › Work Schedules.';
 const PROFILE_LATER = 'Employees complete this on their profile.';
 const PAYROLL_LATER = 'Payroll details come through the payroll import.';
 
@@ -1675,12 +1675,14 @@ export class EmployeeImportService {
             );
           }
 
-          await this.applyDefaultWorkSchedule(
-            jobData.companyId,
-            employee,
-            normalizedData,
-            manager,
-          );
+          if (importAction === 'CREATE') {
+            await this.applyDefaultWorkSchedule(
+              jobData.companyId,
+              employee,
+              normalizedData,
+              manager,
+            );
+          }
 
           const annualLeaveDays = normalizedData.annual_leave_balance;
           const sickLeaveDays = normalizedData.sick_leave_balance;
@@ -2504,9 +2506,10 @@ export class EmployeeImportService {
       warnings,
     );
 
-    const resolvedTimetable = this.findCompanyDefaultTimetable(
-      references.timetables,
-    );
+    const resolvedTimetable =
+      importAction === 'CREATE'
+        ? this.findCompanyDefaultTimetable(references.timetables)
+        : null;
     const resolvedShift = this.resolveDefaultShiftForImport(
       resolvedTimetable,
       employmentDate,
