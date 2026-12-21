@@ -22,9 +22,11 @@ import { LeaveType } from '../../leave/entities/leave-type.entity';
 import { LeaveBalanceAdjustmentModeEnum } from '../../leave/enums/leave-balance-adjustment-mode.enum';
 import { LeaveBalanceAdjustmentSourceEnum } from '../../leave/enums/leave-balance-adjustment-source.enum';
 import { LeaveRecordStatusEnum } from '../../leave/enums/leave-record-status.enum';
+import { LEAVE_BALANCE_BULK_IMPORT_PERMISSION } from '../../leave/services/leave-balance-import.service';
 import { LeaveBalanceLedgerService } from '../../leave/services/leave-balance-ledger.service';
 import { LeaveBalanceService } from '../../leave/services/leave-balance.service';
 import { parseLeaveBalanceDecimal } from '../../leave/services/leave-balance-import-workbook';
+import { isEmployeeEligibleForLeaveType } from '../../leave/utils/leave-balance-rules.util';
 import { EmployeeConfirmationStatusEnum } from '../enums/employee-confirmation-status.enum';
 import type { AuditRequestContext } from '../../../../common/interfaces/audit-request-context.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
@@ -108,6 +110,7 @@ type ExistingEmployeeSummary = {
   fullName: string;
   email: string | null;
   phone: string | null;
+  employmentStatus: EmploymentStatusEnum;
 };
 
 type ExistingEmployeeMatch = {
@@ -185,6 +188,7 @@ type ReferenceData = {
     first_name: string;
     middle_name: string | null;
     last_name: string;
+    employment_status: EmploymentStatusEnum;
     company_user_id: number;
     user_id: number | null;
     reports_to: number | null;
@@ -195,6 +199,7 @@ type ReferenceData = {
   users: User[];
   /** Active leave type with code ANNUAL; null when the company has none. */
   annualLeaveType: LeaveType | null;
+  sickLeaveType: LeaveType | null;
 };
 
 const EMPLOYEE_SHEET = 'Employees';
@@ -210,7 +215,9 @@ const TEMPLATE_VALIDATION_ROW_COUNT = 500;
 const TEMPLATE_DATA_START_ROW = 2;
 const GENDER_VALUES = ['male', 'female'] as const;
 const ANNUAL_LEAVE_TYPE_CODE = 'ANNUAL';
-const ANNUAL_LEAVE_BALANCE_MAX_DAYS = 365;
+const SICK_LEAVE_TYPE_CODE = 'SICK';
+const LEAVE_BALANCE_MAX_DAYS = 365;
+type LeaveBalanceColumn = 'annual_leave_balance' | 'sick_leave_balance';
 const IMPORT_TIME_ZONE = 'Africa/Dar_es_Salaam';
 /** Day 0 of Excel's 1900 date system, adjusted for its fictitious 29 Feb 1900. */
 const EXCEL_EPOCH_UTC = Date.UTC(1899, 11, 30);
@@ -233,6 +240,7 @@ const IMPORT_REVIEW_COLUMNS = [
   { header: 'Default Timetable', width: 24 },
   { header: 'Default Shift', width: 22 },
   { header: 'Annual Leave Balance', width: 20 },
+  { header: 'Sick Leave Balance', width: 20 },
   { header: 'Employee ID', width: 13 },
   { header: 'Import Status', width: 15 },
   { header: 'Message', width: 60 },
@@ -263,6 +271,7 @@ const IMPORT_COLUMNS = [
   'contract_type',
   'manager_employee_number',
   'annual_leave_balance',
+  'sick_leave_balance',
 ] as const;
 
 type ImportColumn = (typeof IMPORT_COLUMNS)[number];
@@ -490,12 +499,23 @@ const EMPLOYEE_IMPORT_COLUMNS: readonly ImportColumnSpec[] = [
     key: 'annual_leave_balance',
     header: 'Annual Leave Balance',
     required: false,
-    format: `Annual leave days available today, 0 to ${ANNUAL_LEAVE_BALANCE_MAX_DAYS}, up to 2 decimals. Only when migrating employees as Active; blank lets the leave policy calculate it.`,
+    format: `Annual leave days available today, 0 to ${LEAVE_BALANCE_MAX_DAYS}, up to 2 decimals. Only when migrating employees as Active; blank lets the leave policy calculate it.`,
     example: '12.5',
     width: 22,
     section: 'Leave details',
     kind: 'decimal',
     aliases: ['annual_leave_days'],
+  },
+  {
+    key: 'sick_leave_balance',
+    header: 'Sick Leave Balance',
+    required: false,
+    format: `Sick leave days available today, 0 to ${LEAVE_BALANCE_MAX_DAYS}, up to 2 decimals. For active employees. Blank keeps the current or policy balance.`,
+    example: '8',
+    width: 22,
+    section: 'Leave details',
+    kind: 'decimal',
+    aliases: ['sick_leave', 'sick_leave_days'],
   },
 ];
 
@@ -838,6 +858,10 @@ export class EmployeeImportService {
         'Only when migrating employees as Active. It is the number of annual leave days available on the import date, for the current leave year. Leave it blank to let the leave policy calculate it. To change the balance of an existing employee, use Leave Management › Balance Import.',
       ],
       [
+        'Sick Leave Balance',
+        'Enter the days available in the employee’s current leave cycle. For new rows choose Existing staff (Active). You can also update active employees if you have permission to import leave balances. Zero sets the balance to zero. Blank keeps the current or policy balance.',
+      ],
+      [
         'Existing employees',
         'In update mode, rows are matched by Employee Number or Email. Blank cells never clear existing values.',
       ],
@@ -1027,6 +1051,7 @@ export class EmployeeImportService {
         rawRow.values,
         dto,
         references,
+        actor,
       ),
     );
 
@@ -1221,6 +1246,7 @@ export class EmployeeImportService {
           row.rawData,
           previewDto,
           references,
+          actor,
         ),
       );
       this.applyBatchDuplicateValidation(previewRows);
@@ -1536,6 +1562,7 @@ export class EmployeeImportService {
         row.rawData,
         previewDto,
         references,
+        actor,
       ),
     );
     this.applyBatchDuplicateValidation(previewRows);
@@ -1654,9 +1681,10 @@ export class EmployeeImportService {
           const annualLeaveBalance =
             importAction === 'CREATE' &&
             typeof normalizedData.annual_leave_balance === 'number'
-              ? await this.applyAnnualLeaveOpeningBalance(
+              ? await this.applyLeaveOpeningBalance(
                   jobData.companyId,
                   employee,
+                  'annual_leave_balance',
                   normalizedData.annual_leave_balance,
                   batch,
                   storedRow,
@@ -1665,16 +1693,31 @@ export class EmployeeImportService {
                 )
               : null;
 
+          const sickLeaveDays = normalizedData.sick_leave_balance;
           const proposedContractType = Object.values(
             EmploymentContractType,
           ).find((value) => value === normalizedData.contract_type);
+          if (
+            importAction === 'UPDATE' &&
+            (typeof sickLeaveDays === 'number' || proposedContractType)
+          ) {
+            await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+          }
+          const sickLeaveBalance =
+            typeof sickLeaveDays === 'number'
+              ? await this.applyLeaveOpeningBalance(
+                  jobData.companyId,
+                  employee,
+                  'sick_leave_balance',
+                  sickLeaveDays,
+                  batch,
+                  storedRow,
+                  actor,
+                  manager,
+                )
+              : null;
+
           if (proposedContractType) {
-            if (importAction === 'UPDATE') {
-              await this.hrAccessService.assertCanAccessEmployee(
-                actor,
-                employee,
-              );
-            }
             const update = await employeeRepository.update(
               { id: employeeId, company_id: jobData.companyId },
               { proposed_contract_type: proposedContractType },
@@ -1691,6 +1734,7 @@ export class EmployeeImportService {
             action: importAction,
             userAction,
             annualLeaveBalance,
+            sickLeaveBalance,
           };
         });
 
@@ -1739,6 +1783,9 @@ export class EmployeeImportService {
           },
           ...(result.annualLeaveBalance
             ? { annual_leave_balance: result.annualLeaveBalance }
+            : {}),
+          ...(result.sickLeaveBalance
+            ? { sick_leave_balance: result.sickLeaveBalance }
             : {}),
         };
         await this.rowRepository.save(storedRow);
@@ -2124,6 +2171,7 @@ export class EmployeeImportService {
     values: Record<string, unknown>,
     dto: EmployeeImportPreviewRequestDto,
     references: ReferenceData,
+    actor?: AuthenticatedUser,
   ): PreviewRow {
     const identifier = this.buildPreviewIdentifier(values);
     const row: PreviewRow = {
@@ -2485,12 +2533,22 @@ export class EmployeeImportService {
     normalizedData.timetable_id = resolvedTimetable?.id ?? null;
     normalizedData.timetable_name = resolvedTimetable?.name ?? null;
 
-    this.validateAnnualLeaveBalance(
+    this.validateLeaveOpeningBalance(
+      'annual_leave_balance',
       row,
       values,
       normalizedData,
       dto,
-      references,
+      references.annualLeaveType,
+    );
+    this.validateLeaveOpeningBalance(
+      'sick_leave_balance',
+      row,
+      values,
+      normalizedData,
+      dto,
+      references.sickLeaveType,
+      actor,
     );
 
     row.normalizedData = normalizedData;
@@ -2608,23 +2666,25 @@ export class EmployeeImportService {
     normalized.probation_end_date = end;
   }
 
-  private validateAnnualLeaveBalance(
+  private validateLeaveOpeningBalance(
+    field: LeaveBalanceColumn,
     row: PreviewRow,
     values: Record<string, unknown>,
     normalized: Record<string, unknown>,
     dto: EmployeeImportPreviewRequestDto,
-    references: ReferenceData,
+    leaveType: LeaveType | null,
+    actor?: AuthenticatedUser,
   ): void {
-    normalized.annual_leave_balance = null;
-    const value = values.annual_leave_balance;
+    normalized[field] = null;
+    const value = values[field];
     const text =
       typeof value === 'number'
         ? String(Number(value.toFixed(6)))
         : (this.optionalString(value) ?? '');
     if (!text) return;
-    const label = columnLabel('annual_leave_balance');
+    const label = columnLabel(field);
     const add = (message: string) =>
-      this.addIssue(row, 'annual_leave_balance', value ?? null, message);
+      this.addIssue(row, field, value ?? null, message);
     const parsed = parseLeaveBalanceDecimal(text);
     if (parsed.kind === 'invalid' || parsed.kind === 'empty') {
       add(
@@ -2644,19 +2704,33 @@ export class EmployeeImportService {
       );
       return;
     }
-    if (parsed.value > ANNUAL_LEAVE_BALANCE_MAX_DAYS) {
-      add(
-        `${label} cannot be more than ${ANNUAL_LEAVE_BALANCE_MAX_DAYS} days.`,
-      );
+    if (parsed.value > LEAVE_BALANCE_MAX_DAYS) {
+      add(`${label} cannot be more than ${LEAVE_BALANCE_MAX_DAYS} days.`);
       return;
     }
+    const isAnnual = field === 'annual_leave_balance';
     if (row.importAction === 'UPDATE') {
-      add(
-        `${label} is only imported for new employees. Change an existing employee's balance in Leave Management › Balance Import.`,
-      );
-      return;
-    }
-    if (
+      if (isAnnual) {
+        add(
+          `${label} is only imported for new employees. Change an existing employee's balance in Leave Management › Balance Import.`,
+        );
+        return;
+      }
+      if (
+        !hasPermission(actor?.permissions, LEAVE_BALANCE_BULK_IMPORT_PERMISSION)
+      ) {
+        add(
+          'You need permission to import leave balances for existing employees.',
+        );
+        return;
+      }
+      if (
+        row.existingEmployee?.employmentStatus !== EmploymentStatusEnum.ACTIVE
+      ) {
+        add(`${label} can only be set for active employees.`);
+        return;
+      }
+    } else if (
       (dto.activation_mode ??
         EmployeeImportActivationModeEnum.CREATE_ONBOARDING) !==
       EmployeeImportActivationModeEnum.MIGRATE_AS_ACTIVE
@@ -2666,65 +2740,108 @@ export class EmployeeImportService {
       );
       return;
     }
-    if (!references.annualLeaveType) {
+    if (!leaveType) {
       add(
-        `No active Annual leave type (code ${ANNUAL_LEAVE_TYPE_CODE}) is set up for this company. Set it up in Leave Management, or leave ${label} blank.`,
+        `No active ${isAnnual ? 'Annual' : 'Sick'} leave type (code ${isAnnual ? ANNUAL_LEAVE_TYPE_CODE : SICK_LEAVE_TYPE_CODE}) is set up for this company. Set it up in Leave Management, or leave ${label} blank.`,
       );
       return;
     }
-    normalized.annual_leave_balance = parsed.value;
+    if (
+      !isAnnual &&
+      !isEmployeeEligibleForLeaveType(
+        { gender: this.optionalString(normalized.gender) },
+        leaveType,
+      )
+    ) {
+      add(
+        `The employee is not eligible for the company's ${leaveType.name} type.`,
+      );
+      return;
+    }
+    normalized[field] = parsed.value;
   }
 
-  /**
-   * Sets the employee's annual leave balance for the current leave year to
-   * the imported figure, through the leave ledger (same path as Leave Balance
-   * Import), inside the transaction that creates the employee.
-   */
-  private async applyAnnualLeaveOpeningBalance(
+  /** Write the available days through the leave ledger inside the import row transaction. */
+  private async applyLeaveOpeningBalance(
     companyId: number,
     employee: Employee,
+    field: LeaveBalanceColumn,
     days: number,
     batch: EmployeeImportBatch,
     row: EmployeeImportRow,
     actor: AuthenticatedUser,
     manager: EntityManager,
   ): Promise<{ days: number; leave_year: string; leave_balance_id: number }> {
-    const annualType = await manager.getRepository(LeaveType).findOne({
+    const isAnnual = field === 'annual_leave_balance';
+    const leaveType = await manager.getRepository(LeaveType).findOne({
       where: {
         company_id: companyId,
-        code: ILike(ANNUAL_LEAVE_TYPE_CODE),
+        code: ILike(isAnnual ? ANNUAL_LEAVE_TYPE_CODE : SICK_LEAVE_TYPE_CODE),
         status: LeaveRecordStatusEnum.ACTIVE,
       },
     });
-    if (!annualType) {
+    if (!leaveType) {
       throw new BadRequestException(
-        'The Annual leave type was removed or deactivated after the preview, so Annual Leave Balance could not be saved. Upload the file again.',
+        `The ${isAnnual ? 'Annual' : 'Sick'} leave type was removed or deactivated after the preview, so ${columnLabel(field)} could not be saved. Upload the file again.`,
+      );
+    }
+    if (
+      !isAnnual &&
+      (employee.employment_status !== EmploymentStatusEnum.ACTIVE ||
+        !isEmployeeEligibleForLeaveType(employee, leaveType))
+    ) {
+      throw new BadRequestException(
+        'Sick Leave Balance can only be set for active employees eligible for the configured leave type.',
       );
     }
     const today = this.getTodayIsoDate();
-    const leaveYear = this.leaveBalanceService.getFiscalYearFromDate(today);
+    const assignment = isAnnual
+      ? null
+      : await this.leaveBalanceService.resolvePolicyAssignment(
+          companyId,
+          employee,
+          leaveType.id,
+          manager,
+          undefined,
+          today,
+        );
+    const leaveYear = isAnnual
+      ? this.leaveBalanceService.getFiscalYearFromDate(today)
+      : this.leaveBalanceService.cycleForDate(
+          this.leaveBalanceService.effectiveAccrual(assignment),
+          today,
+          employee,
+        ).label;
     const balance = await this.leaveBalanceService.ensureBalanceForEmployee(
       companyId,
       employee,
-      annualType.id,
+      leaveType.id,
       leaveYear,
       manager,
-      { leaveType: annualType },
+      isAnnual ? { leaveType } : { leaveType, asOfDate: today },
     );
     await this.leaveBalanceLedgerService.applyManualAdjustment(
       balance,
       {
         companyId,
         employeeId: employee.id,
-        leaveTypeId: annualType.id,
+        leaveTypeId: leaveType.id,
         leaveYear,
         effectiveDate: today,
         mode: LeaveBalanceAdjustmentModeEnum.SET,
         amount: days,
         reason: `Opening balance from employee import ${batch.batchId}`,
         createdByCompanyUserId: actor.companyMembershipId ?? null,
-        idempotencyKey: `employee-import:${batch.id}:row:${row.id}:annual-opening`,
+        idempotencyKey: `employee-import:${batch.id}:row:${row.id}:${isAnnual ? 'annual' : 'sick'}-opening`,
         source: LeaveBalanceAdjustmentSourceEnum.EMPLOYEE_IMPORT,
+        ...(isAnnual
+          ? {}
+          : {
+              accumulationCap: {
+                maximumDays:
+                  this.leaveBalanceService.maximumAccumulationDays(assignment),
+              },
+            }),
         reference: `${batch.batchId}#${row.rowNumber}`,
         metadata: {
           employee_import_batch_id: batch.batchId,
@@ -3608,6 +3725,9 @@ export class EmployeeImportService {
       invalidAnnualLeaveBalances: rowsWithIssue(
         (field) => field === 'annual_leave_balance',
       ),
+      invalidSickLeaveBalances: rowsWithIssue(
+        (field) => field === 'sick_leave_balance',
+      ),
       userConflicts: rows.filter(
         (row) => row.userAccount?.action === 'USER_CONFLICT',
       ).length,
@@ -3689,6 +3809,10 @@ export class EmployeeImportService {
         storedRow.normalizedData?.annual_leave_balance ??
         previewRow?.normalizedData?.annual_leave_balance ??
         null,
+      sickLeaveBalance:
+        storedRow.normalizedData?.sick_leave_balance ??
+        previewRow?.normalizedData?.sick_leave_balance ??
+        null,
     };
   }
 
@@ -3736,6 +3860,7 @@ export class EmployeeImportService {
         userAccount?.passwordChangeRequiredOnFirstLogin ?? false,
       authLimitation: userAccount?.limitation ?? null,
       annualLeaveBalance: row.resultData?.annual_leave_balance ?? null,
+      sickLeaveBalance: row.resultData?.sick_leave_balance ?? null,
       managerAssignment: row.resultData?.manager_assignment ?? null,
     };
   }
@@ -4408,6 +4533,7 @@ export class EmployeeImportService {
       companyUsers,
       users,
       annualLeaveType,
+      sickLeaveType,
     ] = await Promise.all([
       this.branchRepository.find({
         where: { company_id: companyId },
@@ -4453,6 +4579,7 @@ export class EmployeeImportService {
           'employee.first_name AS first_name',
           'employee.middle_name AS middle_name',
           'employee.last_name AS last_name',
+          'employee.employment_status AS employment_status',
           'employee.company_user_id AS company_user_id',
           'user.id AS user_id',
           'employee.reports_to AS reports_to',
@@ -4471,6 +4598,13 @@ export class EmployeeImportService {
           status: LeaveRecordStatusEnum.ACTIVE,
         },
       }),
+      this.dataSource.getRepository(LeaveType).findOne({
+        where: {
+          company_id: companyId,
+          code: ILike(SICK_LEAVE_TYPE_CODE),
+          status: LeaveRecordStatusEnum.ACTIVE,
+        },
+      }),
     ]);
 
     return {
@@ -4485,6 +4619,7 @@ export class EmployeeImportService {
       companyUsers,
       users,
       annualLeaveType,
+      sickLeaveType,
     };
   }
 
@@ -4629,14 +4764,14 @@ export class EmployeeImportService {
             type: 'decimal',
             operator: 'between',
             allowBlank: true,
-            formulae: [0, ANNUAL_LEAVE_BALANCE_MAX_DAYS],
+            formulae: [0, LEAVE_BALANCE_MAX_DAYS],
             showInputMessage: true,
             promptTitle: column.header,
-            prompt: `Days available today, 0 to ${ANNUAL_LEAVE_BALANCE_MAX_DAYS}. Blank: the leave policy calculates it.`,
+            prompt: `Days available today, 0 to ${LEAVE_BALANCE_MAX_DAYS}. Blank keeps the current or policy balance.`,
             showErrorMessage: true,
             errorStyle: 'stop',
             errorTitle: column.header,
-            error: `Enter a number of days from 0 to ${ANNUAL_LEAVE_BALANCE_MAX_DAYS}, for example 12 or 12.5.`,
+            error: `Enter a number of days from 0 to ${LEAVE_BALANCE_MAX_DAYS}, for example 12 or 12.5.`,
           };
         }
       });
@@ -4820,6 +4955,9 @@ export class EmployeeImportService {
     const annual = row.resultData?.annual_leave_balance as
       | { days?: number }
       | undefined;
+    const sick = row.resultData?.sick_leave_balance as
+      | { days?: number }
+      | undefined;
 
     return {
       'Excel Row': row.rowNumber,
@@ -4856,6 +4994,12 @@ export class EmployeeImportService {
           ? annual.days
           : typeof normalizedData.annual_leave_balance === 'number'
             ? normalizedData.annual_leave_balance
+            : '',
+      'Sick Leave Balance':
+        typeof sick?.days === 'number'
+          ? sick.days
+          : typeof normalizedData.sick_leave_balance === 'number'
+            ? normalizedData.sick_leave_balance
             : '',
       'Employee ID': row.createdEmployeeId ?? row.matchedEmployeeId ?? '',
       'Import Status': this.mapImportReviewStatus(row),
@@ -5179,6 +5323,7 @@ export class EmployeeImportService {
           .trim(),
         email: this.optionalString(employee.email),
         phone: this.optionalString(employee.phone),
+        employmentStatus: employee.employment_status,
       },
       matchedBy: Array.from(matched.matchedBy),
     };

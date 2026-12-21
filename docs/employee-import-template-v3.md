@@ -27,7 +27,7 @@ Code:
 
 ---
 
-## 2. The template (19 columns)
+## 2. The template (20 columns)
 
 Headers are Title Case. Matching ignores case, spaces, underscores, punctuation and a trailing `*`, `(Required)` or
 `(Optional)`. The old snake_case headers (`first_name`, `employment_date`, `branch_code`, …) and a few common names
@@ -57,6 +57,7 @@ Headers are Title Case. Matching ignores case, spaces, underscores, punctuation 
 | 18 | Manager Employee Number | Optional | Employee Number of the line manager: an existing employee or another row in the file | ALC-0007 | `reports_to`, through an assignment change |
 | **Leave details** ||||||
 | 19 | Annual Leave Balance | Optional | Days available today, 0–365, max 2 decimals; Active migration only | 12.5 | leave ledger, see §4 |
+| 20 | Sick Leave Balance | Optional | Days available in the active employee’s current leave cycle, 0–365, up to 2 decimal places | 8 | leave ledger, see §4 |
 
 An imported Contract Type appears under **Proposed contract type** on the employee profile and preselects the type when HR starts a new contract. Actual contract records are created through **Employees › Contracts**. Leaving the column blank preserves any previously recorded type.
 
@@ -84,7 +85,9 @@ where to enter the data instead. The rest of the file imports normally.
 | employment_type (hidden) | Employee Category + Working Arrangement | Duplicated them |
 | grade_code, cost_center_code (hidden) | — | Never saved by the old code |
 
-## 4. Annual Leave Balance
+## 4. Leave balances
+
+### Annual Leave Balance
 
 Meaning: the annual leave days the employee has **available on the import date**, in the **current leave year**.
 Accrual continues on top of it.
@@ -109,6 +112,12 @@ row cannot apply it twice. If saving fails, the whole row rolls back.
 
 The policy's maximum accumulation is not checked at preview: the employee's policy is only known once the employee
 exists.
+
+### Sick Leave Balance
+
+Enter the sick leave days each employee has available on the import date. The import applies the value to the current cycle under the employee’s sick leave policy. Enter `0` to record zero available days. A blank leaves the current balance or policy default in place.
+
+For new rows, select **Existing staff (Active)**. For employees already in HRMS, the employee must be active and the importer must have `leave_balances:import`. The company needs an active leave type with code `SICK`. The leave ledger records the adjustment and applies the configured maximum accumulation on credits.
 
 ## 5. Employees without an email
 

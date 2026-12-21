@@ -1436,7 +1436,7 @@ describe('EmployeeImportService', () => {
     expect(storedRow.createdEmployeeId).toBe(38);
   });
 
-  it.each([false, true])('saves contract type (update: %s)', async (edit) => {
+  it.each([false, true])('saves import fields (update: %s)', async (edit) => {
     const batchRepository = (
       service as unknown as {
         batchRepository: MockRepo;
@@ -1589,6 +1589,15 @@ describe('EmployeeImportService', () => {
     jest
       .spyOn(service as any, 'applyManagerAssignments')
       .mockResolvedValue(undefined);
+    const sickDays = edit ? 0 : 8.25;
+    const appliedSickBalance = {
+      days: sickDays,
+      leave_year: '2026',
+      leave_balance_id: 50,
+    };
+    const applyLeaveOpeningBalance = jest
+      .spyOn(service as any, 'applyLeaveOpeningBalance')
+      .mockResolvedValue(appliedSickBalance);
     jest
       .spyOn(service as any, 'validatePreviewRow')
       .mockImplementation(
@@ -1602,6 +1611,7 @@ describe('EmployeeImportService', () => {
             gender: 'female',
             employee_number: null,
             contract_type: 'FIXED_TERM',
+            sick_leave_balance: sickDays,
             employee_status: EmploymentStatusEnum.ACTIVE,
           },
           errors: [],
@@ -1639,6 +1649,19 @@ describe('EmployeeImportService', () => {
     expect(txEmployeeRepository.update).toHaveBeenCalledWith(
       { id: 37, company_id: 10 },
       { proposed_contract_type: 'FIXED_TERM' },
+    );
+    expect(applyLeaveOpeningBalance).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({ id: 37 }),
+      'sick_leave_balance',
+      sickDays,
+      storedBatch,
+      storedRow,
+      expect.objectContaining({ id: actor.id }),
+      txManager,
+    );
+    expect(storedRow.resultData?.sick_leave_balance).toEqual(
+      appliedSickBalance,
     );
     if (edit) {
       expect(assertCanAccessEmployee).toHaveBeenCalledWith(
@@ -1956,8 +1979,9 @@ describe('EmployeeImportService', () => {
     expect(reviewSheet?.getCell('H12').text).toBe('FIN');
     expect(reviewSheet?.getCell('L12').text).toBe('Standard Week');
     expect(reviewSheet?.getCell('M12').text).toBe('General Shift');
-    expect(reviewSheet?.getCell('P12').text).toBe('FAILED');
-    expect(reviewSheet?.getCell('Q12').text).toContain(
+    expect(reviewSheet?.getCell('O11').text).toBe('Sick Leave Balance');
+    expect(reviewSheet?.getCell('Q12').text).toBe('FAILED');
+    expect(reviewSheet?.getCell('R12').text).toContain(
       'Department code "FIN" was not found',
     );
 

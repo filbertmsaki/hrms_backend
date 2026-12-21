@@ -11,6 +11,7 @@ import { EmployeeImportModeEnum } from './enums/employee-import-mode.enum';
 import { EmployeeImportRowStatusEnum } from './enums/employee-import-row-status.enum';
 import { EmployeeImportActivationModeEnum } from './enums/employee-import-activation-mode.enum';
 import { Employee } from '../entities/employee.entity';
+import { EmploymentStatusEnum } from '../enums/employment-status.enum';
 import { LeaveType } from '../../leave/entities/leave-type.entity';
 import { LeaveBalanceAdjustmentModeEnum } from '../../leave/enums/leave-balance-adjustment-mode.enum';
 import { LeaveBalanceAdjustmentSourceEnum } from '../../leave/enums/leave-balance-adjustment-source.enum';
@@ -53,6 +54,7 @@ const TEMPLATE_HEADERS = [
   'Contract Type',
   'Manager Employee Number',
   'Annual Leave Balance',
+  'Sick Leave Balance',
 ];
 
 const actor: AuthenticatedUser = {
@@ -96,6 +98,7 @@ function buildReferences(overrides: Record<string, unknown> = {}) {
     companyUsers: [],
     users: [],
     annualLeaveType: { id: 70, code: 'ANNUAL', name: 'Annual Leave' },
+    sickLeaveType: { id: 71, code: 'SICK', name: 'Sick Leave' },
     ...overrides,
   };
 }
@@ -122,6 +125,7 @@ function templateRow(overrides: Record<string, unknown> = {}): unknown[] {
     'Contract Type': '',
     'Manager Employee Number': '',
     'Annual Leave Balance': '',
+    'Sick Leave Balance': '',
     ...overrides,
   };
   return TEMPLATE_HEADERS.map((header) => base[header] ?? null);
@@ -157,6 +161,10 @@ describe('EmployeeImportService (v3 template regressions)', () => {
   let leaveBalanceService: {
     getFiscalYearFromDate: jest.Mock;
     ensureBalanceForEmployee: jest.Mock;
+    resolvePolicyAssignment: jest.Mock;
+    effectiveAccrual: jest.Mock;
+    cycleForDate: jest.Mock;
+    maximumAccumulationDays: jest.Mock;
   };
   let leaveBalanceLedgerService: { applyManualAdjustment: jest.Mock };
   let employeeAssignmentService: { changeAssignment: jest.Mock };
@@ -183,6 +191,14 @@ describe('EmployeeImportService (v3 template regressions)', () => {
     leaveBalanceService = {
       getFiscalYearFromDate: jest.fn().mockReturnValue('2026'),
       ensureBalanceForEmployee: jest.fn().mockResolvedValue({ id: 501 }),
+      resolvePolicyAssignment: jest
+        .fn()
+        .mockResolvedValue({ policy: { id: 5 } }),
+      effectiveAccrual: jest
+        .fn()
+        .mockReturnValue({ leave_year_type: 'custom' }),
+      cycleForDate: jest.fn().mockReturnValue({ label: '2025' }),
+      maximumAccumulationDays: jest.fn().mockReturnValue(40),
     };
     leaveBalanceLedgerService = {
       applyManualAdjustment: jest.fn().mockResolvedValue(undefined),
@@ -280,6 +296,7 @@ describe('EmployeeImportService (v3 template regressions)', () => {
     values: Record<string, unknown>,
     dto: Record<string, unknown> = {},
     references: Record<string, unknown> = {},
+    importingActor = actor,
   ) {
     return internals().validatePreviewRow(
       10,
@@ -287,6 +304,7 @@ describe('EmployeeImportService (v3 template regressions)', () => {
       values,
       dto,
       buildReferences(references),
+      importingActor,
     ) as {
       errors: string[];
       warnings: string[];
@@ -458,7 +476,7 @@ describe('EmployeeImportService (v3 template regressions)', () => {
       );
       expect(result.fileWarnings).toEqual(
         expect.arrayContaining([
-          expect.stringContaining('"Favourite Colour" (column T)'),
+          expect.stringContaining('"Favourite Colour" (column U)'),
           expect.stringMatching(/"TIN".*payroll import/i),
           expect.stringMatching(/"Contract End Date".*Contracts/),
         ]),
@@ -822,9 +840,10 @@ describe('EmployeeImportService (v3 template regressions)', () => {
         ),
       };
 
-      const result = await internals().applyAnnualLeaveOpeningBalance(
+      const result = await internals().applyLeaveOpeningBalance(
         10,
         { id: 38 },
+        'annual_leave_balance',
         12.5,
         { id: 502, batchId: 'IMPORT-1' },
         { id: 900, rowNumber: 4 },
@@ -856,6 +875,138 @@ describe('EmployeeImportService (v3 template regressions)', () => {
       expect(result).toEqual({
         days: 12.5,
         leave_year: '2026',
+        leave_balance_id: 501,
+      });
+    });
+  });
+
+  describe('sick leave balance', () => {
+    const migrate = {
+      activation_mode: EmployeeImportActivationModeEnum.MIGRATE_AS_ACTIVE,
+    };
+    const update = { import_mode: EmployeeImportModeEnum.UPDATE_EXISTING };
+    const authorizedActor = {
+      ...actor,
+      permissions: [...actor.permissions, 'leave_balances:import'],
+    };
+    const existingEmployee = {
+      id: 38,
+      employee_no: 'ALC-00038',
+      company_user_id: 18,
+      user_id: 41,
+      first_name: 'Jane',
+      last_name: 'Doe',
+      email: 'jane.doe@example.com',
+      employment_status: EmploymentStatusEnum.ACTIVE,
+    };
+
+    it.each([
+      [0, 0],
+      ['8.25', 8.25],
+      ['', null],
+    ])('parses an active import balance of %s as %s', (value, expected) => {
+      const row = validateRow(validRow({ sick_leave_balance: value }), migrate);
+      expect(row.errors).toEqual([]);
+      expect(row.normalizedData.sick_leave_balance).toBe(expected);
+    });
+
+    it('validates nonblank entries and the active SICK leave type', () => {
+      expect(
+        validateRow(validRow({ sick_leave_balance: '1.123' }), migrate).errors,
+      ).toEqual([
+        expect.stringContaining(
+          'Sick Leave Balance can have at most 2 decimal places',
+        ),
+      ]);
+      expect(
+        validateRow(validRow({ sick_leave_balance: 8 }), migrate, {
+          sickLeaveType: null,
+        }).errors,
+      ).toEqual([
+        expect.stringContaining('No active Sick leave type (code SICK)'),
+      ]);
+      expect(validateRow(validRow({ sick_leave_balance: 8 })).errors).toEqual([
+        expect.stringContaining(
+          'only imported when employees are migrated as Active',
+        ),
+      ]);
+    });
+
+    it('requires an active employee and leave import permission for existing records', () => {
+      const row = validRow({ sick_leave_balance: 8 });
+      const references = { employees: [existingEmployee] };
+      expect(validateRow(row, update, references).errors).toEqual([
+        expect.stringContaining('permission to import leave balances'),
+      ]);
+      expect(
+        validateRow(row, update, references, authorizedActor).errors,
+      ).toEqual([]);
+      expect(
+        validateRow(
+          row,
+          update,
+          {
+            employees: [
+              {
+                ...existingEmployee,
+                employment_status: EmploymentStatusEnum.INACTIVE,
+              },
+            ],
+          },
+          authorizedActor,
+        ).errors,
+      ).toEqual([
+        expect.stringContaining('can only be set for active employees'),
+      ]);
+    });
+
+    it('sets available sick days in the policy cycle with a separate ledger key', async () => {
+      const sickType = { id: 71, code: 'SICK', name: 'Sick Leave' };
+      const manager = {
+        getRepository: jest
+          .fn()
+          .mockReturnValue({ findOne: jest.fn().mockResolvedValue(sickType) }),
+      };
+      const employee = {
+        id: 38,
+        employment_status: EmploymentStatusEnum.ACTIVE,
+      };
+      const result = await internals().applyLeaveOpeningBalance(
+        10,
+        employee,
+        'sick_leave_balance',
+        8.25,
+        { id: 502, batchId: 'IMPORT-1' },
+        { id: 900, rowNumber: 4 },
+        authorizedActor,
+        manager,
+      );
+
+      expect(leaveBalanceService.ensureBalanceForEmployee).toHaveBeenCalledWith(
+        10,
+        employee,
+        71,
+        '2025',
+        manager,
+        { leaveType: sickType, asOfDate: expect.any(String) },
+      );
+      expect(
+        leaveBalanceLedgerService.applyManualAdjustment,
+      ).toHaveBeenCalledWith(
+        { id: 501 },
+        expect.objectContaining({
+          mode: LeaveBalanceAdjustmentModeEnum.SET,
+          amount: 8.25,
+          leaveTypeId: 71,
+          source: LeaveBalanceAdjustmentSourceEnum.EMPLOYEE_IMPORT,
+          accumulationCap: { maximumDays: 40 },
+          idempotencyKey: 'employee-import:502:row:900:sick-opening',
+        }),
+        manager,
+      );
+      expect(result).toEqual({
+        days: 8.25,
+        leave_year: '2025',
         leave_balance_id: 501,
       });
     });
