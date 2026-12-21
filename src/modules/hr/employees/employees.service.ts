@@ -1,4 +1,5 @@
 import { writeWorkforceAssignment } from '../attendance/shared/write-workforce-assignment';
+import { selectDefaultEmployeeTimetable } from '../attendance/shared/attendance-domain.utils';
 import { departmentSeatUsage } from '../shared/department-staffing';
 import {
   BadRequestException,
@@ -3591,16 +3592,11 @@ export class EmployeesService {
         isDefault: true,
         status: TimetableStatusEnum.ACTIVE,
       },
-      order: { id: 'ASC' },
     });
-    const timetable =
-      defaults.find(
-        (row) =>
-          employee.primary_branch_id !== null &&
-          row.branchId === employee.primary_branch_id,
-      ) ??
-      defaults.find((row) => row.branchId === null) ??
-      defaults[0];
+    const timetable = selectDefaultEmployeeTimetable(
+      defaults,
+      employee.primary_branch_id,
+    );
     if (!timetable) {
       return 'No default work schedule is set up, so no shift was assigned. Assign one in Attendance → Schedules → Assignments.';
     }

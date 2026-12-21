@@ -83,12 +83,6 @@ describe('EmployeeImportService', () => {
   let filesService: {
     savePrivateBufferFile: jest.Mock;
   };
-  let shiftAssignmentsService: {
-    create: jest.Mock;
-  };
-  let employeeTimetablesService: {
-    create: jest.Mock;
-  };
 
   const actor: AuthenticatedUser = {
     id: 9,
@@ -120,12 +114,6 @@ describe('EmployeeImportService', () => {
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       }),
     };
-    shiftAssignmentsService = {
-      create: jest.fn().mockResolvedValue(undefined),
-    };
-    employeeTimetablesService = {
-      create: jest.fn().mockResolvedValue(undefined),
-    };
     service = new EmployeeImportService(
       {} as DataSource,
       createRepositoryMock() as unknown as Repository<EmployeeImportBatch>,
@@ -145,8 +133,6 @@ describe('EmployeeImportService', () => {
       {} as never,
       {} as never,
       filesService as never,
-      shiftAssignmentsService as never,
-      employeeTimetablesService as never,
       {} as never,
       configService as never,
       branchesService as never,
@@ -1198,7 +1184,7 @@ describe('EmployeeImportService', () => {
     expect(membership.userAction).toBe('REUSE_EXISTING_LINKED_USER');
   });
 
-  it('creates employees from the old template with default timetable and shift assignments', async () => {
+  it('uses standard registration for employees from the old template', async () => {
     const batchRepository = (
       service as unknown as {
         batchRepository: MockRepo;
@@ -1414,24 +1400,6 @@ describe('EmployeeImportService', () => {
       expect.objectContaining({ id: actor.id, email: actor.email }),
       txManager,
     );
-    expect(employeeTimetablesService.create).toHaveBeenCalledWith(
-      10,
-      {
-        employee_id: 38,
-        timetable_id: 5,
-        effective_from: '2026-07-28',
-      },
-      txManager,
-    );
-    expect(shiftAssignmentsService.create).toHaveBeenCalledWith(
-      10,
-      {
-        employee_id: 38,
-        shift_id: 4,
-        effective_from: '2026-07-28',
-      },
-      txManager,
-    );
     expect(storedRow.status).toBe(EmployeeImportRowStatusEnum.IMPORTED);
     expect(storedRow.createdEmployeeId).toBe(38);
   });
@@ -1583,9 +1551,6 @@ describe('EmployeeImportService', () => {
         linkedUserId: 41,
         userAction: 'CREATE_NEW_USER',
       });
-    const applyDefaultWorkSchedule = jest
-      .spyOn(service as any, 'applyDefaultWorkSchedule')
-      .mockResolvedValue(undefined);
     jest
       .spyOn(service as any, 'applyManagerAssignments')
       .mockResolvedValue(undefined);
@@ -1683,7 +1648,6 @@ describe('EmployeeImportService', () => {
       sick_leave_balance: appliedSickBalance,
     });
     if (edit) {
-      expect(applyDefaultWorkSchedule).not.toHaveBeenCalled();
       expect(assertCanAccessEmployee).toHaveBeenCalledWith(
         expect.objectContaining({ id: actor.id }),
         expect.objectContaining({ id: 37 }),

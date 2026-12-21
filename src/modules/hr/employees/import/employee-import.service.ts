@@ -36,11 +36,9 @@ import { FilesService } from '../../../files/files.service';
 import { Role } from '../../../roles/entities/role.entity';
 import { UsersService } from '../../../users/users.service';
 import { User } from '../../../users/entities/user.entity';
-import { ShiftAssignmentsService } from '../../attendance/shift/shift-assignments/shift-assignments.service';
+import { selectDefaultEmployeeTimetable } from '../../attendance/shared/attendance-domain.utils';
 import { ShiftStatusEnum } from '../../attendance/shift/shifts/enums/shift-status.enum';
 import { Shift } from '../../attendance/shift/shifts/entities/shift.entity';
-import { EmployeeTimetablesService } from '../../attendance/timetable/employee-timetables/employee-timetables.service';
-import { TimetableStatusEnum } from '../../attendance/timetable/timetables/enums/timetable-status.enum';
 import { Timetable } from '../../attendance/timetable/timetables/entities/timetable.entity';
 import { Branch } from '../../branches/entities/branch.entity';
 import { Department } from '../../departments/entities/department.entity';
@@ -207,8 +205,10 @@ const INSTRUCTIONS_SHEET = 'Instructions';
 const LISTS_SHEET = 'Lists';
 /** 3.0: human-readable headers; optional columns remain backward compatible. */
 const EMPLOYEE_IMPORT_SCHEMA_VERSION = '3.0';
+const XLSX_MIME_TYPE =
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const SUPPORTED_MIME_TYPES = new Set([
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  XLSX_MIME_TYPE,
   'application/octet-stream',
 ]);
 const TEMPLATE_VALIDATION_ROW_COUNT = 500;
@@ -666,8 +666,6 @@ export class EmployeeImportService {
     private readonly companiesService: CompaniesService,
     private readonly usersService: UsersService,
     private readonly filesService: FilesService,
-    private readonly shiftAssignmentsService: ShiftAssignmentsService,
-    private readonly employeeTimetablesService: EmployeeTimetablesService,
     private readonly hrAccessService: HrAccessService,
     private readonly configService: ConfigService,
     private readonly branchesService: BranchesService,
@@ -1675,15 +1673,6 @@ export class EmployeeImportService {
             );
           }
 
-          if (importAction === 'CREATE') {
-            await this.applyDefaultWorkSchedule(
-              jobData.companyId,
-              employee,
-              normalizedData,
-              manager,
-            );
-          }
-
           const annualLeaveDays = normalizedData.annual_leave_balance;
           const sickLeaveDays = normalizedData.sick_leave_balance;
           const proposedContractType = Object.values(
@@ -2085,11 +2074,14 @@ export class EmployeeImportService {
       .createHash('sha256')
       .update(file.buffer)
       .digest('hex');
+    const sourceMimeType = file.originalname.toLowerCase().endsWith('.csv')
+      ? 'text/csv'
+      : XLSX_MIME_TYPE;
     const storedSourceFile = await this.filesService.savePrivateBufferFile({
       buffer: file.buffer,
       fileName: file.originalname,
       fileSize: file.size,
-      mimeType: file.mimetype,
+      mimeType: sourceMimeType,
       directorySegments: [
         'employee-imports',
         String(companyId),
@@ -2097,9 +2089,7 @@ export class EmployeeImportService {
         'source',
       ],
       fileNamePrefix: 'source',
-      allowedMimeTypes: [
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      ],
+      allowedMimeTypes: [sourceMimeType],
       maxFileSizeBytes: this.getMaxImportFileSizeBytes(),
     });
     const duplicateRows = rows.filter((row) =>
@@ -2508,7 +2498,10 @@ export class EmployeeImportService {
 
     const resolvedTimetable =
       importAction === 'CREATE'
-        ? this.findCompanyDefaultTimetable(references.timetables)
+        ? selectDefaultEmployeeTimetable(
+            references.timetables,
+            branch?.id ?? null,
+          )
         : null;
     const resolvedShift = this.resolveDefaultShiftForImport(
       resolvedTimetable,
@@ -2929,18 +2922,6 @@ export class EmployeeImportService {
     };
   }
 
-  private findCompanyDefaultTimetable(
-    timetables: Timetable[],
-  ): Timetable | null {
-    return (
-      timetables.find(
-        (timetable) =>
-          timetable.status === TimetableStatusEnum.ACTIVE &&
-          timetable.isDefault,
-      ) ?? null
-    );
-  }
-
   private resolveDefaultShiftForImport(
     timetable: Timetable | null,
     effectiveDate: string | null,
@@ -3332,44 +3313,6 @@ export class EmployeeImportService {
           ? 'CREATE_NEW_USER'
           : 'REUSE_EXISTING_LINKED_USER',
     };
-  }
-
-  /** Company default timetable and its shift, from the hire date. */
-  private async applyDefaultWorkSchedule(
-    companyId: number,
-    employee: Employee,
-    normalizedData: Record<string, unknown>,
-    manager: EntityManager,
-  ): Promise<void> {
-    const effectiveFrom =
-      this.optionalString(normalizedData.employment_date) ??
-      this.getTodayIsoDate();
-
-    const shiftId = this.toNumber(normalizedData.shift_id);
-    if (shiftId) {
-      await this.shiftAssignmentsService.create(
-        companyId,
-        {
-          employee_id: employee.id,
-          shift_id: shiftId,
-          effective_from: effectiveFrom,
-        },
-        manager,
-      );
-    }
-
-    const timetableId = this.toNumber(normalizedData.timetable_id);
-    if (timetableId) {
-      await this.employeeTimetablesService.create(
-        companyId,
-        {
-          employee_id: employee.id,
-          timetable_id: timetableId,
-          effective_from: effectiveFrom,
-        },
-        manager,
-      );
-    }
   }
 
   /**

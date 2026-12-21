@@ -79,7 +79,7 @@ where to enter the data instead. The rest of the file imports normally.
 | work_permit_*, residence_permit_* | Employee profile | Need a document upload and verification |
 | probation_status, probation_start_date, confirmation_date | Probation End Date column, then Employees › Probation | Replaced by one column (D3) |
 | access_device_codes, device_employee_number, card_number | Access Control › Access Groups | Bulk assignment exists there |
-| shift_code, timetable_code and their effective dates | Attendance › Work Schedules | The company default timetable and shift are applied from the Hire Date |
+| shift_code, timetable_code and their effective dates | Attendance › Work Schedules | Registration applies the default timetable from the hire date for new employees. The timetable defines their shifts. |
 | national_id, tax_id / TIN, social_security_number / NSSF, bank details | Payroll import | D2 |
 | passport_number, address, emergency contact, marital_status, notes | Employee profile / self-service | Easier to complete per employee |
 | employment_type (hidden) | Employee Category + Working Arrangement | Duplicated them |

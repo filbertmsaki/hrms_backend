@@ -227,8 +227,6 @@ describe('EmployeeImportService (v3 template regressions)', () => {
       {} as never,
       usersService as never,
       {} as never,
-      { create: jest.fn().mockResolvedValue(undefined) } as never,
-      { create: jest.fn().mockResolvedValue(undefined) } as never,
       {} as never,
       {
         get: jest.fn((_key: string, defaultValue?: unknown) => defaultValue),
