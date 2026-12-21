@@ -7,6 +7,7 @@
  * is kept unchanged for payroll and leave consumers.
  */
 export enum AttendanceStatus {
+  PENDING = 'PENDING',
   PRESENT = 'PRESENT',
   ABSENT = 'ABSENT',
   HALF_DAY = 'HALF_DAY',
@@ -26,6 +27,8 @@ export enum AttendancePunchStatus {
   MISSING_CHECK_OUT = 'MISSING_CHECK_OUT',
   MISSING_BOTH = 'MISSING_BOTH',
   IN_PROGRESS = 'IN_PROGRESS',
+  NOT_YET_CHECKED_IN = 'NOT_YET_CHECKED_IN',
+  PENDING_REVIEW = 'PENDING_REVIEW',
   INVALID = 'INVALID',
   NOT_REQUIRED = 'NOT_REQUIRED',
 }
@@ -44,11 +47,13 @@ export enum AttendanceArrivalStatus {
   EARLY_ARRIVAL = 'EARLY_ARRIVAL',
   LATE = 'LATE',
   NOT_YET_CHECKED_IN = 'NOT_YET_CHECKED_IN',
+  OVERDUE_CHECK_IN = 'OVERDUE_CHECK_IN',
   UNKNOWN = 'UNKNOWN',
   NOT_APPLICABLE = 'NOT_APPLICABLE',
 }
 
 export const ATTENDANCE_STATUS_LABELS: Record<AttendanceStatus, string> = {
+  PENDING: 'Pending',
   PRESENT: 'Present',
   ABSENT: 'Absent',
   HALF_DAY: 'Half Day',
@@ -70,8 +75,10 @@ export const ATTENDANCE_PUNCH_STATUS_LABELS: Record<
   MISSING_CHECK_IN: 'Missing Check-In',
   MISSING_CHECK_OUT: 'Missing Check-Out',
   MISSING_BOTH: 'Missing Both Punches',
-  IN_PROGRESS: 'In Progress',
-  INVALID: 'In Progress',
+  IN_PROGRESS: 'Awaiting Check-Out',
+  NOT_YET_CHECKED_IN: 'Not Yet Checked In',
+  PENDING_REVIEW: 'Pending Review',
+  INVALID: 'Invalid Punches',
   NOT_REQUIRED: 'Not Required',
 };
 
@@ -83,6 +90,7 @@ export const ATTENDANCE_ARRIVAL_STATUS_LABELS: Record<
   EARLY_ARRIVAL: 'Early Arrival',
   LATE: 'Late Arrival',
   NOT_YET_CHECKED_IN: 'Not Yet Checked In',
+  OVERDUE_CHECK_IN: 'Overdue Check-In',
   UNKNOWN: 'Unknown',
   NOT_APPLICABLE: 'Not Applicable',
 };
@@ -102,6 +110,7 @@ export const ATTENDANCE_DEPARTURE_STATUS_LABELS: Record<
 /** Display labels for all four dimensions of one summary row. */
 export function buildStatusDimensionLabels(row: {
   primaryStatus?: string | null;
+  checkInAt?: Date | string | null;
   punchStatus?: string | null;
   arrivalStatus?: string | null;
   departureStatus?: string | null;
@@ -117,7 +126,8 @@ export function buildStatusDimensionLabels(row: {
     primaryStatusLabel: formatPrimaryAttendanceStatus(
       row.primaryStatus,
       row.leaveTypeName,
-      !!row.isProvisional,
+      !!row.isProvisional &&
+        !(row.primaryStatus === AttendanceStatus.PRESENT && row.checkInAt),
     ),
     punchStatusLabel: row.punchStatus
       ? (ATTENDANCE_PUNCH_STATUS_LABELS[
@@ -151,8 +161,5 @@ export function formatPrimaryAttendanceStatus(
     return leaveTypeName;
   }
   const label = ATTENDANCE_STATUS_LABELS[status as AttendanceStatus] ?? status;
-  return isProvisional &&
-    (status as AttendanceStatus) !== AttendanceStatus.PRESENT
-    ? `${label} (Provisional)`
-    : label;
+  return isProvisional ? `${label} (Provisional)` : label;
 }

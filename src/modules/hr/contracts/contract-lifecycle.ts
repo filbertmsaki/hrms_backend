@@ -66,7 +66,10 @@ const TRANSITIONS: Record<ContractAction, Partial<Record<S, S>>> = {
     [S.ISSUED]: S.CANCELLED,
   },
   [ContractAction.SUPERSEDE]: { [S.SIGNED]: S.SUPERSEDED },
-  [ContractAction.TERMINATE]: { [S.SIGNED]: S.TERMINATED },
+  [ContractAction.TERMINATE]: {
+    [S.SIGNED]: S.TERMINATED,
+    [S.SUPERSEDED]: S.TERMINATED,
+  },
 };
 
 export function nextStatus(from: S, action: ContractAction): S | null {
@@ -103,16 +106,46 @@ export type ContractValidity =
   | 'SUPERSEDED'
   | 'TERMINATED';
 
+export function signedForDatePredicate(alias: string, date: string): string {
+  return `(${alias}.status = '${S.SIGNED}' OR
+    (${alias}.status = '${S.SUPERSEDED}' AND ${alias}.superseded_effective_date > ${date}))`;
+}
+
+export function activeContractPredicate(alias: string, date: string): string {
+  return `${signedForDatePredicate(alias, date)} AND ${alias}.start_date <= ${date}
+    AND (${alias}.end_date IS NULL OR ${alias}.end_date >= ${date})
+    AND (${alias}.ended_at IS NULL OR ${alias}.ended_at > ${date})`;
+}
+
+export function supersededOn(
+  contract: { status: S; supersededEffectiveDate?: string | null },
+  date: string,
+): boolean {
+  return (
+    contract.status === S.SUPERSEDED &&
+    (!contract.supersededEffectiveDate ||
+      contract.supersededEffectiveDate <= date)
+  );
+}
+
 /** Employment validity is derived from signing status + dates; never stored. */
 export function deriveValidity(
-  contract: { status: S; startDate: string; endDate: string | null },
+  contract: {
+    status: S;
+    startDate: string;
+    endDate: string | null;
+    supersededEffectiveDate?: string | null;
+    endedAt?: string | null;
+  },
   today: string,
   expiringWindowDays = 30,
 ): ContractValidity {
-  if (contract.status === S.SUPERSEDED) return 'SUPERSEDED';
+  if (supersededOn(contract, today)) return 'SUPERSEDED';
   if (contract.status === S.TERMINATED) return 'TERMINATED';
-  if (contract.status !== S.SIGNED) return 'NOT_EFFECTIVE';
+  if (contract.status !== S.SIGNED && contract.status !== S.SUPERSEDED)
+    return 'NOT_EFFECTIVE';
   if (contract.startDate > today) return 'NOT_STARTED';
+  if (contract.endedAt && contract.endedAt <= today) return 'TERMINATED';
   if (!contract.endDate) return 'ACTIVE';
   if (contract.endDate < today) return 'EXPIRED';
   const days =

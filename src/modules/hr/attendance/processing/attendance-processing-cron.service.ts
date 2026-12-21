@@ -1,18 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, IsNull, MoreThan, Repository } from 'typeorm';
 import { PostgresAdvisoryLockService } from '../../../../common/database/postgres-advisory-lock.service';
 import { HikvisionAttendanceLog } from '../../../hikvision/entities/hikvision-attendance-log.entity';
-import { AttendanceMobilePunch } from '../mobile-punches/entities/attendance-mobile-punch.entity';
-import { ShiftAssignment } from '../shift/shift-assignments/entities/shift-assignment.entity';
-import { ShiftAssignmentStatusEnum } from '../shift/shift-assignments/enums/shift-assignment-status.enum';
-import { ShiftSchedule } from '../shift/shift-schedules/entities/shift-schedule.entity';
-import { EmployeeTimetable } from '../timetable/employee-timetables/entities/employee-timetable.entity';
-import { EmployeeTimetableStatusEnum } from '../timetable/employee-timetables/enums/employee-timetable-status.enum';
-import { Timetable } from '../timetable/timetables/entities/timetable.entity';
-import { TimetableStatusEnum } from '../timetable/timetables/enums/timetable-status.enum';
-import { AttendanceProcessingService } from './attendance-processing.service';
+import { HikvisionAttendancePullService } from '../../../hikvision/hikvision-attendance-pull.service';
 import { AttendanceRecalculationService } from './attendance-recalculation.service';
 import { AttendanceAuxiliaryCleanupService } from './attendance-auxiliary-cleanup.service';
 import { AttendanceCleanupMonitorService } from './attendance-cleanup-monitor.service';
@@ -20,10 +12,11 @@ import {
   AttendanceCleanupSettingsService,
   AttendanceCleanupSettings,
 } from './attendance-cleanup-settings.service';
-import { formatDateOnly } from '../../shared/hr.utils';
-import { AttendancePolicy } from '../policies/entities/attendance-policy.entity';
+import { addDaysToDateOnly, formatDateInTimeZone } from '../../shared/hr.utils';
+import { AttendanceProcessingJobStatusEnum } from './enums/attendance-processing-job-status.enum';
 import { AttendanceDailySummaryService } from './attendance-daily-summary.service';
 import { AttendanceEventIngestionService } from './attendance-event-ingestion.service';
+import { WorkforceConfigurationVersionsService } from './workforce-configuration-versions.service';
 import { AttendanceRawLogProcessingStatusEnum } from './enums/attendance-raw-log-processing-status.enum';
 
 @Injectable()
@@ -33,19 +26,6 @@ export class AttendanceProcessingCronService {
   constructor(
     @InjectRepository(HikvisionAttendanceLog)
     private readonly rawLogRepository: Repository<HikvisionAttendanceLog>,
-    @InjectRepository(AttendanceMobilePunch)
-    private readonly mobilePunchRepository: Repository<AttendanceMobilePunch>,
-    @InjectRepository(EmployeeTimetable)
-    private readonly employeeTimetableRepository: Repository<EmployeeTimetable>,
-    @InjectRepository(ShiftAssignment)
-    private readonly shiftAssignmentRepository: Repository<ShiftAssignment>,
-    @InjectRepository(ShiftSchedule)
-    private readonly shiftScheduleRepository: Repository<ShiftSchedule>,
-    @InjectRepository(Timetable)
-    private readonly timetableRepository: Repository<Timetable>,
-    @InjectRepository(AttendancePolicy)
-    private readonly attendancePolicyRepository: Repository<AttendancePolicy>,
-    private readonly processingService: AttendanceProcessingService,
     private readonly dailySummaryService: AttendanceDailySummaryService,
     private readonly eventIngestionService: AttendanceEventIngestionService,
     private readonly recalculationService: AttendanceRecalculationService,
@@ -53,9 +33,13 @@ export class AttendanceProcessingCronService {
     private readonly cleanupSettings: AttendanceCleanupSettingsService,
     private readonly auxiliaryCleanup: AttendanceAuxiliaryCleanupService,
     private readonly cleanupMonitor: AttendanceCleanupMonitorService,
+    private readonly configurationVersions: WorkforceConfigurationVersionsService,
+    private readonly devicePull: HikvisionAttendancePullService,
   ) {}
 
-  @Cron(process.env.ATTENDANCE_INCREMENTAL_CRON || '*/2 * * * *')
+  @Cron(process.env.ATTENDANCE_INCREMENTAL_CRON || '*/2 * * * *', {
+    waitForCompletion: true,
+  })
   async runIncrementalProcessing() {
     if (!this.isEnabled()) {
       return;
@@ -99,6 +83,18 @@ export class AttendanceProcessingCronService {
   async cleanUpRecalculationJobs() {
     await this.runCompanyCleanup('recalculationJobs', (companyId) =>
       this.recalculationService.deletePreviousDaySuccessfulJobs(companyId),
+    );
+  }
+
+  @Cron('*/15 * * * *')
+  async generateUpcomingAttendancePlans() {
+    if (!this.isEnabled()) return;
+    await this.advisoryLockService.runWithLock(
+      'attendance:daily-plans',
+      async () => {
+        await this.configurationVersions.applyDueEdits();
+        await this.dailySummaryService.generateUpcomingDailyPlans();
+      },
     );
   }
 
@@ -261,248 +257,118 @@ export class AttendanceProcessingCronService {
     return value !== 'false' && value !== '0' && value !== 'no';
   }
 
-  private formatDate(date: Date): string {
-    return formatDateOnly(date);
-  }
-
-  private async findCompaniesWithPendingRawLogs(
-    attendanceDate: string,
-  ): Promise<number[]> {
-    const { start, endExclusive } = this.buildDateRangeBounds(
-      attendanceDate,
-      attendanceDate,
-    );
-    const rows = await this.rawLogRepository
-      .createQueryBuilder('log')
-      .select('DISTINCT log.company_id', 'companyId')
-      .where('log.event_time >= :start', { start })
-      .andWhere('log.event_time < :endExclusive', { endExclusive })
-      .andWhere('log.processing_status IN (:...statuses)', {
-        statuses: [
-          AttendanceRawLogProcessingStatusEnum.PENDING,
-          AttendanceRawLogProcessingStatusEnum.FAILED,
-        ],
-      })
-      .getRawMany<{ companyId: string }>();
-
-    return this.normalizeCompanyIdRows(rows);
-  }
-
   private async executeIncrementalProcessing() {
-    const today = this.formatDate(new Date());
-
-    try {
-      const companyIdsWithPendingRawLogs =
-        await this.findCompaniesWithPendingRawLogs(today);
-
-      for (const companyId of companyIdsWithPendingRawLogs) {
-        await this.processingService.processIncrementalDate(companyId, today);
-      }
-
-      await this.eventIngestionService.processPendingMobilePunches(
-        Number(process.env.ATTENDANCE_MOBILE_EVENT_BATCH_SIZE ?? 200),
-      );
-
-      const companyIds =
-        await this.findCompaniesForScheduledReconciliation(today);
-      const dueCompanyIds =
-        await this.filterCompaniesDueForCalculation(companyIds);
-
-      const automaticCompanyIds = await this.filterCompaniesDueForCalculation(
-        companyIds,
-        new Date(),
-        true,
-      );
-      await this.dailySummaryService.refreshExpiredArrivalGrace(
-        automaticCompanyIds,
-      );
-
-      for (const companyId of dueCompanyIds) {
-        await this.processingService.processRange(companyId, {
-          start_date: today,
-          end_date: today,
-          rebuild_summaries: true,
-        });
-      }
-    } catch (error) {
-      this.logger.warn(
-        `Incremental attendance processing skipped: ${(error as Error).message}`,
-      );
-    }
-  }
-
-  private async findCompaniesForScheduledReconciliation(
-    attendanceDate: string,
-  ): Promise<Set<number>> {
-    const { start, endExclusive } = this.buildDateRangeBounds(
-      attendanceDate,
-      attendanceDate,
-    );
-    const rawLogRows = await this.rawLogRepository
-      .createQueryBuilder('log')
-      .select('DISTINCT log.company_id', 'companyId')
-      .where('log.event_time >= :start', { start })
-      .andWhere('log.event_time < :endExclusive', { endExclusive })
-      .getRawMany<{ companyId: string }>();
-
-    const timetableRows = await this.employeeTimetableRepository
-      .createQueryBuilder('assignment')
-      .select('DISTINCT assignment.company_id', 'companyId')
-      .where('assignment.status = :status', {
-        status: EmployeeTimetableStatusEnum.ACTIVE,
-      })
-      .andWhere('assignment.effective_from <= :attendanceDate', {
-        attendanceDate,
-      })
-      .andWhere(
-        '(assignment.effective_to IS NULL OR assignment.effective_to >= :attendanceDate)',
-        {
-          attendanceDate,
-        },
-      )
-      .getRawMany<{ companyId: string }>();
-
-    const shiftAssignmentRows = await this.shiftAssignmentRepository
-      .createQueryBuilder('assignment')
-      .select('DISTINCT assignment.company_id', 'companyId')
-      .where('assignment.status = :status', {
-        status: ShiftAssignmentStatusEnum.ACTIVE,
-      })
-      .andWhere('assignment.effective_from <= :attendanceDate', {
-        attendanceDate,
-      })
-      .andWhere(
-        '(assignment.effective_to IS NULL OR assignment.effective_to >= :attendanceDate)',
-        {
-          attendanceDate,
-        },
-      )
-      .getRawMany<{ companyId: string }>();
-
-    const shiftScheduleRows = await this.shiftScheduleRepository
-      .createQueryBuilder('schedule')
-      .select('DISTINCT schedule.company_id', 'companyId')
-      .where('schedule.effective_from <= :attendanceDate', {
-        attendanceDate,
-      })
-      .andWhere(
-        '(schedule.effective_to IS NULL OR schedule.effective_to >= :attendanceDate)',
-        { attendanceDate },
-      )
-      .getRawMany<{ companyId: string }>();
-
-    const defaultTimetableRows = await this.timetableRepository
-      .createQueryBuilder('timetable')
-      .select('DISTINCT timetable.company_id', 'companyId')
-      .where('timetable.is_default = :isDefault', { isDefault: true })
-      .andWhere('timetable.status = :status', {
-        status: TimetableStatusEnum.ACTIVE,
-      })
-      .getRawMany<{ companyId: string }>();
-
-    const companyIds = new Set<number>();
-    for (const companyId of this.normalizeCompanyIdRows([
-      ...rawLogRows,
-      ...timetableRows,
-      ...shiftAssignmentRows,
-      ...shiftScheduleRows,
-      ...defaultTimetableRows,
-    ])) {
-      companyIds.add(companyId);
-    }
-
-    return companyIds;
-  }
-
-  private normalizeCompanyIdRows(rows: Array<{ companyId: string }>): number[] {
-    const companyIds: number[] = [];
-
-    for (const row of rows) {
-      const companyId = Number(row.companyId);
-      if (Number.isInteger(companyId) && companyId > 0) {
-        companyIds.push(companyId);
-      }
-    }
-
-    return companyIds;
-  }
-
-  private buildDateRangeBounds(startDate: string, endDate: string) {
-    const start = new Date(`${startDate}T00:00:00.000Z`);
-    const endExclusive = new Date(`${endDate}T00:00:00.000Z`);
-    endExclusive.setUTCDate(endExclusive.getUTCDate() + 1);
-
-    return { start, endExclusive };
-  }
-
-  private async filterCompaniesDueForCalculation(
-    companyIds: Set<number>,
-    now = new Date(),
-    ignoreCalculationTime = false,
-  ): Promise<number[]> {
-    if (!companyIds.size) return [];
-
-    const policies = await this.attendancePolicyRepository.find({
-      where: {
-        is_active: true,
-      },
-      select: [
-        'id',
-        'company_id',
-        'calculation_time',
-        'auto_calculate_attendance',
-        'is_active',
+    const stages: Array<[string, () => Promise<unknown>]> = [
+      [
+        'scheduled configuration',
+        () => this.configurationVersions.applyDueEdits(),
       ],
-    });
-
-    const requestedCompanyIds = new Set(companyIds);
-    const companiesWithActivePolicies = new Set<number>();
-    const dueCompanyIds: number[] = [];
-
-    for (const policy of policies) {
-      if (!requestedCompanyIds.has(policy.company_id)) continue;
-
-      companiesWithActivePolicies.add(policy.company_id);
-      if (
-        policy.auto_calculate_attendance &&
-        (ignoreCalculationTime ||
-          this.isCalculationTimeDue(policy.calculation_time, now))
-      ) {
-        dueCompanyIds.push(policy.company_id);
+      ['device pull', () => this.devicePull.syncAttendance()],
+      ['device logs', () => this.recoverDeviceLogs()],
+      [
+        'mobile punches',
+        () => this.eventIngestionService.drainPendingMobilePunches(),
+      ],
+      ['recalculation jobs', () => this.processPendingRecalculationJobs()],
+      [
+        'daily summaries',
+        () => this.dailySummaryService.reconcileScheduledSummaries(),
+      ],
+    ];
+    for (const [stage, run] of stages) {
+      try {
+        await run();
+      } catch (error) {
+        this.logger.error(
+          `Attendance cron failed during ${stage}: ${(error as Error).message}`,
+        );
       }
     }
-
-    for (const companyId of requestedCompanyIds) {
-      if (!companiesWithActivePolicies.has(companyId)) {
-        dueCompanyIds.push(companyId);
-      }
-    }
-
-    return dueCompanyIds;
   }
 
-  private isCalculationTimeDue(
-    calculationTime: string | null | undefined,
-    now: Date,
-  ): boolean {
-    if (!calculationTime) return true;
+  private async recoverDeviceLogs() {
+    const configured = Number(
+      process.env.ATTENDANCE_RAW_EVENT_BATCH_SIZE ?? 500,
+    );
+    const batchSize =
+      Number.isSafeInteger(configured) && configured > 0 ? configured : 500;
+    const statuses = [
+      AttendanceRawLogProcessingStatusEnum.PENDING,
+      AttendanceRawLogProcessingStatusEnum.FAILED,
+    ];
+    const outstanding = [
+      { processingStatus: In(statuses) },
+      {
+        processingStatus:
+          AttendanceRawLogProcessingStatusEnum.UNMATCHED_EMPLOYEE,
+        processedAt: IsNull(),
+      },
+    ];
+    let cursor = 0;
+    const newest = await this.rawLogRepository.findOne({
+      where: outstanding,
+      order: { id: 'DESC' },
+      select: { id: true },
+    });
+    if (!newest) return;
 
-    const [hour, minute] = calculationTime.split(':').map(Number);
-
-    if (!Number.isInteger(hour) || !Number.isInteger(minute)) {
-      return true;
+    while (cursor < newest.id) {
+      const rows = await this.rawLogRepository.find({
+        select: {
+          id: true,
+          companyId: true,
+          eventTime: true,
+          sourceTimezone: true,
+        },
+        where: outstanding.map((filter) => ({
+          ...filter,
+          id: MoreThan(cursor),
+        })),
+        order: { id: 'ASC' },
+        take: batchSize,
+      });
+      if (!rows.length) break;
+      cursor = rows.at(-1)!.id;
+      const byCompany = new Map<
+        number,
+        { ids: number[]; from: string; to: string }
+      >();
+      for (const row of rows) {
+        if (row.id > newest.id) break;
+        const day = formatDateInTimeZone(
+          row.eventTime,
+          row.sourceTimezone ?? undefined,
+        );
+        const batch = byCompany.get(row.companyId) ?? {
+          ids: [],
+          from: day,
+          to: day,
+        };
+        batch.ids.push(row.id);
+        if (day < batch.from) batch.from = day;
+        if (day > batch.to) batch.to = day;
+        byCompany.set(row.companyId, batch);
+      }
+      for (const [companyId, batch] of byCompany) {
+        try {
+          const result = await this.recalculationService.processDeviceLogs({
+            companyId,
+            dateFrom: addDaysToDateOnly(batch.from, -1),
+            dateTo: batch.to,
+            rawLogIds: batch.ids,
+            metadata: { source: 'attendance_cron' },
+          });
+          if (result.status !== AttendanceProcessingJobStatusEnum.SUCCESS) {
+            this.logger.warn(
+              `Attendance device log recovery job ${result.jobId} failed for company ${companyId}: ${result.error}`,
+            );
+          }
+        } catch (error) {
+          this.logger.error(
+            `Attendance device log recovery failed for company ${companyId}: ${(error as Error).message}`,
+          );
+        }
+      }
     }
-
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
-    const calculationMinutes = hour * 60 + minute;
-
-    const windowMinutes = Number(
-      process.env.ATTENDANCE_CALCULATION_WINDOW_MINUTES ?? 10,
-    );
-
-    return (
-      nowMinutes >= calculationMinutes &&
-      nowMinutes <= calculationMinutes + windowMinutes
-    );
   }
 }

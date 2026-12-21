@@ -201,7 +201,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
   const contracts = () => source.getRepository(EmploymentContract);
   const useTemplate = (sections: Array<Record<string, unknown>>) =>
     app.get(ContractTemplatesService).upsert(hr, {
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       title: 'Contract of Employment',
       sections: sections as never,
     });
@@ -232,7 +232,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     ]);
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
     });
     const sent = await signing.send(hr, draft.id, {});
@@ -308,7 +308,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     // A renewal starts a new version without the old snapshot or certificate.
     const renewal = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2027-02-01',
       from_contract_id: completed.id,
     });
@@ -319,7 +319,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
   it('audits every draft edit field by field (who, old, new, reason)', async () => {
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
     });
     await service.updateDraft(hr, draft.id, {
@@ -384,7 +384,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     ]);
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
     });
     expect(
@@ -488,7 +488,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     ]);
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
       mode: 'live',
     });
@@ -496,7 +496,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
       overrides: Record<string, string>,
       reasons: Record<string, string>,
     ) => ({
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
       end_date: null,
       title: 'Contract of Employment',
@@ -619,7 +619,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
   it('D4: hides salary from HR without payroll access, keeps it on save, shows it to the employee', async () => {
     const legacy = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
       sections: [{ id: 'pay', heading: 'Pay', body: 'Salary is 1500000' }],
     });
@@ -685,7 +685,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
   it('lists the activity & audit trail newest first, for HR only (step B)', async () => {
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
     });
     await service.updateDraft(hr, draft.id, {
@@ -758,7 +758,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     await expect(
       service.createDraft(hr, {
         employee_id: employee.id,
-        contract_type: EmploymentContractType.UNSPECIFIED,
+        contract_type: EmploymentContractType.PERMANENT,
         start_date: '2026-02-01',
         mode: 'live',
         job_title: 'Typed by hand',
@@ -767,7 +767,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
 
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
       mode: 'live',
       part_time: true,
@@ -908,7 +908,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
   it('revalidates historical live overrides with missing reasons before send', async () => {
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
       mode: 'live',
     });
@@ -932,7 +932,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     ]);
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
       mode: 'live',
       sections: [],
@@ -963,7 +963,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     ]);
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
       mode: 'live',
     });
@@ -1001,6 +1001,8 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
       const saved = await service.updateDraft(hr, draft.id, {
         expected_updated_at: draft.updatedAt.toISOString(),
         task_description: 'Build the bridge',
+        task_completion_conditions:
+          'The supervisor accepts the completed bridge.',
       });
       const fields = await signing.fields(hr, saved.id);
       expect(
@@ -1015,7 +1017,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     }
   });
 
-  it('does not add a task description requirement to legacy specific-task drafts', async () => {
+  it('requires specific-task terms on legacy drafts before sending', async () => {
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
       contract_type: EmploymentContractType.SPECIFIC_TASK,
@@ -1025,7 +1027,13 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     expect(draft.particulars.mode).not.toBe('live');
     expect(
       (await service.draftReadiness(hr, draft.id, {})).field_errors,
-    ).not.toHaveProperty('task_description');
+    ).toHaveProperty('task_description');
+    await service.updateDraft(hr, draft.id, {
+      expected_updated_at: draft.updatedAt.toISOString(),
+      task_description: 'Perform inventory stocktake',
+      task_completion_conditions:
+        'The department accepts the reconciled inventory report.',
+    });
     const sent = await signing.send(hr, draft.id, {});
     expect(sent.status).toBe(EmploymentContractStatus.PENDING_HR_SIGNATURE);
     expect(sent.particulars.snapshot).toBeTruthy();
@@ -1034,7 +1042,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
   it('preserves legacy draft mode and text override precedence on save', async () => {
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
     });
     const changes = {
@@ -1061,7 +1069,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
   it('resolves legacy editable values consistently before and after save without conversion', async () => {
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
     });
     let updatedAt = draft.updatedAt.toISOString();
@@ -1103,7 +1111,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
   it('pages immutable activity without missing events sharing a timestamp', async () => {
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
     });
     await source.query(
@@ -1133,7 +1141,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
   it('does not reveal a foreign membership name in contract activity', async () => {
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
     });
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1176,7 +1184,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
   it('keeps editable live token values consistent between unsaved and saved resolution', async () => {
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
       mode: 'live',
     });
@@ -1337,7 +1345,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     ]);
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
     });
     const sent = await signing.send(hr, draft.id, {});
@@ -1486,7 +1494,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
     };
     const draft = await service.createDraft(hr, {
       employee_id: employee.id,
-      contract_type: EmploymentContractType.UNSPECIFIED,
+      contract_type: EmploymentContractType.PERMANENT,
       start_date: '2026-02-01',
       mode: 'live',
     });
@@ -1569,7 +1577,7 @@ describe('Employment contract redesign, step A (e2e, real Postgres)', () => {
       .set('Authorization', `Bearer ${masked}`)
       .send({
         employee_id: employee.id,
-        contract_type: 'UNSPECIFIED',
+        contract_type: 'PERMANENT',
         start_date: '2026-01-01',
         mode: 'live',
         field_overrides: { salary: '1' },

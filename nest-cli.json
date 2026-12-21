@@ -4,7 +4,7 @@
   "sourceRoot": "src",
   "compilerOptions": {
     "plugins": ["@nestjs/swagger"],
-    "assets": ["**/*.pug"],
+    "assets": ["**/*.pug", "modules/analytics/assets/statutory-filing/*.xlsx", "modules/hr/payroll/opening-balances/assets/*.xlsx"],
     "deleteOutDir": true,
     "webpack": false,
     "watchAssets": true

@@ -161,10 +161,12 @@ const base = (): EnrollmentValidationInput => ({
   setup: { complete: true, incompleteSteps: [] },
   employee: {
     id: 11,
+    employeeNumber: 'EMP-011',
     employmentStatus: 'active',
     hireDate: '2026-06-01',
     employmentType: 'full_time',
   },
+  hasVerifiedTaxId: true,
   calendar: {
     id: 1,
     name: 'Monthly 2027',
@@ -177,7 +179,6 @@ const base = (): EnrollmentValidationInput => ({
   profile: {
     payrollNumber: 'EMP-011',
     payrollNumberDuplicated: false,
-    taxpayerIdentificationNumber: '123-456-789',
     taxResidencyCode: 'RESIDENT',
     payrollHold: false,
     payrollHoldReason: null,
@@ -290,6 +291,22 @@ describe('validateEnrollment', () => {
     expect(toValidationSummary(result)).not.toHaveProperty('preview');
   });
 
+  it('blocks payroll readiness when the employee has no approved PAYE coverage', () => {
+    const result = run((input) => {
+      input.requirePayeCoverage = true;
+      input.profile!.employmentTaxCategory = 'SECONDARY_EMPLOYMENT';
+    });
+    expect(result.ready).toBe(false);
+    expect(check(result, 'STATUTORY_PAY_CYCLE')).toMatchObject({
+      passed: false,
+      severity: 'ERROR',
+      message: expect.stringContaining('No approved PAYE rule'),
+    });
+    expect(
+      result.preview?.statutory.map((item) => item.schemeCode),
+    ).not.toContain('PAYE');
+  });
+
   it('includes authorized deductions and premiums before checking net pay', () => {
     const result = run((input) => {
       input.additionalLines = [
@@ -358,6 +375,26 @@ describe('validateEnrollment', () => {
       });
       expect(result.ready).toBe(false);
     }
+  });
+
+  it('allows earned payroll for a finalized leaver only through the exit date', () => {
+    const validate = (effectiveFrom: string, earnedPayrollWindow: boolean) =>
+      run((input) => {
+        input.employee.employmentStatus = 'retired';
+        input.employee.exitDate = '2027-01-15';
+        input.effectiveFrom = effectiveFrom;
+        input.earnedPayrollWindow = earnedPayrollWindow;
+      });
+
+    expect(check(validate('2027-01-15', true), 'EMPLOYEE_STATUS').passed).toBe(
+      true,
+    );
+    expect(check(validate('2027-01-16', true), 'EMPLOYEE_STATUS').passed).toBe(
+      false,
+    );
+    expect(check(validate('2027-01-15', false), 'EMPLOYEE_STATUS').passed).toBe(
+      false,
+    );
   });
 
   it('EFFECTIVE_DATE fails before the hire date, outside the periods or on an inactive calendar', () => {
@@ -435,15 +472,19 @@ describe('validateEnrollment', () => {
     expect(
       check(
         run((input) => {
-          input.profile!.taxpayerIdentificationNumber = null;
+          input.hasVerifiedTaxId = false;
         }),
         'TIN',
       ),
-    ).toMatchObject({ passed: false, severity: 'ERROR' });
+    ).toMatchObject({
+      passed: false,
+      severity: 'ERROR',
+      fixHref: '/dashboard/employees/profile/EMP-011?missing=identifications',
+    });
     expect(
       check(
         run((input) => {
-          input.profile!.taxpayerIdentificationNumber = null;
+          input.hasVerifiedTaxId = false;
           input.statutorySchemes = SCHEMES.filter(
             (item) => item.schemeCode !== 'PAYE',
           );
@@ -599,8 +640,9 @@ describe('validateEnrollment', () => {
     });
     expect(check(noNumber, 'STATUTORY_MEMBERSHIP')).toMatchObject({
       passed: false,
-      message: 'Membership number missing for NSSF.',
-      fixHref: '/dashboard/payroll/enrollment/7',
+      message: 'No membership number for NSSF is effective on 2027-01-01.',
+      fixHref:
+        '/dashboard/employees/profile/EMP-011?missing=statutory-memberships',
     });
 
     // An ended membership does not count.
@@ -618,7 +660,7 @@ describe('validateEnrollment', () => {
       input.employerSector = 'PUBLIC';
     });
     expect(check(publicSector, 'STATUTORY_MEMBERSHIP').message).toBe(
-      'Membership number missing for PSSSF.',
+      'No membership number for PSSSF is effective on 2027-01-01.',
     );
 
     // Without a sector both apply and the fix points at General settings.
@@ -627,7 +669,7 @@ describe('validateEnrollment', () => {
     });
     expect(check(noSector, 'STATUTORY_MEMBERSHIP')).toMatchObject({
       passed: false,
-      message: 'Membership number missing for PSSSF.',
+      message: 'No membership number for PSSSF is effective on 2027-01-01.',
       fixHref: '/dashboard/payroll/setup?step=general',
     });
 
@@ -641,7 +683,7 @@ describe('validateEnrollment', () => {
       });
     });
     expect(check(heslb, 'STATUTORY_MEMBERSHIP').message).toBe(
-      'Membership number missing for HESLB.',
+      'No membership number for HESLB is effective on 2027-01-01.',
     );
     expect(heslb.preview?.statutory.map((item) => item.schemeCode)).toContain(
       'HESLB',

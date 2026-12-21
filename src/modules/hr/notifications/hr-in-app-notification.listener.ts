@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
@@ -14,6 +15,7 @@ import { NotificationCategoryEnum } from '../../notifications/enums/notification
 import { NotificationPriorityEnum } from '../../notifications/enums/notification-priority.enum';
 import { NotificationTypeEnum } from '../../notifications/enums/notification-type.enum';
 import { NotificationChannelEnum } from '../../notifications/enums/notification-channel.enum';
+import { notificationPathFromFrontendUrl } from '../../notifications/notification-action-path';
 import {
   EmployeeInvitationAcceptedEvent,
   LeaveApprovalRequiredEvent,
@@ -70,6 +72,7 @@ export class HrInAppNotificationListener {
     private readonly notificationQueueService: NotificationQueueService,
     @InjectRepository(CompanyUser)
     private readonly companyUserRepository: Repository<CompanyUser>,
+    private readonly config: ConfigService,
   ) {}
 
   @OnEvent(ActionItemIssueReportedEvent.EVENT)
@@ -188,9 +191,9 @@ export class HrInAppNotificationListener {
     description?: string | null;
     actionUrl?: string | null;
     metadata?: Record<string, unknown> | null;
-  }): Promise<void> {
+  }): Promise<number | null> {
     try {
-      await this.actionItemsService.upsertOpen({
+      const item = await this.actionItemsService.upsertOpen({
         companyId: input.companyId,
         assigneeCompanyUserId: input.approverCompanyUserId,
         assigneeEmployeeId: input.approverEmployeeId ?? null,
@@ -204,14 +207,18 @@ export class HrInAppNotificationListener {
         priority: 'HIGH',
         branchId: input.approverBranchId ?? null,
         departmentId: input.approverDepartmentId ?? null,
-        actionUrl: input.actionUrl ?? null,
+        actionUrl: input.actionUrl
+          ? (this.notificationPath(input.actionUrl) ?? null)
+          : null,
         metadata: input.metadata ?? null,
       });
+      return item?.id ?? null;
     } catch (error) {
       this.logger.error(
         'Failed to open approval action item',
         error instanceof Error ? error.stack : String(error),
       );
+      return null;
     }
   }
 
@@ -2084,21 +2091,30 @@ export class HrInAppNotificationListener {
         ? [employee.first_name, employee.last_name].filter(Boolean).join(' ')
         : 'An employee';
       const isAttendance = event.requestKind === 'attendance_correction';
+      const isFamily = event.requestKind === 'family_contact';
       const label = isAttendance
         ? 'attendance correction request'
-        : 'profile update request';
+        : isFamily
+          ? 'family contact change'
+          : 'profile update request';
       const type = isAttendance
         ? NotificationTypeEnum.ATTENDANCE_CORRECTION
         : NotificationTypeEnum.GENERAL;
       const entityType = isAttendance
         ? 'ATTENDANCE_CORRECTION_REQUEST'
-        : 'PROFILE_UPDATE_REQUEST';
+        : isFamily
+          ? 'FAMILY_CONTACT_CHANGE'
+          : 'PROFILE_UPDATE_REQUEST';
       const reviewerUrl = isAttendance
         ? `/dashboard/attendance/correction-requests?highlight=${event.requestId}`
-        : `/dashboard/employees/profile-update-approvals?highlight=${event.requestId}`;
+        : isFamily
+          ? '/dashboard/employees/profile-change-requests'
+          : `/dashboard/employees/profile-update-approvals?highlight=${event.requestId}`;
       const employeeUrl = isAttendance
         ? `/me/attendance/correction-requests/${event.requestId}`
-        : '/dashboard/profile';
+        : isFamily
+          ? '/dashboard/me/profile?tab=personal&section=family-contacts'
+          : '/dashboard/profile';
       const base = {
         company_id: event.companyId,
         sender_company_user_id: event.actorCompanyUserId,
@@ -2113,7 +2129,6 @@ export class HrInAppNotificationListener {
           from_status: event.fromStatus,
           to_status: event.toStatus,
           employee_name: employeeName,
-          comment: event.comment,
         },
       };
 
@@ -2140,19 +2155,44 @@ export class HrInAppNotificationListener {
         reviewerIds = await this.resolveHrCompanyUserIds(event.companyId);
       }
 
-      await this.sendMany(
-        reviewerIds
-          .filter((id) => id !== event.actorCompanyUserId)
-          .map((receiverCompanyUserId) => ({
-            ...base,
-            receiver_company_user_id: receiverCompanyUserId,
-            priority: NotificationPriorityEnum.HIGH,
-            title: 'Approval Required',
-            message: `${employeeName} has a ${label} awaiting your review.`,
-            action_url: reviewerUrl,
-            dedupe_key: `self-service:${event.requestKind}:${event.requestId}:${event.toStatus}:${receiverCompanyUserId}`,
-          })),
-      );
+      const actionModule = 'self_service:' + event.requestKind;
+      if (event.fromStatus !== event.toStatus) {
+        await this.closeActionItems(
+          event.companyId,
+          actionModule,
+          entityType,
+          event.requestId,
+        );
+      }
+      for (const receiverCompanyUserId of [...new Set(reviewerIds)]) {
+        if (receiverCompanyUserId === event.actorCompanyUserId) continue;
+        const title = 'Approval Required';
+        const actionItemId = await this.openApprovalActionItem({
+          companyId: event.companyId,
+          approverCompanyUserId: receiverCompanyUserId,
+          sourceModule: actionModule,
+          sourceEntityType: entityType,
+          sourceEntityId: event.requestId,
+          title,
+          actionUrl: reviewerUrl,
+        });
+        await this.sendOne({
+          ...base,
+          receiver_company_user_id: receiverCompanyUserId,
+          event_key: isAttendance
+            ? 'hr.attendance.correction_pending'
+            : 'hr.self_service.approval_pending',
+          recipient_type: 'APPROVER',
+          priority: NotificationPriorityEnum.HIGH,
+          title,
+          message: isFamily
+            ? 'A family contact change is awaiting HR review.'
+            : `${employeeName} has a ${label} awaiting your review.`,
+          action_url: reviewerUrl,
+          metadata: { ...base.metadata, action_item_id: actionItemId },
+          dedupe_key: `self-service:${event.requestKind}:${event.requestId}:${event.toStatus}:${receiverCompanyUserId}`,
+        });
+      }
 
       const employeeMessages: Record<
         string,
@@ -2205,13 +2245,25 @@ export class HrInAppNotificationListener {
     input: Parameters<NotificationsService['createAndPush']>[0],
   ): Promise<void> {
     try {
-      await this.notificationsService.createAndPush(input);
+      await this.notificationsService.createAndPush({
+        ...input,
+        action_url: input.action_url
+          ? this.notificationPath(input.action_url)
+          : undefined,
+      });
     } catch (error) {
       this.logger.error(
         'In-app HR notification delivery failed',
         error instanceof Error ? error.stack : String(error),
       );
     }
+  }
+
+  private notificationPath(url: string) {
+    return notificationPathFromFrontendUrl(
+      url,
+      this.config.get<string>('APP_FRONTEND_URL'),
+    );
   }
 
   private async sendMany(

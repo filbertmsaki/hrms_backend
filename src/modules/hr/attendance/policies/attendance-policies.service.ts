@@ -12,6 +12,7 @@ import { CreateAttendancePolicyDto } from './dtos/create-attendance-policy.dto';
 import { UpdateAttendancePolicyDto } from './dtos/update-attendance-policy.dto';
 import { buildPaginationMeta } from '../../shared/hr.utils';
 import { AttendancePolicy } from './entities/attendance-policy.entity';
+import { WorkforceConfigurationVersionsService } from '../processing/workforce-configuration-versions.service';
 import {
   normalizeNonBlankText,
   validateAttendanceThresholdProgression,
@@ -22,6 +23,7 @@ export class AttendancePoliciesService {
   constructor(
     @InjectRepository(AttendancePolicy)
     private readonly attendancePolicyRepository: Repository<AttendancePolicy>,
+    private readonly configurationVersions: WorkforceConfigurationVersionsService,
   ) {}
 
   private mapAttendancePolicy(policy: AttendancePolicy) {
@@ -33,6 +35,8 @@ export class AttendancePoliciesService {
       late_after_minutes: policy.late_after_minutes,
       half_day_after_minutes: policy.half_day_after_minutes,
       absent_after_minutes: policy.absent_after_minutes,
+      no_show_grace_minutes: policy.no_show_grace_minutes,
+      missing_checkout_grace_minutes: policy.missing_checkout_grace_minutes,
       allow_early_checkin: policy.allow_early_checkin,
       allow_late_checkout: policy.allow_late_checkout,
       auto_absent_if_no_checkin: policy.auto_absent_if_no_checkin,
@@ -184,6 +188,7 @@ export class AttendancePoliciesService {
       late_after_minutes: lateAfterMinutes,
       half_day_after_minutes: halfDayAfterMinutes,
       absent_after_minutes: absentAfterMinutes,
+      no_show_grace_minutes: dto.no_show_grace_minutes ?? 0,
       overtime_start_after_minutes: dto.overtime_start_after_minutes ?? 0,
       max_overtime_minutes_per_day: dto.max_overtime_minutes_per_day ?? 0,
       max_overtime_minutes_per_month: dto.max_overtime_minutes_per_month ?? 0,
@@ -203,6 +208,26 @@ export class AttendancePoliciesService {
 
     return this.mapAttendancePolicy(
       await this.findPolicyOrFail(companyId, created.id),
+    );
+  }
+
+  async duplicate(companyId: number, id: number, name: string) {
+    const source = await this.attendancePolicyRepository.findOneBy({
+      company_id: companyId,
+      id,
+    });
+    if (!source) throw new NotFoundException('Attendance policy not found');
+    const normalizedName = this.normalizeOptionalString(name)!;
+    await this.ensureUniquePolicyName(companyId, normalizedName);
+    return this.attendancePolicyRepository.save(
+      this.attendancePolicyRepository.create({
+        ...source,
+        id: undefined,
+        name: normalizedName,
+        is_active: false,
+        created_at: undefined,
+        updated_at: undefined,
+      }),
     );
   }
 
@@ -266,9 +291,11 @@ export class AttendancePoliciesService {
   async update(
     companyId: number,
     policyId: number,
-    dto: UpdateAttendancePolicyDto,
+    { effective_on: effectiveOn, ...dto }: UpdateAttendancePolicyDto,
+    actorId: number,
   ) {
     const policy = await this.findPolicyOrFail(companyId, policyId);
+    const before = { ...policy };
 
     const resolvedLateAfterMinutes =
       dto.late_after_minutes ?? policy.late_after_minutes;
@@ -306,6 +333,8 @@ export class AttendancePoliciesService {
       late_after_minutes: resolvedLateAfterMinutes,
       half_day_after_minutes: resolvedHalfDayAfterMinutes,
       absent_after_minutes: resolvedAbsentAfterMinutes,
+      no_show_grace_minutes:
+        dto.no_show_grace_minutes ?? policy.no_show_grace_minutes ?? 0,
     });
 
     if (dto.overtime_rate_multiplier !== undefined) {
@@ -320,6 +349,23 @@ export class AttendancePoliciesService {
     if (dto.weekend_overtime_multiplier !== undefined) {
       policy.weekend_overtime_multiplier =
         dto.weekend_overtime_multiplier.toFixed(2);
+    }
+
+    if (effectiveOn) {
+      const scheduled = await this.configurationVersions.scheduleEdit({
+        companyId,
+        actorId,
+        kind: 'POLICY',
+        repository: this.attendancePolicyRepository,
+        before,
+        after: policy,
+        effectiveOn,
+      });
+      if (scheduled)
+        return {
+          ...this.mapAttendancePolicy(before),
+          scheduled_change: scheduled,
+        };
     }
 
     const saved = await this.attendancePolicyRepository.save(policy);
@@ -353,6 +399,11 @@ export class AttendancePoliciesService {
     }
 
     await this.attendancePolicyRepository.remove(policy);
+    await this.configurationVersions.cancelAllScheduled(
+      companyId,
+      'POLICY',
+      policyId,
+    );
 
     return {
       message: 'Attendance policy deleted successfully',

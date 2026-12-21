@@ -15,6 +15,8 @@ import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { FilesService } from '../../files/files.service';
 import { ImageProcessingService } from '../../files/image-processing.service';
 import { NotificationsService } from '../../notifications/notifications.service';
+import { ActionItemsService } from '../action-inbox/action-items.service';
+import { ActionItemTypeEnum } from '../action-inbox/enums/action-item-type.enum';
 import { NotificationCategoryEnum } from '../../notifications/enums/notification-category.enum';
 import { NotificationChannelEnum } from '../../notifications/enums/notification-channel.enum';
 import { NotificationPriorityEnum } from '../../notifications/enums/notification-priority.enum';
@@ -26,9 +28,12 @@ import { Department } from '../departments/entities/department.entity';
 import { EmployeeAddress } from '../employees/entities/employee-address.entity';
 import { EmployeeContact } from '../employees/entities/employee-contact.entity';
 import { EmployeeRelative } from '../employees/entities/employee-relative.entity';
+import { FamilyContactsService } from '../employees/family-contacts.service';
+import { isActiveFamilyContact } from '../employees/family-contact-rules';
 import { Employee } from '../employees/entities/employee.entity';
 import { ProfileImageSourceEnum } from '../employees/enums/profile-image-source.enum';
 import { HrAccessService } from '../shared/hr-access.service';
+import { requiresDifferentProfileReviewer } from '../shared/hr.utils';
 import { CreateProfileChangeRequestDto } from './dtos/create-profile-change-request.dto';
 import { ProfileChangeRequestQueryDto } from './dtos/profile-change-request-query.dto';
 import { RejectProfileChangeRequestDto } from './dtos/reject-profile-change-request.dto';
@@ -152,6 +157,8 @@ export class ProfileChangeRequestsService {
     private readonly defaultAvatarsService: DefaultAvatarsService,
     private readonly notificationsService: NotificationsService,
     private readonly identitySyncService: IdentitySyncService,
+    private readonly familyContacts: FamilyContactsService,
+    private readonly actionItems: ActionItemsService,
   ) {}
 
   async getPendingSummary(companyId: number, employeeId: number) {
@@ -268,6 +275,15 @@ export class ProfileChangeRequestsService {
   ) {
     const snapshot = await this.requireOwnSnapshot(actor);
     const requestType = dto.request_type;
+    if (
+      requestType === ProfileChangeRequestTypeEnum.EMERGENCY_CONTACT &&
+      !(await this.familyContacts.policy(snapshot.membership.company_id))
+        .allow_self_service
+    ) {
+      throw new ForbiddenException(
+        'Self-service family contact updates are unavailable.',
+      );
+    }
     const validation = await this.validateChangeSet(
       snapshot,
       requestType,
@@ -339,6 +355,15 @@ export class ProfileChangeRequestsService {
 
     if (request.employee_id !== snapshot.employee.id || request.deleted_at) {
       throw new NotFoundException('Profile change request not found.');
+    }
+    if (
+      request.request_type === ProfileChangeRequestTypeEnum.EMERGENCY_CONTACT &&
+      !(await this.familyContacts.policy(snapshot.membership.company_id))
+        .allow_self_service
+    ) {
+      throw new ForbiddenException(
+        'Self-service family contact updates are unavailable.',
+      );
     }
 
     if (
@@ -440,6 +465,15 @@ export class ProfileChangeRequestsService {
 
     if (request.employee_id !== snapshot.employee.id || request.deleted_at) {
       throw new NotFoundException('Profile change request not found.');
+    }
+    if (
+      request.request_type === ProfileChangeRequestTypeEnum.EMERGENCY_CONTACT &&
+      !(await this.familyContacts.policy(snapshot.membership.company_id))
+        .allow_self_service
+    ) {
+      throw new ForbiddenException(
+        'Self-service family contact updates are unavailable.',
+      );
     }
 
     if (
@@ -830,7 +864,7 @@ export class ProfileChangeRequestsService {
 
     return {
       data: await Promise.all(
-        items.map((request) => this.mapRequestWithPhoto(request, true)),
+        items.map((request) => this.mapRequestForReviewer(actor, request)),
       ),
       meta: this.buildPaginationMeta(page, limit, total),
     };
@@ -840,7 +874,7 @@ export class ProfileChangeRequestsService {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const request = await this.findRequestOrFail(id, companyId);
     await this.assertReviewerCanAccessRequest(actor, request);
-    return this.mapRequestWithPhoto(request, true);
+    return this.mapRequestForReviewer(actor, request);
   }
 
   async getHistoryForEmployee(actor: AuthenticatedUser, id: number) {
@@ -873,7 +907,7 @@ export class ProfileChangeRequestsService {
     const request = await this.findRequestOrFail(id, companyId);
     await this.assertReviewerCanAccessRequest(actor, request);
 
-    if (request.requested_by_user_id === actor.id) {
+    if (requiresDifferentProfileReviewer(actor, request.requested_by_user_id)) {
       throw new ForbiddenException(
         'You cannot review your own profile change request.',
       );
@@ -937,6 +971,18 @@ export class ProfileChangeRequestsService {
           lock: { mode: 'pessimistic_write' },
         });
 
+      if (
+        lockedRequest?.request_type ===
+        ProfileChangeRequestTypeEnum.EMERGENCY_CONTACT
+      ) {
+        await this.familyContacts.findEmployee(
+          actor,
+          lockedRequest.employee_id,
+          manager,
+          true,
+        );
+      }
+
       const request = lockedRequest
         ? await manager.getRepository(ProfileChangeRequest).findOne({
             where: { id: lockedRequest.id, company_id: companyId },
@@ -963,7 +1009,9 @@ export class ProfileChangeRequestsService {
 
       await this.assertReviewerCanAccessRequest(actor, request);
 
-      if (request.requested_by_user_id === actor.id) {
+      if (
+        requiresDifferentProfileReviewer(actor, request.requested_by_user_id)
+      ) {
         throw new ForbiddenException('You cannot approve your own request.');
       }
 
@@ -1162,7 +1210,7 @@ export class ProfileChangeRequestsService {
     const request = await this.findRequestOrFail(id, companyId);
     await this.assertReviewerCanAccessRequest(actor, request);
 
-    if (request.requested_by_user_id === actor.id) {
+    if (requiresDifferentProfileReviewer(actor, request.requested_by_user_id)) {
       throw new ForbiddenException('You cannot reject your own request.');
     }
 
@@ -1230,7 +1278,7 @@ export class ProfileChangeRequestsService {
     const request = await this.findRequestOrFail(id, companyId);
     await this.assertReviewerCanAccessRequest(actor, request);
 
-    if (request.requested_by_user_id === actor.id) {
+    if (requiresDifferentProfileReviewer(actor, request.requested_by_user_id)) {
       throw new ForbiddenException(
         'You cannot request correction on your own request.',
       );
@@ -1793,6 +1841,7 @@ export class ProfileChangeRequestsService {
     let personalContact = snapshot.primaryPersonalContact;
     let primaryAddress = snapshot.primaryAddress;
     let primaryEmergencyContact = snapshot.primaryEmergencyContact;
+    let emergencyContactChanged = false;
     // Shared identity fields are applied via IdentitySyncService after the
     // other saves so they reach every linked record and are audited.
     const identity: IdentityValues = {};
@@ -1882,6 +1931,7 @@ export class ProfileChangeRequestsService {
         case 'emergency_contact_email':
         case 'emergency_contact_address':
         case 'emergency_contact_occupation':
+          emergencyContactChanged = true;
           if (!primaryEmergencyContact) {
             primaryEmergencyContact = manager
               .getRepository(EmployeeRelative)
@@ -1971,11 +2021,13 @@ export class ProfileChangeRequestsService {
       await manager.getRepository(EmployeeAddress).save(primaryAddress);
     }
 
-    if (primaryEmergencyContact) {
-      primaryEmergencyContact.employee_id = employee.id;
-      await manager
-        .getRepository(EmployeeRelative)
-        .save(primaryEmergencyContact);
+    if (emergencyContactChanged && primaryEmergencyContact) {
+      await this.familyContacts.applyLegacyEmergency(
+        manager,
+        actor,
+        employee.id,
+        primaryEmergencyContact,
+      );
     }
 
     if (Object.values(identity).some((value) => value !== undefined)) {
@@ -2103,6 +2155,19 @@ export class ProfileChangeRequestsService {
 
     const tasks = reviewers.map(async (reviewer) => {
       try {
+        const actionUrl = `/dashboard/employees/profile-change-requests?highlight=${request.id}`;
+        const action = await this.actionItems.upsertOpen({
+          companyId: request.company_id,
+          assigneeCompanyUserId: reviewer.id,
+          actionType: ActionItemTypeEnum.APPROVAL,
+          sourceModule: 'profile_change_requests',
+          sourceEntityType: 'PROFILE_CHANGE_REQUEST',
+          sourceEntityId: request.id,
+          sourceKey: 'profile-change:review:' + request.id,
+          title,
+          priority: NotificationPriorityEnum.HIGH,
+          actionUrl,
+        });
         await this.notificationsService.createAndPush({
           company_id: request.company_id,
           sender_company_user_id: actor.companyMembershipId ?? null,
@@ -2115,10 +2180,13 @@ export class ProfileChangeRequestsService {
           related_module: 'profile_change_requests',
           entity_type: 'PROFILE_CHANGE_REQUEST',
           entity_id: request.id,
+          event_key: 'hr.employee.profile_change_pending',
+          recipient_type: 'REVIEWER',
           branch_id: request.employee?.primary_branch_id ?? null,
           department_id: request.employee?.primary_department_id ?? null,
-          action_url: `/dashboard/employees/profile-change-requests?highlight=${request.id}`,
+          action_url: actionUrl,
           metadata: {
+            action_item_id: action.id,
             reference_number: request.reference_number,
             request_type: request.request_type,
             status: request.status,
@@ -2133,7 +2201,7 @@ export class ProfileChangeRequestsService {
             NotificationChannelEnum.EMAIL,
             NotificationChannelEnum.SMS,
           ],
-          dedupe_key: `profile-change-review:${request.id}:${reviewer.id}`,
+          dedupe_key: `profile-change-review:${request.id}:${request.submitted_at?.getTime() ?? 0}:${reviewer.id}`,
         });
         await this.createAudit(
           request,
@@ -2426,9 +2494,14 @@ export class ProfileChangeRequestsService {
       )[0] ?? null;
     const primaryEmergencyContact =
       [...(employee.relatives ?? [])]
-        .filter((relative) => relative.is_emergency_contact)
+        .filter(
+          (relative) =>
+            isActiveFamilyContact(relative) && relative.is_emergency_contact,
+        )
         .sort(
-          (left, right) => Number(right.is_primary) - Number(left.is_primary),
+          (left, right) =>
+            (left.emergency_priority ?? Infinity) -
+              (right.emergency_priority ?? Infinity) || left.id - right.id,
         )[0] ?? null;
 
     return {
@@ -2728,6 +2801,19 @@ export class ProfileChangeRequestsService {
       return uploaded;
     }
     return fromAvatar ?? uploaded;
+  }
+
+  private async mapRequestForReviewer(
+    actor: AuthenticatedUser,
+    request: ProfileChangeRequest,
+  ) {
+    return {
+      ...(await this.mapRequestWithPhoto(request, true)),
+      requires_different_reviewer: requiresDifferentProfileReviewer(
+        actor,
+        request.requested_by_user_id,
+      ),
+    };
   }
 
   private async mapRequestWithPhoto(

@@ -190,9 +190,63 @@ describe('device identity review', () => {
       {} as never,
     );
     await expect(service.review(1, 2)).rejects.toThrow(
-      'repeated or missing user number',
+      'repeated user number (39)',
     );
-    expect(users.searchUsersOnDevice).toHaveBeenCalledTimes(2);
+    // Two pages, then the whole read is retried once with a fresh search.
+    expect(users.searchUsersOnDevice).toHaveBeenCalledTimes(4);
+  });
+
+  it('uses one reader search ID for every page and a fresh one for the retry', async () => {
+    const users = {
+      searchUsersOnDevice: jest
+        .fn()
+        .mockResolvedValueOnce({
+          total_matches: 2,
+          response_status: 'MORE',
+          users: [{ employee_no: '39', name: 'A' }],
+        })
+        .mockResolvedValueOnce({
+          total_matches: 2,
+          response_status: 'MORE',
+          users: [{ employee_no: '39', name: 'A' }],
+        })
+        .mockResolvedValueOnce({
+          total_matches: 2,
+          response_status: 'MORE',
+          users: [{ employee_no: '39', name: 'A' }],
+        })
+        .mockResolvedValueOnce({
+          total_matches: 2,
+          response_status: 'OK',
+          users: [{ employee_no: '40', name: 'B' }],
+        }),
+    };
+    const resolver = {
+      resolveEmployeeId: jest
+        .fn()
+        .mockResolvedValue({ employeeId: null, reason: 'IDENTITY_NOT_FOUND' }),
+    };
+    const service = new AttendanceDeviceIdentityReviewService(
+      users as never,
+      resolver as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    const result = await service.review(1, 2);
+
+    expect(result.rows.map((row) => row.device_employee_no)).toEqual([
+      '39',
+      '40',
+    ]);
+    const ids = users.searchUsersOnDevice.mock.calls.map(
+      (call) => (call[2] as { device_search_id: string }).device_search_id,
+    );
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[0]);
+    expect(ids[3]).toBe(ids[2]);
   });
 
   it('checks the current link and name, writes the HRMS name, verifies it, and audits the change', async () => {

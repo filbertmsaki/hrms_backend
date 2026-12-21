@@ -4,12 +4,15 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { createHash } from 'crypto';
+import { CompaniesService } from '../../companies/companies.service';
 import {
   DataSource,
   EntityManager,
@@ -18,6 +21,7 @@ import {
   LessThanOrEqual,
   MoreThanOrEqual,
   MoreThan,
+  Not,
   Repository,
 } from 'typeorm';
 import {
@@ -28,11 +32,20 @@ import { EmploymentHistoryService } from '../employment-history/employment-histo
 import { EmploymentEventTypeEnum } from '../employment-history/enums/employment-event-type.enum';
 import { MovementPolicy } from './entities/movement-policy.entity';
 import { MovementPolicyDto } from './dtos/movement-policy.dto';
+import {
+  CreateMovementReturnDto,
+  MovementCaseDecisionDto,
+} from './dtos/movement-case-terms.dto';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { AttendanceRecalculationJob } from '../attendance/processing/entities/attendance-recalculation-job.entity';
 import { AttendanceProcessingJobStatusEnum } from '../attendance/processing/enums/attendance-processing-job-status.enum';
 import { CompanyUserBranchAccess } from '../branches/entities/company-user-branch-access.entity';
 import { Employee } from '../employees/entities/employee.entity';
+import { PerformanceEvaluation } from '../kpi/evaluation.entities';
+import { LeaveRequest } from '../leave/entities/leave-request.entity';
+import { LeaveType } from '../leave/entities/leave-type.entity';
+import { LeaveStatusEnum } from '../leave/enums/leave-status.enum';
+import { LeaveBalanceService } from '../leave/services/leave-balance.service';
 import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import { EmploymentTypeEnum } from '../employees/enums/employment-type.enum';
 import { EmployeeAssignmentHistoryStatusEnum } from '../employees/enums/employee-assignment-history-status.enum';
@@ -51,7 +64,20 @@ import { Position } from '../positions/entities/position.entity';
 import { EmployeeGrade } from '../grades/entities/employee-grade.entity';
 import { CostCenter } from '../cost-centers/entities/cost-center.entity';
 import { Document } from '../documents/entities/document.entity';
+import { DocumentEntityTypeEnum } from '../documents/enums/document-entity-type.enum';
+import { DocumentModuleEnum } from '../documents/enums/document-module.enum';
+import { HrDocumentsService } from '../documents/hr-documents.service';
+import { UploadDocumentDto } from '../documents/dtos/upload-document.dto';
+import { narrowActorToPermissions } from '../../../common/utils/access-grants.util';
 import { HrAccessService } from '../shared/hr-access.service';
+import { EmployeeSalaryService } from '../payroll/services/employee-salary.service';
+import { PayrollAdjustmentJobsService } from '../payroll/services/payroll-adjustment-jobs.service';
+import {
+  assertSalaryChangeWindow,
+  lockPayrollLifecycle,
+} from '../payroll/services/payroll-change-window';
+import { payrollBusinessDate } from '../payroll/services/payroll-setup.helpers';
+import { PayrollMoney } from '../payroll/services/payroll-money.util';
 import { SalaryComponent } from '../payroll/entities/salary-component.entity';
 import {
   SalaryStructure,
@@ -63,7 +89,15 @@ import {
   normalizeSalaryOverrideInputs,
 } from '../payroll/services/salary-breakdown';
 import { PositionAvailabilityService } from '../shared/position-availability.service';
-import { addDaysToDateOnly, formatDateOnly } from '../shared/hr.utils';
+import { structureEligibilityProblem } from '../payroll/services/salary-structures.service';
+import {
+  assertPayrollGradeSalary,
+  gradeSalaryProblem,
+  loadEmployeeGradeContext,
+  loadGradeCatalog,
+  salaryStepDueDate,
+} from '../payroll/services/payroll-grade-timeline';
+import { addDaysToDateOnly } from '../shared/hr.utils';
 import {
   EmployeeCompensationVersion,
   EmployeeCompensationVersionStatusEnum,
@@ -97,10 +131,17 @@ import {
   EmployeeMovementApprovedEvent,
   EmployeeMovementRejectedEvent,
   EmployeeMovementAppliedEvent,
+  type MovementApprovalStep,
+  type NotificationRecipient,
 } from '../notifications/events';
-import { buildNotificationRecipient } from '../notifications/notification-recipient.util';
-
-type MovementApprovalStep = 'PRIMARY' | 'FINANCE' | 'MANAGEMENT';
+import {
+  buildNotificationRecipient,
+  findHrAlertRecipients,
+} from '../notifications/notification-recipient.util';
+import {
+  SALARY_APPROVAL_OVERRIDE_PERMISSION,
+  SALARY_PRIMARY_OVERRIDE_PERMISSION,
+} from './employee-movement-permissions';
 
 const MOVEMENT_APPROVAL_STEP_PERMISSIONS: Record<MovementApprovalStep, string> =
   {
@@ -132,6 +173,8 @@ function stableStringify(value: unknown): string {
 
 @Injectable()
 export class EmployeeMovementsService {
+  private readonly logger = new Logger(EmployeeMovementsService.name);
+
   constructor(
     private readonly dataSource: DataSource,
     private readonly configService: ConfigService,
@@ -144,6 +187,11 @@ export class EmployeeMovementsService {
     @InjectRepository(MovementPolicy)
     private readonly policyRepository: Repository<MovementPolicy>,
     private readonly employmentHistory: EmploymentHistoryService,
+    private readonly salaryService: EmployeeSalaryService,
+    private readonly hrDocuments: HrDocumentsService,
+    private readonly companiesService: CompaniesService,
+    @Optional() private readonly leaveBalances?: LeaveBalanceService,
+    @Optional() private readonly adjustmentJobs?: PayrollAdjustmentJobsService,
   ) {}
 
   // ---------------------------------------------------------------------
@@ -151,6 +199,33 @@ export class EmployeeMovementsService {
   // ---------------------------------------------------------------------
 
   private validateFieldsForType(dto: CreateEmployeeMovementDto): void {
+    if (
+      dto.case_terms?.temporary_end_date &&
+      dto.case_terms.temporary_end_date < dto.effective_date
+    ) {
+      throw new BadRequestException(
+        'The temporary assignment cannot end before it starts.',
+      );
+    }
+    if (
+      dto.salary_revision &&
+      (PayrollMoney.toCents(dto.salary_revision.base_salary) <= 0n ||
+        !/^[A-Z]{3}$/i.test(dto.salary_revision.currency))
+    )
+      throw new BadRequestException(
+        'Enter a positive salary and a three-letter currency code.',
+      );
+    if (
+      dto.salary_revision?.effective_to &&
+      ((dto.movement_type !== EmployeeMovementTypeEnum.SALARY_REVISION &&
+        dto.salary_revision.effective_to !==
+          dto.case_terms?.temporary_end_date) ||
+        dto.salary_revision.effective_to < dto.effective_date)
+    )
+      throw new BadRequestException(
+        'A temporary salary revision requires an end date on or after its start date.',
+      );
+
     const hasStructuralChange = Boolean(
       dto.new_branch_id ||
       dto.new_department_id ||
@@ -226,6 +301,398 @@ export class EmployeeMovementsService {
     }
   }
 
+  private requiresLegalReview(movement: EmployeeMovement) {
+    return (
+      movement.movementType === EmployeeMovementTypeEnum.DEMOTION ||
+      movement.changes?.some(
+        (change) =>
+          change.field === EmployeeMovementFieldEnum.BASE_SALARY &&
+          PayrollMoney.toCents(
+            this.stringFromMovementValue(change.oldValue?.amount),
+          ) >
+            PayrollMoney.toCents(
+              this.stringFromMovementValue(change.newValue?.amount),
+            ),
+      )
+    );
+  }
+
+  private async assertCaseTerms(
+    manager: EntityManager,
+    movement: EmployeeMovement,
+  ) {
+    if (!this.requiresLegalReview(movement)) return;
+    const terms = movement.caseTerms;
+    if (
+      !terms?.legal_basis?.trim() ||
+      !terms.consultation_reference?.trim() ||
+      (movement.movementType === EmployeeMovementTypeEnum.DEMOTION &&
+        !terms.demotion_category) ||
+      (['DISCIPLINARY', 'PERFORMANCE'].includes(
+        terms.demotion_category ?? '',
+      ) &&
+        !terms.related_case_reference?.trim()) ||
+      (terms.demotion_category === 'VOLUNTARY' &&
+        !terms.agreement_reference?.trim())
+    ) {
+      throw new BadRequestException(
+        'Record the employment basis, consultation and applicable case or agreement evidence before submitting this movement.',
+      );
+    }
+    if (terms.demotion_category === 'PERFORMANCE') {
+      if (!terms.performance_evaluation_id) {
+        throw new BadRequestException(
+          'Select a finalized performance evaluation for this employee.',
+        );
+      }
+      const evaluations = manager.getRepository(PerformanceEvaluation);
+      const evidence = await evaluations.findOne({
+        where: {
+          id: terms.performance_evaluation_id,
+          companyId: movement.companyId,
+          employeeId: movement.employeeId,
+          status: 'finalized',
+        },
+        select: { id: true, cycleId: true, finalizedAt: true, ackStatus: true },
+      });
+      if (
+        !evidence?.finalizedAt ||
+        evidence.ackStatus === 'disputed' ||
+        payrollBusinessDate(evidence.finalizedAt) > movement.effectiveDate
+      ) {
+        throw new BadRequestException(
+          'The performance evaluation must be finalized for this employee before the movement takes effect and any dispute must be resolved.',
+        );
+      }
+      const superseded = await evaluations.existsBy({
+        companyId: movement.companyId,
+        employeeId: movement.employeeId,
+        cycleId: evidence.cycleId,
+        amendedFromId: evidence.id,
+        status: 'finalized',
+      });
+      if (superseded) {
+        throw new BadRequestException(
+          'Select the current finalized evaluation for this performance case.',
+        );
+      }
+    }
+  }
+
+  private currentCaseDecisions(movement: EmployeeMovement) {
+    const decisions = movement.caseDecisions ?? [];
+    const lastRevision = decisions
+      .map(({ action }) => action)
+      .lastIndexOf('TERMS_REVISED');
+    return decisions.slice(lastRevision + 1);
+  }
+
+  async recordCaseDecision(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: MovementCaseDecisionDto,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const permission =
+      dto.action === 'LEGAL_APPROVED'
+        ? 'employee_movements:legal-review'
+        : 'employee_movements:appeal-review';
+    if (
+      !hasPermission(actor.permissions, permission) ||
+      !actor.companyMembershipId
+    )
+      throw new ForbiddenException('An independent reviewer is required.');
+    const reviewer = actor.companyMembershipId;
+    const evidence = dto.evidence_reference.trim();
+    if (!evidence)
+      throw new BadRequestException('Record the decision evidence.');
+    return this.dataSource.transaction(async (manager) => {
+      const movement = await this.lockMovement(companyId, id, manager);
+      await this.assertMovementAccess(
+        narrowActorToPermissions(actor, [permission]),
+        movement,
+      );
+      this.assertMakerChecker(movement, actor);
+      const history = this.currentCaseDecisions(movement);
+      if (
+        [
+          EmployeeMovementStatusEnum.DRAFT,
+          EmployeeMovementStatusEnum.CANCELLED,
+          EmployeeMovementStatusEnum.REJECTED,
+        ].includes(movement.status)
+      ) {
+        throw new ConflictException('This movement is unavailable for review.');
+      }
+      if (dto.action === 'LEGAL_APPROVED') {
+        await this.assertCaseTerms(manager, movement);
+        const primaryDecisions = movement.metadata?.approval_history;
+        if (
+          !this.requiresLegalReview(movement) ||
+          movement.appliedAt ||
+          movement.approvedByCompanyUserId === reviewer ||
+          (Array.isArray(primaryDecisions) &&
+            primaryDecisions.some(
+              (decision: unknown) =>
+                typeof decision === 'object' &&
+                decision !== null &&
+                'approved_by_company_user_id' in decision &&
+                decision.approved_by_company_user_id === reviewer,
+            ))
+        )
+          throw new ConflictException(
+            'A separate reviewer must record pre-application legal review.',
+          );
+        if (history.some(({ action }) => action === dto.action))
+          return movement;
+      } else {
+        const appeal = history
+          .filter(({ action }) => action.startsWith('APPEAL_'))
+          .at(-1);
+        if (
+          dto.action === 'APPEAL_OPENED'
+            ? appeal?.action === 'APPEAL_OPENED'
+            : appeal?.action !== 'APPEAL_OPENED'
+        ) {
+          throw new ConflictException(
+            'The requested appeal transition is unavailable.',
+          );
+        }
+        if (
+          dto.action !== 'APPEAL_OPENED' &&
+          appeal?.company_user_id === reviewer
+        )
+          throw new ForbiddenException(
+            'A different reviewer must decide the appeal.',
+          );
+      }
+      movement.caseDecisions = [
+        ...(movement.caseDecisions ?? []),
+        {
+          action: dto.action,
+          recorded_at: new Date().toISOString(),
+          company_user_id: reviewer,
+          evidence_reference: evidence,
+        },
+      ];
+      return manager.getRepository(EmployeeMovement).save(movement);
+    });
+  }
+
+  private assertRestorable(
+    original: EmployeeMovement,
+    current: Record<string, unknown>,
+  ) {
+    const proposed = original.applicationSnapshot ?? original.proposedSnapshot;
+    const prior = original.currentSnapshot;
+    const scheduledSalaryReturn = original.changes?.some(
+      ({ field, newValue }) =>
+        field === EmployeeMovementFieldEnum.BASE_SALARY &&
+        Boolean(newValue?.effective_to),
+    );
+    const salaryFields = [
+      'base_salary',
+      'salary_currency',
+      'salary_structure_code',
+    ];
+    if (
+      Object.keys(prior).some(
+        (key) =>
+          !(scheduledSalaryReturn && salaryFields.includes(key)) &&
+          prior[key] !== proposed[key] &&
+          current[key] !== proposed[key],
+      )
+    ) {
+      throw new ConflictException(
+        'The employee has a later change to the assignment. Review a new movement instead.',
+      );
+    }
+  }
+
+  async createRestoration(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: CreateMovementReturnDto,
+  ) {
+    const original = await this.findOne(actor, id);
+    if (dto.effective_date <= original.effectiveDate)
+      throw new BadRequestException(
+        'Restoration must follow the original effective date.',
+      );
+    return this.create(
+      actor,
+      {
+        ...this.restorationFields(original),
+        employee_id: original.employeeId,
+        movement_type: EmployeeMovementTypeEnum.COMPOSITE,
+        title: `Restoration of ${original.movementNo}`,
+        reason: dto.reason.trim(),
+        effective_date: dto.effective_date,
+        case_terms: dto.case_terms,
+      },
+      id,
+    );
+  }
+
+  private restorationFields(original: EmployeeMovement) {
+    const patch: Partial<CreateEmployeeMovementDto> = {};
+    const keys = {
+      BRANCH: 'new_branch_id',
+      DEPARTMENT: 'new_department_id',
+      POSITION: 'new_position_id',
+      GRADE: 'new_grade_id',
+      COST_CENTER: 'new_cost_center_id',
+      REPORTING_MANAGER: 'new_manager_employee_id',
+    } as const;
+    for (const change of original.changes) {
+      const key = keys[change.field as keyof typeof keys];
+      if (key) {
+        if (change.oldReferenceId === null)
+          throw new ConflictException(
+            'The source assignment is incomplete. Review an explicit replacement assignment.',
+          );
+        patch[key] = change.oldReferenceId;
+      } else if (change.field === EmployeeMovementFieldEnum.EMPLOYMENT_TYPE) {
+        patch.new_employment_type = change.oldValue
+          ?.value as EmploymentTypeEnum;
+      } else if (change.field === EmployeeMovementFieldEnum.BASE_SALARY) {
+        if (change.newValue?.effective_to) continue;
+        if (!change.oldValue?.amount || !change.oldValue?.currency)
+          throw new ConflictException(
+            'The previous salary version cannot be reconstructed.',
+          );
+        patch.salary_revision = {
+          base_salary: this.stringFromMovementValue(change.oldValue.amount),
+          currency: this.stringFromMovementValue(change.oldValue.currency),
+          salary_structure_code: change.oldValue.salary_structure_code
+            ? this.stringFromMovementValue(
+                change.oldValue.salary_structure_code,
+              )
+            : undefined,
+          justification: `Restoration of ${original.movementNo}`,
+        };
+      }
+    }
+    return patch;
+  }
+
+  private async scheduleTemporaryReturn(
+    manager: EntityManager,
+    movement: EmployeeMovement,
+    employee: Employee,
+  ) {
+    if (!movement.temporaryEndDate || !movement.applicationSnapshot) return;
+    const company = movement.companyId;
+    const due = addDaysToDateOnly(movement.temporaryEndDate, 1);
+    const repository = manager.getRepository(EmployeeMovement);
+    let dto: CreateEmployeeMovementDto;
+    try {
+      const fields = this.restorationFields(movement);
+      if (!Object.keys(fields).length) return;
+      dto = {
+        ...fields,
+        employee_id: employee.id,
+        movement_type: EmployeeMovementTypeEnum.COMPOSITE,
+        title: `Scheduled restoration of ${movement.movementNo}`,
+        reason: 'Return approved in the original temporary assignment',
+        effective_date: due,
+      };
+      await this.assertMovementWindow(
+        manager,
+        company,
+        employee.id,
+        due,
+        null,
+        [movement.id],
+      );
+      await this.validateMovementReferences(
+        company,
+        employee,
+        dto.new_branch_id ?? employee.primary_branch_id,
+        dto.new_department_id ?? employee.primary_department_id,
+        dto.new_position_id ?? employee.primary_position_id,
+        dto,
+        manager,
+      );
+    } catch (error) {
+      if (
+        !(
+          error instanceof BadRequestException ||
+          error instanceof ConflictException ||
+          error instanceof NotFoundException
+        )
+      )
+        throw error;
+      movement.metadata = {
+        ...(movement.metadata ?? {}),
+        temporary_return_review: error.message,
+      };
+      await repository.save(movement);
+      return;
+    }
+    const snapshot = movement.applicationSnapshot;
+    const child = await repository.save(
+      repository.create({
+        companyId: company,
+        employeeId: employee.id,
+        movementNo: await this.allocateMovementNo(company, manager),
+        movementType: dto.movement_type,
+        title: dto.title,
+        reason: dto.reason,
+        effectiveDate: due,
+        reversesMovementId: movement.id,
+        status: EmployeeMovementStatusEnum.SCHEDULED,
+        requestedByCompanyUserId: movement.requestedByCompanyUserId,
+        approvedByCompanyUserId: movement.approvedByCompanyUserId,
+        submittedAt: movement.submittedAt,
+        approvedAt: movement.approvedAt,
+        currentSnapshot: snapshot,
+        proposedSnapshot: this.buildProposedSnapshot(snapshot, dto),
+        snapshotHash: this.hashSnapshot(snapshot),
+        employeeVersionAtCreation: employee.version,
+        employeeAcknowledgementRequired: false,
+      }),
+    );
+    await this.createMovementChanges(child, dto, snapshot, manager);
+  }
+
+  private async assertMovementWindow(
+    manager: EntityManager,
+    companyId: number,
+    employeeId: number,
+    start: string,
+    end?: string | null,
+    excluded: number[] = [],
+  ) {
+    const qb = manager
+      .getRepository(EmployeeMovement)
+      .createQueryBuilder('movement')
+      .where(
+        'movement.company_id = :companyId AND movement.employee_id = :employeeId',
+        { companyId, employeeId },
+      )
+      .andWhere(
+        '(movement.status IN (:...statuses) OR (movement.status = :applied AND movement.temporary_end_date IS NOT NULL))',
+        {
+          statuses: [
+            ...OPEN_EMPLOYEE_MOVEMENT_STATUSES,
+            EmployeeMovementStatusEnum.APPLICATION_FAILED,
+          ],
+          applied: EmployeeMovementStatusEnum.APPLIED,
+        },
+      )
+      .andWhere(
+        'movement.effective_date <= :end AND COALESCE(movement.temporary_end_date, movement.effective_date) >= :start',
+        { start, end: end ?? start },
+      );
+    if (excluded.length)
+      qb.andWhere('movement.id NOT IN (:...excluded)', { excluded });
+    const conflict = await qb.getOne();
+    if (conflict && !excluded.includes(conflict.id))
+      throw new ConflictException(
+        'A movement already occupies part of this effective date window.',
+      );
+  }
+
   private daysBetween(from: string, to: string): number {
     const fromDate = new Date(`${from}T00:00:00Z`).getTime();
     const toDate = new Date(`${to}T00:00:00Z`).getTime();
@@ -296,7 +763,7 @@ export class EmployeeMovementsService {
       );
     }
 
-    const today = formatDateOnly(new Date());
+    const today = payrollBusinessDate();
 
     if (effectiveDate < today) {
       const policy = await this.resolvePolicy(employee.company_id);
@@ -442,7 +909,7 @@ export class EmployeeMovementsService {
       const branch = await manager.getRepository(Branch).findOne({
         where: { id: dto.new_branch_id, company_id: companyId },
       });
-      if (!branch) {
+      if (!branch || branch.status === 'inactive') {
         throw new NotFoundException('Proposed branch was not found.');
       }
     }
@@ -451,7 +918,7 @@ export class EmployeeMovementsService {
       const department = await manager.getRepository(Department).findOne({
         where: { id: dto.new_department_id, company_id: companyId },
       });
-      if (!department) {
+      if (!department || department.status === 'inactive') {
         throw new NotFoundException('Proposed department was not found.');
       }
     }
@@ -469,7 +936,7 @@ export class EmployeeMovementsService {
       const grade = await manager.getRepository(EmployeeGrade).findOne({
         where: { id: dto.new_grade_id, company_id: companyId },
       });
-      if (!grade) {
+      if (!grade || grade.status === 'inactive') {
         throw new NotFoundException('Proposed grade was not found.');
       }
     }
@@ -501,14 +968,26 @@ export class EmployeeMovementsService {
     companyId: number,
     employeeId: number,
     manager: EntityManager,
+    date = payrollBusinessDate(),
   ): Promise<EmployeeCompensationVersion | null> {
-    return manager.getRepository(EmployeeCompensationVersion).findOne({
-      where: {
-        companyId,
-        employeeId,
-        status: EmployeeCompensationVersionStatusEnum.ACTIVE,
-      },
-    });
+    return manager
+      .getRepository(EmployeeCompensationVersion)
+      .createQueryBuilder('salary')
+      .where({ companyId, employeeId })
+      .andWhere('salary.status IN (:...statuses)', {
+        statuses: [
+          EmployeeCompensationVersionStatusEnum.ACTIVE,
+          EmployeeCompensationVersionStatusEnum.SCHEDULED,
+          EmployeeCompensationVersionStatusEnum.SUPERSEDED,
+        ],
+      })
+      .andWhere(
+        'salary.effectiveFrom <= :date AND (salary.effectiveTo IS NULL OR salary.effectiveTo >= :date)',
+        { date },
+      )
+      .orderBy('salary.effectiveFrom', 'DESC')
+      .addOrderBy('salary.id', 'DESC')
+      .getOne();
   }
 
   private buildCurrentSnapshot(
@@ -630,7 +1109,7 @@ export class EmployeeMovementsService {
     const overrides =
       revision.component_overrides === null ? [] : revision.component_overrides;
     const needsStructure = Boolean(requestedCode) || overrides !== undefined;
-    if (!needsStructure) {
+    if (!targetCode && !needsStructure) {
       return { salaryStructureCode: undefined, componentOverrides: undefined };
     }
     if (!targetCode) {
@@ -657,6 +1136,16 @@ export class EmployeeMovementsService {
         `Salary structure ${targetCode} has no ${keepsCurrentCode ? '' : 'active '}version effective on ${movement.effectiveDate}.`,
       );
     }
+    const { currency, minimumBasic, maximumBasic } = target.structure;
+    const basic = PayrollMoney.toCents(revision.base_salary);
+    if (
+      currency !== revision.currency.toUpperCase() ||
+      (minimumBasic && basic < PayrollMoney.toCents(minimumBasic)) ||
+      (maximumBasic && basic > PayrollMoney.toCents(maximumBasic))
+    )
+      throw new BadRequestException(
+        'The salary must use the structure currency and fit its basic salary range.',
+      );
     if (overrides === undefined) {
       return {
         salaryStructureCode: requestedCode,
@@ -686,6 +1175,59 @@ export class EmployeeMovementsService {
     savedOverridesKept = false,
   ): Promise<void> {
     const changes: Partial<EmployeeMovementChange>[] = [];
+
+    const code =
+      dto.salary_revision?.salary_structure_code ??
+      current.salary_structure_code;
+    if (
+      typeof code === 'string' &&
+      (dto.salary_revision ||
+        dto.new_position_id ||
+        dto.new_grade_id ||
+        dto.new_employment_type)
+    ) {
+      const target = await this.findEffectiveSalaryStructure(
+        movement.companyId,
+        code,
+        movement.effectiveDate,
+        manager,
+        true,
+      );
+      if (!target)
+        throw new BadRequestException(
+          `Salary structure ${code} has no approved version on ${movement.effectiveDate}.`,
+        );
+      const problem = structureEligibilityProblem(
+        target.structure,
+        (dto.new_employment_type ??
+          current.employment_type) as EmploymentTypeEnum,
+        (dto.new_position_id ?? current.position_id ?? null) as number | null,
+      );
+      if (problem) throw new BadRequestException(problem);
+      const amount = dto.salary_revision?.base_salary ?? current.base_salary;
+      const currency = dto.salary_revision?.currency ?? current.salary_currency;
+      if (typeof amount === 'string' && typeof currency === 'string') {
+        const employee = await manager.getRepository(Employee).findOneByOrFail({
+          company_id: movement.companyId,
+          id: movement.employeeId,
+        });
+        await assertPayrollGradeSalary(
+          manager,
+          employee,
+          movement.effectiveDate,
+          target.structure.salaryGradeId,
+          {
+            amount,
+            currency: currency.toUpperCase(),
+            step: dto.salary_revision?.salary_step_number,
+          },
+          {
+            positionId: dto.new_position_id,
+            employmentGradeId: dto.new_grade_id,
+          },
+        );
+      }
+    }
 
     if (dto.new_branch_id && dto.new_branch_id !== current.branch_id) {
       changes.push({
@@ -760,6 +1302,7 @@ export class EmployeeMovementsService {
         movement.companyId,
         movement.employeeId,
         manager,
+        movement.effectiveDate,
       );
       const { salaryStructureCode, componentOverrides } =
         await this.resolveSalaryRevisionStructure(
@@ -781,12 +1324,18 @@ export class EmployeeMovementsService {
           amount: dto.salary_revision.base_salary,
           currency: dto.salary_revision.currency.toUpperCase(),
           salary_structure_code: salaryStructureCode,
+          ...(dto.salary_revision.salary_step_number === undefined
+            ? {}
+            : {
+                salary_step_number: dto.salary_revision.salary_step_number,
+              }),
           // Present only when the revision sets overrides; null clears them.
           ...(componentOverrides !== undefined
             ? { component_overrides: componentOverrides }
             : {}),
           revision_reference: dto.salary_revision.revision_reference,
           justification: dto.salary_revision.justification,
+          effective_to: dto.salary_revision.effective_to ?? null,
         },
       });
     }
@@ -818,6 +1367,7 @@ export class EmployeeMovementsService {
       effective_date: movement.effectiveDate,
       employee_acknowledgement_required:
         movement.employeeAcknowledgementRequired,
+      case_terms: movement.caseTerms ?? undefined,
       metadata: movement.metadata ?? undefined,
     };
 
@@ -854,6 +1404,16 @@ export class EmployeeMovementsService {
               typeof change.newValue?.salary_structure_code === 'string'
                 ? change.newValue.salary_structure_code
                 : undefined,
+            ...(Object.prototype.hasOwnProperty.call(
+              change.newValue ?? {},
+              'salary_step_number',
+            )
+              ? {
+                  salary_step_number: change.newValue?.salary_step_number as
+                    | number
+                    | null,
+                }
+              : {}),
             component_overrides: this.overridesFromMovementValue(
               change.newValue,
             ),
@@ -864,6 +1424,10 @@ export class EmployeeMovementsService {
             justification: this.stringFromMovementValue(
               change.newValue?.justification,
             ),
+            effective_to:
+              typeof change.newValue?.effective_to === 'string'
+                ? change.newValue.effective_to
+                : undefined,
           };
           break;
       }
@@ -1002,14 +1566,253 @@ export class EmployeeMovementsService {
   // Create
   // ---------------------------------------------------------------------
 
+  private static readonly retryableProgressionStatuses = [
+    EmployeeMovementStatusEnum.REJECTED,
+    EmployeeMovementStatusEnum.CANCELLED,
+  ];
+
+  async salaryProgressions(
+    actor: AuthenticatedUser,
+    effectiveFrom = payrollBusinessDate(),
+    employeeId?: number,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const perms = ['employee_salary:read', 'payroll:profiles-read'];
+    if (!hasAnyPermission(actor.permissions, perms))
+      throw new ForbiddenException('Employee salary access is required.');
+    const date = new Date(`${effectiveFrom}T00:00:00Z`);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom) ||
+      !Number.isFinite(date.getTime()) ||
+      date.toISOString().slice(0, 10) !== effectiveFrom ||
+      effectiveFrom < payrollBusinessDate()
+    )
+      throw new BadRequestException(
+        'Choose today or a future progression date.',
+      );
+    const scope = await this.hrAccessService.getAccessibleEmployeeIds(
+      narrowActorToPermissions(actor, perms),
+    );
+    if (
+      scope !== null &&
+      (scope.length === 0 || (employeeId && !scope.includes(employeeId)))
+    )
+      return [];
+    const manager = this.dataSource.manager;
+    const catalog = await loadGradeCatalog(manager, companyId);
+    const source = manager
+      .getRepository(EmployeeCompensationVersion)
+      .createQueryBuilder('salary')
+      .innerJoinAndSelect('salary.employee', 'employee')
+      .where(
+        'salary.companyId = :companyId AND employee.employment_status = :status',
+        {
+          companyId,
+          status: EmploymentStatusEnum.ACTIVE,
+        },
+      )
+      .andWhere('salary.salaryStepNumber IS NOT NULL')
+      .andWhere('salary.status IN (:...statuses)', {
+        statuses: [
+          EmployeeCompensationVersionStatusEnum.ACTIVE,
+          EmployeeCompensationVersionStatusEnum.SCHEDULED,
+          EmployeeCompensationVersionStatusEnum.SUPERSEDED,
+        ],
+      })
+      .andWhere(
+        'salary.effectiveFrom <= :date AND (salary.effectiveTo IS NULL OR salary.effectiveTo >= :date)',
+        { date: effectiveFrom },
+      )
+      .orderBy('salary.employeeId', 'ASC')
+      .addOrderBy('salary.effectiveFrom', 'DESC')
+      .addOrderBy('salary.id', 'DESC');
+    if (employeeId)
+      source.andWhere('salary.employeeId = :employeeId', { employeeId });
+    if (scope !== null)
+      source.andWhere('salary.employeeId IN (:...scope)', { scope });
+    const salaries = await source.getMany();
+    const movements = salaries.length
+      ? await manager.getRepository(EmployeeMovement).find({
+          where: {
+            companyId,
+            salaryProgressionSourceId: In(salaries.map(({ id }) => id)),
+          },
+          select: { id: true, salaryProgressionSourceId: true, status: true },
+          order: { id: 'DESC' },
+        })
+      : [];
+    const latestBySource = new Map<number | null, (typeof movements)[number]>();
+    for (const movement of movements) {
+      if (!latestBySource.has(movement.salaryProgressionSourceId))
+        latestBySource.set(movement.salaryProgressionSourceId, movement);
+    }
+    const result: {
+      employeeId: number;
+      employeeNumber: string;
+      salaryId: number;
+      structureCode: string;
+      gradeCode: string;
+      currentStep: number;
+      nextStep: number;
+      amount: string;
+      currency: string;
+      dueDate: string;
+      effectiveFrom: string;
+      movementId: number | null;
+      movementStatus: string | null;
+      canRetry: boolean;
+      problem: string | null;
+    }[] = [];
+    const seen = new Set<number>();
+    for (const salary of salaries) {
+      if (
+        seen.has(salary.employeeId) ||
+        !salary.salaryStructureCode ||
+        !salary.salaryStepNumber
+      )
+        continue;
+      seen.add(salary.employeeId);
+      const structure = await this.findEffectiveSalaryStructure(
+        companyId,
+        salary.salaryStructureCode,
+        effectiveFrom,
+        manager,
+        true,
+      );
+      if (!structure) continue;
+      const assignment = (
+        await loadEmployeeGradeContext(manager, salary.employee, catalog)
+      ).on(effectiveFrom, structure.structure.salaryGradeId);
+      const grade = assignment.grade;
+      const amount = grade?.steps[salary.salaryStepNumber];
+      if (
+        !grade?.progressionMonths ||
+        !amount ||
+        grade.id !== salary.salaryStepGradeId
+      )
+        continue;
+      const dueDate = salaryStepDueDate(
+        salary.salaryStepSince ?? salary.effectiveFrom,
+        grade.progressionMonths,
+      );
+      if (dueDate > effectiveFrom) continue;
+      const existing = latestBySource.get(salary.id);
+      const basic = PayrollMoney.toCents(amount);
+      const outside =
+        (structure.structure.minimumBasic &&
+          basic < PayrollMoney.toCents(structure.structure.minimumBasic)) ||
+        (structure.structure.maximumBasic &&
+          basic > PayrollMoney.toCents(structure.structure.maximumBasic));
+      const problem = assignment.conflict
+        ? 'Reconcile the position, employment grade and salary structure.'
+        : (gradeSalaryProblem(grade, { amount, currency: salary.currency }) ??
+          (outside
+            ? 'The next step is outside the approved salary structure range.'
+            : basic <= PayrollMoney.toCents(salary.baseSalary)
+              ? 'Review the approved salary before progressing to the next step.'
+              : null));
+      result.push({
+        employeeId: salary.employeeId,
+        employeeNumber: salary.employee.employee_no,
+        salaryId: salary.id,
+        structureCode: salary.salaryStructureCode,
+        gradeCode: grade.code,
+        currentStep: salary.salaryStepNumber,
+        nextStep: salary.salaryStepNumber + 1,
+        amount,
+        currency: salary.currency,
+        dueDate,
+        effectiveFrom,
+        movementId: existing?.id ?? null,
+        movementStatus: existing?.status ?? null,
+        canRetry:
+          !!existing &&
+          EmployeeMovementsService.retryableProgressionStatuses.includes(
+            existing.status,
+          ),
+        problem,
+      });
+    }
+    return result;
+  }
+
+  async prepareSalaryProgression(
+    actor: AuthenticatedUser,
+    employeeId: number,
+    effectiveFrom = payrollBusinessDate(),
+    retry = false,
+  ) {
+    const [proposal] = await this.salaryProgressions(
+      actor,
+      effectiveFrom,
+      employeeId,
+    );
+    if (!proposal)
+      throw new BadRequestException(
+        'This employee has no eligible step progression on the selected date.',
+      );
+    if (proposal.movementId && !(retry && proposal.canRetry))
+      return this.findOne(actor, proposal.movementId);
+    if (proposal.problem) throw new BadRequestException(proposal.problem);
+    const reason = `Salary grade ${proposal.gradeCode} step ${proposal.nextStep} due since ${proposal.dueDate}`;
+    return this.create(
+      actor,
+      {
+        employee_id: employeeId,
+        effective_date: effectiveFrom,
+        movement_type: EmployeeMovementTypeEnum.SALARY_REVISION,
+        title: `Salary step ${proposal.currentStep} to ${proposal.nextStep}`,
+        reason,
+        salary_revision: {
+          base_salary: proposal.amount,
+          currency: proposal.currency,
+          salary_structure_code: proposal.structureCode,
+          salary_step_number: proposal.nextStep,
+          justification: reason,
+        },
+      },
+      undefined,
+      proposal.salaryId,
+      retry,
+    );
+  }
+
   async create(
     actor: AuthenticatedUser,
     dto: CreateEmployeeMovementDto,
+    reversesMovementId?: number,
+    progressionSourceId?: number,
+    retryProgression = false,
   ): Promise<EmployeeMovement> {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    if (
+      dto.case_terms?.temporary_end_date &&
+      dto.salary_revision &&
+      !dto.salary_revision.effective_to
+    ) {
+      dto = {
+        ...dto,
+        salary_revision: {
+          ...dto.salary_revision,
+          effective_to: dto.case_terms.temporary_end_date,
+        },
+      };
+    }
     this.validateFieldsForType(dto);
 
     return this.dataSource.transaction(async (manager) => {
+      const original = reversesMovementId
+        ? await this.lockMovement(companyId, reversesMovementId, manager)
+        : null;
+      if (
+        original &&
+        (original.status !== EmployeeMovementStatusEnum.APPLIED ||
+          original.employeeId !== dto.employee_id)
+      ) {
+        throw new ConflictException(
+          'Only an applied movement for the same employee can be reversed.',
+        );
+      }
       const employee = await manager
         .getRepository(Employee)
         .createQueryBuilder('employee')
@@ -1023,6 +1826,37 @@ export class EmployeeMovementsService {
       }
 
       await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+      if (dto.salary_revision) await this.assertSalaryAccess(actor, employee);
+      if (progressionSourceId) {
+        await manager.query(
+          'SELECT pg_advisory_xact_lock(hashtext($1), $2::int)',
+          ['salary-grade-progression', progressionSourceId],
+        );
+        const prepared = await manager.getRepository(EmployeeMovement).findOne({
+          where: {
+            companyId,
+            employeeId: employee.id,
+            salaryProgressionSourceId: progressionSourceId,
+            ...(retryProgression && {
+              status: Not(
+                In(EmployeeMovementsService.retryableProgressionStatuses),
+              ),
+            }),
+          },
+          order: { id: 'DESC' },
+        });
+        if (prepared) return prepared;
+        const source = await this.getCurrentCompensation(
+          companyId,
+          employee.id,
+          manager,
+          dto.effective_date,
+        );
+        if (source?.id !== progressionSourceId)
+          throw new ConflictException(
+            'An updated salary already applies. Refresh the step progression preview.',
+          );
+      }
 
       if (employee.employment_status !== EmploymentStatusEnum.ACTIVE) {
         throw new BadRequestException(
@@ -1047,26 +1881,14 @@ export class EmployeeMovementsService {
         manager,
       );
 
-      const activeConflict = await manager
-        .getRepository(EmployeeMovement)
-        .createQueryBuilder('movement')
-        .where('movement.company_id = :companyId', { companyId })
-        .andWhere('movement.employee_id = :employeeId', {
-          employeeId: employee.id,
-        })
-        .andWhere('movement.status IN (:...statuses)', {
-          statuses: OPEN_EMPLOYEE_MOVEMENT_STATUSES,
-        })
-        .andWhere('movement.effective_date = :effectiveDate', {
-          effectiveDate: dto.effective_date,
-        })
-        .getOne();
-
-      if (activeConflict) {
-        throw new ConflictException(
-          `An active movement already exists for this employee on ${dto.effective_date}.`,
-        );
-      }
+      await this.assertMovementWindow(
+        manager,
+        companyId,
+        employee.id,
+        dto.effective_date,
+        dto.case_terms?.temporary_end_date,
+        original ? [original.id] : [],
+      );
 
       const currentCompensation = await this.getCurrentCompensation(
         companyId,
@@ -1078,6 +1900,7 @@ export class EmployeeMovementsService {
         employee,
         currentCompensation,
       );
+      if (original) this.assertRestorable(original, currentSnapshot);
       const proposedSnapshot = this.buildProposedSnapshot(currentSnapshot, dto);
 
       const movementNo = await this.allocateMovementNo(companyId, manager);
@@ -1087,14 +1910,22 @@ export class EmployeeMovementsService {
           companyId,
           employeeId: employee.id,
           movementNo,
+          ...(progressionSourceId && {
+            salaryProgressionSourceId: progressionSourceId,
+          }),
           movementType: dto.movement_type,
           status: EmployeeMovementStatusEnum.DRAFT,
           title: dto.title.trim(),
           reason: dto.reason.trim(),
           effectiveDate: dto.effective_date,
+          temporaryEndDate: dto.case_terms?.temporary_end_date ?? null,
+          caseTerms: dto.case_terms ?? null,
+          reversesMovementId: original?.id ?? null,
           requestedByCompanyUserId: actor.companyMembershipId ?? null,
-          employeeAcknowledgementRequired:
-            dto.employee_acknowledgement_required ?? false,
+          employeeAcknowledgementRequired: Boolean(
+            dto.employee_acknowledgement_required ||
+            dto.case_terms?.require_pre_effective_acknowledgement,
+          ),
           currentSnapshot,
           proposedSnapshot,
           employeeVersionAtCreation: employee.version ?? null,
@@ -1165,7 +1996,9 @@ export class EmployeeMovementsService {
         last_name: employee.last_name,
         employee_no: employee.employee_no,
       },
-      title: movement.title,
+      title: this.isSalaryMovement(movement)
+        ? 'Salary adjustment'
+        : movement.title,
       status: movement.status,
       effectiveDate: movement.effectiveDate,
       appliedAt: movement.appliedAt,
@@ -1174,8 +2007,180 @@ export class EmployeeMovementsService {
     };
   }
 
-  visibleMovement(actor: AuthenticatedUser, movement: EmployeeMovement) {
-    return this.managerOnly(actor) ? this.teamSummary(movement) : movement;
+  private isSalaryMovement(movement: EmployeeMovement) {
+    return (
+      movement.movementType === EmployeeMovementTypeEnum.SALARY_REVISION ||
+      this.movementHasSalaryChange(movement.changes) ||
+      movement.metadata?.salary_adjustment === true ||
+      movement.currentSnapshot?.base_salary !==
+        movement.proposedSnapshot?.base_salary
+    );
+  }
+
+  private async salaryEmployeeIds(
+    actor: AuthenticatedUser,
+  ): Promise<number[] | null> {
+    const permissions = ['employee_salary:read', 'payroll:profiles-read'];
+    return hasAnyPermission(actor.permissions, permissions)
+      ? this.hrAccessService.getAccessibleEmployeeIds(
+          narrowActorToPermissions(actor, permissions),
+        )
+      : [];
+  }
+
+  private async salaryOverrideEmployeeIds(actor: AuthenticatedUser) {
+    const employeeIdsFor = async (permission: string) =>
+      actor.companyMembershipId && hasPermission(actor.permissions, permission)
+        ? this.hrAccessService.getAccessibleEmployeeIds(
+            narrowActorToPermissions(actor, [permission]),
+          )
+        : [];
+    const [all, primary] = await Promise.all([
+      employeeIdsFor(SALARY_APPROVAL_OVERRIDE_PERMISSION),
+      employeeIdsFor(SALARY_PRIMARY_OVERRIDE_PERMISSION),
+    ]);
+    return { all, primary };
+  }
+
+  private withSalaryOverrides(
+    actor: AuthenticatedUser,
+    movement: EmployeeMovement,
+    overrideEmployeeIds: { all: number[] | null; primary: number[] | null },
+  ) {
+    const inScope = (ids: number[] | null) =>
+      ids === null || ids.includes(movement.employeeId);
+    const canOverrideAll = inScope(overrideEmployeeIds.all);
+    const canOverridePrimary =
+      inScope(overrideEmployeeIds.primary) &&
+      movement.requestedByCompanyUserId !== actor.companyMembershipId;
+    if (
+      (!canOverrideAll && !canOverridePrimary) ||
+      this.isOwnMovement(movement, actor)
+    )
+      return movement;
+
+    const pending =
+      movement.status === EmployeeMovementStatusEnum.PENDING_APPROVAL;
+    const submitted = movement.status === EmployeeMovementStatusEnum.SUBMITTED;
+    if (!pending && !(canOverrideAll && submitted)) return movement;
+
+    const { steps, completed } = this.getApprovalProgress(movement);
+    const isSalaryApproval = movement.changes
+      ? this.movementHasSalaryChange(movement.changes)
+      : steps.includes('FINANCE') ||
+        (!Array.isArray(movement.metadata?.approval_steps) &&
+          this.isSalaryMovement(movement));
+    const currentStep = steps.find((step) => !completed.includes(step));
+    if (!isSalaryApproval || !currentStep) return movement;
+    if (canOverrideAll) return { ...movement, canOverrideSalaryApproval: true };
+    return canOverridePrimary &&
+      steps.includes('FINANCE') &&
+      currentStep === 'PRIMARY'
+      ? { ...movement, canOverrideSalaryPrimary: true }
+      : movement;
+  }
+
+  private redactMovementSalary(movement: EmployeeMovement) {
+    const mask = (snapshot: Record<string, unknown> | undefined) =>
+      Object.fromEntries(
+        Object.entries(snapshot ?? {}).filter(
+          ([key]) => !key.includes('salary'),
+        ),
+      );
+    const salaryMovement = this.isSalaryMovement(movement);
+    return {
+      ...movement,
+      ...(salaryMovement
+        ? {
+            title: 'Salary adjustment',
+            reason: '',
+            metadata: null,
+            applicationError: null,
+          }
+        : {}),
+      currentSnapshot: mask(movement.currentSnapshot),
+      proposedSnapshot: mask(movement.proposedSnapshot),
+      ...(movement.changes
+        ? {
+            changes: movement.changes.filter(
+              (change) =>
+                change.field !== EmployeeMovementFieldEnum.BASE_SALARY,
+            ),
+          }
+        : {}),
+    };
+  }
+
+  async visibleMovement(actor: AuthenticatedUser, movement: EmployeeMovement) {
+    if (this.managerOnly(actor) && movement.employee)
+      return this.teamSummary(movement);
+    const [scopedSalaryEmployees, evidenceEmployeeIds] = await Promise.all([
+      this.salaryEmployeeIds(actor),
+      this.caseEvidenceEmployeeIds(actor),
+    ]);
+    if (
+      scopedSalaryEmployees !== null &&
+      !scopedSalaryEmployees.includes(movement.employeeId)
+    ) {
+      return this.redactCaseEvidence(
+        actor,
+        this.redactMovementSalary(movement),
+        evidenceEmployeeIds,
+      );
+    }
+    const overrideEmployeeIds = await this.salaryOverrideEmployeeIds(actor);
+    return this.redactCaseEvidence(
+      actor,
+      this.withSalaryOverrides(actor, movement, overrideEmployeeIds),
+      evidenceEmployeeIds,
+    );
+  }
+
+  private async caseEvidenceEmployeeIds(actor: AuthenticatedUser) {
+    const permissions = [
+      'employee_movements:legal-review',
+      'employee_movements:appeal-review',
+    ];
+    return hasAnyPermission(actor.permissions, permissions)
+      ? this.hrAccessService.getAccessibleEmployeeIds(
+          narrowActorToPermissions(actor, permissions),
+        )
+      : [];
+  }
+
+  private redactCaseEvidence<T extends Partial<EmployeeMovement>>(
+    actor: AuthenticatedUser,
+    movement: T,
+    evidenceEmployeeIds: number[] | null,
+  ) {
+    if (
+      actor.companyMembershipId &&
+      actor.companyMembershipId === movement.requestedByCompanyUserId
+    )
+      return movement;
+    if (
+      evidenceEmployeeIds === null ||
+      (movement.employeeId !== undefined &&
+        evidenceEmployeeIds.includes(movement.employeeId))
+    )
+      return movement;
+    if (!movement.caseTerms && !movement.caseDecisions) return movement;
+    const { caseTerms, caseDecisions, ...view } = movement;
+    return {
+      ...view,
+      caseTerms: caseTerms
+        ? {
+            demotion_category: caseTerms.demotion_category,
+            require_pre_effective_acknowledgement:
+              caseTerms.require_pre_effective_acknowledgement,
+          }
+        : null,
+      caseDecisions:
+        caseDecisions?.map(({ action, recorded_at }) => ({
+          action,
+          recorded_at,
+        })) ?? null,
+    };
   }
 
   async findAll(
@@ -1214,9 +2219,24 @@ export class EmployeeMovementsService {
       relations: { employee: true },
       order: { createdAt: 'DESC' },
     });
-    return team || this.managerOnly(actor)
-      ? rows.map((row) => this.teamSummary(row))
-      : rows;
+    if (team || this.managerOnly(actor))
+      return rows.map((row) => this.teamSummary(row));
+    const [scopedSalaryEmployees, overrideEmployeeIds, evidenceEmployeeIds] =
+      await Promise.all([
+        this.salaryEmployeeIds(actor),
+        this.salaryOverrideEmployeeIds(actor),
+        this.caseEvidenceEmployeeIds(actor),
+      ]);
+    return rows.map((row) =>
+      this.redactCaseEvidence(
+        actor,
+        scopedSalaryEmployees === null ||
+          scopedSalaryEmployees.includes(row.employeeId)
+          ? this.withSalaryOverrides(actor, row, overrideEmployeeIds)
+          : this.redactMovementSalary(row),
+        evidenceEmployeeIds,
+      ),
+    );
   }
 
   async findOne(
@@ -1237,6 +2257,98 @@ export class EmployeeMovementsService {
     await this.assertMovementAccess(actor, movement);
 
     return movement;
+  }
+
+  private async assertSalaryAccess(
+    actor: AuthenticatedUser,
+    employee: Employee,
+  ) {
+    const access = ['employee_salary:read', 'payroll:profiles-read'];
+    if (!hasAnyPermission(actor.permissions, access))
+      throw new ForbiddenException('Employee salary access is required.');
+    await this.hrAccessService.assertCanAccessEmployee(
+      narrowActorToPermissions(actor, access),
+      employee,
+    );
+  }
+
+  private async salaryAttachmentMovement(actor: AuthenticatedUser, id: number) {
+    const movement = await this.findOne(actor, id);
+    await this.assertSalaryAccess(actor, movement.employee);
+    if (!this.movementHasSalaryChange(movement.changes))
+      throw new NotFoundException('Salary adjustment not found.');
+    return movement;
+  }
+
+  async salaryAttachments(actor: AuthenticatedUser, id: number) {
+    const movement = await this.salaryAttachmentMovement(actor, id);
+    const documents = await this.hrDocuments.findForEntity(
+      movement.companyId,
+      DocumentEntityTypeEnum.EMPLOYEE_MOVEMENT,
+      id,
+    );
+    return documents.filter(
+      (document) => document.document_type === 'SALARY_ADJUSTMENT_SUPPORT',
+    );
+  }
+
+  async uploadSalaryAttachment(
+    actor: AuthenticatedUser,
+    id: number,
+    dto: UploadDocumentDto,
+  ) {
+    const movement = await this.salaryAttachmentMovement(actor, id);
+    if (
+      movement.requestedByCompanyUserId !== actor.companyMembershipId ||
+      ![
+        EmployeeMovementStatusEnum.DRAFT,
+        EmployeeMovementStatusEnum.RETURNED_FOR_CORRECTION,
+      ].includes(movement.status)
+    )
+      throw new ForbiddenException(
+        'Supporting documents can be added by the requester before submission.',
+      );
+    return this.hrDocuments.upload({
+      companyId: movement.companyId,
+      entityType: DocumentEntityTypeEnum.EMPLOYEE_MOVEMENT,
+      entityId: id,
+      module: DocumentModuleEnum.PAYROLL,
+      documentTypeCode: 'SALARY_ADJUSTMENT_SUPPORT',
+      title: dto.title,
+      file: dto.file,
+      directorySegments: [
+        'payroll',
+        String(movement.companyId),
+        'adjustments',
+        String(id),
+      ],
+      fileNamePrefix: 'salary-support',
+      uploadedByCompanyUserId: actor.companyMembershipId ?? null,
+    });
+  }
+
+  async downloadSalaryAttachment(
+    actor: AuthenticatedUser,
+    id: number,
+    documentId: number,
+  ) {
+    const movement = await this.salaryAttachmentMovement(actor, id);
+    const document = await this.hrDocuments.findOneForEntityOrFail(
+      movement.companyId,
+      DocumentEntityTypeEnum.EMPLOYEE_MOVEMENT,
+      id,
+      documentId,
+    );
+    if (document.document_type !== 'SALARY_ADJUSTMENT_SUPPORT')
+      throw new NotFoundException('Supporting document not found.');
+    const file = await this.hrDocuments.readFile(document);
+    if (!file)
+      throw new NotFoundException('Supporting document file not found.');
+    return {
+      file,
+      mimeType: document.mime_type,
+      filename: document.original_file_name,
+    };
   }
 
   async generateLetter(
@@ -1291,7 +2403,19 @@ export class EmployeeMovementsService {
         movement,
         dto,
       );
+      if (
+        mergedDto.case_terms?.temporary_end_date &&
+        mergedDto.salary_revision &&
+        !mergedDto.salary_revision.effective_to
+      ) {
+        mergedDto.salary_revision = {
+          ...mergedDto.salary_revision,
+          effective_to: mergedDto.case_terms.temporary_end_date,
+        };
+      }
       this.validateFieldsForType(mergedDto);
+      if (mergedDto.salary_revision)
+        await this.assertSalaryAccess(actor, movement.employee);
 
       const employee = await manager
         .getRepository(Employee)
@@ -1337,27 +2461,18 @@ export class EmployeeMovementsService {
         manager,
       );
 
-      const activeConflict = await manager
-        .getRepository(EmployeeMovement)
-        .createQueryBuilder('movement')
-        .where('movement.company_id = :companyId', { companyId })
-        .andWhere('movement.id != :movementId', { movementId })
-        .andWhere('movement.employee_id = :employeeId', {
-          employeeId: employee.id,
-        })
-        .andWhere('movement.status IN (:...statuses)', {
-          statuses: OPEN_EMPLOYEE_MOVEMENT_STATUSES,
-        })
-        .andWhere('movement.effective_date = :effectiveDate', {
-          effectiveDate: mergedDto.effective_date,
-        })
-        .getOne();
-
-      if (activeConflict) {
+      if (movement.reversesMovementId)
         throw new ConflictException(
-          `An active movement already exists for this employee on ${mergedDto.effective_date}.`,
+          'Cancel and recreate a linked restoration to change its approved source values.',
         );
-      }
+      await this.assertMovementWindow(
+        manager,
+        companyId,
+        employee.id,
+        mergedDto.effective_date,
+        mergedDto.case_terms?.temporary_end_date,
+        [movement.id],
+      );
 
       const currentCompensation = await this.getCurrentCompensation(
         companyId,
@@ -1378,8 +2493,24 @@ export class EmployeeMovementsService {
       movement.title = mergedDto.title.trim();
       movement.reason = mergedDto.reason.trim();
       movement.effectiveDate = mergedDto.effective_date;
-      movement.employeeAcknowledgementRequired =
-        mergedDto.employee_acknowledgement_required ?? false;
+      movement.temporaryEndDate =
+        mergedDto.case_terms?.temporary_end_date ?? null;
+      movement.caseTerms = mergedDto.case_terms ?? null;
+      if (movement.caseDecisions?.length && actor.companyMembershipId) {
+        movement.caseDecisions = [
+          ...movement.caseDecisions,
+          {
+            action: 'TERMS_REVISED',
+            recorded_at: new Date().toISOString(),
+            company_user_id: actor.companyMembershipId,
+            evidence_reference: 'Draft revision',
+          },
+        ];
+      }
+      movement.employeeAcknowledgementRequired = Boolean(
+        mergedDto.employee_acknowledgement_required ||
+        mergedDto.case_terms?.require_pre_effective_acknowledgement,
+      );
       movement.currentSnapshot = currentSnapshot;
       movement.proposedSnapshot = proposedSnapshot;
       movement.employeeVersionAtCreation = employee.version ?? null;
@@ -1451,17 +2582,29 @@ export class EmployeeMovementsService {
   // Submit / maker-checker / approve / reject / cancel
   // ---------------------------------------------------------------------
 
+  private isOwnMovement(movement: EmployeeMovement, actor: AuthenticatedUser) {
+    return (
+      (actor.companyMembershipId != null &&
+        movement.employee?.company_user_id === actor.companyMembershipId) ||
+      (actor.employeeId != null && movement.employeeId === actor.employeeId)
+    );
+  }
+
   private assertMakerChecker(
     movement: EmployeeMovement,
     actor: AuthenticatedUser,
+    allowCreator = false,
   ): void {
-    if (movement.requestedByCompanyUserId === actor.companyMembershipId) {
+    if (
+      !allowCreator &&
+      movement.requestedByCompanyUserId === actor.companyMembershipId
+    ) {
       throw new ForbiddenException(
         'The movement creator cannot approve the same movement.',
       );
     }
 
-    if (movement.employee.company_user_id === actor.companyMembershipId) {
+    if (this.isOwnMovement(movement, actor)) {
       throw new ForbiddenException(
         'An employee cannot approve their own movement.',
       );
@@ -1528,34 +2671,194 @@ export class EmployeeMovementsService {
     );
   }
 
-  private async resolveManagerRecipient(
+  private async findSalaryApprovers(
     movement: EmployeeMovement,
-    manager: EntityManager,
+    step: MovementApprovalStep,
+    isLastStep: boolean,
+    overridePermission?: string,
   ) {
-    const employee = await manager.getRepository(Employee).findOne({
-      where: { id: movement.employeeId },
-    });
+    const primaryPermission =
+      overridePermission ?? MOVEMENT_APPROVAL_STEP_PERMISSIONS.PRIMARY;
+    const stepPermission =
+      overridePermission ?? MOVEMENT_APPROVAL_STEP_PERMISSIONS[step];
+    const members =
+      await this.companiesService.listActiveMembershipsWithPermission(
+        movement.companyId,
+        primaryPermission,
+      );
+    const approvers: {
+      membershipId: number;
+      name: string;
+      recipient: NotificationRecipient | null;
+    }[] = [];
 
-    if (!employee?.reports_to) {
-      return null;
+    for (const member of members) {
+      if (!member.permissions.includes(stepPermission)) continue;
+
+      const actor = narrowActorToPermissions(
+        {
+          id: member.userId,
+          email: member.email,
+          scope: 'company',
+          userType: 'COMPANY_USER',
+          companyId: movement.companyId,
+          companyMembershipId: member.membershipId,
+          employeeId: member.employeeId ?? undefined,
+          permissions: member.permissions,
+          roles: member.roles,
+          grants: member.grants,
+        },
+        [primaryPermission],
+      );
+
+      try {
+        this.assertMakerChecker(
+          movement,
+          actor,
+          overridePermission === SALARY_APPROVAL_OVERRIDE_PERMISSION,
+        );
+        await this.assertMovementAccess(actor, movement);
+        if (isLastStep || overridePermission)
+          await this.assertSalaryAccess(actor, movement.employee);
+      } catch (error) {
+        if (error instanceof ForbiddenException) continue;
+        throw error;
+      }
+
+      approvers.push({
+        membershipId: member.membershipId,
+        name: `${member.firstName} ${member.lastName}`.trim(),
+        recipient: buildNotificationRecipient(
+          {
+            email: member.email,
+            first_name: member.firstName,
+            last_name: member.lastName,
+          },
+          { companyUserId: member.membershipId },
+        ),
+      });
     }
 
-    const managerEmployee = await manager.getRepository(Employee).findOne({
-      where: { id: employee.reports_to },
-      relations: { company_user: { user: true } },
-    });
+    return approvers.sort((a, b) => a.name.localeCompare(b.name));
+  }
 
-    return buildNotificationRecipient(
-      (managerEmployee?.company_user as unknown as { user?: unknown })?.user as
-        | {
-            first_name?: string | null;
-            last_name?: string | null;
-            email?: string | null;
+  private async notifyApprovalRequired(
+    movement: EmployeeMovement,
+    step: MovementApprovalStep,
+    isLastStep = false,
+  ) {
+    try {
+      const approvers = this.movementHasSalaryChange(movement.changes)
+        ? await this.findSalaryApprovers(movement, step, isLastStep)
+        : null;
+
+      let overrideApprovers =
+        approvers?.length === 0
+          ? await this.findSalaryApprovers(
+              movement,
+              step,
+              isLastStep,
+              SALARY_APPROVAL_OVERRIDE_PERMISSION,
+            )
+          : [];
+      if (
+        approvers?.length === 0 &&
+        step === 'PRIMARY' &&
+        !overrideApprovers.some(({ recipient }) => recipient)
+      ) {
+        overrideApprovers = await this.findSalaryApprovers(
+          movement,
+          step,
+          isLastStep,
+          SALARY_PRIMARY_OVERRIDE_PERMISSION,
+        );
+      }
+      const overrideRecipients = overrideApprovers.flatMap(({ recipient }) =>
+        recipient ? [recipient] : [],
+      );
+      const hrRecipients: NotificationRecipient[] = [];
+      if (approvers?.length === 0 && overrideRecipients.length === 0) {
+        const hrUsers = await findHrAlertRecipients(
+          this.dataSource.manager,
+          movement.companyId,
+        );
+        for (const user of hrUsers) {
+          const recipient = buildNotificationRecipient(user, {
+            companyUserId: user.id,
+          });
+          if (recipient) hrRecipients.push(recipient);
+        }
+        if (hrRecipients.length === 0) {
+          this.logger.warn(
+            `No HR alert recipient could be reached for movement ${movement.id} at the ${step} approval step`,
+          );
+        }
+      }
+
+      const escalatedToHr = hrRecipients.length > 0;
+      const manager =
+        escalatedToHr || overrideRecipients.length > 0
+          ? null
+          : await this.resolveReportingManagerRecipient(movement);
+      const recipients = manager
+        ? [manager]
+        : [...overrideRecipients, ...hrRecipients];
+      if (!recipients.length) return;
+
+      const salaryApproval = approvers
+        ? {
+            step,
+            eligibleApproverNames: [...approvers, ...overrideApprovers].map(
+              ({ name }) => name,
+            ),
+            recipientCanApprove:
+              overrideRecipients.length > 0 ||
+              approvers.some(
+                ({ membershipId }) => membershipId === manager?.companyUserId,
+              ),
+            escalatedToHr,
           }
-        | null
-        | undefined,
-      { employeeId: managerEmployee?.id ?? null },
-    );
+        : undefined;
+      const reviewUrl = salaryApproval
+        ? `${this.configService.get<string>('APP_FRONTEND_URL')!.replace(/\/$/, '')}/dashboard/movements/cases`
+        : this.buildMovementDashboardUrl(movement);
+
+      this.eventEmitter.emit(
+        EmployeeMovementApprovalRequiredEvent.EVENT,
+        new EmployeeMovementApprovalRequiredEvent(
+          movement.companyId,
+          movement.id,
+          movement.movementNo,
+          movement.movementType,
+          `${movement.employee.first_name} ${movement.employee.last_name}`,
+          movement.effectiveDate,
+          reviewUrl,
+          recipients,
+          salaryApproval,
+        ),
+      );
+    } catch (error) {
+      this.logger.error(
+        `Could not prepare the ${step} approval notification for movement ${movement.id}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+    }
+  }
+
+  private async resolveReportingManagerRecipient(movement: EmployeeMovement) {
+    const managerId = movement.employee.reports_to;
+    if (!managerId) return null;
+
+    const manager = await this.dataSource.manager
+      .getRepository(Employee)
+      .findOne({
+        where: { id: managerId, company_id: movement.companyId },
+        relations: { company_user: { user: true } },
+      });
+    return buildNotificationRecipient(manager?.company_user?.user, {
+      employeeId: manager?.id,
+      companyUserId: manager?.company_user_id,
+    });
   }
 
   private buildMovementDashboardUrl(movement: EmployeeMovement): string {
@@ -1585,6 +2888,22 @@ export class EmployeeMovementsService {
       }
 
       const policy = await this.resolvePolicy(companyId);
+      await this.assertCaseTerms(manager, movement);
+      await manager.getRepository(Employee).findOne({
+        where: { id: movement.employeeId, company_id: companyId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      await this.assertMovementWindow(
+        manager,
+        companyId,
+        movement.employeeId,
+        movement.effectiveDate,
+        movement.temporaryEndDate,
+        [
+          movement.id,
+          ...(movement.reversesMovementId ? [movement.reversesMovementId] : []),
+        ],
+      );
       const steps = this.computeRequiredApprovalSteps(
         movement,
         policy.require_management_approval,
@@ -1600,30 +2919,10 @@ export class EmployeeMovementsService {
 
       await manager.getRepository(EmployeeMovement).save(movement);
 
-      const managerRecipient = await this.resolveManagerRecipient(
-        movement,
-        manager,
-      );
-
-      if (managerRecipient) {
-        this.eventEmitter.emit(
-          EmployeeMovementApprovalRequiredEvent.EVENT,
-          new EmployeeMovementApprovalRequiredEvent(
-            movement.companyId,
-            movement.id,
-            movement.movementNo,
-            movement.movementType,
-            `${movement.employee.first_name} ${movement.employee.last_name}`,
-            movement.effectiveDate,
-            this.buildMovementDashboardUrl(movement),
-            [managerRecipient],
-          ),
-        );
-      }
-
       return movement;
     });
 
+    await this.notifyApprovalRequired(movement, 'PRIMARY');
     return movement;
   }
 
@@ -1759,20 +3058,46 @@ export class EmployeeMovementsService {
     actor: AuthenticatedUser,
     movementId: number,
     dto: ApproveEmployeeMovementDto,
+    approvalMode?: 'HR_OVERRIDE' | 'HR_FINAL_OVERRIDE',
   ): Promise<EmployeeMovement> {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const overrideAll = approvalMode === 'HR_FINAL_OVERRIDE';
+    const overridePermission = overrideAll
+      ? SALARY_APPROVAL_OVERRIDE_PERMISSION
+      : approvalMode === 'HR_OVERRIDE'
+        ? SALARY_PRIMARY_OVERRIDE_PERMISSION
+        : null;
+    if (
+      overridePermission &&
+      (!actor.companyMembershipId ||
+        !hasPermission(actor.permissions, overridePermission))
+    ) {
+      throw new ForbiddenException(
+        'You do not have permission to override salary approval.',
+      );
+    }
+    const approvalActor = overridePermission
+      ? narrowActorToPermissions(actor, [overridePermission])
+      : actor;
 
-    const movement = await this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const movement = await this.lockMovement(companyId, movementId, manager);
-      await this.assertMovementAccess(actor, movement);
-      this.assertMakerChecker(movement, actor);
+      await this.assertMovementAccess(approvalActor, movement);
+      this.assertMakerChecker(movement, actor, overrideAll);
 
-      if (movement.status !== EmployeeMovementStatusEnum.PENDING_APPROVAL) {
+      if (
+        movement.status !== EmployeeMovementStatusEnum.PENDING_APPROVAL &&
+        !(
+          overrideAll &&
+          movement.status === EmployeeMovementStatusEnum.SUBMITTED
+        )
+      ) {
         throw new ConflictException('This movement is not pending approval.');
       }
 
       const { steps, completed } = this.getApprovalProgress(movement);
-      const currentStep = steps.find((step) => !completed.includes(step));
+      const pendingSteps = steps.filter((step) => !completed.includes(step));
+      const [currentStep] = pendingSteps;
 
       if (!currentStep) {
         throw new ConflictException(
@@ -1780,41 +3105,101 @@ export class EmployeeMovementsService {
         );
       }
 
-      this.assertStepApproverAuthorized(currentStep, actor);
+      const hasSalaryChange = this.movementHasSalaryChange(movement.changes);
+      if (overridePermission) {
+        if (this.requiresLegalReview(movement))
+          throw new ForbiddenException(
+            'Regulated compensation changes require independent Finance review.',
+          );
+        if (!hasSalaryChange) {
+          throw new ConflictException(
+            'Only salary approvals can be overridden.',
+          );
+        }
+        if (
+          !overrideAll &&
+          (currentStep !== 'PRIMARY' || !steps.includes('FINANCE'))
+        ) {
+          throw new ConflictException(
+            'Only a pending primary salary approval can be overridden.',
+          );
+        }
+      } else {
+        this.assertStepApproverAuthorized(currentStep, actor);
+      }
 
-      const nextCompleted = [...completed, currentStep];
+      const approvedSteps = overrideAll ? pendingSteps : [currentStep];
+      const remainingSteps = pendingSteps.slice(approvedSteps.length);
+      const isFullyApproved = remainingSteps.length === 0;
+      if (
+        this.currentCaseDecisions(movement).some(
+          ({ action, company_user_id }) =>
+            action === 'LEGAL_APPROVED' &&
+            company_user_id === actor.companyMembershipId,
+        )
+      ) {
+        throw new ForbiddenException(
+          'The legal reviewer cannot also approve the movement.',
+        );
+      }
+      if (hasSalaryChange && (overridePermission || isFullyApproved)) {
+        await this.assertSalaryAccess(actor, movement.employee);
+      }
       const approvalHistory = Array.isArray(
         (movement.metadata ?? {}).approval_history,
       )
         ? ((movement.metadata as { approval_history: unknown[] })
             .approval_history as Record<string, unknown>[])
         : [];
+      const approvedAt = new Date();
+      if (
+        currentStep === 'FINANCE' &&
+        this.requiresLegalReview(movement) &&
+        approvalHistory.some(
+          (decision) =>
+            decision.approved_by_company_user_id === actor.companyMembershipId,
+        )
+      ) {
+        throw new ForbiddenException(
+          'A different Finance reviewer must approve this compensation change.',
+        );
+      }
 
       movement.metadata = {
         ...(movement.metadata ?? {}),
         approval_steps: steps,
-        completed_approval_steps: nextCompleted,
+        completed_approval_steps: [...completed, ...approvedSteps],
         approval_history: [
           ...approvalHistory,
-          {
-            step: currentStep,
+          ...approvedSteps.map((step) => ({
+            step,
+            ...(overridePermission ? { approved_via: 'HR_OVERRIDE' } : {}),
             approved_by_company_user_id: actor.companyMembershipId ?? null,
             comments: dto.comments ?? null,
-            approved_at: new Date().toISOString(),
-          },
+            approved_at: approvedAt.toISOString(),
+          })),
         ],
       };
 
-      const isFullyApproved = nextCompleted.length === steps.length;
-
       if (isFullyApproved) {
-        const today = formatDateOnly(new Date());
+        if (hasSalaryChange) {
+          await lockPayrollLifecycle(manager, companyId);
+          await assertSalaryChangeWindow(
+            manager,
+            companyId,
+            movement.employeeId,
+            movement.effectiveDate,
+          );
+        }
+        const today = payrollBusinessDate(approvedAt);
 
         movement.status =
-          movement.effectiveDate > today
+          movement.effectiveDate > today ||
+          this.requiresLegalReview(movement) ||
+          movement.caseTerms?.require_pre_effective_acknowledgement
             ? EmployeeMovementStatusEnum.SCHEDULED
             : EmployeeMovementStatusEnum.APPROVED;
-        movement.approvedAt = new Date();
+        movement.approvedAt = approvedAt;
         movement.approvedByCompanyUserId = actor.companyMembershipId ?? null;
       }
 
@@ -1843,9 +3228,17 @@ export class EmployeeMovementsService {
         }
       }
 
-      return movement;
+      return {
+        movement,
+        nextStep: remainingSteps[0],
+        isLastStep: remainingSteps.length === 1,
+      };
     });
 
+    const { movement, nextStep, isLastStep } = result;
+    if (nextStep && this.movementHasSalaryChange(movement.changes)) {
+      await this.notifyApprovalRequired(movement, nextStep, isLastStep);
+    }
     return movement;
   }
 
@@ -2216,9 +3609,11 @@ export class EmployeeMovementsService {
       amount: string;
       currency: string;
       salary_structure_code?: string;
+      salary_step_number?: number | null;
       component_overrides?: Record<string, SalaryComponentOverride> | null;
       revision_reference?: string;
       justification: string;
+      effective_to?: string | null;
     };
 
     const repository = manager.getRepository(EmployeeCompensationVersion);
@@ -2258,10 +3653,22 @@ export class EmployeeMovementsService {
       previousEnd && (!nextBoundary || previousEnd < nextBoundary)
         ? previousEnd
         : nextBoundary;
+    const temporaryEnd = value.effective_to ?? null;
+    if (
+      temporaryEnd &&
+      (!current || (effectiveTo && temporaryEnd > effectiveTo))
+    )
+      throw new ConflictException(
+        'A temporary salary requires an approved salary to restore and cannot overlap another salary version.',
+      );
 
     if (current) {
-      current.status = EmployeeCompensationVersionStatusEnum.SUPERSEDED;
-      current.effectiveTo = this.previousDate(movement.effectiveDate);
+      if (current.effectiveFrom === movement.effectiveDate) {
+        current.status = EmployeeCompensationVersionStatusEnum.CANCELLED;
+      } else {
+        current.status = EmployeeCompensationVersionStatusEnum.SUPERSEDED;
+        current.effectiveTo = this.previousDate(movement.effectiveDate);
+      }
       await repository.save(current);
     }
 
@@ -2270,6 +3677,47 @@ export class EmployeeMovementsService {
       value.salary_structure_code?.trim().toUpperCase() ||
       current?.salaryStructureCode ||
       null;
+    const step =
+      value.salary_step_number !== undefined
+        ? value.salary_step_number
+        : current &&
+            PayrollMoney.toCents(current.baseSalary) ===
+              PayrollMoney.toCents(value.amount)
+          ? current.salaryStepNumber
+          : null;
+    const target = salaryStructureCode
+      ? await this.findEffectiveSalaryStructure(
+          movement.companyId,
+          salaryStructureCode,
+          movement.effectiveDate,
+          manager,
+          true,
+        )
+      : null;
+    const grade =
+      target || step
+        ? await assertPayrollGradeSalary(
+            manager,
+            employee,
+            movement.effectiveDate,
+            target?.structure.salaryGradeId ?? null,
+            {
+              amount: value.amount,
+              currency: value.currency.toUpperCase(),
+              step,
+            },
+            {
+              positionId: employee.primary_position_id,
+              employmentGradeId: employee.grade_id,
+            },
+          )
+        : null;
+    const stepSince =
+      step &&
+      current?.salaryStepNumber === step &&
+      current.salaryStepGradeId === grade?.id
+        ? (current.salaryStepSince ?? movement.effectiveDate)
+        : movement.effectiveDate;
     // Overrides set on the revision win; otherwise the current ones carry
     // over. Either way only components in the target structure are kept, so a
     // structure switch preserves custom amounts for shared components.
@@ -2282,41 +3730,75 @@ export class EmployeeMovementsService {
     let componentOverrides: Record<string, SalaryComponentOverride> | null =
       null;
     if (sourceOverrides && salaryStructureCode) {
-      const target = await this.findEffectiveSalaryStructure(
-        movement.companyId,
-        salaryStructureCode,
-        movement.effectiveDate,
-        manager,
-        true,
-      );
       componentOverrides = target
         ? fitSalaryOverridesToStructure(sourceOverrides, target.components)
         : sourceOverrides;
     }
 
-    await repository.save(
-      repository.create({
+    const revision = repository.create({
+      companyId: movement.companyId,
+      employeeId: employee.id,
+      movementId: movement.id,
+      baseSalary: value.amount,
+      currency: value.currency.toUpperCase(),
+      salaryStructureCode,
+      salaryStepNumber: step ?? null,
+      salaryStepGradeId: step ? grade!.id : null,
+      salaryStepSince: step ? stepSince : null,
+      componentOverrides,
+      payFrequency: current?.payFrequency ?? 'MONTHLY',
+      effectiveFrom: movement.effectiveDate,
+      effectiveTo: temporaryEnd ?? effectiveTo,
+      status:
+        (temporaryEnd ?? effectiveTo) &&
+        (temporaryEnd ?? effectiveTo)! < payrollBusinessDate()
+          ? EmployeeCompensationVersionStatusEnum.SUPERSEDED
+          : EmployeeCompensationVersionStatusEnum.ACTIVE,
+      revisionReference: value.revision_reference ?? null,
+      justification: value.justification,
+      approvedByCompanyUserId: movement.approvedByCompanyUserId,
+      createdByCompanyUserId: movement.requestedByCompanyUserId,
+      payrollSyncStatus: 'READY',
+    });
+    revision.salarySnapshot = await this.salaryService.snapshot(
+      manager,
+      revision,
+    );
+    await repository.save(revision);
+    await this.adjustmentJobs?.enqueueApprovedCompensation(manager, revision);
+
+    if (
+      temporaryEnd &&
+      current &&
+      (!effectiveTo || temporaryEnd < effectiveTo)
+    ) {
+      const restored = repository.create({
         companyId: movement.companyId,
         employeeId: employee.id,
         movementId: movement.id,
-        baseSalary: value.amount,
-        currency: value.currency.toUpperCase(),
-        salaryStructureCode,
-        componentOverrides,
-        payFrequency: current?.payFrequency ?? 'MONTHLY',
-        effectiveFrom: movement.effectiveDate,
+        baseSalary: current.baseSalary,
+        currency: current.currency,
+        salaryStructureCode: current.salaryStructureCode,
+        salaryStepNumber: current.salaryStepNumber,
+        salaryStepGradeId: current.salaryStepGradeId,
+        salaryStepSince: current.salaryStepSince,
+        componentOverrides: current.componentOverrides,
+        payFrequency: current.payFrequency,
+        effectiveFrom: addDaysToDateOnly(temporaryEnd, 1),
         effectiveTo,
-        status:
-          effectiveTo && effectiveTo < formatDateOnly(new Date())
-            ? EmployeeCompensationVersionStatusEnum.SUPERSEDED
-            : EmployeeCompensationVersionStatusEnum.ACTIVE,
-        revisionReference: value.revision_reference ?? null,
-        justification: value.justification,
+        status: EmployeeCompensationVersionStatusEnum.SCHEDULED,
+        justification: 'Restore previous salary after temporary adjustment',
+        revisionReference: revision.revisionReference,
         approvedByCompanyUserId: movement.approvedByCompanyUserId,
         createdByCompanyUserId: movement.requestedByCompanyUserId,
         payrollSyncStatus: 'READY',
-      }),
-    );
+      });
+      restored.salarySnapshot = await this.salaryService.snapshot(
+        manager,
+        restored,
+      );
+      await repository.save(restored);
+    }
   }
 
   private async applyStructuralChanges(
@@ -2324,6 +3806,78 @@ export class EmployeeMovementsService {
     employee: Employee,
     manager: EntityManager,
   ): Promise<void> {
+    const relevant = (movement.changes ?? []).filter(
+      ({ field }) =>
+        field === EmployeeMovementFieldEnum.POSITION ||
+        field === EmployeeMovementFieldEnum.GRADE ||
+        field === EmployeeMovementFieldEnum.EMPLOYMENT_TYPE ||
+        field === EmployeeMovementFieldEnum.BASE_SALARY,
+    );
+    if (relevant.length) {
+      const salary = relevant.find(
+        ({ field }) => field === EmployeeMovementFieldEnum.BASE_SALARY,
+      );
+      const existing = await this.getCurrentCompensation(
+        movement.companyId,
+        employee.id,
+        manager,
+        movement.effectiveDate,
+      );
+      const code =
+        typeof salary?.newValue?.salary_structure_code === 'string'
+          ? salary.newValue.salary_structure_code
+          : existing?.salaryStructureCode;
+      if (code) {
+        const target = await this.findEffectiveSalaryStructure(
+          movement.companyId,
+          code,
+          movement.effectiveDate,
+          manager,
+          true,
+        );
+        if (!target)
+          throw new BadRequestException(
+            `Salary structure ${code} has no approved version on ${movement.effectiveDate}.`,
+          );
+        const position = relevant.find(
+          ({ field }) => field === EmployeeMovementFieldEnum.POSITION,
+        );
+        const type = relevant.find(
+          ({ field }) => field === EmployeeMovementFieldEnum.EMPLOYMENT_TYPE,
+        );
+        const problem = structureEligibilityProblem(
+          target.structure,
+          (type?.newValue?.value ??
+            employee.employment_type) as EmploymentTypeEnum,
+          position?.newReferenceId ?? employee.primary_position_id,
+        );
+        if (problem) throw new BadRequestException(problem);
+        const employmentGrade = relevant.find(
+          ({ field }) => field === EmployeeMovementFieldEnum.GRADE,
+        );
+        if (!salary && existing) {
+          const grade = await assertPayrollGradeSalary(
+            manager,
+            employee,
+            movement.effectiveDate,
+            target.structure.salaryGradeId,
+            { amount: existing.baseSalary, currency: existing.currency },
+            {
+              positionId: position?.newReferenceId ?? undefined,
+              employmentGradeId: employmentGrade?.newReferenceId ?? undefined,
+            },
+          );
+          if (
+            existing.salaryStepNumber &&
+            (grade?.id !== existing.salaryStepGradeId ||
+              !grade.steps[existing.salaryStepNumber - 1])
+          )
+            throw new BadRequestException(
+              'Include a salary revision assigning a valid step for the new grade.',
+            );
+        }
+      }
+    }
     for (const change of movement.changes ?? []) {
       switch (change.field) {
         case EmployeeMovementFieldEnum.BRANCH:
@@ -2440,13 +3994,50 @@ export class EmployeeMovementsService {
             );
           }
 
-          if (movement.effectiveDate > formatDateOnly(new Date())) {
+          if (movement.effectiveDate > payrollBusinessDate()) {
             throw new BadRequestException(
               'Movement effective date has not been reached yet.',
             );
           }
 
+          await this.assertCaseTerms(manager, movement);
+          const decisions = this.currentCaseDecisions(movement);
+          if (
+            this.requiresLegalReview(movement) &&
+            !decisions.some(({ action }) => action === 'LEGAL_APPROVED')
+          ) {
+            throw new ConflictException(
+              'Independent legal review is required before applying this movement.',
+            );
+          }
+          const lastAppeal = decisions
+            .filter(({ action }) => action.startsWith('APPEAL_'))
+            .at(-1);
+          if (lastAppeal && lastAppeal.action !== 'APPEAL_DISMISSED')
+            throw new ConflictException(
+              'An appeal prevents this employment change from taking effect.',
+            );
+          if (
+            movement.caseTerms?.require_pre_effective_acknowledgement &&
+            !movement.employeeAcknowledgedAt
+          ) {
+            throw new ConflictException(
+              'Employee acknowledgment is required before application.',
+            );
+          }
+
           attempted = true;
+          if (this.movementHasSalaryChange(movement.changes)) {
+            if (actor) await this.assertSalaryAccess(actor, movement.employee);
+            await lockPayrollLifecycle(manager, companyId);
+            await assertSalaryChangeWindow(
+              manager,
+              companyId,
+              movement.employeeId,
+              movement.effectiveDate,
+              movement.approvedAt ?? new Date(),
+            );
+          }
           const employee = await manager
             .getRepository(Employee)
             .createQueryBuilder('employee')
@@ -2458,6 +4049,38 @@ export class EmployeeMovementsService {
             .getOneOrFail();
 
           await this.assertMovementStillApplicable(movement, employee, manager);
+          if (movement.reversesMovementId) {
+            const original = await manager
+              .getRepository(EmployeeMovement)
+              .findOneOrFail({
+                where: {
+                  id: movement.reversesMovementId,
+                  companyId,
+                  employeeId: employee.id,
+                  status: EmployeeMovementStatusEnum.APPLIED,
+                },
+                relations: { changes: true },
+              });
+            const current = this.buildCurrentSnapshot(
+              employee,
+              await this.getCurrentCompensation(
+                companyId,
+                employee.id,
+                manager,
+              ),
+            );
+            this.assertRestorable(original, current);
+            const restore = this.dtoFromMovement(movement);
+            await this.validateMovementReferences(
+              companyId,
+              employee,
+              restore.new_branch_id ?? employee.primary_branch_id,
+              restore.new_department_id ?? employee.primary_department_id,
+              restore.new_position_id ?? employee.primary_position_id,
+              restore,
+              manager,
+            );
+          }
 
           movement.status = EmployeeMovementStatusEnum.APPLYING;
           movement.applicationAttemptCount += 1;
@@ -2465,9 +4088,16 @@ export class EmployeeMovementsService {
 
           await manager.getRepository(EmployeeMovement).save(movement);
 
+          await manager.query(
+            "SELECT set_config('hrms.workforce_effective_date', $1, true)",
+            [movement.effectiveDate],
+          );
           await this.applyStructuralChanges(movement, employee, manager);
           await this.createMovementOperations(movement, manager);
           await this.processImmediateOperations(movement, manager);
+          await manager.query(
+            "SELECT set_config('hrms.workforce_effective_date', '', true)",
+          );
 
           const finalCompensation = await this.getCurrentCompensation(
             companyId,
@@ -2483,6 +4113,7 @@ export class EmployeeMovementsService {
           );
 
           await manager.getRepository(EmployeeMovement).save(movement);
+          await this.scheduleTemporaryReturn(manager, movement, employee);
           await this.employmentHistory.record(
             {
               companyId,
@@ -2613,10 +4244,12 @@ export class EmployeeMovementsService {
     }
 
     const fieldsAffectingLeave = [
+      EmployeeMovementFieldEnum.BRANCH,
       EmployeeMovementFieldEnum.DEPARTMENT,
       EmployeeMovementFieldEnum.POSITION,
       EmployeeMovementFieldEnum.GRADE,
       EmployeeMovementFieldEnum.EMPLOYMENT_TYPE,
+      EmployeeMovementFieldEnum.REPORTING_MANAGER,
     ];
 
     if (fieldsAffectingLeave.some((field) => changedFields.has(field))) {
@@ -2704,7 +4337,7 @@ export class EmployeeMovementsService {
     manager: EntityManager,
   ): Promise<Record<string, unknown>> {
     const repository = manager.getRepository(AttendanceRecalculationJob);
-    const today = formatDateOnly(new Date());
+    const today = payrollBusinessDate();
     const dateTo =
       movement.effectiveDate > today ? movement.effectiveDate : today;
     const reason = `Employee movement ${movement.movementNo} attendance refresh`;
@@ -2931,17 +4564,86 @@ export class EmployeeMovementsService {
         break;
       }
       case EmployeeMovementOperationTypeEnum.REEVALUATE_LEAVE_POLICY:
-        operation.status = EmployeeMovementOperationStatusEnum.SKIPPED;
-        operation.result = {
-          skipped: true,
-          reason:
-            'Leave eligibility is resolved dynamically in the leave domain; no standalone reassignment hook is implemented yet.',
-        };
-        operation.lastError =
-          'Leave-policy reevaluation still requires manual follow-up.';
+        operation.result = await this.evaluateLeaveImpact(operation, manager);
+        operation.status = EmployeeMovementOperationStatusEnum.COMPLETED;
         operation.completedAt = new Date();
         break;
     }
+  }
+
+  private async evaluateLeaveImpact(
+    operation: EmployeeMovementOperation,
+    manager: EntityManager,
+  ) {
+    if (!this.leaveBalances)
+      throw new ConflictException(
+        'Leave policy reconciliation is unavailable.',
+      );
+    const companyId = operation.companyId;
+    const movement = await manager
+      .getRepository(EmployeeMovement)
+      .findOneByOrFail({ id: operation.movementId, companyId });
+    const employee = await manager
+      .getRepository(Employee)
+      .findOneByOrFail({ id: movement.employeeId, company_id: companyId });
+    const old = movement.currentSnapshot;
+    const previous = {
+      ...employee,
+      primary_branch_id: old.branch_id,
+      primary_department_id: old.department_id,
+      primary_position_id: old.position_id,
+      grade_id: old.grade_id,
+      employment_type: old.employment_type,
+    } as Employee;
+    const policies = await this.leaveBalances.findActivePolicies(
+      companyId,
+      manager,
+      movement.effectiveDate,
+    );
+    const types = await manager
+      .getRepository(LeaveType)
+      .findBy({ company_id: companyId });
+    const policyChanges = types.flatMap((type) => {
+      const before =
+        this.leaveBalances!.selectPolicyAssignment(policies, previous, type.id)
+          ?.policy.id ?? null;
+      const after =
+        this.leaveBalances!.selectPolicyAssignment(policies, employee, type.id)
+          ?.policy.id ?? null;
+      return before === after
+        ? []
+        : [
+            {
+              leave_type_id: type.id,
+              previous_policy_id: before,
+              effective_policy_id: after,
+            },
+          ];
+    });
+    const requests = await manager.getRepository(LeaveRequest).find({
+      where: {
+        company_id: companyId,
+        employee_id: employee.id,
+        end_date: MoreThanOrEqual(movement.effectiveDate),
+        status: In([
+          LeaveStatusEnum.APPROVED,
+          LeaveStatusEnum.IN_REVIEW,
+          LeaveStatusEnum.PENDING_DEPARTMENT_MANAGER,
+          LeaveStatusEnum.PENDING_HR,
+        ]),
+      },
+      select: { id: true, status: true },
+    });
+    return {
+      effective_date: movement.effectiveDate,
+      policy_changes: policyChanges,
+      approved_requests_preserved: requests
+        .filter(({ status }) => status === LeaveStatusEnum.APPROVED)
+        .map(({ id }) => id),
+      pending_approval_review: requests
+        .filter(({ status }) => status !== LeaveStatusEnum.APPROVED)
+        .map(({ id }) => id),
+    };
   }
 
   async findOperations(actor: AuthenticatedUser, movementId: number) {
@@ -3015,6 +4717,9 @@ export class EmployeeMovementsService {
   ]);
 
   private mapMovementForSelfService(movement: EmployeeMovement) {
+    const appeal = this.currentCaseDecisions(movement)
+      .filter(({ action }) => action.startsWith('APPEAL_'))
+      .at(-1);
     return {
       id: movement.id,
       movement_no: movement.movementNo,
@@ -3030,6 +4735,17 @@ export class EmployeeMovementsService {
       employee_acknowledgement_required:
         movement.employeeAcknowledgementRequired,
       employee_acknowledged_at: movement.employeeAcknowledgedAt,
+      pre_effective_acknowledgement:
+        movement.caseTerms?.require_pre_effective_acknowledgement ?? false,
+      appeal_status: appeal?.action ?? null,
+      appeal_available:
+        movement.movementType === EmployeeMovementTypeEnum.DEMOTION &&
+        [
+          EmployeeMovementStatusEnum.APPROVED,
+          EmployeeMovementStatusEnum.SCHEDULED,
+          EmployeeMovementStatusEnum.APPLIED,
+        ].includes(movement.status) &&
+        !appeal,
       changes: (movement.changes ?? [])
         .filter((change) => !this.sensitiveMovementFields.has(change.field))
         .map((change) => ({
@@ -3115,7 +4831,16 @@ export class EmployeeMovementsService {
       );
     }
 
-    if (movement.status !== EmployeeMovementStatusEnum.APPLIED) {
+    const canAcknowledge =
+      movement.status === EmployeeMovementStatusEnum.APPLIED ||
+      Boolean(
+        movement.caseTerms?.require_pre_effective_acknowledgement &&
+        [
+          EmployeeMovementStatusEnum.APPROVED,
+          EmployeeMovementStatusEnum.SCHEDULED,
+        ].includes(movement.status),
+      );
+    if (!canAcknowledge) {
       throw new ConflictException(
         'Only an applied movement can be acknowledged.',
       );
@@ -3127,7 +4852,7 @@ export class EmployeeMovementsService {
           id,
           companyId,
           employeeId: employee.id,
-          status: EmployeeMovementStatusEnum.APPLIED,
+          status: movement.status,
           employeeAcknowledgementRequired: true,
           employeeAcknowledgedAt: IsNull(),
         },
@@ -3137,5 +4862,33 @@ export class EmployeeMovementsService {
     }
 
     return this.mapMovementForSelfService(movement);
+  }
+
+  async appealMyMovement(actor: AuthenticatedUser, id: number, reason: string) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const employee = await this.findEmployeeForActorOrFail(actor);
+    const reference = reason.trim();
+    if (!reference)
+      throw new BadRequestException('Enter the reason for your appeal.');
+    return this.dataSource.transaction(async (manager) => {
+      const movement = await this.lockMovement(companyId, id, manager);
+      if (movement.employeeId !== employee.id)
+        throw new NotFoundException('Employee movement not found.');
+      if (!this.mapMovementForSelfService(movement).appeal_available)
+        throw new ConflictException(
+          'An appeal cannot be filed against this movement at its current stage.',
+        );
+      movement.caseDecisions = [
+        ...(movement.caseDecisions ?? []),
+        {
+          action: 'APPEAL_OPENED',
+          recorded_at: new Date().toISOString(),
+          company_user_id: actor.companyMembershipId!,
+          evidence_reference: reference,
+        },
+      ];
+      await manager.getRepository(EmployeeMovement).save(movement);
+      return this.mapMovementForSelfService(movement);
+    });
   }
 }

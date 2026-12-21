@@ -12,6 +12,7 @@ import { AuthSessionsService } from '../auth/auth-sessions.service';
 import { AuthService } from '../auth/auth.service';
 import { User } from './entities/user.entity';
 import { UsersService } from './users.service';
+import { isEmployeeImportPlaceholderEmail } from './employee-import-placeholder-email.util';
 
 describe('UsersService avatar management', () => {
   let service: UsersService;
@@ -308,6 +309,7 @@ describe('UsersService employee import provisioning', () => {
     create: jest.Mock;
     manager: {
       getRepository: jest.Mock;
+      transaction: jest.Mock;
     };
   };
   let companyUserRepository: {
@@ -333,8 +335,14 @@ describe('UsersService employee import provisioning', () => {
           if (entity === CompanyUser) {
             return companyUserRepository;
           }
+          if (entity === User) {
+            return userRepository;
+          }
           return {};
         }),
+        transaction: jest.fn((execute: (manager: unknown) => unknown) =>
+          execute(userRepository.manager),
+        ),
       },
     };
     companiesService = {
@@ -404,8 +412,9 @@ describe('UsersService employee import provisioning', () => {
       71,
       10,
       { roleNames: ['EMPLOYEE'] },
-      undefined,
+      userRepository.manager,
     );
+    expect(userRepository.manager.transaction).toHaveBeenCalledTimes(1);
     expect(result.action).toBe('CREATED');
     expect(result.membership.user_id).toBe(71);
   });
@@ -440,10 +449,47 @@ describe('UsersService employee import provisioning', () => {
       81,
       10,
       { roleNames: ['EMPLOYEE'] },
-      undefined,
+      userRepository.manager,
     );
     expect(result.action).toBe('REUSED');
     expect(result.membership.user_id).toBe(81);
+  });
+
+  it('creates an account that cannot sign in for an employee imported without an email', async () => {
+    userRepository.save.mockResolvedValue({ id: 91 });
+    companyUserRepository.findOne.mockResolvedValue({
+      id: 38,
+      company_id: 10,
+      user_id: 91,
+      status: 'active',
+    });
+    jest
+      .spyOn(service as never, 'generateUserNo')
+      .mockResolvedValue('USER-2026-00002');
+    jest
+      .spyOn(service as never, 'generateImportPlaceholderPhone')
+      .mockResolvedValue('+999123456780');
+
+    const result = await service.ensureEmployeeImportAccount(10, {
+      email: null,
+      firstName: 'Phone',
+      lastName: 'Only',
+      roleNames: ['EMPLOYEE'],
+    });
+
+    // No lookup by email: a blank email must never match another account.
+    expect(userRepository.findOne).not.toHaveBeenCalled();
+    const saved = userRepository.save.mock.calls[0][0] as {
+      email: string;
+      password: string;
+    };
+    expect(isEmployeeImportPlaceholderEmail(saved.email)).toBe(true);
+    expect(saved.email).toMatch(/^employee-[0-9a-f]{20}@no-email\.invalid$/);
+    // The default import password is not used, so nobody can guess it.
+    expect(configService.get).not.toHaveBeenCalledWith(
+      'EMPLOYEE_IMPORT_DEFAULT_PASSWORD',
+    );
+    expect(result.action).toBe('CREATED');
   });
 });
 

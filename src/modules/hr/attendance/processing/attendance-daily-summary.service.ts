@@ -1,5 +1,12 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { isDeepStrictEqual } from 'node:util';
 import {
   Between,
   EntityManager,
@@ -11,28 +18,26 @@ import { AttendanceProcessingException } from './entities/attendance-processing-
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { SortDirection } from '../../../../common/dto/pagination.dto';
 import {
+  addDaysToDateOnly,
   buildDateOnlyRange,
   buildPaginationMeta,
+  DEFAULT_ATTENDANCE_TIMEZONE,
   normalizeDateInput,
   zonedDayBounds,
 } from '../../shared/hr.utils';
+import { formatEmployeeDisplayName } from '../../employees/employee-name.util';
 import { LeaveStatusEnum } from '../../leave/enums/leave-status.enum';
+import { LeaveDurationTypeEnum } from '../../leave/enums/leave-duration-type.enum';
+import { attendanceLeaveInterval } from '../../leave/utils/attendance-leave-interval';
 import { LeaveRequest } from '../../leave/entities/leave-request.entity';
 import { LeaveType } from '../../leave/entities/leave-type.entity';
 import { LeaveBalanceService } from '../../leave/services/leave-balance.service';
 import { EmployeeDeviceAssignment } from '../../../access-control/employee-device-assignments/entity/employee-device-assignment.entity';
 import { Employee } from '../../employees/entities/employee.entity';
-import { ShiftAssignment } from '../shift/shift-assignments/entities/shift-assignment.entity';
-import { ShiftAssignmentStatusEnum } from '../shift/shift-assignments/enums/shift-assignment-status.enum';
 import { ShiftBreak } from '../shift/shift-breaks/entities/shift-break.entity';
-import { ShiftSchedule } from '../shift/shift-schedules/entities/shift-schedule.entity';
 import { AttendanceMobilePunch } from '../mobile-punches/entities/attendance-mobile-punch.entity';
 import { AttendancePunchValidationStatusEnum } from '../mobile-punches/enums/attendance-punch-validation-status.enum';
-import { EmployeeTimetable } from '../timetable/employee-timetables/entities/employee-timetable.entity';
-import { EmployeeTimetableStatusEnum } from '../timetable/employee-timetables/enums/employee-timetable-status.enum';
 import { TimetableDay } from '../timetable/timetable-days/entities/timetable-day.entity';
-import { Timetable } from '../timetable/timetables/entities/timetable.entity';
-import { TimetableStatusEnum } from '../timetable/timetables/enums/timetable-status.enum';
 import {
   BUSINESS_TRIP_ACTIVITY_TYPE,
   OfficialDutyAssignment,
@@ -40,6 +45,13 @@ import {
 import { findApprovedFullDayDuty } from '../../official-duty/approved-official-duty';
 import { AttendanceDailySummaryAdjustment } from './entities/attendance-daily-summary-adjustment.entity';
 import { AttendanceDailySummary } from './entities/attendance-daily-summary.entity';
+import { EmployeeDailySchedule } from './entities/employee-daily-schedule.type';
+import { AttendanceInterval } from '../shift/shifts/shift-working-intervals';
+import {
+  attendanceIntervalGaps,
+  coveredIntervalMinutes,
+  subtractAttendanceIntervals,
+} from './attendance-intervals';
 import { AttendanceProcessedEvent } from './entities/attendance-processed-event.entity';
 import { ResolvedAttendanceSchedule } from './entities/resolved-attendance-schedule.type';
 import {
@@ -47,6 +59,7 @@ import {
   hasArrivalGracePassed,
 } from './attendance-status-classifier';
 import {
+  AttendanceArrivalStatus,
   AttendanceStatus,
   buildStatusDimensionLabels,
 } from './enums/attendance-status-dimensions.enum';
@@ -58,6 +71,10 @@ import { UpsertAttendanceDailySummaryAdjustmentDto } from './dtos/upsert-attenda
 import { AttendanceExceptionTypeEnum } from './enums/attendance-exception-type.enum';
 import { AttendanceProcessingExceptionsService } from './attendance-processing-exceptions.service';
 import { AttendanceScheduleResolverService } from './attendance-schedule-resolver.service';
+import {
+  attendancePunchWindow,
+  isAttendancePunchInWindow,
+} from './attendance-punch-window';
 import { AttendanceHolidayPolicyModeEnum } from '../policies/enums/attendance-holiday-policy-mode.enum';
 import {
   reconcileOvertimeMinutes,
@@ -94,12 +111,15 @@ type PreparedPunchAnalysis = {
   checkInAt: Date | null;
   checkOutAt: Date | null;
   breakMinutes: number;
+  breakIntervals?: AttendanceInterval[];
   hasSameTimeCheckInOut: boolean;
   usedDirectionAwarePairing: boolean;
   missingPunchCount: number;
+  incompleteShiftSessions?: number;
 };
 
 type SummaryCalculationInput = {
+  cutoffPassed: boolean;
   schedule: ResolvedAttendanceSchedule;
   checkInAt: Date | null;
   checkOutAt: Date | null;
@@ -143,6 +163,8 @@ type SummaryCalculationResult = {
 
 @Injectable()
 export class AttendanceDailySummaryService {
+  private readonly logger = new Logger(AttendanceDailySummaryService.name);
+  private readonly calculationVersion = 7;
   private readonly duplicatePunchThresholdMs = 60 * 1000;
   private readonly preShiftWindowHours = 12;
   private readonly postShiftWindowHours = 12;
@@ -166,18 +188,10 @@ export class AttendanceDailySummaryService {
     private readonly employeeRepository: Repository<Employee>,
     @InjectRepository(EmployeeDeviceAssignment)
     private readonly employeeDeviceAssignmentRepository: Repository<EmployeeDeviceAssignment>,
-    @InjectRepository(EmployeeTimetable)
-    private readonly employeeTimetableRepository: Repository<EmployeeTimetable>,
-    @InjectRepository(ShiftAssignment)
-    private readonly shiftAssignmentRepository: Repository<ShiftAssignment>,
-    @InjectRepository(ShiftSchedule)
-    private readonly shiftScheduleRepository: Repository<ShiftSchedule>,
     @InjectRepository(ShiftBreak)
     private readonly shiftBreakRepository: Repository<ShiftBreak>,
     @InjectRepository(TimetableDay)
     private readonly timetableDayRepository: Repository<TimetableDay>,
-    @InjectRepository(Timetable)
-    private readonly timetableRepository: Repository<Timetable>,
     private readonly scheduleResolver: AttendanceScheduleResolverService,
     private readonly exceptionService: AttendanceProcessingExceptionsService,
     private readonly leaveBalanceService: LeaveBalanceService,
@@ -186,7 +200,7 @@ export class AttendanceDailySummaryService {
 
   private transactionManager?: EntityManager;
 
-  private inTransaction(manager: EntityManager): AttendanceDailySummaryService {
+  inTransaction(manager: EntityManager): AttendanceDailySummaryService {
     const scoped = new AttendanceDailySummaryService(
       manager.getRepository(AttendanceProcessedEvent),
       manager.getRepository(AttendanceDailySummary),
@@ -197,12 +211,8 @@ export class AttendanceDailySummaryService {
       manager.getRepository(OfficialDutyAssignment),
       manager.getRepository(Employee),
       manager.getRepository(EmployeeDeviceAssignment),
-      manager.getRepository(EmployeeTimetable),
-      manager.getRepository(ShiftAssignment),
-      manager.getRepository(ShiftSchedule),
       manager.getRepository(ShiftBreak),
       manager.getRepository(TimetableDay),
-      manager.getRepository(Timetable),
       this.scheduleResolver,
       new AttendanceProcessingExceptionsService(
         manager.getRepository(AttendanceProcessingException),
@@ -221,16 +231,8 @@ export class AttendanceDailySummaryService {
     endDate: string;
     employeeId?: number;
     deviceId?: number;
-    forceRebuild?: boolean;
   }) {
-    const {
-      companyId,
-      startDate,
-      endDate,
-      employeeId,
-      deviceId,
-      forceRebuild = false,
-    } = input;
+    const { companyId, startDate, endDate, employeeId, deviceId } = input;
 
     const employeeIds = await this.resolveTargetEmployees(
       companyId,
@@ -246,18 +248,6 @@ export class AttendanceDailySummaryService {
         daysComputed: 0,
         summariesUpserted: 0,
       };
-    }
-
-    if (forceRebuild) {
-      await this.dailySummaryRepository
-        .createQueryBuilder()
-        .delete()
-        .from(AttendanceDailySummary)
-        .where('company_id = :companyId', { companyId })
-        .andWhere('attendance_date >= :startDate', { startDate })
-        .andWhere('attendance_date <= :endDate', { endDate })
-        .andWhere('employee_id IN (:...employeeIds)', { employeeIds })
-        .execute();
     }
 
     const dates = this.buildDateRange(startDate, endDate);
@@ -299,12 +289,74 @@ export class AttendanceDailySummaryService {
     };
   }
 
+  async buildMissingSummariesForDate(
+    companyId: number,
+    attendanceDate: string,
+  ) {
+    const employees = await this.eligibleEmployees(
+      companyId,
+      attendanceDate,
+      attendanceDate,
+    )
+      .select('employee.id', 'employeeId')
+      .andWhere(
+        `NOT EXISTS (
+        SELECT 1 FROM attendance_daily_summaries summary
+        WHERE summary.company_id = employee.company_id AND summary.employee_id = employee.id
+          AND summary.attendance_date = :attendanceDate
+      )`,
+        { attendanceDate },
+      )
+      .getRawMany<{ employeeId: number }>();
+    return this.rebuildSummariesForEmployeeDates({
+      companyId,
+      employeeDates: employees.map(({ employeeId }) => ({
+        employeeId,
+        attendanceDate,
+      })),
+      refreshLeaveBalances: false,
+      automatic: true,
+    });
+  }
+
+  async reconcileScheduledSummaries() {
+    const companies = await this.dailySummaryRepository.manager.query<
+      { company_id: number; today: string }[]
+    >(
+      `SELECT c.id AS company_id, (now() AT TIME ZONE COALESCE(z.name, fallback.name, 'UTC'))::date::text AS today
+       FROM companies c LEFT JOIN pg_timezone_names z ON z.name = c.metadata->>'timezone'
+       LEFT JOIN pg_timezone_names fallback ON fallback.name = $1
+       WHERE c.status = 'active' ORDER BY c.id`,
+      [process.env.APP_TIMEZONE?.trim() || DEFAULT_ATTENDANCE_TIMEZONE],
+    );
+    for (const { company_id: companyId, today } of companies) {
+      try {
+        await this.buildMissingSummariesForDate(
+          companyId,
+          addDaysToDateOnly(today, -1),
+        );
+        await this.buildMissingSummariesForDate(companyId, today);
+        await this.refreshExpiredArrivalGrace([companyId]);
+      } catch (error) {
+        this.logger.error(
+          `Scheduled attendance reconciliation failed for company ${companyId}: ${(error as Error).message}`,
+        );
+      }
+    }
+  }
+
   async rebuildSummariesForEmployeeDates(input: {
     companyId: number;
     employeeDates: Array<{ employeeId: number; attendanceDate: string }>;
     refreshLeaveBalances?: boolean;
+    automatic?: boolean;
   }) {
-    const { companyId, employeeDates, refreshLeaveBalances = true } = input;
+    const {
+      companyId,
+      employeeDates,
+      refreshLeaveBalances = true,
+      automatic = false,
+    } = input;
     const uniquePairs = new Map<
       string,
       { employeeId: number; attendanceDate: string }
@@ -352,6 +404,7 @@ export class AttendanceDailySummaryService {
         employeeDate.attendanceDate,
         false,
         false,
+        automatic,
       );
       if (changed) {
         summariesUpserted += 1;
@@ -407,23 +460,44 @@ export class AttendanceDailySummaryService {
     attendanceDate: string,
     refreshLeaveBalances = true,
     reconcileFollowingOvertimeDates = true,
+    automatic = false,
   ): Promise<boolean> {
+    if (!this.transactionManager && this.dailySummaryRepository.manager) {
+      return this.dailySummaryRepository.manager.transaction((manager) =>
+        this.inTransaction(manager).recomputeForEmployeeDate(
+          companyId,
+          employeeId,
+          attendanceDate,
+          refreshLeaveBalances,
+          reconcileFollowingOvertimeDates,
+          automatic,
+        ),
+      );
+    }
     const normalizedAttendanceDate = this.normalizeDate(
       attendanceDate,
       'attendanceDate',
     );
     const employee = await this.employeeRepository.findOne({
-      where: { id: employeeId },
+      where: { id: employeeId, company_id: companyId },
       select: {
         id: true,
+        hire_date: true,
         exit_date: true,
         attendance_exempt_from: true,
+        employment_status: true,
       },
+      lock: this.transactionManager ? { mode: 'pessimistic_write' } : undefined,
     });
 
     if (!employee?.id) {
       return false;
     }
+
+    await this.transactionManager?.query(
+      'SELECT pg_advisory_xact_lock_shared(41951, $1), pg_advisory_xact_lock_shared(41957, $1)',
+      [companyId],
+    );
 
     const existing = await this.dailySummaryRepository.findOne({
       where: {
@@ -433,7 +507,31 @@ export class AttendanceDailySummaryService {
       },
     });
 
-    if (employee?.exit_date && normalizedAttendanceDate > employee.exit_date) {
+    if (existing?.finalizedAt) return false;
+
+    const locked = await this.transactionManager?.query<{ locked: boolean }[]>(
+      `SELECT EXISTS (
+         SELECT 1 FROM attendance_periods WHERE company_id = $1 AND status = 'LOCKED'
+           AND $2::date BETWEEN start_date AND end_date
+       ) AS locked`,
+      [companyId, normalizedAttendanceDate],
+    );
+    if (locked?.[0]?.locked) return false;
+
+    const history = await this.transactionManager?.query<
+      Pick<Employee, 'hire_date' | 'exit_date' | 'employment_status'>[]
+    >(
+      'SELECT hire_date::text,exit_date::text,employment_status FROM workforce_employment_on($1,$2,$3::date)',
+      [companyId, employeeId, normalizedAttendanceDate],
+    );
+    const employment = history?.[0] ?? employee;
+    const outsideEmployment =
+      (employment.employment_status !== EmploymentStatusEnum.ACTIVE &&
+        !employment.exit_date) ||
+      (employment.hire_date &&
+        normalizedAttendanceDate < employment.hire_date) ||
+      (employment.exit_date && normalizedAttendanceDate > employment.exit_date);
+    if (outsideEmployment) {
       if (existing) {
         await this.dailySummaryRepository.remove(existing);
         if (refreshLeaveBalances) {
@@ -443,7 +541,7 @@ export class AttendanceDailySummaryService {
             this.leaveBalanceService.getFiscalYearFromDate(
               normalizedAttendanceDate,
             ),
-            'Attendance summary removed after employee exit date',
+            'Attendance summary removed outside employment dates',
           );
         }
       }
@@ -461,61 +559,84 @@ export class AttendanceDailySummaryService {
       employeeId,
       normalizedAttendanceDate,
     );
-    const schedule = await this.scheduleResolver.resolveForDate(
+    const baseSchedule = await this.scheduleResolver.resolveForDate(
       companyId,
       employeeId,
       normalizedAttendanceDate,
       preferredTimezone,
     );
-    const hasScheduleExpectation = await this.hasScheduleExpectation(
+    if (automatic && baseSchedule.autoCalculateAttendance === false)
+      return false;
+    const hasScheduleExpectation =
+      !baseSchedule.isOffDay && !baseSchedule.isHoliday;
+    const noScheduleFound =
+      baseSchedule.source === 'NONE' ||
+      (hasScheduleExpectation &&
+        (!baseSchedule.scheduleStartAt || !baseSchedule.scheduleEndAt));
+
+    const isAttendanceExempt = Boolean(
+      employee.attendance_exempt_from &&
+      normalizedAttendanceDate >= employee.attendance_exempt_from,
+    );
+    const [approvedLeave, approvedDuty, scheduledBreakMinutes] =
+      await this.loadPlanningEvidence(
+        companyId,
+        employeeId,
+        normalizedAttendanceDate,
+        baseSchedule,
+      );
+    const planned = await this.resolvePlanObligation(
       companyId,
       employeeId,
       normalizedAttendanceDate,
-    );
-    const noScheduleFound =
-      schedule.source === 'NONE' &&
-      hasScheduleExpectation &&
-      !schedule.isOffDay &&
-      !schedule.isHoliday;
-
-    const [
-      processedEvents,
-      mobilePunches,
+      baseSchedule,
       approvedLeave,
       approvedDuty,
       scheduledBreakMinutes,
-      activeAdjustment,
-    ] = await Promise.all([
-      this.findProcessedEventsForSchedule(
+    );
+    const plannedSnapshot = this.snapshotSchedulePlan(
+      baseSchedule,
+      planned.schedule,
+      scheduledBreakMinutes,
+      planned.excusedIntervals,
+      noScheduleFound,
+      hasScheduleExpectation &&
+        !noScheduleFound &&
+        !isAttendanceExempt &&
+        !planned.leaveStatus &&
+        !approvedDuty,
+      planned,
+      Boolean(approvedDuty),
+    );
+    if (this.transactionManager) {
+      await this.saveDailyPlan(
+        this.transactionManager,
         companyId,
         employeeId,
         normalizedAttendanceDate,
-        schedule,
-      ),
-      this.findMobilePunchesForSchedule(
-        companyId,
-        employeeId,
-        normalizedAttendanceDate,
-        schedule,
-      ),
-      this.resolveApprovedLeave(
-        companyId,
-        employeeId,
-        normalizedAttendanceDate,
-      ),
-      findApprovedFullDayDuty(
-        this.officialDutyRepository,
-        companyId,
-        employeeId,
-        normalizedAttendanceDate,
-      ),
-      this.resolveScheduledBreakMinutes(schedule, normalizedAttendanceDate),
-      this.findActiveAdjustment(
-        companyId,
-        employeeId,
-        normalizedAttendanceDate,
-      ),
-    ]);
+        plannedSnapshot,
+      );
+    }
+    const [processedEvents, mobilePunches, activeAdjustment] =
+      await Promise.all([
+        this.findProcessedEventsForSchedule(
+          companyId,
+          employeeId,
+          normalizedAttendanceDate,
+          baseSchedule,
+        ),
+        this.findMobilePunchesForSchedule(
+          companyId,
+          employeeId,
+          normalizedAttendanceDate,
+          baseSchedule,
+        ),
+        this.findActiveAdjustment(
+          companyId,
+          employeeId,
+          normalizedAttendanceDate,
+        ),
+      ]);
 
     const events = [
       ...processedEvents.map((event) => ({
@@ -536,15 +657,102 @@ export class AttendanceDailySummaryService {
     ].sort(
       (left, right) => left.eventTime.getTime() - right.eventTime.getTime(),
     );
-    const leaveStatus = approvedLeave.status;
-
-    const punchAnalysis = this.preparePunches(events, schedule);
-    const effectiveBreakMinutes =
+    const requiredIntervals =
+      plannedSnapshot.attendanceObligation.intervals?.map(
+        ({ startsAt, endsAt }) => ({
+          startAt: new Date(startsAt),
+          endAt: new Date(endsAt),
+        }),
+      ) ?? [];
+    const punchAnalysis =
+      (baseSchedule.shiftSessions?.length ?? 0) > 1
+        ? this.prepareIndependentShiftPunches(
+            events,
+            baseSchedule,
+            requiredIntervals,
+          )
+        : this.preparePunches(events, baseSchedule);
+    const arrival =
+      activeAdjustment?.checkInAtOverride ?? punchAnalysis.checkInAt;
+    const obligation =
+      arrival && planned.schedule.flexibleStartFrom
+        ? await this.resolvePlanObligation(
+            companyId,
+            employeeId,
+            normalizedAttendanceDate,
+            baseSchedule,
+            approvedLeave,
+            approvedDuty,
+            scheduledBreakMinutes,
+            arrival,
+          )
+        : planned;
+    const {
+      leaveStatus,
+      expectedBreakMinutes,
+      authorizedMinutes,
+      partialDutyMinutes,
+      excusedIntervals,
+    } = obligation;
+    const partial = approvedLeave.partial;
+    const schedule = obligation.schedule;
+    let effectiveBreakMinutes =
       punchAnalysis.breakMinutes > 0
         ? punchAnalysis.breakMinutes
-        : scheduledBreakMinutes;
+        : expectedBreakMinutes;
+    if (
+      schedule.workingIntervals?.length &&
+      punchAnalysis.checkInAt &&
+      punchAnalysis.checkOutAt
+    ) {
+      effectiveBreakMinutes =
+        coveredIntervalMinutes(
+          [
+            ...attendanceIntervalGaps(schedule.workingIntervals),
+            ...(punchAnalysis.breakIntervals ?? []),
+          ],
+          punchAnalysis.checkInAt,
+          punchAnalysis.checkOutAt,
+        ) + (punchAnalysis.breakMinutes > 0 ? 0 : expectedBreakMinutes);
+    }
+    const now = new Date();
+    const effectiveCheckIn =
+      activeAdjustment?.checkInAtOverride ?? punchAnalysis.checkInAt;
+    const effectiveCheckOut =
+      activeAdjustment?.checkOutAtOverride ?? punchAnalysis.checkOutAt;
+    const correctedPair = Boolean(
+      (activeAdjustment?.checkInAtOverride ||
+        activeAdjustment?.checkOutAtOverride) &&
+      effectiveCheckIn &&
+      effectiveCheckOut &&
+      effectiveCheckOut > effectiveCheckIn,
+    );
+    const processingClosesAt = this.attendanceProcessingClosesAt(
+      schedule,
+      Boolean(effectiveCheckIn || effectiveCheckOut),
+    );
+    const pendingReview =
+      hasScheduleExpectation &&
+      !noScheduleFound &&
+      !isAttendanceExempt &&
+      !(effectiveCheckIn && effectiveCheckOut) &&
+      (await this.hasPendingAttendanceReview(
+        companyId,
+        employeeId,
+        normalizedAttendanceDate,
+        baseSchedule,
+      ));
+    const cutoffPassed =
+      processingClosesAt !== null && now.getTime() >= processingClosesAt;
+    const absenceThreshold = this.configuredAbsenceThreshold(schedule);
+    const absenceThresholdPassed =
+      absenceThreshold !== null && now.getTime() >= absenceThreshold;
+    const cutoffPassedForCalculation = cutoffPassed && !pendingReview;
+    const manuallyMarkedAbsent =
+      activeAdjustment?.statusOverride === AttendanceDailyStatusEnum.ABSENT;
 
     const calculated = this.calculateSummaryValues({
+      cutoffPassed: cutoffPassedForCalculation,
       schedule,
       checkInAt: punchAnalysis.checkInAt,
       checkOutAt: punchAnalysis.checkOutAt,
@@ -561,9 +769,6 @@ export class AttendanceDailySummaryService {
       usedDirectionAwarePairing: punchAnalysis.usedDirectionAwarePairing,
       missingPunchCount: punchAnalysis.missingPunchCount,
     });
-    const isAttendanceExempt =
-      !!employee.attendance_exempt_from &&
-      normalizedAttendanceDate >= employee.attendance_exempt_from;
     if (isAttendanceExempt) {
       this.applyAttendanceExemption(
         calculated,
@@ -579,6 +784,7 @@ export class AttendanceDailySummaryService {
         breakMinutes: effectiveBreakMinutes,
       },
       {
+        cutoffPassed: cutoffPassedForCalculation,
         leaveStatus,
         approvedDuty,
         eventCount: punchAnalysis.effectivePunches.length,
@@ -592,6 +798,113 @@ export class AttendanceDailySummaryService {
         missingPunchCount: punchAnalysis.missingPunchCount,
       },
       activeAdjustment,
+    );
+    const attendanceMinutes = Number(
+      summaryValues.flags.actualWorkedMinutes ?? summaryValues.workMinutes,
+    );
+    const nightIntervals = schedule.shiftSessions
+      ? schedule.shiftSessions
+          .filter((session) => session.night)
+          .flatMap((session) => session.workingIntervals)
+      : schedule.isNightShift &&
+          schedule.scheduleStartAt &&
+          schedule.scheduleEndAt
+        ? (schedule.workingIntervals ?? [
+            {
+              startAt: schedule.scheduleStartAt,
+              endAt: schedule.scheduleEndAt,
+            },
+          ])
+        : [];
+    const nightWorkMinutes =
+      summaryValues.checkInAt &&
+      summaryValues.checkOutAt &&
+      nightIntervals.length
+        ? Math.max(
+            0,
+            Math.min(
+              attendanceMinutes,
+              coveredIntervalMinutes(
+                subtractAttendanceIntervals(
+                  nightIntervals,
+                  punchAnalysis.breakIntervals ?? [],
+                ),
+                summaryValues.checkInAt,
+                summaryValues.checkOutAt,
+              ) -
+                (punchAnalysis.breakMinutes > 0
+                  ? 0
+                  : schedule.shiftSessions
+                    ? schedule.shiftSessions.reduce(
+                        (minutes, session) =>
+                          minutes +
+                          (session.night
+                            ? (session.unpaidBreakMinutes ?? 0)
+                            : 0),
+                        0,
+                      )
+                    : expectedBreakMinutes),
+            ),
+          )
+        : 0;
+    summaryValues.flags = {
+      ...summaryValues.flags,
+      nightWorkMinutes,
+      qualifyingShiftWork: schedule.shiftId !== null && attendanceMinutes > 0,
+      worksOnRestDay: schedule.worksOnRestDay === true,
+      policyId: schedule.policyId ?? null,
+      attendanceProcessingClosesAt: processingClosesAt,
+      attendanceReviewPending: pendingReview,
+      lateAfterMinutes: schedule.lateAfterMinutes,
+      processingLifecycle:
+        cutoffPassedForCalculation ||
+        !hasScheduleExpectation ||
+        noScheduleFound ||
+        isAttendanceExempt ||
+        leaveStatus !== null ||
+        summaryValues.flags.coveredByDuty === true
+          ? 'FINALIZED'
+          : schedule.scheduleStartAt && now < schedule.scheduleStartAt
+            ? 'SCHEDULED'
+            : schedule.scheduleEndAt && now >= schedule.scheduleEndAt
+              ? 'AWAITING_FINALIZATION'
+              : 'IN_PROGRESS',
+      scheduledBreakMinutes: expectedBreakMinutes,
+      observedBreakMinutes: punchAnalysis.breakMinutes,
+      approvedOfficialDutyMinutes: partialDutyMinutes || null,
+      approvedTimeOffMinutes: authorizedMinutes || null,
+      approvedTimeOffType: authorizedMinutes ? approvedLeave.typeName : null,
+      unpaidTimeOffMinutes:
+        authorizedMinutes && partial?.leave_type?.is_paid === false
+          ? authorizedMinutes
+          : 0,
+      expectedWorkMinutes:
+        schedule.expectedWorkMinutes ??
+        (schedule.scheduleStartAt && schedule.scheduleEndAt
+          ? Math.max(
+              0,
+              Math.floor(
+                (schedule.scheduleEndAt.getTime() -
+                  schedule.scheduleStartAt.getTime()) /
+                  60_000,
+              ) - expectedBreakMinutes,
+            )
+          : 0),
+    };
+
+    const scheduleSnapshot = this.snapshotSchedulePlan(
+      baseSchedule,
+      schedule,
+      scheduledBreakMinutes,
+      excusedIntervals,
+      noScheduleFound,
+      hasScheduleExpectation &&
+        !noScheduleFound &&
+        !isAttendanceExempt &&
+        !leaveStatus &&
+        !summaryValues.flags.coveredByDuty,
+      obligation,
+      Boolean(approvedDuty),
     );
 
     const monthlyOvertimeLimit = schedule.maxOvertimeMinutesPerMonth;
@@ -691,6 +1004,10 @@ export class AttendanceDailySummaryService {
           ? (summaryValues.flags
               .recalculatedStatus as AttendanceDailyStatusEnum)
           : summaryValues.attendanceStatus,
+      hasStatusOverride:
+        Boolean(activeAdjustment?.statusOverride) &&
+        summaryValues.attendanceStatus !==
+          AttendanceDailyStatusEnum.MANUAL_CORRECTION,
       checkInAt: summaryValues.checkInAt,
       checkOutAt: summaryValues.checkOutAt,
       scheduleStartAt: schedule.scheduleStartAt,
@@ -700,21 +1017,34 @@ export class AttendanceDailySummaryService {
       graceOutMinutes: schedule.graceOutMinutes,
       earlyLeaveAfterMinutes: schedule.earlyLeaveAfterMinutes,
       requiresCheckout: schedule.requiresCheckout,
-      autoAbsentIfNoCheckin: schedule.autoAbsentIfNoCheckin,
-      cutoffPassed: this.hasAttendanceProcessingWindowEnded(schedule),
+      autoAbsentIfNoCheckin:
+        schedule.autoAbsentIfNoCheckin || manuallyMarkedAbsent,
+      cutoffPassed: cutoffPassed || manuallyMarkedAbsent,
+      absenceThresholdPassed,
+      pendingReview: pendingReview && !manuallyMarkedAbsent,
       arrivalCutoffPassed: schedule.scheduleStartAt
         ? hasArrivalGracePassed(
             schedule.scheduleStartAt,
-            schedule.graceInMinutes,
-            new Date(),
+            Math.max(schedule.graceInMinutes, schedule.lateAfterMinutes),
+            now,
           )
-        : this.hasAttendanceProcessingWindowEnded(schedule),
+        : cutoffPassed,
       hasInvalidPunches:
-        punchAnalysis.invalidPunches.length > 0 ||
-        punchAnalysis.hasSameTimeCheckInOut,
+        !correctedPair &&
+        (punchAnalysis.invalidPunches.length > 0 ||
+          Boolean(punchAnalysis.incompleteShiftSessions) ||
+          punchAnalysis.hasSameTimeCheckInOut ||
+          (summaryValues.checkInAt !== null &&
+            summaryValues.checkOutAt !== null &&
+            summaryValues.checkOutAt <= summaryValues.checkInAt)),
       attendanceExempt: isAttendanceExempt,
     });
 
+    // Keep the composite policy result provisional until its absence cutoff.
+    const legacyAbsencePending =
+      summaryValues.attendanceStatus === AttendanceDailyStatusEnum.ABSENT &&
+      statusDimensions.primaryStatus !== AttendanceStatus.ABSENT &&
+      !(summaryValues.checkInAt && (cutoffPassed || absenceThresholdPassed));
     const payload = {
       companyId,
       branchId: schedule.branchId,
@@ -733,7 +1063,9 @@ export class AttendanceDailySummaryService {
       workMinutes: summaryValues.workMinutes,
       breakMinutes: summaryValues.breakMinutes,
       overtimeMinutes: summaryValues.overtimeMinutes,
-      attendanceStatus: summaryValues.attendanceStatus,
+      attendanceStatus: legacyAbsencePending
+        ? AttendanceDailyStatusEnum.PENDING
+        : summaryValues.attendanceStatus,
       primaryStatus: statusDimensions.primaryStatus,
       punchStatus: statusDimensions.punchStatus,
       arrivalStatus: statusDimensions.arrivalStatus,
@@ -745,9 +1077,10 @@ export class AttendanceDailySummaryService {
           : null,
       remarks: summaryValues.remarks,
       flags: summaryValues.flags,
+      scheduleSnapshot,
       sourceFirstRawLogId: firstEvent?.rawLogId ?? null,
       sourceLastRawLogId: lastEvent?.rawLogId ?? null,
-      calculationVersion: 2,
+      calculationVersion: this.calculationVersion,
       isAdjusted: !!activeAdjustment,
       adjustedByCompanyUserId: activeAdjustment?.appliedByCompanyUserId ?? null,
       adjustedAt: activeAdjustment?.appliedAt ?? null,
@@ -776,10 +1109,19 @@ export class AttendanceDailySummaryService {
             employeeNo: processedEvents[0]?.employeeNo ?? '',
             summaryId: savedSummary.id,
             coveredByDuty: summaryValues.flags?.coveredByDuty === true,
-            punchAnalysis,
+            punchAnalysis: {
+              ...punchAnalysis,
+              checkInAt: summaryValues.checkInAt,
+              checkOutAt: summaryValues.checkOutAt,
+              duplicatePunches: correctedPair
+                ? []
+                : punchAnalysis.duplicatePunches,
+              invalidPunches: correctedPair ? [] : punchAnalysis.invalidPunches,
+            },
             schedule,
             hasScheduleExpectation,
             noScheduleFound,
+            cutoffPassed: cutoffPassedForCalculation,
           }),
     );
 
@@ -858,11 +1200,30 @@ export class AttendanceDailySummaryService {
     },
     manager?: EntityManager,
   ): Promise<AttendanceDailySummary | null> {
+    if (
+      !manager &&
+      !this.transactionManager &&
+      this.adjustmentRepository.manager
+    ) {
+      return this.adjustmentRepository.manager.transaction((transaction) =>
+        this.upsertAdjustment(
+          companyId,
+          employeeId,
+          attendanceDate,
+          dto,
+          appliedByCompanyUserId,
+          options,
+          transaction,
+        ),
+      );
+    }
     if (manager) {
-      await manager.getRepository(Employee).findOneOrFail({
+      const employee = await manager.getRepository(Employee).findOne({
         where: { id: employeeId, company_id: companyId },
         lock: { mode: 'pessimistic_write' },
       });
+      if (!employee)
+        throw new NotFoundException('Employee not found in this company.');
       return this.inTransaction(manager).upsertAdjustment(
         companyId,
         employeeId,
@@ -876,6 +1237,11 @@ export class AttendanceDailySummaryService {
       attendanceDate,
       'attendanceDate',
     );
+    const summary = await this.findEditableSummary(
+      companyId,
+      employeeId,
+      normalizedAttendanceDate,
+    );
     await this.adjustmentRepository
       .createQueryBuilder()
       .update(AttendanceDailySummaryAdjustment)
@@ -887,14 +1253,6 @@ export class AttendanceDailySummaryService {
       })
       .andWhere('is_active = :isActive', { isActive: true })
       .execute();
-
-    const summary = await this.dailySummaryRepository.findOne({
-      where: {
-        companyId,
-        employeeId,
-        attendanceDate: normalizedAttendanceDate,
-      },
-    });
 
     await this.adjustmentRepository.save(
       this.adjustmentRepository.create({
@@ -945,10 +1303,30 @@ export class AttendanceDailySummaryService {
     companyId: number,
     employeeId: number,
     attendanceDate: string,
-  ) {
+  ): Promise<AttendanceDailySummary | null> {
+    if (!this.transactionManager && this.adjustmentRepository.manager) {
+      return this.adjustmentRepository.manager.transaction(async (manager) => {
+        const employee = await manager.getRepository(Employee).findOne({
+          where: { id: employeeId, company_id: companyId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!employee)
+          throw new NotFoundException('Employee not found in this company.');
+        return this.inTransaction(manager).clearAdjustment(
+          companyId,
+          employeeId,
+          attendanceDate,
+        );
+      });
+    }
     const normalizedAttendanceDate = this.normalizeDate(
       attendanceDate,
       'attendanceDate',
+    );
+    await this.findEditableSummary(
+      companyId,
+      employeeId,
+      normalizedAttendanceDate,
     );
 
     await this.adjustmentRepository
@@ -976,6 +1354,19 @@ export class AttendanceDailySummaryService {
         attendanceDate: normalizedAttendanceDate,
       },
     });
+  }
+
+  private async findEditableSummary(
+    companyId: number,
+    employeeId: number,
+    attendanceDate: string,
+  ) {
+    const summary = await this.dailySummaryRepository.findOne({
+      where: { companyId, employeeId, attendanceDate },
+    });
+    if (summary?.finalizedAt)
+      throw new ConflictException('Attendance is locked for this date.');
+    return summary;
   }
 
   async findDailySummaries(
@@ -1057,27 +1448,62 @@ export class AttendanceDailySummaryService {
     const rows = await this.dailySummaryRepository
       .createQueryBuilder('summary')
       .where('summary.company_id IN (:...companyIds)', { companyIds })
-      .andWhere('summary.primary_status = :status', {
-        status: AttendanceStatus.NOT_YET_CHECKED_IN,
-      })
-      .andWhere('summary.check_in_at IS NULL AND summary.check_out_at IS NULL')
+      .andWhere('summary.finalized_at IS NULL')
+      .andWhere(
+        `(summary.punch_status IN ('IN_PROGRESS','NOT_YET_CHECKED_IN','PENDING_REVIEW')
+          OR summary.primary_status IN ('PENDING','NOT_YET_CHECKED_IN')
+          OR (summary.check_in_at IS NOT NULL AND (
+            (summary.primary_status = 'PRESENT' AND summary.attendance_status = 'PENDING')
+            OR (summary.calculation_version < :calculationVersion
+              AND summary.attendance_date >= (CAST(:now AS timestamptz) AT TIME ZONE summary.timezone)::date - 1
+              AND COALESCE(summary.primary_status, summary.attendance_status::text) IN ('ABSENT','HALF_DAY','PENDING'))
+          )))`,
+        {
+          calculationVersion: this.calculationVersion,
+        },
+      )
       .andWhere(
         'summary.schedule_start_at IS NOT NULL AND summary.schedule_start_at < :now',
         { now },
       )
       .getMany();
     for (const row of rows) {
-      const grace = row.flags?.graceInMinutes;
+      const grace = Math.max(
+        Number(row.flags?.graceInMinutes) || 0,
+        Number(row.flags?.lateAfterMinutes) || 0,
+      );
+      const closesAt = row.flags?.attendanceProcessingClosesAt;
+      const legacyRecord = typeof closesAt !== 'number';
+      const hasPunch = !!row.checkInAt || !!row.checkOutAt;
+      const staleCalculation = row.calculationVersion < this.calculationVersion;
+      const missedArrivalGrace =
+        !hasPunch &&
+        (legacyRecord ||
+          row.arrivalStatus === AttendanceArrivalStatus.NOT_YET_CHECKED_IN) &&
+        hasArrivalGracePassed(row.scheduleStartAt!, grace, now);
+      const processingEnded = legacyRecord
+        ? !!row.scheduleEndAt && now >= row.scheduleEndAt
+        : now.getTime() >= closesAt;
       if (
-        typeof grace === 'number' &&
-        !hasArrivalGracePassed(row.scheduleStartAt!, grace, now)
+        !staleCalculation &&
+        !missedArrivalGrace &&
+        (!processingEnded || row.flags?.attendanceReviewPending === true)
       )
         continue;
-      await this.recomputeForEmployeeDate(
-        row.companyId,
-        row.employeeId,
-        row.attendanceDate,
-      );
+      try {
+        await this.recomputeForEmployeeDate(
+          row.companyId,
+          row.employeeId,
+          row.attendanceDate,
+          true,
+          true,
+          true,
+        );
+      } catch (error) {
+        this.logger.error(
+          `Attendance transition failed for company ${row.companyId}, employee ${row.employeeId}, date ${row.attendanceDate}: ${(error as Error).message}`,
+        );
+      }
     }
   }
 
@@ -1192,6 +1618,10 @@ export class AttendanceDailySummaryService {
     if (!q.fromDate || q.fromDate !== q.toDate) return 0;
     if (
       q.status ||
+      q.primaryStatuses?.length ||
+      q.punchStatuses?.length ||
+      q.arrivalStatuses?.length ||
+      q.departureStatuses?.length ||
       q.checkInAfter ||
       q.checkInBefore ||
       q.shiftId ||
@@ -1207,10 +1637,10 @@ export class AttendanceDailySummaryService {
     if (q.branchId && actor) {
       await this.hrAccessService.assertCanAccessBranch(actor, q.branchId);
     }
-    const accessibleBranchIds = actor
-      ? await this.hrAccessService.getAccessibleBranchIds(actor)
+    const accessibleEmployeeIds = actor
+      ? await this.hrAccessService.getAccessibleEmployeeIds(actor)
       : null;
-    if (accessibleBranchIds?.length === 0) return 0;
+    if (accessibleEmployeeIds?.length === 0) return 0;
 
     const branchMatch = (param: string) => `(
       employee.primary_branch_id IN (:...${param})
@@ -1306,9 +1736,9 @@ export class AttendanceDailySummaryService {
           { organizationId: q.organizationId, companyId },
         );
       }
-      if (accessibleBranchIds) {
-        qb.andWhere(branchMatch('scopeBranchIds'), {
-          scopeBranchIds: accessibleBranchIds,
+      if (accessibleEmployeeIds) {
+        qb.andWhere('employee.id IN (:...scopedEmployeeIds)', {
+          scopedEmployeeIds: accessibleEmployeeIds,
         });
       }
 
@@ -1402,12 +1832,12 @@ export class AttendanceDailySummaryService {
           'overtimeRequestStatus',
         )
         .addSelect(
-          `(SELECT policy.treatment = 'APPROVED_HOURS_ONLY'
-            FROM payroll_policies policy
+          `(SELECT CASE WHEN policy.is_active THEN policy.treatment = 'APPROVED_HOURS_ONLY' END
+            FROM payroll_policy_revisions policy
             WHERE policy.company_id = summary.company_id
               AND policy.policy_key = 'OVERTIME'
-              AND policy.is_active = true
               AND policy.effective_from <= summary.attendance_date
+            ORDER BY policy.effective_from DESC,policy.version DESC
             LIMIT 1)`,
           'payrollOvertimeApprovalRequired',
         )
@@ -1656,13 +2086,7 @@ export class AttendanceDailySummaryService {
     const employeeNameByNumber = new Map(
       identityEmployees.map((employee) => [
         employee.employee_no,
-        [
-          employee.preferred_name || employee.first_name,
-          employee.middle_name,
-          employee.last_name,
-        ]
-          .filter(Boolean)
-          .join(' '),
+        formatEmployeeDisplayName(employee),
       ]),
     );
 
@@ -1845,29 +2269,17 @@ export class AttendanceDailySummaryService {
       return true;
     }
 
-    const accessibleBranchIds =
-      await this.hrAccessService.getAccessibleBranchIds(actor);
+    const accessibleEmployeeIds =
+      await this.hrAccessService.getAccessibleEmployeeIds(actor);
 
-    if (accessibleBranchIds?.length === 0) {
+    if (accessibleEmployeeIds?.length === 0) {
       return false;
     }
 
-    if (accessibleBranchIds) {
-      qb.andWhere(
-        `(
-          summary.branch_id IN (:...branchIds)
-          OR employee.primary_branch_id IN (:...branchIds)
-          OR EXISTS (
-            SELECT 1
-            FROM employee_departments department_assignments
-            INNER JOIN departments department
-              ON department.id = department_assignments.department_id
-            WHERE department_assignments.employee_id = employee.id
-              AND department.branch_id IN (:...branchIds)
-          )
-        )`,
-        { branchIds: accessibleBranchIds },
-      );
+    if (accessibleEmployeeIds) {
+      qb.andWhere('summary.employee_id IN (:...scopedEmployeeIds)', {
+        scopedEmployeeIds: accessibleEmployeeIds,
+      });
     }
 
     return true;
@@ -1915,117 +2327,36 @@ export class AttendanceDailySummaryService {
       return this.filterExistingEmployeeIds(companyId, [...deviceEmployeeIds]);
     }
 
-    const eventRows = await this.processedEventRepository
-      .createQueryBuilder('event')
-      .select('DISTINCT event.employee_id', 'employeeId')
-      .where('event.company_id = :companyId', { companyId })
-      .andWhere('event.employee_id IS NOT NULL')
-      .andWhere('event.attendance_date >= :startDate', { startDate })
-      .andWhere('event.attendance_date <= :endDate', { endDate })
-      .getRawMany<{ employeeId: string }>();
+    const employees = await this.eligibleEmployees(
+      companyId,
+      startDate,
+      endDate,
+    )
+      .select('employee.id', 'employeeId')
+      .orderBy('employee.id', 'ASC')
+      .getRawMany<{ employeeId: number }>();
 
-    const timetableRows = await this.employeeTimetableRepository
-      .createQueryBuilder('assignment')
-      .select('DISTINCT assignment.employee_id', 'employeeId')
-      .where('assignment.company_id = :companyId', { companyId })
-      .andWhere('assignment.status = :status', {
-        status: EmployeeTimetableStatusEnum.ACTIVE,
-      })
-      .andWhere('assignment.effective_from <= :endDate', { endDate })
+    return employees.map(({ employeeId }) => employeeId);
+  }
+
+  private eligibleEmployees(
+    companyId: number,
+    startDate: string,
+    endDate: string,
+  ) {
+    return this.employeeRepository
+      .createQueryBuilder('employee')
+      .where('employee.company_id = :companyId', { companyId })
       .andWhere(
-        '(assignment.effective_to IS NULL OR assignment.effective_to >= :startDate)',
-        {
-          startDate,
-        },
-      )
-      .getRawMany<{ employeeId: string }>();
-
-    const shiftAssignmentRows = await this.shiftAssignmentRepository
-      .createQueryBuilder('assignment')
-      .select('DISTINCT assignment.employee_id', 'employeeId')
-      .where('assignment.company_id = :companyId', { companyId })
-      .andWhere('assignment.status = :status', {
-        status: ShiftAssignmentStatusEnum.ACTIVE,
-      })
-      .andWhere('assignment.effective_from <= :endDate', { endDate })
-      .andWhere(
-        '(assignment.effective_to IS NULL OR assignment.effective_to >= :startDate)',
-        {
-          startDate,
-        },
-      )
-      .getRawMany<{ employeeId: string }>();
-
-    const shiftScheduleRows = await this.shiftScheduleRepository
-      .createQueryBuilder('schedule')
-      .select('DISTINCT schedule.employee_id', 'employeeId')
-      .where('schedule.company_id = :companyId', { companyId })
-      .andWhere('schedule.effective_from <= :endDate', { endDate })
-      .andWhere(
-        '(schedule.effective_to IS NULL OR schedule.effective_to >= :startDate)',
-        {
-          startDate,
-        },
-      )
-      .getRawMany<{ employeeId: string }>();
-
-    const mobilePunchRows = await this.mobilePunchRepository
-      .createQueryBuilder('punch')
-      .select('DISTINCT punch.employee_id', 'employeeId')
-      .where('punch.company_id = :companyId', { companyId })
-      .andWhere('punch.attendance_date >= :startDate', { startDate })
-      .andWhere('punch.attendance_date <= :endDate', { endDate })
-      .andWhere('punch.validation_status IN (:...statuses)', {
-        statuses: [
-          AttendancePunchValidationStatusEnum.APPROVED,
-          AttendancePunchValidationStatusEnum.OVERRIDE_APPROVED,
-        ],
-      })
-      .getRawMany<{ employeeId: string }>();
-
-    const employeeIds = new Set<number>();
-    for (const row of [
-      ...eventRows,
-      ...timetableRows,
-      ...shiftAssignmentRows,
-      ...shiftScheduleRows,
-      ...mobilePunchRows,
-    ]) {
-      const value = Number(row.employeeId);
-      if (Number.isInteger(value) && value > 0) {
-        employeeIds.add(value);
-      }
-    }
-
-    const defaultTimetable = await this.timetableRepository.findOne({
-      where: {
-        companyId,
-        isDefault: true,
-        status: TimetableStatusEnum.ACTIVE,
-      },
-      select: { id: true },
-    });
-    if (defaultTimetable) {
-      const employeeRows = await this.employeeRepository
-        .createQueryBuilder('employee')
-        .innerJoin('employee.company_user', 'companyUser')
-        .select('employee.id', 'employeeId')
-        .where('companyUser.company_id = :companyId', { companyId })
-        .andWhere(
-          '(employee.exit_date IS NULL OR employee.exit_date >= :startDate)',
-          { startDate },
-        )
-        .getRawMany<{ employeeId: string }>();
-
-      for (const row of employeeRows) {
-        const value = Number(row.employeeId);
-        if (Number.isInteger(value) && value > 0) {
-          employeeIds.add(value);
-        }
-      }
-    }
-
-    return this.filterExistingEmployeeIds(companyId, [...employeeIds]);
+        `EXISTS (
+        SELECT 1 FROM generate_series(CAST(:startDate AS date),CAST(:endDate AS date),'1 day') work(day)
+        CROSS JOIN LATERAL workforce_employment_on(employee.company_id,employee.id,work.day::date) employment
+        WHERE (employment.employment_status = :active OR employment.exit_date >= work.day::date)
+          AND (employment.hire_date IS NULL OR employment.hire_date <= work.day::date)
+          AND (employment.exit_date IS NULL OR employment.exit_date >= work.day::date)
+      )`,
+        { startDate, endDate, active: EmploymentStatusEnum.ACTIVE },
+      );
   }
 
   private async filterExistingEmployeeIds(
@@ -2044,10 +2375,9 @@ export class AttendanceDailySummaryService {
 
     const rows = await this.employeeRepository
       .createQueryBuilder('employee')
-      .innerJoin('employee.company_user', 'companyUser')
       .select('employee.id', 'employeeId')
       .where('employee.id IN (:...employeeIds)', { employeeIds: uniqueIds })
-      .andWhere('companyUser.company_id = :companyId', { companyId })
+      .andWhere('employee.company_id = :companyId', { companyId })
       .getRawMany<{ employeeId: string }>();
 
     return rows
@@ -2060,6 +2390,21 @@ export class AttendanceDailySummaryService {
     payload: Partial<AttendanceDailySummary>,
     existing: AttendanceDailySummary | null,
   ): Promise<AttendanceDailySummary> {
+    if (existing) {
+      const existingValues = Object.fromEntries(
+        (Object.keys(payload) as (keyof AttendanceDailySummary)[]).map(
+          (key) => [key, existing[key]],
+        ),
+      );
+      if (
+        isDeepStrictEqual(
+          JSON.parse(JSON.stringify(existingValues)),
+          JSON.parse(JSON.stringify(payload)),
+        )
+      ) {
+        return existing;
+      }
+    }
     // The method is called with its repository receiver below.
     // eslint-disable-next-line @typescript-eslint/unbound-method
     const upsertFn = (
@@ -2235,22 +2580,86 @@ export class AttendanceDailySummaryService {
     };
   }
 
-  private hasAttendanceProcessingWindowEnded(
+  private attendanceProcessingClosesAt(
     schedule: ResolvedAttendanceSchedule,
-    now = new Date(),
-  ): boolean {
-    if (!schedule.scheduleEndAt) return false;
-    const processingWindowEnd = new Date(
-      schedule.scheduleEndAt.getTime() +
-        this.postShiftWindowHours * 60 * 60 * 1000,
+    hasPunch: boolean,
+  ): number | null {
+    if (!schedule.scheduleEndAt) return null;
+    const shiftEnd = schedule.scheduleEndAt.getTime();
+    const latestEnd =
+      shiftEnd +
+      Math.max(
+        0,
+        (schedule.flexibleStartTo?.getTime() ?? 0) -
+          (schedule.scheduleStartAt?.getTime() ?? 0),
+      );
+    if (!hasPunch) {
+      const absenceThreshold = schedule.autoAbsentIfNoCheckin
+        ? this.configuredAbsenceThreshold(
+            schedule,
+            schedule.flexibleStartTo ?? schedule.scheduleStartAt,
+          )
+        : null;
+      if (absenceThreshold !== null) return absenceThreshold;
+      return latestEnd + (schedule.noShowGraceMinutes ?? 0) * 60_000;
+    }
+    const lastSession = schedule.shiftSessions?.at(-1);
+    const checkoutWindow = attendancePunchWindow(
+      {
+        ...schedule,
+        punchWindows: lastSession?.punchWindows ?? schedule.punchWindows,
+      },
+      'OUT',
     );
-    return now.getTime() > processingWindowEnd.getTime();
+    return Math.max(
+      latestEnd,
+      checkoutWindow.closesAt ??
+        latestEnd +
+          (schedule.missingCheckoutGraceMinutes ?? schedule.graceOutMinutes) *
+            60_000,
+    );
+  }
+
+  private configuredAbsenceThreshold(
+    schedule: ResolvedAttendanceSchedule,
+    startAt = schedule.scheduleStartAt,
+  ): number | null {
+    if (!startAt || schedule.absentAfterMinutes <= 0) return null;
+    return (
+      startAt.getTime() +
+      (schedule.graceInMinutes + schedule.absentAfterMinutes) * 60_000
+    );
+  }
+
+  private async hasPendingAttendanceReview(
+    companyId: number,
+    employeeId: number,
+    date: string,
+    schedule: ResolvedAttendanceSchedule,
+  ): Promise<boolean> {
+    const window = this.buildEventWindow(schedule, date);
+    const rows = await this.transactionManager?.query<{ pending: boolean }[]>(
+      `SELECT EXISTS (
+         SELECT 1 FROM attendance_mobile_punches WHERE company_id = $1 AND employee_id = $2
+           AND attendance_date = $3 AND validation_status = 'PENDING_OVERRIDE'
+         UNION ALL
+         SELECT 1 FROM attendance_correction_requests WHERE company_id = $1 AND employee_id = $2
+           AND attendance_date = $3 AND status IN ('submitted','pending_manager_approval','pending_hr_approval','returned_for_correction')
+         UNION ALL
+         SELECT 1 FROM hikvision_attendance_logs WHERE company_id = $1 AND employee_id = $2
+           AND event_time BETWEEN $4::timestamp AND $5::timestamp AND processing_status IN ('PENDING','FAILED')
+       ) AS pending`,
+      [companyId, employeeId, date, window?.start ?? null, window?.end ?? null],
+    );
+    return rows?.[0]?.pending === true;
   }
 
   private async resolveScheduledBreakMinutes(
     schedule: ResolvedAttendanceSchedule,
     attendanceDate: string,
   ): Promise<number> {
+    if (schedule.unpaidBreakMinutes !== undefined)
+      return schedule.unpaidBreakMinutes;
     if (schedule.shiftId) {
       const breaks = await this.shiftBreakRepository.find({
         where: { shiftId: schedule.shiftId },
@@ -2277,6 +2686,92 @@ export class AttendanceDailySummaryService {
     return 0;
   }
 
+  private prepareIndependentShiftPunches(
+    events: AttendanceEventPoint[],
+    schedule: ResolvedAttendanceSchedule,
+    required: AttendanceInterval[],
+  ): PreparedPunchAnalysis {
+    const sessions = schedule.shiftSessions!;
+    const boundaries = sessions
+      .slice(1)
+      .map(
+        (session, index) =>
+          (sessions[index].endAt.getTime() + session.startAt.getTime()) / 2,
+      );
+    const analyses = sessions.map((session, index) => {
+      const segmentEvents = events.filter(({ eventTime, direction }) => {
+        const time = eventTime.getTime();
+        const incoming = direction === AttendanceProcessedEventDirectionEnum.IN;
+        const previous = boundaries[index - 1] ?? -Infinity;
+        const next = boundaries[index] ?? Infinity;
+        return (
+          (time > previous || (time === previous && incoming)) &&
+          (time < next || (time === next && !incoming))
+        );
+      });
+      return this.preparePunches(segmentEvents, {
+        ...schedule,
+        shiftSessions: undefined,
+        scheduleStartAt: session.startAt,
+        scheduleEndAt: session.endAt,
+        workingIntervals: session.workingIntervals,
+        punchWindows: session.punchWindows,
+      });
+    });
+    const validTime = analyses.flatMap(({ checkInAt, checkOutAt }) =>
+      checkInAt && checkOutAt && checkInAt < checkOutAt
+        ? [{ startAt: checkInAt, endAt: checkOutAt }]
+        : [],
+    );
+    const checkInAt =
+      analyses.find((item) => item.checkInAt)?.checkInAt ?? null;
+    const checkOutAt =
+      analyses.findLast((item) => item.checkOutAt)?.checkOutAt ?? null;
+    const breaks = analyses.flatMap((item) => item.breakIntervals ?? []);
+    if (checkInAt && checkOutAt && checkInAt < checkOutAt) {
+      breaks.push(
+        ...subtractAttendanceIntervals(
+          [{ startAt: checkInAt, endAt: checkOutAt }],
+          validTime,
+        ),
+      );
+    }
+    const incompleteShiftSessions = events.length
+      ? analyses.filter(
+          (item, index) =>
+            (!item.checkInAt ||
+              (!item.checkOutAt && schedule.requiresCheckout)) &&
+            required.some(
+              (interval) =>
+                interval.startAt < sessions[index].endAt &&
+                sessions[index].startAt < interval.endAt,
+            ),
+        ).length
+      : 0;
+    return {
+      effectivePunches: analyses.flatMap((item) => item.effectivePunches),
+      duplicatePunches: analyses.flatMap((item) => item.duplicatePunches),
+      invalidPunches: analyses.flatMap((item) => item.invalidPunches),
+      checkInAt,
+      checkOutAt,
+      breakIntervals: breaks,
+      breakMinutes: analyses.reduce(
+        (minutes, item) => minutes + item.breakMinutes,
+        0,
+      ),
+      hasSameTimeCheckInOut: analyses.some(
+        (item) => item.hasSameTimeCheckInOut,
+      ),
+      usedDirectionAwarePairing: analyses.some(
+        (item) => item.usedDirectionAwarePairing,
+      ),
+      missingPunchCount:
+        analyses.reduce((count, item) => count + item.missingPunchCount, 0) +
+        incompleteShiftSessions,
+      incompleteShiftSessions,
+    };
+  }
+
   private preparePunches(
     events: AttendanceEventPoint[],
     schedule: ResolvedAttendanceSchedule,
@@ -2290,6 +2785,14 @@ export class AttendanceDailySummaryService {
     );
 
     for (const event of sortedEvents) {
+      if (
+        (event.direction === AttendanceProcessedEventDirectionEnum.IN ||
+          event.direction === AttendanceProcessedEventDirectionEnum.OUT) &&
+        !isAttendancePunchInWindow(schedule, event.direction, event.eventTime)
+      ) {
+        invalidPunches.push(event);
+        continue;
+      }
       const previous = effectivePunches[effectivePunches.length - 1] ?? null;
 
       if (
@@ -2374,7 +2877,7 @@ export class AttendanceDailySummaryService {
       checkOutAt = null;
     }
 
-    const breakMinutes = this.calculateBreakMinutesFromDirectedPunches(
+    const breakIntervals = this.getDirectedBreakIntervals(
       effectivePunches,
       checkInAt,
       checkOutAt,
@@ -2388,7 +2891,8 @@ export class AttendanceDailySummaryService {
       invalidPunches,
       checkInAt,
       checkOutAt,
-      breakMinutes,
+      breakMinutes: this.sumBreakMinutes(breakIntervals),
+      breakIntervals,
       hasSameTimeCheckInOut,
       usedDirectionAwarePairing: true,
       missingPunchCount,
@@ -2429,7 +2933,7 @@ export class AttendanceDailySummaryService {
       }
     }
 
-    let breakMinutes = 0;
+    const breakIntervals: AttendanceInterval[] = [];
     const internalPunches =
       effectivePunches.length > 2 ? effectivePunches.slice(1, -1) : [];
 
@@ -2442,9 +2946,10 @@ export class AttendanceDailySummaryService {
         continue;
       }
 
-      breakMinutes += Math.floor(
-        (breakEnd.eventTime.getTime() - breakStart.eventTime.getTime()) / 60000,
-      );
+      breakIntervals.push({
+        startAt: breakStart.eventTime,
+        endAt: breakEnd.eventTime,
+      });
     }
 
     if (internalPunches.length % 2 === 1) {
@@ -2459,20 +2964,21 @@ export class AttendanceDailySummaryService {
       invalidPunches,
       checkInAt,
       checkOutAt,
-      breakMinutes,
+      breakMinutes: this.sumBreakMinutes(breakIntervals),
+      breakIntervals,
       hasSameTimeCheckInOut,
       usedDirectionAwarePairing: false,
       missingPunchCount,
     };
   }
 
-  private calculateBreakMinutesFromDirectedPunches(
+  private getDirectedBreakIntervals(
     punches: AttendanceEventPoint[],
     checkInAt: Date | null,
     checkOutAt: Date | null,
-  ): number {
+  ): AttendanceInterval[] {
     if (!checkInAt || !checkOutAt) {
-      return 0;
+      return [];
     }
 
     const internalPunches = punches.filter(
@@ -2481,7 +2987,7 @@ export class AttendanceDailySummaryService {
         event.eventTime.getTime() < checkOutAt.getTime(),
     );
 
-    let breakMinutes = 0;
+    const intervals: AttendanceInterval[] = [];
     let breakStart: AttendanceEventPoint | null = null;
 
     for (const punch of internalPunches) {
@@ -2502,14 +3008,24 @@ export class AttendanceDailySummaryService {
         endsBreak &&
         punch.eventTime.getTime() > breakStart.eventTime.getTime()
       ) {
-        breakMinutes += Math.floor(
-          (punch.eventTime.getTime() - breakStart.eventTime.getTime()) / 60000,
-        );
+        intervals.push({
+          startAt: breakStart.eventTime,
+          endAt: punch.eventTime,
+        });
         breakStart = null;
       }
     }
 
-    return Math.max(0, breakMinutes);
+    return intervals;
+  }
+
+  private sumBreakMinutes(intervals: AttendanceInterval[]): number {
+    return intervals.reduce(
+      (total, item) =>
+        total +
+        Math.floor((item.endAt.getTime() - item.startAt.getTime()) / 60_000),
+      0,
+    );
   }
 
   private mapMobilePunchDirection(
@@ -2569,6 +3085,7 @@ export class AttendanceDailySummaryService {
     input: SummaryCalculationInput,
   ): SummaryCalculationResult {
     const {
+      cutoffPassed,
       schedule,
       checkInAt,
       checkOutAt,
@@ -2593,7 +3110,7 @@ export class AttendanceDailySummaryService {
       !schedule.isHoliday &&
       !schedule.isOffDay;
 
-    let attendanceStatus = AttendanceDailyStatusEnum.ABSENT;
+    let attendanceStatus = AttendanceDailyStatusEnum.PENDING;
     const remarks: AttendanceDailyRemarkEnum[] = [];
     let lateMinutes = 0;
     let earlyDepartureMinutes = 0;
@@ -2623,8 +3140,6 @@ export class AttendanceDailySummaryService {
       // ── Priority 4: Off day ──────────────────────────────────────────────────
     } else if (schedule.isOffDay) {
       attendanceStatus = AttendanceDailyStatusEnum.OFF_DAY;
-
-      // ── Priority 5: No usable schedule when schedule was expected ────────────
     } else if (noScheduleFound) {
       attendanceStatus = AttendanceDailyStatusEnum.NO_SHIFT_SCHEDULE;
 
@@ -2639,7 +3154,7 @@ export class AttendanceDailySummaryService {
       eventCount === 0 &&
       hasScheduleExpectation &&
       schedule.autoAbsentIfNoCheckin &&
-      this.hasAttendanceProcessingWindowEnded(schedule)
+      cutoffPassed
     ) {
       attendanceStatus = AttendanceDailyStatusEnum.ABSENT;
       remarks.push(
@@ -2648,15 +3163,9 @@ export class AttendanceDailySummaryService {
 
       // ── Priority 8+: At least one valid check-in punch ───────────────────────
     } else if (checkInAt) {
-      if (!checkOutAt && schedule.requiresCheckout) {
-        // Only flag MISSING_CHECK_OUT after the shift end time has passed.
-        // Before the shift ends the employee may still be working — keep PRESENT.
-        const shiftHasEnded =
-          !schedule.scheduleEndAt || new Date() > schedule.scheduleEndAt;
-        if (shiftHasEnded) {
-          remarks.push(AttendanceDailyRemarkEnum.MISSING_CHECK_OUT);
-          remarks.push(AttendanceDailyRemarkEnum.MANUAL_REVIEW_REQUIRED);
-        }
+      if (!checkOutAt && schedule.requiresCheckout && cutoffPassed) {
+        remarks.push(AttendanceDailyRemarkEnum.MISSING_CHECK_OUT);
+        remarks.push(AttendanceDailyRemarkEnum.MANUAL_REVIEW_REQUIRED);
       }
       attendanceStatus = AttendanceDailyStatusEnum.PRESENT;
     }
@@ -2669,24 +3178,45 @@ export class AttendanceDailySummaryService {
       workMinutes = Math.max(0, grossMinutes - Math.max(0, breakMinutes));
     }
 
+    const useWorkedThresholds = Boolean(
+      checkInAt &&
+      checkOutAt &&
+      checkOutAt > checkInAt &&
+      (schedule.halfDayWorkMinutes || schedule.fullDayWorkMinutes),
+    );
+    if (
+      useWorkedThresholds &&
+      attendanceStatus === AttendanceDailyStatusEnum.PRESENT
+    ) {
+      if (workMinutes < (schedule.halfDayWorkMinutes ?? 0)) {
+        attendanceStatus = AttendanceDailyStatusEnum.ABSENT;
+      } else if (workMinutes < (schedule.fullDayWorkMinutes ?? 0)) {
+        attendanceStatus = AttendanceDailyStatusEnum.HALF_DAY;
+      }
+    }
+
     // ── Late / half-day / absent threshold checks ────────────────────────────
     if (!coveredByDuty && checkInAt && schedule.scheduleStartAt) {
       const baseline =
         schedule.scheduleStartAt.getTime() + schedule.graceInMinutes * 60000;
-      const lateThreshold = baseline + schedule.lateAfterMinutes * 60000;
+      const scheduleStart = schedule.scheduleStartAt.getTime();
+      const lateThreshold =
+        scheduleStart +
+        Math.max(0, schedule.graceInMinutes, schedule.lateAfterMinutes) * 60000;
       const halfDayThreshold = baseline + schedule.halfDayAfterMinutes * 60000;
-      const absentThreshold = baseline + schedule.absentAfterMinutes * 60000;
+      const absentThreshold = this.configuredAbsenceThreshold(schedule);
 
       if (
-        schedule.lateAfterMinutes > 0 &&
+        (schedule.lateAfterMinutes > 0 || schedule.graceInMinutes > 0) &&
         checkInAt.getTime() > lateThreshold
       ) {
-        lateMinutes = Math.floor((checkInAt.getTime() - lateThreshold) / 60000);
+        lateMinutes = Math.floor((checkInAt.getTime() - scheduleStart) / 60000);
       }
 
       // Absent-by-lateness overrides PRESENT
       if (
-        schedule.absentAfterMinutes > 0 &&
+        !useWorkedThresholds &&
+        absentThreshold !== null &&
         checkInAt.getTime() > absentThreshold &&
         !hasApprovedLeave &&
         !schedule.isHoliday &&
@@ -2696,6 +3226,7 @@ export class AttendanceDailySummaryService {
 
         // Half-day overrides PRESENT only
       } else if (
+        !useWorkedThresholds &&
         schedule.halfDayAfterMinutes > 0 &&
         checkInAt.getTime() > halfDayThreshold &&
         attendanceStatus === AttendanceDailyStatusEnum.PRESENT
@@ -2755,6 +3286,7 @@ export class AttendanceDailySummaryService {
       overtimeMinutes = Math.min(overtimeMinutes, schedule.maxOvertimeMinutes);
     }
 
+    const actualWorkedMinutes = workMinutes;
     workMinutes = this.applyRounding(workMinutes, schedule.roundingMode);
     overtimeMinutes = this.applyRounding(
       overtimeMinutes,
@@ -2804,6 +3336,7 @@ export class AttendanceDailySummaryService {
 
     if (
       missingPunchCount > schedule.maxMissingPunchAllowed &&
+      (cutoffPassed || !!checkOutAt) &&
       attendanceStatus !== AttendanceDailyStatusEnum.ABSENT &&
       attendanceStatus !== AttendanceDailyStatusEnum.HOLIDAY &&
       attendanceStatus !== AttendanceDailyStatusEnum.OFF_DAY &&
@@ -2855,6 +3388,7 @@ export class AttendanceDailySummaryService {
       workMinutes,
       overtimeMinutes,
       flags: {
+        actualWorkedMinutes,
         hasApprovedLeave,
         leaveStatus,
         hasApprovedBusinessTrip:
@@ -2955,6 +3489,7 @@ export class AttendanceDailySummaryService {
     };
 
     const recalculated = this.calculateSummaryValues({
+      cutoffPassed: context.cutoffPassed,
       schedule,
       checkInAt: adjustedPunches.checkInAt,
       checkOutAt: adjustedPunches.checkOutAt,
@@ -3028,6 +3563,7 @@ export class AttendanceDailySummaryService {
     schedule: ResolvedAttendanceSchedule;
     hasScheduleExpectation: boolean;
     noScheduleFound: boolean;
+    cutoffPassed: boolean;
   }) {
     const drafts: Array<{
       companyId: number;
@@ -3053,10 +3589,11 @@ export class AttendanceDailySummaryService {
         employeeNo: input.employeeNo,
         exceptionType: AttendanceExceptionTypeEnum.NO_SCHEDULE_FOUND,
         message:
-          'Employee had attendance activity or a schedule expectation but no usable schedule could be resolved.',
+          'No usable work schedule could be resolved for this employee and date.',
         metadata: {
           schedule_source: input.schedule.source,
           has_schedule_expectation: input.hasScheduleExpectation,
+          configuration_issue: input.schedule.remarks ?? null,
         },
       });
     }
@@ -3126,6 +3663,7 @@ export class AttendanceDailySummaryService {
 
     if (
       !input.coveredByDuty &&
+      input.cutoffPassed &&
       input.punchAnalysis.checkInAt &&
       !input.punchAnalysis.checkOutAt &&
       input.schedule.requiresCheckout
@@ -3145,87 +3683,6 @@ export class AttendanceDailySummaryService {
     }
 
     return drafts;
-  }
-
-  private async hasScheduleExpectation(
-    companyId: number,
-    employeeId: number,
-    attendanceDate: string,
-  ): Promise<boolean> {
-    const [
-      shiftSchedule,
-      shiftAssignment,
-      timetableAssignment,
-      defaultTimetable,
-    ] = await Promise.all([
-      this.shiftScheduleRepository
-        .createQueryBuilder('schedule')
-        .select(['schedule.id', 'schedule.isOffDay'])
-        .where('schedule.company_id = :companyId', { companyId })
-        .andWhere('schedule.employee_id = :employeeId', { employeeId })
-        .andWhere('schedule.effective_from <= :attendanceDate', {
-          attendanceDate,
-        })
-        .andWhere(
-          '(schedule.effective_to IS NULL OR schedule.effective_to >= :attendanceDate)',
-          {
-            attendanceDate,
-          },
-        )
-        .orderBy('schedule.effectiveFrom', 'DESC')
-        .addOrderBy('schedule.scheduleDate', 'DESC')
-        .getOne(),
-      this.shiftAssignmentRepository
-        .createQueryBuilder('assignment')
-        .select(['assignment.id'])
-        .where('assignment.company_id = :companyId', { companyId })
-        .andWhere('assignment.employee_id = :employeeId', { employeeId })
-        .andWhere('assignment.status = :status', {
-          status: ShiftAssignmentStatusEnum.ACTIVE,
-        })
-        .andWhere('assignment.effective_from <= :attendanceDate', {
-          attendanceDate,
-        })
-        .andWhere(
-          '(assignment.effective_to IS NULL OR assignment.effective_to >= :attendanceDate)',
-          {
-            attendanceDate,
-          },
-        )
-        .getOne(),
-      this.employeeTimetableRepository
-        .createQueryBuilder('assignment')
-        .select(['assignment.id'])
-        .where('assignment.company_id = :companyId', { companyId })
-        .andWhere('assignment.employee_id = :employeeId', { employeeId })
-        .andWhere('assignment.status = :status', {
-          status: EmployeeTimetableStatusEnum.ACTIVE,
-        })
-        .andWhere('assignment.effective_from <= :attendanceDate', {
-          attendanceDate,
-        })
-        .andWhere(
-          '(assignment.effective_to IS NULL OR assignment.effective_to >= :attendanceDate)',
-          {
-            attendanceDate,
-          },
-        )
-        .getOne(),
-      this.timetableRepository.findOne({
-        where: {
-          companyId,
-          isDefault: true,
-          status: TimetableStatusEnum.ACTIVE,
-        },
-        select: { id: true },
-      }),
-    ]);
-
-    if (shiftSchedule) {
-      return !shiftSchedule.isOffDay;
-    }
-
-    return !!shiftAssignment || !!timetableAssignment || !!defaultTimetable;
   }
 
   private async findActiveAdjustment(
@@ -3255,6 +3712,525 @@ export class AttendanceDailySummaryService {
    *   - code contains ANNUAL / CASUAL / EARNED → ANNUAL_LEAVE
    *   - anything else                          → LEAVE
    */
+  private async loadPlanningEvidence(
+    companyId: number,
+    employeeId: number,
+    date: string,
+    schedule: ResolvedAttendanceSchedule,
+  ) {
+    return Promise.all([
+      this.resolveApprovedLeave(companyId, employeeId, date),
+      findApprovedFullDayDuty(
+        this.officialDutyRepository,
+        companyId,
+        employeeId,
+        date,
+      ),
+      this.resolveScheduledBreakMinutes(schedule, date),
+    ] as const);
+  }
+
+  private async resolvePlanObligation(
+    companyId: number,
+    employeeId: number,
+    normalizedAttendanceDate: string,
+    schedule: ResolvedAttendanceSchedule,
+    approvedLeave: Awaited<
+      ReturnType<AttendanceDailySummaryService['resolveApprovedLeave']>
+    >,
+    approvedDuty: Awaited<ReturnType<typeof findApprovedFullDayDuty>>,
+    scheduledBreakMinutes: number,
+    arrival?: Date | null,
+  ) {
+    let leaveStatus = approvedLeave.status;
+
+    const partial = approvedLeave.partial;
+    let expectedBreakMinutes = scheduledBreakMinutes;
+    let authorizedMinutes = 0;
+    let leaveInterval: [number, number] | null = null;
+    const excusedIntervals: AttendanceInterval[] = [];
+    if (
+      partial &&
+      schedule.scheduleStartAt &&
+      schedule.scheduleEndAt &&
+      !schedule.isHoliday &&
+      !schedule.isOffDay
+    ) {
+      const start = schedule.scheduleStartAt.getTime();
+      const end = schedule.scheduleEndAt.getTime();
+      const net =
+        schedule.expectedWorkMinutes ??
+        Math.max(0, (end - start) / 60_000 - scheduledBreakMinutes);
+      const [from, to] = attendanceLeaveInterval(
+        partial,
+        start,
+        end,
+        normalizedAttendanceDate,
+        schedule.timezone,
+      );
+      if (to > from) {
+        leaveInterval = [from, to];
+        excusedIntervals.push({ startAt: new Date(from), endAt: new Date(to) });
+        authorizedMinutes = Math.min(
+          net,
+          partial.duration_type === LeaveDurationTypeEnum.HALF_DAY
+            ? Math.floor(net / 2)
+            : schedule.workingIntervals?.length
+              ? coveredIntervalMinutes(
+                  schedule.workingIntervals,
+                  new Date(from),
+                  new Date(to),
+                )
+              : Math.floor((to - from) / 60_000),
+        );
+        if (net > 0 && authorizedMinutes >= net) {
+          leaveStatus = this.mapLeaveTypeToStatus(
+            partial.leave_type?.code ?? null,
+            partial.leave_type?.is_paid ?? null,
+          );
+        }
+        expectedBreakMinutes =
+          partial.duration_type === LeaveDurationTypeEnum.HALF_DAY
+            ? Math.ceil(scheduledBreakMinutes / 2)
+            : scheduledBreakMinutes;
+        schedule = {
+          ...schedule,
+          scheduleStartAt:
+            from === start ? new Date(to) : schedule.scheduleStartAt,
+          scheduleEndAt: to === end ? new Date(from) : schedule.scheduleEndAt,
+          expectedWorkMinutes: Math.max(0, net - authorizedMinutes),
+          fullDayWorkMinutes: Math.max(
+            0,
+            (schedule.fullDayWorkMinutes ?? net) - authorizedMinutes,
+          ),
+          halfDayWorkMinutes: Math.max(
+            0,
+            (schedule.halfDayWorkMinutes ?? 0) - authorizedMinutes,
+          ),
+          flexibleStartFrom: undefined,
+          flexibleStartTo: undefined,
+        };
+      }
+    }
+    if (
+      arrival &&
+      schedule.scheduleStartAt &&
+      schedule.scheduleEndAt &&
+      schedule.flexibleStartFrom &&
+      schedule.flexibleStartTo
+    ) {
+      const start = Math.max(
+        schedule.flexibleStartFrom.getTime(),
+        Math.min(schedule.flexibleStartTo.getTime(), arrival.getTime()),
+      );
+      const delta = start - schedule.scheduleStartAt.getTime();
+      schedule = {
+        ...schedule,
+        scheduleStartAt: new Date(start),
+        scheduleEndAt: new Date(schedule.scheduleEndAt.getTime() + delta),
+        workingIntervals: schedule.workingIntervals?.map(
+          ({ startAt, endAt }) => ({
+            startAt: new Date(startAt.getTime() + delta),
+            endAt: new Date(endAt.getTime() + delta),
+          }),
+        ),
+      };
+    }
+    let partialDutyMinutes = 0;
+    if (
+      !approvedDuty &&
+      !leaveStatus &&
+      !schedule.isHoliday &&
+      !schedule.isOffDay &&
+      schedule.scheduleStartAt &&
+      schedule.scheduleEndAt
+    ) {
+      const approvedActivities = await this.officialDutyRepository
+        .createQueryBuilder('duty')
+        .where(
+          'duty.companyId = :companyId AND duty.employeeId = :employeeId',
+          { companyId, employeeId },
+        )
+        .andWhere(
+          "LOWER(duty.status) = 'approved' AND duty.startDate <= :date AND duty.endDate >= :date",
+          { date: normalizedAttendanceDate },
+        )
+        .andWhere(
+          "duty.activity_type <> 'FIELD_VISIT' AND duty.field_start_at IS NOT NULL AND duty.field_end_at IS NOT NULL",
+        )
+        .getMany();
+      const start = schedule.scheduleStartAt.getTime();
+      const end = schedule.scheduleEndAt.getTime();
+      const intervals = approvedActivities
+        .filter(({ fieldStartAt, fieldEndAt }) => fieldStartAt && fieldEndAt)
+        .map(({ fieldStartAt, fieldEndAt }) => [
+          Math.max(start, fieldStartAt!.getTime()),
+          Math.min(end, fieldEndAt!.getTime()),
+        ])
+        .flatMap(([from, to]) =>
+          leaveInterval
+            ? [
+                [from, Math.min(to, leaveInterval[0])],
+                [Math.max(from, leaveInterval[1]), to],
+              ]
+            : [[from, to]],
+        )
+        .filter(([from, to]) => from < to)
+        .sort(([left], [right]) => left - right);
+      const merged: number[][] = [];
+      for (const interval of intervals) {
+        const previous = merged.at(-1);
+        if (previous && interval[0] <= previous[1])
+          previous[1] = Math.max(previous[1], interval[1]);
+        else merged.push(interval);
+      }
+      if (merged.length) {
+        const net =
+          schedule.expectedWorkMinutes ??
+          Math.max(0, (end - start) / 60_000 - expectedBreakMinutes);
+        const dutyIntervals = merged.map(([from, to]) => ({
+          startAt: new Date(from),
+          endAt: new Date(to),
+        }));
+        excusedIntervals.push(...dutyIntervals);
+        const elapsedDuty = schedule.workingIntervals?.length
+          ? dutyIntervals.reduce(
+              (sum, item) =>
+                sum +
+                coveredIntervalMinutes(
+                  schedule.workingIntervals!,
+                  item.startAt,
+                  item.endAt,
+                ),
+              0,
+            )
+          : coveredIntervalMinutes(
+              dutyIntervals,
+              new Date(start),
+              new Date(end),
+            );
+        partialDutyMinutes = Math.min(net, elapsedDuty);
+        const first = merged[0];
+        const last = merged.at(-1)!;
+        schedule = {
+          ...schedule,
+          scheduleStartAt:
+            first[0] === start ? new Date(first[1]) : schedule.scheduleStartAt,
+          scheduleEndAt:
+            last[1] === end ? new Date(last[0]) : schedule.scheduleEndAt,
+          expectedWorkMinutes: Math.max(0, net - partialDutyMinutes),
+          fullDayWorkMinutes: Math.max(
+            0,
+            (schedule.fullDayWorkMinutes ?? net) - partialDutyMinutes,
+          ),
+          halfDayWorkMinutes: Math.max(
+            0,
+            (schedule.halfDayWorkMinutes ?? 0) - partialDutyMinutes,
+          ),
+        };
+      }
+    }
+    return {
+      schedule,
+      leaveStatus,
+      expectedBreakMinutes,
+      authorizedMinutes,
+      partialDutyMinutes,
+      excusedIntervals,
+      leaveInterval,
+    };
+  }
+
+  private snapshotSchedulePlan(
+    baseSchedule: ResolvedAttendanceSchedule,
+    schedule: ResolvedAttendanceSchedule,
+    scheduledBreakMinutes: number,
+    excusedIntervals: AttendanceInterval[],
+    noScheduleFound: boolean,
+    requiresAttendance: boolean,
+    plan: Pick<
+      Awaited<
+        ReturnType<AttendanceDailySummaryService['resolvePlanObligation']>
+      >,
+      | 'leaveStatus'
+      | 'authorizedMinutes'
+      | 'partialDutyMinutes'
+      | 'leaveInterval'
+    >,
+    fullDayDuty: boolean,
+  ): EmployeeDailySchedule {
+    const scheduledMinutes =
+      baseSchedule.expectedWorkMinutes ??
+      (baseSchedule.scheduleStartAt && baseSchedule.scheduleEndAt
+        ? Math.max(
+            0,
+            Math.floor(
+              (baseSchedule.scheduleEndAt.getTime() -
+                baseSchedule.scheduleStartAt.getTime()) /
+                60_000,
+            ) - scheduledBreakMinutes,
+          )
+        : 0);
+    const plannedIntervals =
+      schedule.workingIntervals ??
+      (schedule.scheduleStartAt && schedule.scheduleEndAt
+        ? [{ startAt: schedule.scheduleStartAt, endAt: schedule.scheduleEndAt }]
+        : []);
+    const obligationIntervals = requiresAttendance
+      ? subtractAttendanceIntervals(plannedIntervals, excusedIntervals)
+      : [];
+    const baseIntervals =
+      baseSchedule.workingIntervals ??
+      (baseSchedule.scheduleStartAt && baseSchedule.scheduleEndAt
+        ? [
+            {
+              startAt: baseSchedule.scheduleStartAt,
+              endAt: baseSchedule.scheduleEndAt,
+            },
+          ]
+        : []);
+    const leave = plan.leaveInterval;
+    const workIntervals =
+      noScheduleFound ||
+      plan.leaveStatus ||
+      baseSchedule.isOffDay ||
+      (baseSchedule.isHoliday && baseSchedule.source !== 'MULTIPLE_SHIFTS')
+        ? []
+        : subtractAttendanceIntervals(
+            baseIntervals,
+            leave
+              ? [{ startAt: new Date(leave[0]), endAt: new Date(leave[1]) }]
+              : [],
+          );
+    return {
+      classification: noScheduleFound
+        ? 'NO_SCHEDULE'
+        : baseSchedule.isHoliday
+          ? 'HOLIDAY'
+          : baseSchedule.isOffDay
+            ? 'OFF_DAY'
+            : 'WORKING_DAY',
+      timezone: baseSchedule.timezone,
+      source: baseSchedule.source,
+      shiftId: baseSchedule.shiftId,
+      workScheduleId: baseSchedule.timetableId,
+      policyId: baseSchedule.policyId ?? null,
+      branchId: baseSchedule.branchId,
+      unpaidBreakMinutes: baseSchedule.unpaidBreakMinutes,
+      configurationVersions: {
+        shift: baseSchedule.shiftVersionId ?? null,
+        workSchedule: baseSchedule.workScheduleVersionId ?? null,
+        policy: baseSchedule.policyVersionId ?? null,
+      },
+      overrideId: baseSchedule.overrideId ?? null,
+      holidayId: baseSchedule.holidayId,
+      holidayName: baseSchedule.holidayName ?? null,
+      effectiveFrom: baseSchedule.effectiveFrom ?? null,
+      effectiveTo: baseSchedule.effectiveTo ?? null,
+      remarks: baseSchedule.remarks ?? null,
+      requiresCheckout: baseSchedule.requiresCheckout,
+      allowOvertime: baseSchedule.allowOvertime,
+      nightShift: baseSchedule.isNightShift,
+      worksOnRestDay: baseSchedule.worksOnRestDay,
+      shiftSessions: baseSchedule.shiftSessions?.map(
+        ({ startAt, endAt, workingIntervals, ...session }) => ({
+          ...session,
+          startsAt: startAt.toISOString(),
+          endsAt: endAt.toISOString(),
+          intervals: workingIntervals.map((interval) => ({
+            startsAt: interval.startAt.toISOString(),
+            endsAt: interval.endAt.toISOString(),
+          })),
+        }),
+      ),
+      availability: baseSchedule.availability?.map(
+        ({ kind, startAt, endAt }) => ({
+          kind,
+          startsAt: startAt.toISOString(),
+          endsAt: endAt.toISOString(),
+        }),
+      ),
+      scheduled: {
+        startsAt: baseSchedule.scheduleStartAt?.toISOString() ?? null,
+        endsAt: baseSchedule.scheduleEndAt?.toISOString() ?? null,
+        workingMinutes: scheduledMinutes,
+        intervals: baseSchedule.workingIntervals?.map(({ startAt, endAt }) => ({
+          startsAt: startAt.toISOString(),
+          endsAt: endAt.toISOString(),
+        })),
+      },
+      attendanceObligation: {
+        startsAt: requiresAttendance
+          ? (schedule.scheduleStartAt?.toISOString() ?? null)
+          : null,
+        endsAt: requiresAttendance
+          ? (schedule.scheduleEndAt?.toISOString() ?? null)
+          : null,
+        workingMinutes: requiresAttendance
+          ? (schedule.expectedWorkMinutes ?? scheduledMinutes)
+          : 0,
+        intervals: obligationIntervals.map(({ startAt, endAt }) => ({
+          startsAt: startAt.toISOString(),
+          endsAt: endAt.toISOString(),
+        })),
+      },
+      plannedWork: {
+        startsAt: workIntervals[0]?.startAt.toISOString() ?? null,
+        endsAt: workIntervals.at(-1)?.endAt.toISOString() ?? null,
+        workingMinutes: workIntervals.length
+          ? Math.max(0, scheduledMinutes - plan.authorizedMinutes)
+          : 0,
+        intervals: workIntervals.map(({ startAt, endAt }) => ({
+          startsAt: startAt.toISOString(),
+          endsAt: endAt.toISOString(),
+        })),
+      },
+      approvedLeaveMinutes: plan.leaveStatus
+        ? scheduledMinutes
+        : plan.authorizedMinutes,
+      officialDutyMinutes: fullDayDuty
+        ? scheduledMinutes
+        : plan.partialDutyMinutes,
+    };
+  }
+
+  private async saveDailyPlan(
+    manager: EntityManager,
+    companyId: number,
+    employeeId: number,
+    date: string,
+    snapshot: EmployeeDailySchedule,
+  ) {
+    await manager.query(
+      `INSERT INTO workforce_daily_plans (company_id,employee_id,attendance_date,schedule_snapshot)
+       VALUES ($1,$2,$3,$4)
+       ON CONFLICT (company_id,employee_id,attendance_date) DO UPDATE
+         SET schedule_snapshot=EXCLUDED.schedule_snapshot,stale=false,generated_at=clock_timestamp()
+       WHERE workforce_daily_plans.stale OR workforce_daily_plans.schedule_snapshot IS DISTINCT FROM EXCLUDED.schedule_snapshot`,
+      [companyId, employeeId, date, snapshot],
+    );
+  }
+
+  async generateUpcomingDailyPlans(limit = 120) {
+    const candidates = await this.dailySummaryRepository.manager.query<
+      {
+        company_id: number;
+        employee_id: number;
+        date: string;
+      }[]
+    >(
+      `WITH company_dates AS MATERIALIZED (
+         SELECT c.id, workforce_company_today(c.id) AS today FROM companies c WHERE c.status='active'
+       )
+       SELECT c.id AS company_id,e.id AS employee_id,work.date::date::text AS date
+       FROM company_dates c JOIN employees e ON e.company_id=c.id
+       CROSS JOIN LATERAL generate_series(c.today,c.today+6,'1 day') work(date)
+       CROSS JOIN LATERAL workforce_employment_on(c.id,e.id,work.date::date) employment
+       LEFT JOIN workforce_daily_plans plan ON plan.company_id=c.id AND plan.employee_id=e.id
+         AND plan.attendance_date=work.date::date
+       WHERE (plan.employee_id IS NULL OR plan.stale)
+         AND (employment.employment_status='active' OR employment.exit_date>=work.date::date)
+         AND (employment.hire_date IS NULL OR employment.hire_date<=work.date::date)
+         AND (employment.exit_date IS NULL OR employment.exit_date>=work.date::date)
+         AND NOT EXISTS (SELECT 1 FROM attendance_periods p WHERE p.company_id=c.id AND p.status='LOCKED'
+           AND work.date::date BETWEEN p.start_date AND p.end_date)
+       ORDER BY work.date,c.id,e.id LIMIT $1`,
+      [limit],
+    );
+    let generated = 0;
+    for (const {
+      company_id: companyId,
+      employee_id: employeeId,
+      date,
+    } of candidates) {
+      const saved = await this.dailySummaryRepository.manager.transaction(
+        async (manager) => {
+          const [employee] = await manager.query<
+            { attendance_exempt_from: string | null }[]
+          >(
+            `SELECT e.attendance_exempt_from::text FROM employees e
+           CROSS JOIN LATERAL workforce_employment_on(e.company_id,e.id,$3::date) employment
+           WHERE e.company_id=$1 AND e.id=$2
+             AND (employment.employment_status='active' OR employment.exit_date>=$3)
+             AND (employment.hire_date IS NULL OR employment.hire_date<=$3)
+             AND (employment.exit_date IS NULL OR employment.exit_date>=$3)
+           FOR UPDATE OF e`,
+            [companyId, employeeId, date],
+          );
+          if (!employee) return false;
+          await manager.query(
+            'SELECT pg_advisory_xact_lock_shared(41951,$1), pg_advisory_xact_lock_shared(41957,$1)',
+            [companyId],
+          );
+          const [period] = await manager.query<{ locked: boolean }[]>(
+            `SELECT EXISTS (
+          SELECT 1 FROM attendance_periods WHERE company_id=$1 AND status='LOCKED' AND $2::date BETWEEN start_date AND end_date
+        ) locked`,
+            [companyId, date],
+          );
+          if (period.locked) return false;
+          const scoped = this.inTransaction(manager);
+          const timezone = await scoped.resolvePreferredTimezone(
+            companyId,
+            employeeId,
+            date,
+          );
+          const base = await this.scheduleResolver.resolveForDate(
+            companyId,
+            employeeId,
+            date,
+            timezone,
+          );
+          const [leave, duty, breaks] = await scoped.loadPlanningEvidence(
+            companyId,
+            employeeId,
+            date,
+            base,
+          );
+          const planned = await scoped.resolvePlanObligation(
+            companyId,
+            employeeId,
+            date,
+            base,
+            leave,
+            duty,
+            breaks,
+          );
+          const working = !base.isHoliday && !base.isOffDay;
+          const missing =
+            base.source === 'NONE' ||
+            (working && (!base.scheduleStartAt || !base.scheduleEndAt));
+          const required =
+            working &&
+            !missing &&
+            !planned.leaveStatus &&
+            !duty &&
+            (!employee.attendance_exempt_from ||
+              date < employee.attendance_exempt_from);
+          await scoped.saveDailyPlan(
+            manager,
+            companyId,
+            employeeId,
+            date,
+            scoped.snapshotSchedulePlan(
+              base,
+              planned.schedule,
+              breaks,
+              planned.excusedIntervals,
+              missing,
+              required,
+              planned,
+              Boolean(duty),
+            ),
+          );
+          return true;
+        },
+      );
+      if (saved) generated++;
+    }
+    return generated;
+  }
+
   private async resolveApprovedLeave(
     companyId: number,
     employeeId: number,
@@ -3262,9 +4238,22 @@ export class AttendanceDailySummaryService {
   ): Promise<{
     status: AttendanceDailyStatusEnum | null;
     typeName: string | null;
+    partial?: LeaveRequest;
   }> {
     const leave = await this.findApprovedLeave(companyId, employeeId, date);
     if (!leave) return { status: null, typeName: null };
+    if (
+      leave.duration_type === LeaveDurationTypeEnum.HALF_DAY ||
+      (leave.duration_type === LeaveDurationTypeEnum.SHORT_LEAVE &&
+        leave.start_time &&
+        leave.end_time)
+    ) {
+      return {
+        status: null,
+        typeName: leave.leave_type?.name ?? null,
+        partial: leave,
+      };
+    }
     return {
       status: this.mapLeaveTypeToStatus(
         leave.leave_type?.code ?? null,

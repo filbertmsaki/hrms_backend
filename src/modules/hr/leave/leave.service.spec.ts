@@ -266,6 +266,7 @@ describe('LeaveService', () => {
       resolveHrApproverMembershipIds: jest.fn().mockResolvedValue([33]),
     };
     leaveDurationCalculatorService = {
+      nextScheduledDay: jest.fn().mockResolvedValue('2026-06-11'),
       calculate: jest.fn().mockResolvedValue({
         totalDays: 1,
         requestedMinutes: null,
@@ -675,6 +676,7 @@ describe('LeaveService', () => {
     let current: LeaveRequest;
     const lockedRepo = {
       findOne: jest.fn(),
+      existsBy: jest.fn().mockResolvedValue(false),
       save: jest.fn((value: unknown) => value),
     };
     const approvals = { find: jest.fn().mockResolvedValue([]) };
@@ -703,7 +705,7 @@ describe('LeaveService', () => {
       dataSource.transaction.mockImplementation(
         (callback: (manager: unknown) => unknown) =>
           callback({
-            query: jest.fn(),
+            query: jest.fn().mockResolvedValue([]),
             getRepository: (entity: unknown) =>
               entity === LeaveRequest
                 ? lockedRepo

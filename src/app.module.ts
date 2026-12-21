@@ -28,6 +28,7 @@ import { SupportModule } from './modules/support/support.module';
 import { DataGovernanceModule } from './modules/data-governance/data-governance.module';
 import { createAppTypeOrmModuleOptions } from './database/typeorm-options';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
+import { CompanyActionGuard } from './common/authorization/company-action.guard';
 import { ConditionalBullModule } from './infrastructure/queues/conditional-bull.module';
 import { UserAwareThrottlerGuard } from './common/guards/user-aware-throttler.guard';
 
@@ -97,6 +98,10 @@ import { UserAwareThrottlerGuard } from './common/guards/user-aware-throttler.gu
     {
       provide: APP_GUARD,
       useClass: UserAwareThrottlerGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: CompanyActionGuard,
     },
   ],
 })

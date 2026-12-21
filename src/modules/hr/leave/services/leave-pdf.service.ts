@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
+import {
+  HR_DOC_A4_MARGINS,
+  HR_DOC_FOOTER_BAND,
+} from '../../../../common/pdf/hr-document-kit';
 
 /**
  * Leave Application Form renderer.
@@ -213,12 +217,8 @@ const TONES: Record<string, Tone> = {
   draft: { fg: '#111111', bg: '#FFFFFF', border: '#111111' },
 };
 
-const A4_FORM_MARGINS = {
-  top: (2 * 72) / 2.54,
-  bottom: (2 * 72) / 2.54,
-  right: (2 * 72) / 2.54,
-  left: (2.5 * 72) / 2.54,
-};
+/** Company standard: 1 inch on every side, footer inside the frame. */
+const A4_FORM_MARGINS = HR_DOC_A4_MARGINS;
 const NOT_RECORDED = 'Not recorded';
 /** Shrink steps tried to keep a non-medical form on one page (80% floor keeps values ≥ 6.8 pt). */
 const ONE_PAGE_SCALES = [0.92, 0.86, 0.8];
@@ -236,6 +236,7 @@ const FINAL_INFO = 0.8;
 const LABEL_SIZE = 7.5;
 const VALUE_SIZE = 8.5;
 const CELL_PAD = 5;
+const COMPACT_GRID_VERTICAL_PAD = 3;
 const ROW_MIN = 18;
 const HEADING_H = 16;
 const SECTION_GAP = 8;
@@ -245,8 +246,8 @@ const SIGNATURE_STRIP = 55;
 const QR_MIN = 66; // ≈ 2.3 cm printed — still reliable for phone cameras.
 const QR_PAD = 6;
 const QR_CAPTION = 14;
-/** Footer band, measured from the bottom margin edge downwards. */
-const FOOTER_OFFSET = 10;
+/** Footer text top, below the body margin; its last line ends on the 1 inch inset. */
+const FOOTER_OFFSET = HR_DOC_FOOTER_BAND - 18;
 
 type Cell = {
   label: string;
@@ -258,6 +259,8 @@ type Row = Cell[]; // one cell = full width, two cells = split row
 
 @Injectable()
 export class LeavePdfService {
+  private readonly compactForms = new WeakSet<PDFKit.PDFDocument>();
+
   /**
    * Non-medical leave forms are kept on one page: when the normal layout
    * spills over, the form is re-rendered slightly smaller. Medical leave
@@ -312,6 +315,7 @@ export class LeavePdfService {
     });
 
     if (scale !== 1) {
+      this.compactForms.add(doc);
       doc.scale(scale);
       doc.on('pageAdded', () => doc.scale(scale));
     }
@@ -777,8 +781,9 @@ export class LeavePdfService {
     fmt: Formatters,
   ): void {
     const { left, width } = this.frame(doc);
-    // The letterhead sits above the 2 cm content margin on page 1 only.
-    const top = 30;
+    // The letterhead starts on the 1 inch top margin (page 1 only); the
+    // margin is in scaled units on a compact form, so physically constant.
+    const top = doc.page.margins.top;
     // Oversized so it still bleeds edge to edge when the form is scaled.
     doc.rect(0, 0, doc.page.width * 2, 6).fill(C.navy);
 
@@ -1376,11 +1381,17 @@ export class LeavePdfService {
     return { labelW: width * GRID_LABEL, half: width / 2 };
   }
 
+  private gridVerticalPadding(doc: PDFKit.PDFDocument): number {
+    return this.compactForms.has(doc) ? COMPACT_GRID_VERTICAL_PAD : CELL_PAD;
+  }
+
   private rowHeight(doc: PDFKit.PDFDocument, row: Row, width: number): number {
     const { labelW, half } = this.gridLayout(width);
     const cellW = row.length === 1 ? width : half;
+    const verticalPad = this.gridVerticalPadding(doc);
+    const minHeight = ROW_MIN - 2 * (CELL_PAD - verticalPad);
     return Math.max(
-      ROW_MIN,
+      minHeight,
       ...row.map((cell) => {
         doc.font('Helvetica-Bold').fontSize(LABEL_SIZE);
         const lh = doc.heightOfString(cell.label, {
@@ -1392,7 +1403,10 @@ export class LeavePdfService {
         const vh = doc.heightOfString(cell.value || ' ', {
           width: cellW - labelW - 2 * CELL_PAD,
         });
-        return Math.max(cell.minHeight ?? 0, Math.max(lh, vh) + 2 * CELL_PAD);
+        return Math.max(
+          cell.minHeight ?? 0,
+          Math.max(lh, vh) + 2 * verticalPad,
+        );
       }),
     );
   }
@@ -1413,6 +1427,7 @@ export class LeavePdfService {
   ): void {
     const { left, width } = this.frame(doc);
     const { labelW, half } = this.gridLayout(width);
+    const verticalPad = this.gridVerticalPadding(doc);
     rows.forEach((row) => {
       const h = this.rowHeight(doc, row, width);
       this.ensureSpace(doc, h);
@@ -1425,7 +1440,7 @@ export class LeavePdfService {
           .font('Helvetica-Bold')
           .fontSize(LABEL_SIZE)
           .fillColor(C.text)
-          .text(cell.label, x + CELL_PAD, y + CELL_PAD, {
+          .text(cell.label, x + CELL_PAD, y + verticalPad, {
             width: labelW - 2 * CELL_PAD,
           });
         const muted = cell.value === NOT_RECORDED;
@@ -1439,7 +1454,7 @@ export class LeavePdfService {
           )
           .fontSize(cell.strong ? 9 : VALUE_SIZE)
           .fillColor(muted ? C.muted : C.ink)
-          .text(cell.value, x + labelW + CELL_PAD, y + CELL_PAD, {
+          .text(cell.value, x + labelW + CELL_PAD, y + verticalPad, {
             width: cellW - labelW - 2 * CELL_PAD,
           });
         this.box(doc, x, y, cellW, h);

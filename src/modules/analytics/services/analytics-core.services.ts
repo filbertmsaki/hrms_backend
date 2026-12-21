@@ -1,5 +1,11 @@
+import { PDF_STANDARD_MARGINS } from '../../../common/pdf/hr-document-kit';
+import {
+  getYtdForCompany,
+  openingBalanceV2,
+} from '../../hr/payroll/opening-balances/payroll-ytd';
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -8,15 +14,30 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import Decimal from 'decimal.js';
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 import { promises as fs } from 'fs';
 import { join } from 'path';
-import { DataSource, IsNull, Repository, type DeepPartial } from 'typeorm';
+import {
+  DataSource,
+  IsNull,
+  LessThan,
+  MoreThan,
+  Raw,
+  Repository,
+  type DeepPartial,
+} from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
+import {
+  authorizeCompanyAction,
+  companyPermissionDecision,
+  resolveActionEmployeeIds,
+  type CompanyActionDecision,
+} from '../../../common/authorization/company-action-authorization';
+import { PAYROLL_RUN_EXPORT } from '../../../common/authorization/company-action-policy';
 import { hasPermission } from '../../../common/utils/permission.util';
 import { EmployeeFinanceMoney } from '../../hr/employee-finance/services/employee-finance-money.util';
 import { EmployeeFinanceLedgerService } from '../../hr/employee-finance/services/employee-finance-core.services';
@@ -65,6 +86,27 @@ import {
   StatutoryReportRunDto,
   UpdateSavedAnalyticsReportDto,
 } from '../dto/analytics.dto';
+import {
+  PAYROLL_REGISTER,
+  payrollReportingPeriod,
+  readPayrollFinancialYearStart,
+  type PayrollReportingPeriod,
+} from './payroll-reporting-period';
+import {
+  groupPayrollResults,
+  PAYROLL_DATASET,
+  payrollDimensions,
+  payrollMeasures,
+  payrollRegisterWhere,
+} from './payroll-report-data';
+import {
+  isStatutoryReportId,
+  loadStatutoryFilingSource,
+  STATUTORY_FILING_SOURCE_POLICY,
+  CONTRIBUTION_FILING_SOURCE_POLICY,
+  statutoryFilingPeriod,
+  statutoryFilingSnapshot,
+} from './statutory-filing-report';
 
 export type AnalyticsSourceDefinition = {
   code: string;
@@ -151,6 +193,7 @@ type AttendanceSummaryRow = {
   attendance_date: SqlDateValue;
   branch_id: number | null;
   attendance_status: string | null;
+  punch_status: string | null;
   work_minutes: number | null;
   late_minutes: number | null;
   check_in_at: SqlDateValue | null;
@@ -333,6 +376,11 @@ function accessibleEmployeeScopeSql(
   if (scope.companyWide) return null;
 
   const alternatives: string[] = [];
+  if (scope.employeeIds?.length) {
+    alternatives.push(
+      `${options.employeeColumn} = ANY(${addParam(params, scope.employeeIds)}::int[])`,
+    );
+  }
   if (scope.actorEmployeeId !== null) {
     alternatives.push(
       `${options.employeeColumn} = ${addParam(params, scope.actorEmployeeId)}`,
@@ -468,7 +516,7 @@ function csvEscape(value: unknown) {
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
-function serializeCsv(rows: Record<string, unknown>[]) {
+function serializeCsv(rows: Record<string, unknown>[], protectText = false) {
   if (!rows.length) return '';
   const columns = Array.from(
     rows.reduce((set, row) => {
@@ -479,7 +527,17 @@ function serializeCsv(rows: Record<string, unknown>[]) {
   return [
     columns.map(csvEscape).join(','),
     ...rows.map((row) =>
-      columns.map((column) => csvEscape(row[column])).join(','),
+      columns
+        .map((column) => {
+          const value = row[column];
+          const riskyText =
+            protectText &&
+            typeof value === 'string' &&
+            /^[\s\uFEFF]*[=+\-@]|^[\t\r\n]/.test(value) &&
+            !/^-?\d+(?:\.\d+)?$/.test(value);
+          return csvEscape(riskyText ? `'${value}` : value);
+        })
+        .join(','),
     ),
   ].join('\n');
 }
@@ -527,7 +585,7 @@ async function serializeXlsx(rows: Record<string, unknown>[]) {
 function serializePdf(rows: Record<string, unknown>[], title: string) {
   return new Promise<Buffer>((resolve, reject) => {
     const document = new PDFDocument({
-      margin: 36,
+      margins: PDF_STANDARD_MARGINS,
       layout: 'landscape',
       size: 'A4',
     });
@@ -580,19 +638,22 @@ function serializePdf(rows: Record<string, unknown>[], title: string) {
     columnGroups.forEach((group, groupIndex) => {
       startColumnGroup(groupIndex, groupIndex > 0);
       printableRows.forEach((row) => {
-        if (document.y > 530) {
+        const line = group
+          .map((column) =>
+            reportCellText(row[column]).replace(/\s+/g, ' ').slice(0, 32),
+          )
+          .join(' | ');
+        document.fontSize(7);
+        // Break before a row that would cross the 1 inch bottom margin, so
+        // the title and column header repeat instead of pdfkit's bare page.
+        const height = document.heightOfString(line, { lineGap: 2 });
+        if (
+          document.y + height >
+          document.page.height - document.page.margins.bottom
+        ) {
           startColumnGroup(groupIndex, true);
         }
-        document
-          .fontSize(7)
-          .text(
-            group
-              .map((column) =>
-                reportCellText(row[column]).replace(/\s+/g, ' ').slice(0, 32),
-              )
-              .join(' | '),
-            { lineGap: 2 },
-          );
+        document.fontSize(7).text(line, { lineGap: 2 });
       });
     });
 
@@ -787,6 +848,16 @@ export class AnalyticsSourceRegistryService {
         ['product_type', 'status'],
         ['outstanding_total'],
       ),
+      {
+        ...source(
+          PAYROLL_DATASET,
+          'Payroll results',
+          'payroll_register',
+          payrollDimensions,
+          payrollMeasures,
+        ),
+        sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
+      },
       source(
         'EMPLOYEE_FINANCE_LEDGER_ENTRIES',
         'Employee finance',
@@ -847,6 +918,23 @@ function source(
 @Injectable()
 export class AnalyticsScopeService {
   constructor(private readonly hrAccessService: HrAccessService) {}
+
+  async resolveForAction(
+    actor: AuthenticatedUser,
+    decision: Omit<CompanyActionDecision, 'action'>,
+    query: AnalyticsQueryDto,
+  ): Promise<AnalyticsResolvedScope> {
+    const scope = {
+      companyId: decision.companyId,
+      employeeIds: await resolveActionEmployeeIds(actor, decision, (scoped) =>
+        this.hrAccessService.getAccessibleEmployeeIds(scoped),
+      ),
+      branchId: query.branch_id ?? null,
+      departmentId: query.department_id ?? null,
+      employeeId: query.employee_id ?? null,
+    };
+    return { ...scope, scopeHash: hash(scope) };
+  }
 
   async resolve(
     actor: AuthenticatedUser,
@@ -1608,7 +1696,14 @@ export class AnalyticsSnapshotService {
         workMinutes: row.work_minutes ?? 0,
         lateMinutes: row.late_minutes ?? 0,
         missingPunchCount:
-          (row.check_in_at ? 0 : 1) + (row.check_out_at ? 0 : 1),
+          row.punch_status === 'MISSING_BOTH'
+            ? 2
+            : row.punch_status === 'MISSING_CHECK_IN' ||
+                row.punch_status === 'MISSING_CHECK_OUT'
+              ? 1
+              : row.punch_status
+                ? 0
+                : (row.check_in_at ? 0 : 1) + (row.check_out_at ? 0 : 1),
         finalizedAt: sqlDateOrNull(row.finalized_at),
         sourceSnapshotHash: hash(row),
         snapshotRunId: run.id,
@@ -1849,7 +1944,12 @@ export class AnalyticsDashboardService {
       metricVersion: 1,
     });
     const cached = this.cacheService.get(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      return {
+        ...cached,
+        ...(await this.payrollDashboard(actor, query, audience)),
+      };
+    }
     const [
       workforce,
       attendance,
@@ -1859,6 +1959,7 @@ export class AnalyticsDashboardService {
       approvals,
       freshness,
       salesField,
+      payroll,
     ] = await Promise.all([
       this.workforce(scope, range),
       this.attendance(scope, range),
@@ -1881,6 +1982,7 @@ export class AnalyticsDashboardService {
             },
           )
         : Promise.resolve(null),
+      this.payrollDashboard(actor, query, audience),
     ]);
     const response = {
       generated_at: new Date().toISOString(),
@@ -1923,7 +2025,91 @@ export class AnalyticsDashboardService {
       sensitivity: AnalyticsSensitivityEnum.CONFIDENTIAL,
     });
     this.cacheService.set(cacheKey, response, undefined, scope.companyId);
-    return response;
+    return { ...response, ...payroll };
+  }
+
+  private async payrollDashboard(
+    actor: AuthenticatedUser,
+    query: AnalyticsQueryDto,
+    audience: string,
+  ) {
+    if (audience !== 'HR' && audience !== 'MANAGEMENT') return {};
+
+    let decision: Omit<CompanyActionDecision, 'action'>;
+    try {
+      decision = companyPermissionDecision(
+        actor,
+        [
+          [`analytics:dashboards-${audience.toLowerCase()}`],
+          ['payroll:runs-read'],
+        ],
+        'company',
+      );
+    } catch (error) {
+      if (error instanceof ForbiddenException) return {};
+      throw error;
+    }
+
+    const [scope, startMonth] = await Promise.all([
+      this.scopeService.resolveForAction(actor, decision, query),
+      readPayrollFinancialYearStart(this.dataSource, decision.companyId),
+    ]);
+    const period = payrollReportingPeriod(startMonth, {
+      payroll_financial_year: query.payroll_financial_year,
+    });
+    const params: unknown[] = [scope.companyId, period.dateFrom, period.dateTo];
+    const conditions = [
+      'p.company_id=$1',
+      'p.period_start BETWEEN $2::date AND $3::date',
+      ...payrollRegisterWhere(params, scope),
+    ];
+    const rows = await queryRows<{
+      all_currencies: number;
+      locked_runs: string;
+      currency: string | null;
+      gross_pay: string;
+      deductions: string;
+      net_pay: string;
+      employer_cost: string;
+    }>(
+      this.dataSource,
+      `SELECT GROUPING(p.currency) AS all_currencies,
+        COUNT(DISTINCT p.source_id) FILTER (WHERE p.source_kind='RUN') AS locked_runs,p.currency,
+        SUM(p.gross_pay)::text AS gross_pay,SUM(p.deductions)::text AS deductions,
+        SUM(p.net_pay)::text AS net_pay,SUM(p.employer_cost)::text AS employer_cost
+        FROM analytics.payroll_register p WHERE ${conditions.join(' AND ')}
+        GROUP BY GROUPING SETS ((),(p.currency)) ORDER BY all_currencies DESC,p.currency`,
+      params,
+    );
+    await this.auditService.log({
+      actor,
+      action: 'analytics.dashboard.payroll_viewed',
+      resourceType: 'DASHBOARD',
+      resourceCode: audience,
+      purpose: query.purpose ?? null,
+      scopeHash: scope.scopeHash,
+      sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
+      metadata: { period },
+    });
+    return {
+      payroll: {
+        period,
+        locked_runs: numberFrom(
+          rows.find((row) => row.all_currencies === 1)?.locked_runs,
+        ),
+        totals_by_currency: rows
+          .filter((row) => row.all_currencies === 0)
+          .map(
+            ({ currency, gross_pay, deductions, net_pay, employer_cost }) => ({
+              currency,
+              gross_pay,
+              deductions,
+              net_pay,
+              employer_cost,
+            }),
+          ),
+      },
+    };
   }
 
   private assertDateRange(dateFrom: string, dateTo: string) {
@@ -2127,7 +2313,8 @@ export class AnalyticsDashboardService {
       `SELECT COUNT(summary.id) AS today_total_records,
         COUNT(*) FILTER (
           WHERE punched.employee_id IS NOT NULL
-            OR lower(summary.attendance_status::text) IN (
+            OR summary.primary_status IN ('PRESENT','HALF_DAY')
+            OR (summary.primary_status IS NULL AND lower(summary.attendance_status::text) IN (
               'present',
               'late',
               'early_departure',
@@ -2136,11 +2323,11 @@ export class AnalyticsDashboardService {
               'half_day',
               'off_day_present',
               'manual_correction'
-            )
+            ))
         ) AS today_present,
         COUNT(*) FILTER (
           WHERE punched.employee_id IS NULL
-            AND lower(summary.attendance_status::text) = 'absent'
+            AND COALESCE(summary.primary_status,summary.attendance_status::text) = 'ABSENT'
         ) AS today_absent
        FROM employees employee
        LEFT JOIN attendance_daily_summaries summary
@@ -2181,16 +2368,18 @@ export class AnalyticsDashboardService {
       this.dataSource,
       `SELECT COUNT(*) AS days,
         COALESCE(SUM(summary.work_minutes), 0) AS work_minutes,
-        COUNT(*) FILTER (WHERE COALESCE(summary.late_minutes, 0) > 0) AS late_days,
+        COUNT(*) FILTER (WHERE summary.arrival_status='LATE'
+          OR (summary.arrival_status IS NULL AND COALESCE(summary.late_minutes, 0) > 0)) AS late_days,
         COUNT(*) FILTER (
-          WHERE lower(summary.attendance_status::text) IN (
+          WHERE summary.punch_status IN ('MISSING_CHECK_IN','MISSING_CHECK_OUT','MISSING_BOTH')
+          OR (summary.punch_status IS NULL AND lower(summary.attendance_status::text) IN (
             'present',
             'late',
             'early_departure',
             'late_and_early_departure',
             'off_day_present'
           )
-          AND (summary.check_in_at IS NULL OR summary.check_out_at IS NULL)
+          AND (summary.check_in_at IS NULL OR summary.check_out_at IS NULL))
         ) AS missing_punch_days
        FROM attendance_daily_summaries summary
        WHERE summary.company_id = $1
@@ -2456,7 +2645,12 @@ export class AnalyticsReportService {
     dto: AnalyticsCustomReportDto,
   ) {
     this.privacyService.assertRawSqlDisabled(dto.filters);
-    const scope = await this.scopeService.resolve(actor, dto);
+    const authorization = this.authorizeCustomDataset(actor, dto.dataset_code);
+    const scope = await this.scopeService.resolveForAction(
+      actor,
+      authorization,
+      dto,
+    );
     const dataset = await this.datasetService.requireDataset(dto.dataset_code);
     const dimensions = dto.dimensions.map((item) => item.trim());
     const measures = dto.measures.map((item) => item.trim());
@@ -2476,18 +2670,39 @@ export class AnalyticsReportService {
         `Unknown measures: ${unknownMeasures.join(', ')}`,
       );
     }
-    const range = defaultRange(dto);
+    const range =
+      dataset.code === PAYROLL_DATASET
+        ? payrollReportingPeriod(
+            await readPayrollFinancialYearStart(
+              this.dataSource,
+              scope.companyId,
+            ),
+            dto,
+          )
+        : defaultRange(dto);
     if (daysBetween(range.dateFrom, range.dateTo) > 1095) {
       throw new BadRequestException(
         'Custom report date range exceeds 1095 days.',
       );
     }
-    const rows = await this.queryDataset(
-      dataset.code,
-      scope,
-      range,
-      dto.limit ?? 1000,
-    );
+    const rows =
+      dataset.code === PAYROLL_DATASET
+        ? await groupPayrollResults(
+            this.dataSource,
+            scope.companyId,
+            range,
+            scope,
+            dimensions,
+            measures,
+            dto.filters,
+            dto.limit ?? 1000,
+          )
+        : await this.queryDataset(
+            dataset.code,
+            scope,
+            range,
+            dto.limit ?? 1000,
+          );
     await this.auditService.log({
       actor,
       action: 'analytics.report.run',
@@ -2496,7 +2711,15 @@ export class AnalyticsReportService {
       purpose: dto.purpose ?? null,
       scopeHash: scope.scopeHash,
       sensitivity: dataset.sensitivity,
-      metadata: { dimensions, measures, row_count: rows.length },
+      metadata: {
+        dimensions,
+        measures,
+        row_count: rows.length,
+        ...(dataset.code === PAYROLL_DATASET && {
+          range,
+          filters: dto.filters,
+        }),
+      },
     });
     return {
       dataset_code: dataset.code,
@@ -2507,6 +2730,40 @@ export class AnalyticsReportService {
       freshness_note:
         'Only approved, finalized, locked, posted, or completed source states are included where applicable.',
     };
+  }
+
+  authorizeCustomDataset(
+    actor: AuthenticatedUser,
+    code: string,
+    forExport = false,
+  ) {
+    const dataset = code.trim().toUpperCase();
+    if (dataset === PAYROLL_DATASET) {
+      return companyPermissionDecision(
+        actor,
+        [
+          ['analytics:reports'],
+          ['payroll:runs-read'],
+          ...(forExport ? [['analytics:exports'], [PAYROLL_RUN_EXPORT]] : []),
+        ],
+        'company',
+      );
+    }
+    // Match the data source actually selected by queryDataset, including its
+    // workforce aggregate for catalog entries without a specialized query.
+    const readPermissions =
+      dataset === 'ATTENDANCE_DAILY_SUMMARIES'
+        ? ['attendance_reports:read', 'attendance_summaries:read']
+        : dataset === 'EMPLOYEE_FINANCE_ACCOUNTS'
+          ? ['employee_finance:reports', 'employee_finance:accounts-read']
+          : ['employee_reports:read', 'employees:read'];
+    const groups = [['analytics:reports'], readPermissions];
+    if (forExport) groups.push(['analytics:exports']);
+    return companyPermissionDecision(
+      actor,
+      groups,
+      forExport ? 'company' : 'employee',
+    );
   }
 
   reportCatalog() {
@@ -2671,6 +2928,11 @@ export class AnalyticsReportService {
             'LEAVE_REQUESTS',
             ['leave_requests:read'],
           ),
+        ]),
+        catalogCategory('Payroll Reports', [
+          catalogReport(PAYROLL_REGISTER, 'Payroll Register', PAYROLL_DATASET, [
+            'payroll:runs-read',
+          ]),
         ]),
         catalogCategory('Field Staff Reports', [
           catalogReport(
@@ -2899,12 +3161,17 @@ export class AnalyticsExportService {
   ) {}
 
   async create(actor: AuthenticatedUser, dto: AnalyticsExportDto) {
-    const companyId = actor.companyId!;
-    const idempotencyKey = dto.idempotency_key ?? hash({ companyId, dto });
+    const { companyId, membershipId } =
+      this.reportService.authorizeCustomDataset(actor, dto.dataset_code, true);
+    const idempotencyKey = hash({ companyId, membershipId, dto });
     const existing = await this.repository.findOne({
-      where: { companyId, idempotencyKey },
+      where: {
+        companyId,
+        requestedByCompanyUserId: membershipId,
+        idempotencyKey,
+      },
     });
-    if (existing) return existing;
+    if (existing && existing.expiresAt > new Date()) return existing;
     const result = await this.reportService.runCustomReport(actor, dto);
     const maxRows = this.configService.get<number>(
       'ANALYTICS_MAX_EXPORT_ROWS',
@@ -2934,7 +3201,7 @@ export class AnalyticsExportService {
         recursive: true,
       },
     );
-    const rows = result.rows as Record<string, unknown>[];
+    const rows = result.rows;
     const fileBuffer =
       outputFormat === 'JSON'
         ? Buffer.from(JSON.stringify(rows, null, 2), 'utf8')
@@ -2942,12 +3209,19 @@ export class AnalyticsExportService {
           ? await serializeXlsx(rows)
           : outputFormat === 'PDF'
             ? await serializePdf(rows, dto.dataset_code)
-            : Buffer.from(serializeCsv(rows), 'utf8');
+            : Buffer.from(
+                serializeCsv(
+                  rows,
+                  dto.dataset_code.trim().toUpperCase() === PAYROLL_DATASET,
+                ),
+                'utf8',
+              );
     await fs.writeFile(absolutePath, fileBuffer);
     return this.repository.save(
       this.repository.create({
+        id: existing?.id,
         companyId,
-        requestedByCompanyUserId: actor.companyMembershipId ?? null,
+        requestedByCompanyUserId: membershipId,
         reportCode: dto.dataset_code,
         outputFormat,
         status: AnalyticsExportStatusEnum.COMPLETED,
@@ -2961,11 +3235,28 @@ export class AnalyticsExportService {
   }
 
   async download(actor: AuthenticatedUser, id: string) {
-    const companyId = actor.companyId!;
+    const { companyId, membershipId } = companyPermissionDecision(
+      actor,
+      [['analytics:reports'], ['analytics:exports']],
+      'company',
+    );
     const exportJob = await this.repository.findOne({
-      where: { id, companyId },
+      where: {
+        id,
+        companyId,
+        requestedByCompanyUserId: membershipId,
+        expiresAt: MoreThan(new Date()),
+      },
     });
     if (!exportJob?.filePath) {
+      throw new NotFoundException('Analytics export was not found');
+    }
+    this.reportService.authorizeCustomDataset(
+      actor,
+      exportJob.reportCode,
+      true,
+    );
+    if (!/^[a-f0-9]{64}$/.test(exportJob.idempotencyKey)) {
       throw new NotFoundException('Analytics export was not found');
     }
     const absolutePath = join(process.cwd(), exportJob.filePath);
@@ -3040,6 +3331,15 @@ export class AnalyticsSavedReportService {
       )
       .orderBy('report.created_at', 'DESC');
 
+    try {
+      this.reportService.authorizeCustomDataset(actor, PAYROLL_DATASET);
+    } catch (error) {
+      if (!(error instanceof ForbiddenException)) throw error;
+      qb.andWhere('report.dataset_code <> :payrollDataset', {
+        payrollDataset: PAYROLL_DATASET,
+      });
+    }
+
     if (query.dataset_code?.trim()) {
       qb.andWhere('report.dataset_code = :datasetCode', {
         datasetCode: query.dataset_code.trim().toUpperCase(),
@@ -3070,6 +3370,8 @@ export class AnalyticsSavedReportService {
   }
 
   async create(actor: AuthenticatedUser, dto: SaveAnalyticsReportDto) {
+    if (dto.dataset_code.trim().toUpperCase() === PAYROLL_DATASET)
+      this.reportService.authorizeCustomDataset(actor, PAYROLL_DATASET);
     await this.validateReportShape(
       dto.dataset_code,
       dto.dimensions,
@@ -3090,7 +3392,10 @@ export class AnalyticsSavedReportService {
       datasetCode: dto.dataset_code.trim().toUpperCase(),
       selectedDimensions: dto.dimensions.map((item) => item.trim()),
       selectedMeasures: dto.measures.map((item) => item.trim()),
-      filters: dto.filters ?? null,
+      filters:
+        dto.dataset_code.trim().toUpperCase() === PAYROLL_DATASET
+          ? { ...dto.filters, date_from: dto.date_from, date_to: dto.date_to }
+          : (dto.filters ?? null),
       sorting: dto.sorting ?? null,
       grouping: dto.grouping ?? null,
       visibility,
@@ -3114,6 +3419,11 @@ export class AnalyticsSavedReportService {
     const saved = await this.requireOwned(actor, id);
     const datasetCode =
       dto.dataset_code?.trim().toUpperCase() ?? saved.datasetCode;
+    if (
+      saved.datasetCode === PAYROLL_DATASET ||
+      datasetCode === PAYROLL_DATASET
+    )
+      this.reportService.authorizeCustomDataset(actor, PAYROLL_DATASET);
     const dimensions = dto.dimensions ?? saved.selectedDimensions;
     const measures = dto.measures ?? saved.selectedMeasures;
     await this.validateReportShape(datasetCode, dimensions, measures);
@@ -3125,7 +3435,19 @@ export class AnalyticsSavedReportService {
     saved.datasetCode = datasetCode;
     saved.selectedDimensions = dimensions.map((item) => item.trim());
     saved.selectedMeasures = measures.map((item) => item.trim());
-    if (dto.filters !== undefined) saved.filters = dto.filters;
+    if (
+      datasetCode === PAYROLL_DATASET &&
+      (dto.filters !== undefined ||
+        dto.date_from !== undefined ||
+        dto.date_to !== undefined)
+    ) {
+      const { date_from, date_to, ...filterFields } = saved.filters ?? {};
+      saved.filters = {
+        ...(dto.filters ?? filterFields),
+        date_from: dto.date_from ?? date_from,
+        date_to: dto.date_to ?? date_to,
+      };
+    } else if (dto.filters !== undefined) saved.filters = dto.filters;
     if (dto.sorting !== undefined) saved.sorting = dto.sorting;
     if (dto.grouping !== undefined) saved.grouping = dto.grouping;
     if (dto.visibility !== undefined) {
@@ -3165,13 +3487,19 @@ export class AnalyticsSavedReportService {
 
   async run(actor: AuthenticatedUser, id: string, query: AnalyticsQueryDto) {
     const saved = await this.requireAccessible(actor, id);
+    const { date_from, date_to, ...filters } = saved.filters ?? {};
+    const payroll = saved.datasetCode === PAYROLL_DATASET;
     return this.reportService.runCustomReport(actor, {
       dataset_code: saved.datasetCode,
       dimensions: saved.selectedDimensions,
       measures: saved.selectedMeasures,
-      filters: saved.filters ?? undefined,
-      date_from: query.date_from,
-      date_to: query.date_to,
+      filters: payroll ? filters : (saved.filters ?? undefined),
+      date_from:
+        query.date_from ??
+        (payroll && typeof date_from === 'string' ? date_from : undefined),
+      date_to:
+        query.date_to ??
+        (payroll && typeof date_to === 'string' ? date_to : undefined),
       branch_id: query.branch_id,
       department_id: query.department_id,
       employee_id: query.employee_id,
@@ -3282,6 +3610,7 @@ type OperationalReportQueryArgs = {
   companyId: number;
   scope: AnalyticsResolvedScope;
   query: AnalyticsOperationalReportQueryDto;
+  payrollPeriod?: PayrollReportingPeriod;
 };
 
 function compactSql(value: string) {
@@ -3386,6 +3715,62 @@ function employeeJoins() {
     LEFT JOIN employee_grades grade ON grade.id = e.grade_id
     LEFT JOIN employees manager ON manager.id = e.reports_to
   `;
+}
+
+function buildPayrollRegister(args: OperationalReportQueryArgs) {
+  if (!args.payrollPeriod)
+    throw new Error('Payroll reporting period is required');
+  const params: unknown[] = [
+    args.companyId,
+    args.payrollPeriod.dateFrom,
+    args.payrollPeriod.dateTo,
+  ];
+  const conditions = [
+    'p.company_id=$1',
+    'p.period_start BETWEEN $2::date AND $3::date',
+    ...payrollRegisterWhere(params, args.scope),
+  ];
+  if (args.query.payroll_run_id)
+    conditions.push(
+      `p.source_kind='RUN' AND p.source_id=${addParam(params, args.query.payroll_run_id)}`,
+    );
+  if (args.query.payroll_period_id)
+    conditions.push(
+      `p.period_id=${addParam(params, args.query.payroll_period_id)}`,
+    );
+  const status =
+    "CASE WHEN p.source_kind='RUN' THEN 'LOCKED' ELSE 'APPROVED' END";
+  appendOptionalStringFilter(conditions, params, status, args.query.status);
+  appendOptionalStringFilter(
+    conditions,
+    params,
+    'e.employment_status',
+    args.query.employment_status,
+  );
+  const startMonth = addParam(
+    params,
+    args.payrollPeriod.financialYearStartMonth,
+  );
+  return {
+    params,
+    sql: compactSql(`
+      SELECT p.reference AS run_no, COALESCE(p.employee_number,e.employee_no) AS employee_number,
+        COALESCE(p.employee_name,${fullNameSql('e')}) AS employee_name,
+        p.organization->>'department' AS department,p.organization->>'branch' AS branch,
+        p.organization->>'costCentre' AS cost_centre,p.period_start::text,p.period_end::text,p.scheduled_payment_date::text,
+        EXTRACT(YEAR FROM p.period_start)::int-(EXTRACT(MONTH FROM p.period_start)<${startMonth}::int)::int AS financial_year,
+        EXTRACT(YEAR FROM p.scheduled_payment_date)::int AS scheduled_tax_year,
+        p.currency,p.gross_pay::text,p.deductions::text,p.net_pay::text,p.employer_cost::text,${status} AS status,
+        p.source_kind,p.basic_pay::text,p.taxable_pay::text,p.paye::text,p.employee_contributions::text,
+        p.employer_contributions::text,p.arrears::text,p.recoveries::text,p.wages_held::text,p.held_wages_paid::text,
+        p.cash_due::text,p.confirmed_cash::text,p.cash_difference::text,p.last_paid_on::text,p.journal_id,p.gl_posting_date::text,
+        p.statutory_employee_adjustment::text,p.statutory_employer_adjustment::text,
+        CASE WHEN p.organization IS NOT NULL THEN 'SNAPSHOT' WHEN p.allocations IS NOT NULL THEN 'SPLIT_SNAPSHOT'
+          ELSE 'UNAVAILABLE' END AS organization_evidence
+      FROM analytics.payroll_register p LEFT JOIN employees e ON (e.company_id,e.id)=(p.company_id,p.employee_id)
+      WHERE ${conditions.join(' AND ')} ORDER BY p.period_start,p.source_kind,p.source_id,p.employee_id
+    `),
+  };
 }
 
 function buildBaseEmployeeReport(
@@ -4507,6 +4892,14 @@ function buildLoanSettlementReport(args: OperationalReportQueryArgs) {
 
 export const OPERATIONAL_REPORTS: OperationalReportDefinition[] = [
   {
+    code: PAYROLL_REGISTER,
+    name: 'Payroll Register',
+    category: 'Payroll Reports',
+    permissions: ['payroll:runs-read'],
+    sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
+    build: buildPayrollRegister,
+  },
+  {
     code: 'EMPLOYEE_MASTER',
     name: 'Employee Master Report',
     category: 'Employee Reports',
@@ -4948,14 +5341,39 @@ export class AnalyticsOperationalReportService {
     private readonly dataSource: DataSource,
   ) {}
 
-  listDefinitions() {
-    return OPERATIONAL_REPORTS.map((definition) => ({
+  listDefinitions(actor?: AuthenticatedUser) {
+    const definitions = actor
+      ? OPERATIONAL_REPORTS.filter((definition) => {
+          try {
+            this.authorizeRead(actor, definition);
+            return true;
+          } catch (error) {
+            if (!(error instanceof ForbiddenException)) throw error;
+            return false;
+          }
+        })
+      : OPERATIONAL_REPORTS;
+    return definitions.map((definition) => ({
       code: definition.code,
       name: definition.name,
       category: definition.category,
       required_permissions: definition.permissions,
       sensitivity: definition.sensitivity,
       exports: ['CSV', 'XLSX', 'PDF', 'JSON'],
+      ...(definition.code === PAYROLL_REGISTER
+        ? {
+            filters: [
+              'payroll_financial_year',
+              'date_from',
+              'date_to',
+              'branch_id',
+              'department_id',
+              'employee_id',
+              'payroll_period_id',
+              'payroll_run_id',
+            ],
+          }
+        : {}),
       implementation_status: 'DEDICATED_OPERATIONAL_RUNNER',
     }));
   }
@@ -4965,14 +5383,19 @@ export class AnalyticsOperationalReportService {
     code: string,
     query: AnalyticsOperationalReportQueryDto,
   ) {
-    const definition = this.requireDefinition(actor, code);
-    const scope = await this.scopeService.resolve(actor, query);
+    const definition = this.getDefinition(code);
+    const scope = await this.scopeService.resolveForAction(
+      actor,
+      this.authorizeRead(actor, definition),
+      query,
+    );
     const page = Math.max(1, Number(query.page ?? 1));
     const limit = Math.min(Math.max(1, Number(query.limit ?? 50)), 5000);
     if (definition.code === 'PENDING_ACTIVITY') {
       const result = await this.workActivityReportingService.getPendingReports(
         actor,
         this.toWorkActivityQuery(query, page, limit),
+        scope.employeeIds ?? null,
       );
       await this.auditService.log({
         actor,
@@ -4999,10 +5422,16 @@ export class AnalyticsOperationalReportService {
         source_policy: 'SHARED_WORK_ACTIVITY_ELIGIBILITY_SERVICE',
       };
     }
+    const payrollPeriod = await this.resolvePayrollPeriod(
+      definition,
+      scope.companyId,
+      query,
+    );
     const built = definition.build({
-      companyId: actor.companyId!,
+      companyId: scope.companyId,
       scope,
       query,
+      payrollPeriod,
     });
     const countRows = await queryRows<{ total: unknown }>(
       this.dataSource,
@@ -5043,6 +5472,7 @@ export class AnalyticsOperationalReportService {
       total: numberFrom(countRows[0]?.total),
       page,
       limit,
+      ...(payrollPeriod ? { payroll_period: payrollPeriod } : {}),
       source_policy:
         definition.sensitivity === AnalyticsSensitivityEnum.HIGHLY_RESTRICTED
           ? 'FINALIZED_OR_POSTED_SOURCE_RECORDS_ONLY'
@@ -5055,14 +5485,40 @@ export class AnalyticsOperationalReportService {
     code: string,
     query: AnalyticsOperationalReportQueryDto,
   ) {
-    const definition = this.requireDefinition(actor, code);
-    const scope = await this.scopeService.resolve(actor, query);
+    const definition = this.getDefinition(code);
+    const decision =
+      definition.code === PAYROLL_REGISTER
+        ? companyPermissionDecision(
+            actor,
+            [
+              ['analytics:reports'],
+              ['analytics:exports'],
+              definition.permissions,
+              [PAYROLL_RUN_EXPORT],
+            ],
+            'company',
+          )
+        : authorizeCompanyAction(
+            actor,
+            'analytics.operational-report.export',
+            definition.permissions,
+          );
+    const scope = await this.scopeService.resolveForAction(
+      actor,
+      decision,
+      query,
+    );
     const file =
       definition.code === 'PENDING_ACTIVITY'
-        ? await this.createPendingActivityExport(actor, definition, query)
+        ? await this.createPendingActivityExport(
+            actor,
+            definition,
+            query,
+            scope.employeeIds ?? null,
+          )
         : await this.createExportFile(
             definition,
-            actor.companyId!,
+            decision.companyId,
             scope,
             query,
           );
@@ -5103,10 +5559,12 @@ export class AnalyticsOperationalReportService {
     actor: AuthenticatedUser,
     definition: OperationalReportDefinition,
     query: AnalyticsOperationalReportQueryDto,
+    employeeIds: number[] | null,
   ) {
     const rows = await this.workActivityReportingService.exportPendingReports(
       actor,
       this.toWorkActivityQuery(query, 1, 50000),
+      employeeIds,
     );
     return this.serializePendingActivityExport(rows, definition, query);
   }
@@ -5187,26 +5645,47 @@ export class AnalyticsOperationalReportService {
     scope: AnalyticsResolvedScope,
     query: AnalyticsOperationalReportQueryDto,
   ) {
+    const payrollPeriod = await this.resolvePayrollPeriod(
+      definition,
+      companyId,
+      query,
+    );
+    const format = (query.output_format ?? 'XLSX').toUpperCase();
+    const maxRows = payrollPeriod && format === 'PDF' ? 1000 : 50000;
     const built = definition.build({
       companyId,
       scope,
-      query: { ...query, page: 1, limit: 50000 },
+      query: { ...query, page: 1, limit: maxRows },
+      payrollPeriod,
     });
     const rawRows = await queryRows<AnalyticsQueryRow>(
       this.dataSource,
-      `${built.sql} LIMIT ${addParam(built.params, 50000)}`,
+      `${built.sql} LIMIT ${addParam(built.params, payrollPeriod ? maxRows + 1 : maxRows)}`,
       built.params,
     );
+    if (payrollPeriod && rawRows.length > maxRows) {
+      throw new BadRequestException(
+        `The payroll register exceeds ${maxRows.toLocaleString('en-US')} rows for ${format}. ${
+          format === 'PDF'
+            ? 'Use CSV or XLSX, or narrow the date range.'
+            : 'Narrow the date range and export in parts.'
+        }`,
+      );
+    }
     const rows = await this.enrichRows(definition.code, rawRows, companyId);
-    const format = (query.output_format ?? 'XLSX').toUpperCase();
     const typedRows = rows as Record<string, unknown>[];
     const buffer =
       format === 'JSON'
         ? Buffer.from(JSON.stringify(typedRows, null, 2), 'utf8')
         : format === 'CSV'
-          ? Buffer.from(serializeCsv(typedRows), 'utf8')
+          ? Buffer.from(serializeCsv(typedRows, !!payrollPeriod), 'utf8')
           : format === 'PDF'
-            ? await serializePdf(typedRows, definition.name)
+            ? await serializePdf(
+                typedRows,
+                payrollPeriod
+                  ? `${definition.name} (${payrollPeriod.dateFrom} to ${payrollPeriod.dateTo})`
+                  : definition.name,
+              )
             : await serializeXlsx(typedRows);
     const extension =
       format === 'JSON'
@@ -5216,10 +5695,11 @@ export class AnalyticsOperationalReportService {
           : format === 'PDF'
             ? 'pdf'
             : 'xlsx';
+    const dateLabel = payrollPeriod
+      ? `${payrollPeriod.dateFrom}_to_${payrollPeriod.dateTo}`
+      : new Date().toISOString().slice(0, 10);
     return {
-      filename: `${sanitizeFilenamePart(definition.code.toLowerCase())}-${new Date()
-        .toISOString()
-        .slice(0, 10)}.${extension}`,
+      filename: `${sanitizeFilenamePart(definition.code.toLowerCase())}-${dateLabel}.${extension}`,
       mimeType:
         format === 'JSON'
           ? 'application/json'
@@ -5231,6 +5711,19 @@ export class AnalyticsOperationalReportService {
       buffer,
       recordCount: rows.length,
     };
+  }
+
+  private async resolvePayrollPeriod(
+    definition: OperationalReportDefinition,
+    companyId: number,
+    query: AnalyticsOperationalReportQueryDto,
+  ) {
+    if (definition.code !== PAYROLL_REGISTER) return undefined;
+    const startMonth = await readPayrollFinancialYearStart(
+      this.dataSource,
+      companyId,
+    );
+    return payrollReportingPeriod(startMonth, query);
   }
 
   private getDefinition(code: string) {
@@ -5318,17 +5811,15 @@ export class AnalyticsOperationalReportService {
     };
   }
 
-  private requireDefinition(actor: AuthenticatedUser, code: string) {
-    const definition = this.getDefinition(code);
-    const allowed = definition.permissions.some((permission) =>
-      hasPermission(actor.permissions, permission),
+  private authorizeRead(
+    actor: AuthenticatedUser,
+    definition: OperationalReportDefinition,
+  ) {
+    return companyPermissionDecision(
+      actor,
+      [['analytics:reports'], definition.permissions],
+      definition.code === PAYROLL_REGISTER ? 'company' : 'employee',
     );
-    if (!allowed) {
-      throw new BadRequestException(
-        'You do not have permission to run this report.',
-      );
-    }
-    return definition;
   }
 }
 
@@ -5531,43 +6022,150 @@ export class AnalyticsChangeEventService {
   }
 }
 
+const statutoryHistoryPageSize = 20;
+const statutoryReportSummaryFields = [
+  'id',
+  'runNo',
+  'reportCode',
+  'periodFrom',
+  'periodTo',
+  'status',
+  'createdAt',
+] as const;
+
 @Injectable()
 export class AnalyticsStatutoryReportService {
   constructor(
     private readonly auditService: AnalyticsAuditService,
     @InjectRepository(StatutoryReportRun)
     private readonly repository: Repository<StatutoryReportRun>,
+    @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
-  async run(actor: AuthenticatedUser, dto: StatutoryReportRunDto) {
-    const range = defaultRange(dto);
-    // Payroll totals came from the removed payroll runs; until payroll is
-    // rebuilt a statutory run records the period without totals.
-    const snapshot = {
-      report_code: dto.report_code,
-      period: range,
-      totals: {},
-      source_policy: 'PAYROLL_NOT_AVAILABLE',
+  private companyId(actor: AuthenticatedUser) {
+    return companyPermissionDecision(
+      actor,
+      [['analytics:statutory-reports'], ['payroll:runs-read']],
+      'company',
+    ).companyId;
+  }
+
+  private filingHistoryWhere(actor: AuthenticatedUser) {
+    return {
+      companyId: this.companyId(actor),
+      snapshot: Raw(
+        (column) => `${column} ->> 'source_policy' IN (:...sourcePolicies)`,
+        {
+          sourcePolicies: [
+            STATUTORY_FILING_SOURCE_POLICY,
+            CONTRIBUTION_FILING_SOURCE_POLICY,
+          ],
+        },
+      ),
     };
-    const outputHash = hash(snapshot);
+  }
+
+  async history(actor: AuthenticatedUser, beforeId?: string) {
+    const where = this.filingHistoryWhere(actor);
+    if (beforeId !== undefined && !isStatutoryReportId(beforeId)) {
+      throw new BadRequestException('Invalid statutory report history cursor.');
+    }
+    const rows = await this.repository.find({
+      where: { ...where, ...(beforeId && { id: LessThan(beforeId) }) },
+      select: [...statutoryReportSummaryFields],
+      order: { id: 'DESC' },
+      take: statutoryHistoryPageSize + 1,
+    });
+    const items = rows.slice(0, statutoryHistoryPageSize);
+    return {
+      items,
+      next_cursor:
+        rows.length > statutoryHistoryPageSize ? items.at(-1)!.id : null,
+    };
+  }
+
+  async open(actor: AuthenticatedUser, id: string) {
+    const where = this.filingHistoryWhere(actor);
+    if (!isStatutoryReportId(id)) {
+      throw new NotFoundException('Statutory report not found.');
+    }
+    const report = await this.repository.findOne({
+      where: { ...where, id },
+      select: [...statutoryReportSummaryFields, 'snapshot'],
+    });
+    if (!report) throw new NotFoundException('Statutory report not found.');
+    await this.auditService.log({
+      actor,
+      action: 'analytics.statutory_report.opened',
+      resourceType: 'STATUTORY_REPORT',
+      resourceCode: report.reportCode,
+      sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
+      metadata: { runId: report.id },
+    });
+    return report;
+  }
+
+  async run(actor: AuthenticatedUser, dto: StatutoryReportRunDto) {
+    const companyId = this.companyId(actor);
+    const period = statutoryFilingPeriod(dto);
+    const source = await loadStatutoryFilingSource(
+      this.dataSource,
+      companyId,
+      period,
+    );
+    const results = statutoryFilingSnapshot(source, period);
+    const openingReconciliation = (await openingBalanceV2(
+      this.dataSource,
+      companyId,
+    ))
+      ? await getYtdForCompany(
+          this.dataSource,
+          companyId,
+          period.taxYear.year,
+          period.dateTo,
+          { from: period.dateFrom, openingOnly: true, groupCompany: true },
+        )
+      : [];
+    const snapshot = {
+      report_code: period.reportCode,
+      period: { dateFrom: period.dateFrom, dateTo: period.dateTo },
+      tax_year_basis: 'CALENDAR_YEAR',
+      tax_year: period.taxYear,
+      source_policy: period.bookedContributions
+        ? CONTRIBUTION_FILING_SOURCE_POLICY
+        : STATUTORY_FILING_SOURCE_POLICY,
+      export_details_version: 1,
+      ...(openingReconciliation.length && {
+        opening_reconciliation: openingReconciliation,
+      }),
+      ...results,
+    };
     const run = await this.repository.save(
       this.repository.create({
-        companyId: actor.companyId!,
-        runNo: `STAT-${actor.companyId}-${dto.report_code}-${Date.now()}`,
-        reportCode: dto.report_code.trim().toUpperCase(),
-        periodFrom: range.dateFrom,
-        periodTo: range.dateTo,
-        sourceHash: outputHash,
-        outputHash,
+        companyId,
+        runNo: `STAT-${companyId}-${period.reportCode}-${randomUUID()}`,
+        reportCode: period.reportCode,
+        periodFrom: period.dateFrom,
+        periodTo: period.dateTo,
+        sourceHash: hash(source),
+        outputHash: hash(snapshot),
         snapshot,
+        status: results.issues.length ? 'REVIEW_REQUIRED' : 'GENERATED',
       }),
     );
     await this.auditService.log({
       actor,
       action: 'analytics.statutory_report.generated',
       resourceType: 'STATUTORY_REPORT',
-      resourceCode: dto.report_code,
+      resourceCode: period.reportCode,
       sensitivity: AnalyticsSensitivityEnum.HIGHLY_RESTRICTED,
+      metadata: {
+        runId: run.id,
+        taxYear: period.taxYear.year,
+        period: snapshot.period,
+        lineCount: results.lines.length,
+        issueCount: results.issues.length,
+      },
     });
     return run;
   }

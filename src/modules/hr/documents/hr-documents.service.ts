@@ -122,7 +122,7 @@ export class HrDocumentsService {
       );
   }
 
-  async upload(input: UploadDocumentInput) {
+  async upload(input: UploadDocumentInput, manager?: EntityManager) {
     const storedFile = await this.filesService.savePrivateBase64File(
       input.file,
       {
@@ -134,8 +134,10 @@ export class HrDocumentsService {
       },
     );
 
-    const document = await this.documentRepository.save(
-      this.documentRepository.create({
+    const repository =
+      manager?.getRepository(Document) ?? this.documentRepository;
+    const document = await repository.save(
+      repository.create({
         company_id: input.companyId,
         entity_type: input.entityType,
         entity_id: input.entityId,

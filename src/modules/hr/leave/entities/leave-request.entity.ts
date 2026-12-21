@@ -53,6 +53,24 @@ export class LeaveRequest {
   @Column({ type: 'date' })
   end_date: string;
 
+  @Column({ type: 'date', nullable: true })
+  expected_return_date: string | null;
+
+  @Column({ type: 'date', nullable: true })
+  actual_return_date: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  return_confirmation_reference: string | null;
+
+  @Column({ type: 'int', nullable: true })
+  extends_request_id: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  return_superseded_by_id: number | null;
+
+  @Column({ type: 'text', nullable: true })
+  closure_disposition: 'withdrawn' | 'expired' | 'cancelled' | null;
+
   @Column({
     type: 'enum',
     enum: LeaveDurationTypeEnum,

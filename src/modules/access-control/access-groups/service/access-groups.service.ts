@@ -12,10 +12,12 @@ import { AttendanceDevice } from '../../../access-control/attendance-devices/ent
 import { Branch } from '../../../hr/branches/entities/branch.entity';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { Employee } from '../../../hr/employees/entities/employee.entity';
+import { EmploymentStatusEnum } from '../../../hr/employees/enums/employment-status.enum';
 import { AccessDoor } from '../../access-doors/entity/access-door.entity';
 import { AccessGroupDevice } from '../../access-group-devices/entity/access-group-device.entity';
 import { AccessGroupDoor } from '../../access-group-doors/entity/access-group-door.entity';
 import { AccessGroupEmployee } from '../../access-group-employees/entity/access-group-employee.entity';
+import { AccessGroupEmployeeStatusEnum } from '../../access-group-employees/enum/access-group-employee-status.enum';
 import { AccessOrganizationEmployee } from '../../access-organization-employees/entity/access-organization-employee.entity';
 import { AccessOrganization } from '../../access-organizations/entity/access-organization.entity';
 import { AccessScheduleTemplate } from '../../access-schedule-templates/entity/access-schedule-template.entity';
@@ -32,6 +34,8 @@ import { AccessGroupStatusEnum } from '../enum/access-group-status.enum';
 type AccessGroupQuery = {
   page?: number;
   device_id?: number;
+  door_id?: number;
+  employee_id?: number;
   limit?: number;
   sortBy?: string;
   sortOrder?: SortDirection;
@@ -112,6 +116,8 @@ export class AccessGroupsService {
     const {
       page = 1,
       device_id,
+      door_id,
+      employee_id,
       limit = 20,
       sortBy = 'created_at',
       sortOrder = SortDirection.DESC,
@@ -135,6 +141,23 @@ export class AccessGroupsService {
       );
     }
 
+    if (door_id !== undefined) {
+      qb.andWhere(
+        `EXISTS (SELECT 1 FROM access_group_doors rule
+          WHERE rule.access_group_id = group.id AND rule.door_id = :doorId)`,
+        { doorId: door_id },
+      );
+    }
+
+    if (employee_id !== undefined) {
+      qb.andWhere(
+        `EXISTS (SELECT 1 FROM access_group_employees member
+          JOIN employees employee ON employee.id = member.employee_id AND employee.company_id = :companyId
+          WHERE member.access_group_id = group.id AND member.employee_id = :employeeId AND member.status = 'ACTIVE')`,
+        { employeeId: employee_id },
+      );
+    }
+
     if (branch_id) {
       qb.andWhere('group.branch_id = :branchId', { branchId: branch_id });
     }
@@ -150,7 +173,7 @@ export class AccessGroupsService {
     }
 
     if (search?.trim()) {
-      qb.andWhere('group.name LIKE :term', { term: `%${search.trim()}%` });
+      qb.andWhere('group.name ILIKE :term', { term: `%${search.trim()}%` });
     }
 
     const sortFieldMap: Record<string, string> = {
@@ -790,6 +813,12 @@ export class AccessGroupsService {
         throw new BadRequestException(
           'Group organization changed; reload and retry',
         );
+      if (
+        dto.active_only &&
+        (!lockedGroup.isActive ||
+          lockedGroup.status !== AccessGroupStatusEnum.ACTIVE)
+      )
+        throw new BadRequestException('This access group is inactive.');
       const memberRepository = manager.getRepository(AccessGroupEmployee);
       let created = 0;
       let operationsCreated = 0;
@@ -810,6 +839,16 @@ export class AccessGroupsService {
           throw new BadRequestException(
             'Employee organization membership changed; reload and retry',
           );
+        if (dto.active_only) {
+          const employee = await manager.getRepository(Employee).findOne({
+            where: { id: employeeId },
+            lock: { mode: 'pessimistic_read' },
+          });
+          if (employee?.employment_status !== EmploymentStatusEnum.ACTIVE)
+            throw new BadRequestException(
+              'Only active employees can be added to this access group.',
+            );
+        }
         const existing = await memberRepository.findOne({
           where: {
             accessGroupId: groupId,
@@ -817,18 +856,25 @@ export class AccessGroupsService {
           },
         });
 
-        if (existing) {
+        if (
+          existing &&
+          (!dto.active_only ||
+            existing.status === AccessGroupEmployeeStatusEnum.ACTIVE)
+        ) {
           continue;
         }
 
         await memberRepository.save(
           memberRepository.create({
+            ...existing,
             accessGroupId: groupId,
             employeeId,
             employeeNo: organizationEmployee.employee.employee_no,
             employeeName:
               `${organizationEmployee.employee.first_name} ${organizationEmployee.employee.last_name}`.trim(),
             organizationId: group.organizationId,
+            status: AccessGroupEmployeeStatusEnum.ACTIVE,
+            removedAt: null,
           }),
         );
         operationsCreated += await this.recordMembershipReconciliation(
@@ -947,12 +993,20 @@ export class AccessGroupsService {
     return devices.length;
   }
 
-  async listReconciliationOperations(companyId: number, groupId: number) {
+  async listReconciliationOperations(
+    companyId: number,
+    groupId: number,
+    employeeId?: number,
+  ) {
     await this.findOrFail(companyId, groupId);
     const rows = await this.groupRepository.manager
       .getRepository(AccessReconciliationOperation)
       .find({
-        where: { companyId, sourceGroupId: groupId },
+        where: {
+          companyId,
+          sourceGroupId: groupId,
+          ...(employeeId !== undefined ? { employeeId } : {}),
+        },
         order: { id: 'DESC' },
         take: 100,
       });
@@ -1004,7 +1058,10 @@ export class AccessGroupsService {
         door_id: row.doorId,
         device_id: row.deviceId,
         door_no: row.doorNo,
+        door_name: row.door?.doorName ?? null,
+        door_device_id: row.door?.deviceId ?? null,
         schedule_template_id: row.scheduleTemplateId,
+        schedule_template_name: row.scheduleTemplate?.templateName ?? null,
         hikvision_template_no: row.hikvisionTemplateNo,
         metadata: row.metadata,
         created_at: row.createdAt,
@@ -1027,6 +1084,8 @@ export class AccessGroupsService {
         id: row.id,
         access_group_id: row.accessGroupId,
         device_id: row.deviceId,
+        device_name: row.device?.deviceName ?? null,
+        device_status: row.device?.status ?? null,
         metadata: row.metadata,
         created_at: row.createdAt,
         updated_at: row.updatedAt,

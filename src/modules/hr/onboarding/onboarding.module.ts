@@ -6,10 +6,6 @@ import { Company } from '../../companies/entities/company.entity';
 import { CompanyUserBranchAccess } from '../branches/entities/company-user-branch-access.entity';
 import { CompanyUserRole } from '../../companies/entities/company-user-role.entity';
 import { Role } from '../../roles/entities/role.entity';
-import { ShiftEngineModule } from '../attendance/shift/shift-engine.module';
-import { ShiftSchedule } from '../attendance/shift/shift-schedules/entities/shift-schedule.entity';
-import { TimetableEngineModule } from '../attendance/timetable/timetable-engine.module';
-import { EmployeeTimetable } from '../attendance/timetable/employee-timetables/entities/employee-timetable.entity';
 import { AttendancePolicy } from '../attendance/policies/entities/attendance-policy.entity';
 import { Branch } from '../branches/entities/branch.entity';
 import { Document } from '../documents/entities/document.entity';
@@ -18,6 +14,7 @@ import { Employee } from '../employees/entities/employee.entity';
 import { FilesModule } from '../../files/files.module';
 import { LeaveModule } from '../leave/leave.module';
 import { HrSharedModule } from '../shared/hr-shared.module';
+import { FamilyContactsModule } from '../employees/family-contacts.module';
 import { EmployeeDeviceAssignmentsModule } from '../../access-control/employee-device-assignments/employee-device-assignments.module';
 import { EmployeeDeviceAssignment } from '../../access-control/employee-device-assignments/entity/employee-device-assignment.entity';
 import { OnboardingController } from './onboarding.controller';
@@ -73,16 +70,13 @@ import { RecruitmentCandidate } from '../recruitment/entities/recruitment-candid
       CompanyUserRole,
       CompanyUserBranchAccess,
       Role,
-      ShiftSchedule,
-      EmployeeTimetable,
       EmployeeDeviceAssignment,
     ]),
     FilesModule,
     HrSharedModule,
+    FamilyContactsModule,
     LeaveModule,
     CompaniesModule,
-    ShiftEngineModule,
-    TimetableEngineModule,
     EmployeeDeviceAssignmentsModule,
     forwardRef(() => ProbationModule),
   ],

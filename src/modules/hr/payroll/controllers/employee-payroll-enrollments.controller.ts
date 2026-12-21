@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  DefaultValuePipe,
   Get,
   Param,
   ParseIntPipe,
@@ -31,6 +32,7 @@ import {
   SaveEnrollmentDto,
 } from '../dto/enrollment.dto';
 import { ExpectedVersionDto } from '../dto/payroll-setup.dto';
+import { PayrollWorkflowOverrideDto } from '../dto/payroll-run.dto';
 import { EmployeePayrollEnrollmentService } from '../services/employee-payroll-enrollment.service';
 
 type AuthedRequest = ExpressRequest & { user: AuthenticatedUser };
@@ -80,6 +82,29 @@ export class EmployeePayrollEnrollmentsController {
     return this.enrollments.forEmployee(req.user, employeeId);
   }
 
+  @Get('employee/:employeeId/workspace')
+  @PermissionsAny(READ, WRITE, 'payroll:activate')
+  employeeWorkspace(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+  ) {
+    return this.enrollments.employeeEnrollmentWorkspace(req.user, employeeId);
+  }
+
+  @Get('employee/:employeeId/history')
+  @PermissionsAny(READ, WRITE, 'payroll:activate')
+  employeeHistory(
+    @Req() req: AuthedRequest,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+  ) {
+    return this.enrollments.employeeEnrollmentHistory(
+      req.user,
+      employeeId,
+      Math.max(1, Math.min(100000, page)),
+    );
+  }
+
   @Get('employee/:employeeId/options')
   @Permissions(WRITE)
   options(
@@ -95,8 +120,12 @@ export class EmployeePayrollEnrollmentsController {
   }
 
   @Post(':id/preview')
-  preview(@Req() req: AuthedRequest, @Param('id', ParseIntPipe) id: number) {
-    return this.enrollments.preview(req.user, id);
+  preview(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Query('as_of') asOf?: string,
+  ) {
+    return this.enrollments.preview(req.user, id, asOf);
   }
 
   @Get(':id')
@@ -168,6 +197,21 @@ export class EmployeePayrollEnrollmentsController {
     @Body() dto: RejectEnrollmentDto,
   ) {
     return this.enrollments.reject(req.user, id, dto.reason);
+  }
+
+  @Post(':id/override')
+  @Permissions('payroll:workflow-override')
+  override(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: PayrollWorkflowOverrideDto,
+  ) {
+    return this.enrollments.approve(
+      req.user,
+      id,
+      dto.reason,
+      dto.expected_version,
+    );
   }
 
   @Post(':id/return')

@@ -47,6 +47,7 @@ export class ActionItemReconciliationService {
           this.reconcileOnboardingApprovals(),
           this.reconcileOnboardingTasks(),
           this.reconcileOffboardingApprovals(),
+          this.reconcileProfileChangeReviews(),
         ]);
       },
     );
@@ -56,6 +57,18 @@ export class ActionItemReconciliationService {
         'Skipped action-inbox reconciliation: another worker holds the lock',
       );
     }
+  }
+
+  private async reconcileProfileChangeReviews() {
+    await this.leaveApprovalRepository.manager.query(`
+      UPDATE action_items item
+      SET status = CASE WHEN request.status IN ('APPROVED', 'REJECTED') THEN 'COMPLETED' ELSE 'CANCELLED' END,
+        completed_at = now(), updated_at = now(), version = version + 1
+      FROM profile_change_requests request
+      WHERE item.source_module = 'profile_change_requests' AND item.source_entity_type = 'PROFILE_CHANGE_REQUEST'
+        AND item.company_id = request.company_id AND item.source_entity_id = request.id::text
+        AND item.status IN ('OPEN', 'IN_PROGRESS') AND request.status NOT IN ('PENDING_REVIEW', 'UNDER_REVIEW')
+    `);
   }
 
   private async reconcileLeaveApprovals(): Promise<void> {

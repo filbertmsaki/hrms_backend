@@ -9,11 +9,16 @@ import {
   todayInTanzania,
 } from './contract-exit.service';
 import { ContractNotifierService } from './contract-notifier.service';
+import { NotificationAutomationSettingsService } from '../../notifications/automation/notification-automation-settings.service';
 import { ContractSignatory } from './entities/contract-signatory.entity';
 import {
   EmploymentContract,
   EmploymentContractStatus,
 } from './entities/employment-contract.entity';
+import {
+  activeContractPredicate,
+  signedForDatePredicate,
+} from './contract-lifecycle';
 
 /** Alert windows before the end date; 0 = on the day it expires. */
 export const EXPIRY_WINDOWS = [60, 30, 7, 0] as const;
@@ -48,6 +53,7 @@ export class ContractRemindersService {
     private readonly signatories: Repository<ContractSignatory>,
     private readonly notifier: ContractNotifierService,
     private readonly exits: ContractExitService,
+    private readonly automation: NotificationAutomationSettingsService,
   ) {}
 
   @Cron('0 0 8 * * *', { timeZone: 'Africa/Dar_es_Salaam' })
@@ -79,14 +85,20 @@ export class ContractRemindersService {
         'employee',
         'employee.id = contract.employeeId AND employee.company_id = contract.companyId',
       )
-      .where('contract.status = :status', {
-        status: EmploymentContractStatus.SIGNED,
-      })
+      .where(signedForDatePredicate('contract', ':today'), { today })
       .andWhere('contract.endedAt IS NULL')
-      .andWhere('contract.endDate BETWEEN :today AND :through', {
+      .andWhere('contract.endDate <= :through', {
         today,
         through: through.toISOString().slice(0, 10),
       })
+      .andWhere(
+        `NOT EXISTS (
+        SELECT 1 FROM employment_contracts renewal
+        WHERE renewal.company_id = contract.company_id
+          AND renewal.employee_id = contract.employee_id AND renewal.version > contract.version
+          AND ${activeContractPredicate('renewal', 'GREATEST(:today::date, contract.end_date + 1)')}
+      )`,
+      )
       // Never alert about people who have left or are leaving.
       .andWhere('employee.employment_status NOT IN (:...exited)', {
         exited: EXITED_EMPLOYMENT_STATUSES,
@@ -96,8 +108,20 @@ export class ContractRemindersService {
       })
       .getMany();
     let sent = 0;
+    const managed = new Map<number, boolean>();
     for (const contract of contracts) {
-      const window = expiryWindow(daysBetween(today, contract.endDate!));
+      if (!managed.has(contract.companyId)) {
+        managed.set(
+          contract.companyId,
+          await this.automation.isManaged(
+            contract.companyId,
+            'hr.contract.expiring',
+          ),
+        );
+      }
+      const remaining = daysBetween(today, contract.endDate!);
+      if (remaining >= 0 && managed.get(contract.companyId)) continue;
+      const window = remaining < 0 ? -1 : expiryWindow(remaining);
       if (window === null) continue;
       const employee = await this.employees.findOneBy({
         id: contract.employeeId,
@@ -122,15 +146,19 @@ export class ContractRemindersService {
           receiverCompanyUserId: receiver,
           contractId: contract.id,
           title:
-            window === 0
-              ? 'Employment contract expires today'
-              : `Employment contract expires in ${window} days or less`,
+            window === -1
+              ? 'Expired employment contract requires review'
+              : window === 0
+                ? 'Employment contract expires today'
+                : `Employment contract expires in ${window} days or less`,
           message:
-            window === 0
-              ? `${name}'s contract ${contract.referenceNo} ends today (${contract.endDate}). Renew it or start offboarding.`
-              : `${name}'s contract ${contract.referenceNo} ends on ${contract.endDate}. Plan a renewal or exit.`,
+            window === -1
+              ? `${name}'s contract ${contract.referenceNo} expired on ${contract.endDate}. Review renewal expectations, continued work and the approved offboarding process.`
+              : window === 0
+                ? `${name}'s contract ${contract.referenceNo} ends today (${contract.endDate}). Renew it or start offboarding.`
+                : `${name}'s contract ${contract.referenceNo} ends on ${contract.endDate}. Plan a renewal or exit.`,
           actionUrl: `/dashboard/employees/contracts/${contract.id}`,
-          dedupeKey: `contract:expiry:${contract.id}:${window}:${receiver}`,
+          dedupeKey: `contract:expiry:${contract.id}:${contract.endDate}:${window}:${receiver}`,
           metadata: { window_days: window, employee_id: employee.id },
         });
         if (created) sent += 1;

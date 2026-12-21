@@ -44,6 +44,11 @@ import { AttendanceProcessingController } from './attendance-processing.controll
 import { AttendanceEmployeeResolverService } from './attendance-employee-resolver.service';
 import { AttendanceProcessingExceptionsService } from './attendance-processing-exceptions.service';
 import { AttendanceScheduleResolverService } from './attendance-schedule-resolver.service';
+import { WorkforceConfigurationVersionsService } from './workforce-configuration-versions.service';
+import { WorkforceConfigurationVersionsController } from './workforce-configuration-versions.controller';
+import { WorkforceWorkingTimeController } from './workforce-working-time.controller';
+import { WorkforceOverridesService } from './workforce-overrides.service';
+import { WorkforceOrganizationService } from './workforce-organization.service';
 import { AttendanceDailySummaryService } from './attendance-daily-summary.service';
 import { AttendanceProcessingService } from './attendance-processing.service';
 import { AttendanceRecalculationService } from './attendance-recalculation.service';
@@ -69,6 +74,15 @@ import { AttendanceRetentionGovernanceController } from './attendance-retention-
 import { AttendanceRetentionGovernanceService } from './attendance-retention-governance.service';
 import { AttendanceLocationRetentionService } from './attendance-location-retention.service';
 import { FieldVisitLocationEvent } from '../../work-activities/entities/field-visit.entities';
+import { AttendancePeriodsController } from './attendance-periods.controller';
+import { AttendancePeriodsService } from './attendance-periods.service';
+import { AttendancePunchImportService } from './attendance-punch-import.service';
+import { AttendanceReviewQueueController } from './attendance-review-queue.controller';
+import { AttendanceReviewQueueService } from './attendance-review-queue.service';
+import { AttendanceScheduleCalendarController } from './attendance-schedule-calendar.controller';
+import { AttendanceScheduleCalendarService } from './attendance-schedule-calendar.service';
+import { AttendanceScopeAssignmentsService } from './attendance-scope-assignments.service';
+import { AttendanceScopeAssignmentsController } from './attendance-scope-assignments.controller';
 
 @Module({
   imports: [
@@ -119,6 +133,12 @@ import { FieldVisitLocationEvent } from '../../work-activities/entities/field-vi
     AttendanceProcessingController,
     AttendanceBusinessTripsController,
     AttendanceRetentionGovernanceController,
+    AttendancePeriodsController,
+    AttendanceReviewQueueController,
+    AttendanceScheduleCalendarController,
+    AttendanceScopeAssignmentsController,
+    WorkforceConfigurationVersionsController,
+    WorkforceWorkingTimeController,
   ],
   providers: [
     AttendanceBusinessTripsService,
@@ -127,6 +147,9 @@ import { FieldVisitLocationEvent } from '../../work-activities/entities/field-vi
     AttendanceEmployeeResolverService,
     AttendanceProcessingExceptionsService,
     AttendanceScheduleResolverService,
+    WorkforceConfigurationVersionsService,
+    WorkforceOverridesService,
+    WorkforceOrganizationService,
     AttendanceDailySummaryService,
     TimetableScheduleGenerationService,
     AttendanceProcessingService,
@@ -140,6 +163,11 @@ import { FieldVisitLocationEvent } from '../../work-activities/entities/field-vi
     AttendanceRawLogRetentionService,
     AttendanceLocationRetentionService,
     AttendanceRetentionGovernanceService,
+    AttendancePeriodsService,
+    AttendancePunchImportService,
+    AttendanceReviewQueueService,
+    AttendanceScheduleCalendarService,
+    AttendanceScopeAssignmentsService,
     AttendanceCompanyConfigService,
     AttendanceReportCsvService,
     AttendanceReportPdfService,
@@ -160,6 +188,7 @@ import { FieldVisitLocationEvent } from '../../work-activities/entities/field-vi
     AttendanceRecalculationService,
     AttendanceReportPreflightService,
     PostgresAdvisoryLockService,
+    WorkforceConfigurationVersionsService,
     TypeOrmModule,
   ],
 })

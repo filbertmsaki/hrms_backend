@@ -38,7 +38,14 @@ export const RECALC_PERMISSIONS = {
   history: 'leave_balance_recalculation:history',
 } as const;
 
-const EXITED = ['terminated', 'exited', 'resigned', 'deceased', 'retired'];
+const EXITED = [
+  'terminated',
+  'exited',
+  'resigned',
+  'deceased',
+  'retired',
+  'contract_expired',
+];
 const BATCH = 25;
 
 class PreviewRollback extends Error {}

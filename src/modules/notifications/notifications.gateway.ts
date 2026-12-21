@@ -21,6 +21,8 @@ import { CompanyUser } from '../companies/entities/company-user.entity';
 import { TokenBlacklistService } from '../auth/token-blacklist.service';
 import { User } from '../users/entities/user.entity';
 import { isAssignmentActive } from '../../common/utils/access-grants.util';
+import { AuthSessionsService } from '../auth/auth-sessions.service';
+import { resolveCompanyModules } from '../../common/utils/company-modules.util';
 
 type NotificationSocketPayload = {
   sub: number;
@@ -31,6 +33,8 @@ type NotificationSocketPayload = {
   membershipId?: number;
   tokenVersion?: number;
   iat?: number;
+  sessionId?: string;
+  exp?: number;
 };
 
 type RealtimeEnvelope = {
@@ -73,6 +77,10 @@ export class NotificationsGateway
   private publisher: RedisClientType | null = null;
   private subscriber: RedisClientType | null = null;
   private readonly redisEnabled: boolean;
+  private readonly credentials = new Map<
+    string,
+    { token: string; payload: NotificationSocketPayload }
+  >();
 
   @WebSocketServer()
   server: Server;
@@ -85,6 +93,7 @@ export class NotificationsGateway
     private readonly blacklistService: TokenBlacklistService,
     @InjectRepository(User)
     private readonly userRepository: Repository<User>,
+    private readonly authSessions: AuthSessionsService,
   ) {
     this.redisEnabled = this.getBooleanConfig('USE_REDIS', false);
     const appEnv =
@@ -139,7 +148,7 @@ export class NotificationsGateway
       await this.subscriber.subscribe(this.redisChannel, (message) => {
         try {
           const envelope = JSON.parse(message) as RealtimeEnvelope;
-          this.server.to(envelope.room).emit(envelope.event, envelope.payload);
+          void this.deliverToAuthorizedSockets(envelope);
         } catch (error) {
           this.logger.warn(
             `Failed to process notification relay message: ${
@@ -186,7 +195,8 @@ export class NotificationsGateway
         payload.type !== 'access' ||
         payload.scope !== 'company' ||
         !payload.companyId ||
-        !payload.membershipId
+        !payload.membershipId ||
+        !payload.sessionId
       ) {
         client.emit('notification:error', {
           message: 'Invalid company notification token',
@@ -244,9 +254,12 @@ export class NotificationsGateway
         where: {
           id: payload.membershipId,
           company_id: payload.companyId,
+          user_id: payload.sub,
           status: 'active',
+          company: { status: 'active' },
         },
         relations: {
+          company: true,
           user: true,
           role_assignments: { role: true },
           branch_accesses: true,
@@ -254,7 +267,15 @@ export class NotificationsGateway
         },
       });
 
-      if (!membership) {
+      const session = await this.authSessions.findActiveSession(
+        payload.sub,
+        payload.sessionId,
+      );
+      if (
+        !membership ||
+        session?.company_id !== membership.company_id ||
+        !this.notificationsEnabled(membership)
+      ) {
         client.emit('notification:error', {
           message: 'Company membership not found',
         });
@@ -262,6 +283,7 @@ export class NotificationsGateway
         return;
       }
 
+      this.credentials.set(client.id, { token, payload });
       (client.data as Record<string, unknown>).user = {
         user_id: payload.sub,
         company_id: payload.companyId,
@@ -301,6 +323,7 @@ export class NotificationsGateway
   }
 
   handleDisconnect(client: Socket): void {
+    this.credentials.delete(client.id);
     this.logger.log(`Notification socket disconnected: ${client.id}`);
   }
 
@@ -373,7 +396,10 @@ export class NotificationsGateway
 
     membership.role_assignments?.forEach((assignment) => {
       if (!isAssignmentActive(assignment)) return;
-      if (assignment.role?.name) {
+      if (
+        assignment.role?.name &&
+        assignment.role.company_id === membership.company_id
+      ) {
         rooms.add(this.roleRoom(membership.company_id, assignment.role.name));
       }
     });
@@ -435,7 +461,88 @@ export class NotificationsGateway
       return;
     }
 
-    this.server.to(room).emit(event, payload);
+    await this.deliverToAuthorizedSockets(envelope);
+  }
+
+  private async deliverToAuthorizedSockets({
+    room,
+    event,
+    payload,
+  }: RealtimeEnvelope) {
+    if (!this.server) return;
+    try {
+      const sockets = await this.server.local.in(room).fetchSockets();
+      await Promise.all(
+        sockets.map(async (socket) => {
+          const credentials = this.credentials.get(socket.id);
+          if (!credentials || !(await this.canReceive(credentials, room))) {
+            socket.disconnect(true);
+            return;
+          }
+          socket.emit(event, payload);
+        }),
+      );
+    } catch {
+      this.logger.warn(
+        'Notification delivery could not verify active sessions',
+      );
+    }
+  }
+
+  private async canReceive(
+    credentials: { token: string; payload: NotificationSocketPayload },
+    room: string,
+  ) {
+    const { token, payload } = credentials;
+    if (!payload.sessionId || !payload.exp || payload.exp * 1000 <= Date.now())
+      return false;
+    const [session, membership, revoked] = await Promise.all([
+      this.authSessions.findActiveSession(payload.sub, payload.sessionId),
+      this.companyUserRepository.findOne({
+        where: {
+          id: payload.membershipId!,
+          company_id: payload.companyId!,
+          user_id: payload.sub,
+          status: 'active',
+          company: { status: 'active' },
+          user: { status: 'active' },
+        },
+        relations: {
+          company: true,
+          user: true,
+          role_assignments: { role: true },
+          branch_accesses: true,
+          employee: true,
+        },
+      }),
+      this.blacklistService.isBlacklisted(token),
+    ]);
+    if (
+      revoked ||
+      !membership ||
+      session?.company_id !== membership.company_id ||
+      !this.notificationsEnabled(membership)
+    )
+      return false;
+    if (payload.tokenVersion !== (membership.user.auth_token_version ?? 0))
+      return false;
+    const invalidBefore = membership.user.auth_token_invalid_before;
+    if (
+      invalidBefore &&
+      (!payload.iat || payload.iat * 1000 <= invalidBefore.getTime())
+    )
+      return false;
+    return this.getMembershipRooms(membership).includes(room);
+  }
+
+  private notificationsEnabled(membership: CompanyUser) {
+    const features = resolveCompanyModules(
+      membership.company.metadata,
+    ).features;
+    return (
+      features?.notifications !== false &&
+      features?.['notifications.notifications'] !== false
+    );
   }
 
   private extractToken(client: Socket): string | null {

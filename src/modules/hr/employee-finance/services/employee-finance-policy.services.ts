@@ -6,11 +6,12 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import PDFDocument from 'pdfkit';
+import { renderSystemLetterPdf } from '../../letters/system-letter-pdf';
 import { DataSource, In, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
@@ -18,6 +19,10 @@ import { NotificationCategoryEnum } from '../../../notifications/enums/notificat
 import { NotificationChannelEnum } from '../../../notifications/enums/notification-channel.enum';
 import { NotificationPriorityEnum } from '../../../notifications/enums/notification-priority.enum';
 import { NotificationsService } from '../../../notifications/notifications.service';
+import {
+  NotificationAutomationSettingsService,
+  policyIsInEffect,
+} from '../../../notifications/automation/notification-automation-settings.service';
 import { Department } from '../../departments/entities/department.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import {
@@ -430,6 +435,8 @@ export class EmployeeFinanceNotifierService {
     private readonly employeeRepository: Repository<Employee>,
     @InjectRepository(Department)
     private readonly departmentRepository: Repository<Department>,
+    @Optional()
+    private readonly automation?: NotificationAutomationSettingsService,
   ) {}
 
   /** Never throws: a failed alert must not roll back a finance decision. */
@@ -555,6 +562,8 @@ export class EmployeeFinanceNotifierService {
     stage: EmployeeFinanceRoutableStage,
     notice: Omit<EmployeeFinanceNotice, 'entityType' | 'entityId'>,
   ) {
+    if (await this.usesCentralReminders(application, 'hr.task.pending'))
+      return [];
     const recipients = await this.approverMembershipIds(application, stage);
     return this.notifyMemberships(application.companyId, recipients, {
       ...notice,
@@ -562,6 +571,28 @@ export class EmployeeFinanceNotifierService {
       entityId: application.id,
       actionUrl: notice.actionUrl ?? '/dashboard/finance/applications',
     });
+  }
+
+  async usesCentralReminders(
+    application: EmployeeFinanceApplication,
+    code: string,
+    now = new Date(),
+  ) {
+    const policy = await this.automation?.find(application.companyId, code);
+    if (!policy || !policyIsInEffect(policy, now)) return false;
+    const [item] = await this.employeeRepository.manager.query<unknown[]>(
+      `SELECT 1 FROM action_items
+      WHERE company_id = $1 AND source_module = 'employee-finance' AND source_entity_type = 'EMPLOYEE_FINANCE_APPLICATION'
+        AND source_entity_id = $2 AND status IN ('OPEN', 'IN_PROGRESS') AND metadata->>'workflow_state' = $3
+        AND metadata->>'workflow_cycle' = $4 LIMIT 1`,
+      [
+        application.companyId,
+        String(application.id),
+        application.status,
+        String(application.approvalCycle ?? 1),
+      ],
+    );
+    return !!item;
   }
 }
 
@@ -724,48 +755,31 @@ export class EmployeeFinanceLetterTemplateService {
         : typeof snapshot.company_name === 'string'
           ? snapshot.company_name
           : 'Staff Loan Sanction Letter';
-    const document = new PDFDocument({ margin: 50, size: 'A4' });
-    const chunks: Buffer[] = [];
-    document.on('data', (chunk: Buffer) => chunks.push(chunk));
-    const finished = new Promise<Buffer>((resolve, reject) => {
-      document.on('end', () => resolve(Buffer.concat(chunks)));
-      document.on('error', reject);
+    const employee = recordValue(snapshot.employee);
+    const text = (value: unknown) =>
+      typeof value === 'string' && value.trim() ? value.trim() : null;
+    const acceptance = letter.acceptedAt
+      ? `Accepted electronically by the employee on ${new Date(letter.acceptedAt).toISOString().replace('T', ' ').slice(0, 16)} UTC.`
+      : 'Awaiting employee acceptance in the HRMS portal.';
+    // Same business-letter layout as every other HR letter; the body (with
+    // its own salutation) is the text frozen at approval.
+    return renderSystemLetterPdf({
+      company: { name: letterhead },
+      referenceNo: letter.letterNo,
+      letterTypeLabel: 'Loan Sanction Letter',
+      recipient: {
+        name: text(employee.full_name) ?? 'Employee',
+        employeeNo: text(employee.employee_no),
+      },
+      salutation: '',
+      subject: `Loan sanction – ${text(snapshot.product_name) ?? 'staff loan'}`,
+      body: `${letter.content}\n\n_${acceptance}_`,
+      signatoryName: text(template.signatory_name),
+      signatoryTitle: text(template.signatory_title),
+      issueDate:
+        text(snapshot.issue_date) ??
+        new Date(letter.generatedAt).toISOString().slice(0, 10),
     });
-    document.fontSize(15).font('Helvetica-Bold').text(letterhead);
-    document.moveDown(0.3);
-    document.fontSize(12).font('Helvetica').text('Loan Sanction Letter');
-    document.moveDown(0.8);
-    document
-      .fontSize(9)
-      .fillColor('#444444')
-      .text(`Letter No: ${letter.letterNo}`)
-      .text(
-        `Date: ${typeof snapshot.issue_date === 'string' ? snapshot.issue_date : new Date(letter.generatedAt).toISOString().slice(0, 10)}`,
-      );
-    document.fillColor('#000000').moveDown(1);
-    document.fontSize(11).text(letter.content, { align: 'left' });
-    document.moveDown(2);
-    if (typeof template.signatory_name === 'string') {
-      document.font('Helvetica-Bold').text(template.signatory_name);
-      document
-        .font('Helvetica')
-        .text(
-          typeof template.signatory_title === 'string'
-            ? template.signatory_title
-            : '',
-        );
-    }
-    document.moveDown(1.5);
-    document
-      .fontSize(9)
-      .fillColor('#444444')
-      .text(
-        letter.acceptedAt
-          ? `Accepted electronically by the employee on ${new Date(letter.acceptedAt).toISOString().replace('T', ' ').slice(0, 16)} UTC.`
-          : 'Awaiting employee acceptance in the HRMS portal.',
-      );
-    document.end();
-    return finished;
   }
 }
 

@@ -225,12 +225,11 @@ log "Node: $(node --version)"
 log "npm: $(npm --version)"
 
 
-log "Installing production dependencies."
+log "Installing production dependencies with npm 10.9.8."
 
-npm ci \
-  --omit=dev \
-  --no-audit \
-  --no-fund
+# Match the lockfile resolver even when the deployment host uses a newer npm.
+npm exec --yes --package=npm@10.9.8 \
+  --call 'npm ci --omit=dev --no-audit --no-fund'
 
 
 require_package_script 'migration:run:built'

@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -9,6 +10,7 @@ import {
   Unique,
   UpdateDateColumn,
 } from 'typeorm';
+import { EmployeeDailySchedule } from './employee-daily-schedule.type';
 import { Company } from '../../../../companies/entities/company.entity';
 import { Branch } from '../../../branches/entities/branch.entity';
 import { Employee } from '../../../employees/entities/employee.entity';
@@ -25,6 +27,10 @@ import {
 } from '../enums/attendance-status-dimensions.enum';
 
 @Entity('attendance_daily_summaries')
+@Check(
+  'attendance_daily_summary_schedule_snapshot_object',
+  "jsonb_typeof(schedule_snapshot) = 'object'",
+)
 @Index('IDX_attendance_daily_summaries_company_id', ['companyId'])
 @Index('IDX_attendance_daily_summaries_branch_id', ['branchId'])
 @Index('IDX_attendance_daily_summaries_employee_id', ['employeeId'])
@@ -146,6 +152,9 @@ export class AttendanceDailySummary {
 
   @Column({ name: 'flags', type: 'json', nullable: true })
   flags: Record<string, unknown> | null;
+
+  @Column({ name: 'schedule_snapshot', type: 'jsonb', nullable: true })
+  scheduleSnapshot: EmployeeDailySchedule | null;
 
   @Column({ name: 'source_first_raw_log_id', type: 'int', nullable: true })
   sourceFirstRawLogId: number | null;

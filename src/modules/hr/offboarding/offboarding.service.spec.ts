@@ -484,6 +484,35 @@ describe('OffboardingService', () => {
       (callback: (manager: EntityManager) => unknown) => callback(manager),
     );
 
+    let gate = {
+      required: true,
+      paid: false,
+      certificate_required: true,
+      certificate_delivered: false,
+      held_wages_outstanding: false,
+    };
+    jest
+      .mocked(manager.query)
+      .mockImplementation(async (statement: string) =>
+        statement.includes('WITH settlement AS') ? [gate] : [],
+      );
+    await expect(service.finalizeOffboarding(10, 77, actor)).rejects.toThrow(
+      'Complete payment reconciliation',
+    );
+    gate = { ...gate, paid: true };
+    await expect(service.finalizeOffboarding(10, 77, actor)).rejects.toThrow(
+      'Record signed service certificate delivery',
+    );
+    expect(employeeRepo.save).not.toHaveBeenCalled();
+    gate = {
+      ...gate,
+      certificate_delivered: true,
+      held_wages_outstanding: true,
+    };
+    await expect(service.finalizeOffboarding(10, 77, actor)).rejects.toThrow(
+      'Reconcile the outstanding held wages',
+    );
+    gate = { ...gate, held_wages_outstanding: false };
     await service.finalizeOffboarding(10, 77, actor);
 
     expect(manager.query).toHaveBeenCalledWith(
@@ -529,7 +558,8 @@ describe('OffboardingService', () => {
     offboardingRequestRepository.findOne.mockResolvedValue({
       id: 88,
       employee_id: 501,
-      status: OffboardingRequestStatusEnum.IN_PROGRESS,
+      status: OffboardingRequestStatusEnum.READY_FOR_FINALIZATION,
+      access_terminated_at: new Date('2026-06-12T17:00:00+03:00'),
       offboarding_type: OffboardingTypeEnum.RESIGNATION,
       last_working_date: '2026-06-12',
       reason: 'Resigned',
@@ -542,9 +572,7 @@ describe('OffboardingService', () => {
       employee: { id: 501, company_id: 10, company_user: { id: 11 } },
     });
 
-    await expect(
-      service.completeOffboardingRequest(10, 88, actor),
-    ).rejects.toThrow(
+    await expect(service.finalizeOffboarding(10, 88, actor)).rejects.toThrow(
       'All settlement items must be resolved before finalization',
     );
 

@@ -266,7 +266,7 @@ export class HrLaunchReadinessService {
       EMPLOYEES: 'Register employees and link them to company users.',
       ATTENDANCE_POLICY: 'Create and activate an attendance policy.',
       SHIFTS: 'Create at least one shift.',
-      DEFAULT_TIMETABLE: 'Create one active default timetable.',
+      DEFAULT_TIMETABLE: 'Create one active default work schedule.',
       ATTENDANCE_DEVICE:
         'Add an attendance device if biometric/device attendance is required.',
       ATTENDANCE_SUMMARIES:

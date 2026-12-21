@@ -10,6 +10,7 @@ import { Employee } from '../hr/employees/entities/employee.entity';
 import { AttendanceEmployeeResolverService } from '../hr/attendance/processing/attendance-employee-resolver.service';
 import { compareAttendanceDeviceName } from '../hr/attendance/processing/attendance-device-name-match';
 import { HikvisionUserManagementService } from './hikvision-user-management.service';
+import { buildAttendanceDeviceSearchId } from '../access-control/attendance-devices/utils/attendance-device-search-id.util';
 import { EmployeeDeviceAccessAuditLogService } from '../access-control/employee-device-access-audit-logs/service/employee-device-access-audit-log.service';
 import { EmployeeDeviceAccessActionEnum } from '../access-control/employee-device-access-audit-logs/enum/employee-device-access-action.enum';
 import { CorrectDeviceUserNameDto } from './dto/correct-device-user-name.dto';
@@ -196,34 +197,12 @@ export class AttendanceDeviceIdentityReviewService {
   }
 
   async review(companyId: number, deviceId: number) {
-    const deviceUsers: Array<{ employee_no: string; name: string | null }> = [];
-    const seenNumbers = new Set<string>();
-    let total = 0;
-    for (let page = 0; page < 10000; page++) {
-      const result = await this.users.searchUsersOnDevice(companyId, deviceId, {
-        search_id: 'identity_review',
-        search_result_position: deviceUsers.length,
-        max_results: 30,
-      });
-      total = result.total_matches;
-      for (const user of result.users) {
-        const number = user.employee_no.trim();
-        if (!number || seenNumbers.has(number)) {
-          throw new BadGatewayException(
-            'The device returned a repeated or missing user number; the identity review may be incomplete. Retry the check.',
-          );
-        }
-        seenNumbers.add(number);
-      }
-      deviceUsers.push(...result.users);
-      if (deviceUsers.length >= total && result.response_status !== 'MORE')
-        break;
-      if (!result.users.length || page === 9999) {
-        throw new BadGatewayException(
-          'Device user list is incomplete; retry the identity review.',
-        );
-      }
-    }
+    // A reader occasionally answers one search inconsistently; read the whole
+    // list once more with a fresh search before reporting it as incomplete.
+    let read = await this.readAllDeviceUsers(companyId, deviceId);
+    if (!read.ok) read = await this.readAllDeviceUsers(companyId, deviceId);
+    if (!read.ok) throw new BadGatewayException(read.error);
+    const { users: deviceUsers, total } = read;
 
     const rows: Array<{
       device_employee_no: string;
@@ -267,6 +246,59 @@ export class AttendanceDeviceIdentityReviewService {
       checked_at: new Date().toISOString(),
       total,
       rows,
+    };
+  }
+
+  private async readAllDeviceUsers(
+    companyId: number,
+    deviceId: number,
+  ): Promise<
+    | {
+        ok: true;
+        users: Array<{ employee_no: string; name: string | null }>;
+        total: number;
+      }
+    | { ok: false; error: string }
+  > {
+    const deviceUsers: Array<{ employee_no: string; name: string | null }> = [];
+    const seenNumbers = new Set<string>();
+    // The same searchID for every page of this read: readers treat a new ID
+    // as a new search and may return the first page again.
+    const deviceSearchId = buildAttendanceDeviceSearchId(
+      'identity_review',
+      deviceId,
+    );
+    let total = 0;
+    for (let page = 0; page < 10000; page++) {
+      const result = await this.users.searchUsersOnDevice(companyId, deviceId, {
+        device_search_id: deviceSearchId,
+        search_result_position: deviceUsers.length,
+        max_results: 30,
+      });
+      total = result.total_matches;
+      for (const user of result.users) {
+        const number = user.employee_no.trim();
+        if (!number || seenNumbers.has(number)) {
+          return {
+            ok: false,
+            error: `The reader returned a ${number ? `repeated user number (${number})` : 'user without a number'} after ${deviceUsers.length} of ${total} users, so the identity review would be incomplete. Retry the check; if it keeps failing, restart the reader.`,
+          };
+        }
+        seenNumbers.add(number);
+      }
+      deviceUsers.push(...result.users);
+      if (deviceUsers.length >= total && result.response_status !== 'MORE')
+        return { ok: true, users: deviceUsers, total };
+      if (!result.users.length) {
+        return {
+          ok: false,
+          error: `The reader stopped returning users after ${deviceUsers.length} of ${total}, so the user list is incomplete. Retry the identity review.`,
+        };
+      }
+    }
+    return {
+      ok: false,
+      error: 'Device user list is incomplete; retry the identity review.',
     };
   }
 }

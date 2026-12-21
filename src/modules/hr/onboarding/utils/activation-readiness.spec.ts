@@ -68,7 +68,8 @@ describe('activation readiness', () => {
     expect(result.blocker_count).toBe(2);
     expect(result.requirements.find((item) => item.id === 'TIN')).toMatchObject(
       {
-        owner: 'Payroll',
+        owner: 'HR',
+        action: 'details',
         status: 'pending',
       },
     );

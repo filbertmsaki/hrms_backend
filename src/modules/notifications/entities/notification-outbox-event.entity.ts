@@ -16,7 +16,7 @@ export class NotificationOutboxEvent {
   notificationId: number;
 
   @Column({ type: 'varchar', length: 30, default: 'PENDING' })
-  status: 'PENDING' | 'PROCESSING' | 'PROCESSED' | 'FAILED';
+  status: 'PENDING' | 'PROCESSING' | 'PROCESSED' | 'FAILED' | 'ABANDONED';
 
   @Column({ name: 'attempt_count', type: 'int', default: 0 })
   attemptCount: number;
@@ -26,6 +26,9 @@ export class NotificationOutboxEvent {
 
   @Column({ name: 'processed_at', type: 'timestamptz', nullable: true })
   processedAt: Date | null;
+
+  @Column({ name: 'next_attempt_at', type: 'timestamptz', nullable: true })
+  nextAttemptAt: Date | null;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

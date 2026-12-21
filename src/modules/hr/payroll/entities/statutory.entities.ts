@@ -89,6 +89,7 @@ export class StatutoryScheme {
 
 /** Eligibility rules checked during enrollment and calculation. */
 export type StatutoryEligibilityRules = {
+  employer_exemption_reference?: string | null;
   /** Employer obligation applies only at or above this headcount (SDL). */
   minimum_employer_headcount?: number | null;
   /** Restrict to these employment types (e.g. PERMANENT, CONTRACT). */
@@ -97,6 +98,28 @@ export type StatutoryEligibilityRules = {
   sector?: 'PUBLIC' | 'PRIVATE' | null;
   /** Employees in these tax residency codes only. */
   tax_residency_codes?: string[] | null;
+  employment_tax_categories?: string[] | null;
+};
+
+export const PAYE_EARNING_SOURCES = [
+  'BONUS',
+  'ARREARS',
+  'FINAL_SETTLEMENT',
+] as const;
+export type PayeEarningSource = (typeof PAYE_EARNING_SOURCES)[number];
+export const PAYE_EARNING_METHODS = [
+  'ORDINARY',
+  'SEPARATE_RATE',
+  'ORIGINAL_PERIOD',
+] as const;
+
+export type PayeEarningTreatment = {
+  source: PayeEarningSource;
+  componentCode: string | null;
+  taxablePercent: string;
+  authorityReference: string;
+  method?: (typeof PAYE_EARNING_METHODS)[number];
+  withholdingRate?: string | null;
 };
 
 @Entity('statutory_scheme_versions')
@@ -175,6 +198,16 @@ export class StatutorySchemeVersion {
   })
   baseCeiling: string | null;
 
+  @Column({ name: 'pay_cycle_rules', type: 'jsonb', default: () => "'[]'" })
+  payCycleRules: import('../services/statutory-calculator').StatutoryPayCycleRule[];
+
+  @Column({
+    name: 'paye_earning_treatments',
+    type: 'jsonb',
+    default: () => "'[]'",
+  })
+  payeEarningTreatments: PayeEarningTreatment[];
+
   @Column({
     name: 'contribution_frequency',
     type: 'varchar',
@@ -200,6 +233,13 @@ export class StatutorySchemeVersion {
   /** Payroll records a liability to the authority for remittance. */
   @Column({ name: 'generates_liability', default: true })
   generatesLiability: boolean;
+
+  @Column({ name: 'remittance_due_rule', type: 'jsonb', nullable: true })
+  remittanceDueRule: {
+    basis: 'PERIOD_END' | 'PAYMENT_DATE';
+    type: 'DAYS_AFTER' | 'NEXT_MONTH_END' | 'NEXT_MONTH_DAY';
+    days?: number;
+  } | null;
 
   /** Law, notice or circular the rates come from. */
   @Column({

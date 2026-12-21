@@ -1,6 +1,10 @@
 import { createHash } from 'crypto';
 import PDFKitDocument from 'pdfkit';
 import { PDFDocument, PDFImage, StandardFonts, rgb } from 'pdf-lib';
+import {
+  PDF_PAGE_MARGIN,
+  PDF_STANDARD_MARGINS,
+} from '../../../../common/pdf/hr-document-kit';
 
 /**
  * Supporting documents appended after the Leave Application Form, so the
@@ -25,6 +29,11 @@ export type PreparedSupporting = {
   disposition: 'appended' | 'not_convertible' | 'self' | 'duplicate';
   /** Rendered pages (appended only). */
   pdf: PDFDocument | null;
+  /**
+   * true when HRMS typeset the pages (image, text) inside the 1 inch frame;
+   * false for an uploaded PDF reproduced as-is.
+   */
+  generated?: boolean;
   page_count: number;
 };
 
@@ -41,7 +50,9 @@ export class SupportingDocumentError extends Error {
 }
 
 const A4 = { w: 595.28, h: 841.89 };
-const IMAGE_MARGIN = 36;
+/** Generated pages follow the company 1 inch frame. */
+const IMAGE_MARGIN = PDF_PAGE_MARGIN;
+/** Band at the bottom of the frame for the page label. */
 const STAMP_BAND = 18;
 export const SUPPORTING_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -89,7 +100,11 @@ async function imagePage(
 async function textPages(text: string, title: string): Promise<PDFDocument> {
   const doc = new PDFKitDocument({
     size: 'A4',
-    margins: { top: 50, bottom: 60, left: 56, right: 56 },
+    // 1 inch frame; the bottom band inside it holds the page label.
+    margins: {
+      ...PDF_STANDARD_MARGINS,
+      bottom: PDF_PAGE_MARGIN + STAMP_BAND,
+    },
   });
   const chunks: Buffer[] = [];
   doc.on('data', (c: Buffer) => chunks.push(c));
@@ -163,7 +178,13 @@ export async function prepareSupportingDocuments(
         if (kind !== 'png' && kind !== 'jpeg')
           throw new Error('content is not a PNG/JPEG image');
         const pdf = await imagePage(s.buffer, kind);
-        out.push({ ...base, disposition: 'appended', pdf, page_count: 1 });
+        out.push({
+          ...base,
+          disposition: 'appended',
+          pdf,
+          page_count: 1,
+          generated: true,
+        });
       } else if (mime === 'text/plain') {
         const pdf = await textPages(s.buffer.toString('utf8'), s.file_name);
         out.push({
@@ -171,6 +192,7 @@ export async function prepareSupportingDocuments(
           disposition: 'appended',
           pdf,
           page_count: pdf.getPageCount(),
+          generated: true,
         });
       } else {
         out.push({ ...base, disposition: 'not_convertible' });
@@ -235,9 +257,15 @@ export async function mergeLeavePdf(
       const { width } = page.getSize();
       const size = 6.5;
       const textW = font.widthOfTextAtSize(label, size);
+      // HRMS-typeset pages: label inside the 1 inch frame. Uploaded PDFs are
+      // reproduced as-is and often fill the page, so their label stays in
+      // the bottom edge where it cannot cover the document.
+      const inFrame = part.generated === true;
       page.drawText(label, {
-        x: Math.max(8, (width - textW) / 2),
-        y: 6,
+        x: inFrame
+          ? Math.max(PDF_PAGE_MARGIN, (width - textW) / 2)
+          : Math.max(8, (width - textW) / 2),
+        y: inFrame ? PDF_PAGE_MARGIN : 6,
         size,
         font,
         color: rgb(0.35, 0.35, 0.35),

@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   DeleteDateColumn,
@@ -8,6 +9,7 @@ import {
   ManyToOne,
   OneToMany,
   PrimaryGeneratedColumn,
+  Unique,
   UpdateDateColumn,
 } from 'typeorm';
 import { Company } from '../../../../../companies/entities/company.entity';
@@ -20,8 +22,14 @@ import { ShiftBreak } from '../../shift-breaks/entities/shift-break.entity';
 import { ShiftAssignment } from '../../shift-assignments/entities/shift-assignment.entity';
 import { ShiftRotationRule } from '../../shift-rotation-rules/entities/shift-rotation-rule.entity';
 import { ShiftSchedule } from '../../shift-schedules/entities/shift-schedule.entity';
+import { ShiftWorkingInterval } from '../shift-working-intervals';
 
 @Entity('shifts')
+@Check(
+  'valid_shift_working_interval_configuration',
+  'valid_shift_working_intervals(working_intervals)',
+)
+@Unique('shift_company_identity', ['companyId', 'id'])
 @Index('IDX_shifts_company_id', ['companyId'])
 @Index('IDX_shifts_branch_id', ['branchId'])
 @Index('IDX_shifts_department_id', ['departmentId'])
@@ -65,6 +73,9 @@ export class Shift {
   @Column({ name: 'end_time', type: 'time' })
   endTime: string;
 
+  @Column({ name: 'working_intervals', type: 'jsonb', nullable: true })
+  workingIntervals: ShiftWorkingInterval[] | null;
+
   @Column({ name: 'expected_work_minutes', type: 'int', default: 0 })
   expectedWorkMinutes: number;
 
@@ -74,20 +85,33 @@ export class Shift {
   @Column({ name: 'half_day_minutes', type: 'int', default: 0 })
   halfDayMinutes: number;
 
-  @Column({ name: 'grace_in_minutes', type: 'int', default: 0 })
-  graceInMinutes: number;
+  @Column({ name: 'check_in_before_minutes', type: 'int', nullable: true })
+  checkInBeforeMinutes: number | null;
+
+  @Column({ name: 'check_in_after_minutes', type: 'int', nullable: true })
+  checkInAfterMinutes: number | null;
+
+  @Column({ name: 'check_out_before_minutes', type: 'int', nullable: true })
+  checkOutBeforeMinutes: number | null;
+
+  @Column({ name: 'check_out_after_minutes', type: 'int', nullable: true })
+  checkOutAfterMinutes: number | null;
+
+  // Empty attendance rules use the attendance policy; a value overrides it.
+  @Column({ name: 'grace_in_minutes', type: 'int', nullable: true })
+  graceInMinutes: number | null;
 
   @Column({ name: 'grace_out_minutes', type: 'int', default: 0 })
   graceOutMinutes: number;
 
-  @Column({ name: 'late_after_minutes', type: 'int', default: 0 })
-  lateAfterMinutes: number;
+  @Column({ name: 'late_after_minutes', type: 'int', nullable: true })
+  lateAfterMinutes: number | null;
 
-  @Column({ name: 'half_day_after_minutes', type: 'int', default: 0 })
-  halfDayAfterMinutes: number;
+  @Column({ name: 'half_day_after_minutes', type: 'int', nullable: true })
+  halfDayAfterMinutes: number | null;
 
-  @Column({ name: 'absent_after_minutes', type: 'int', default: 0 })
-  absentAfterMinutes: number;
+  @Column({ name: 'absent_after_minutes', type: 'int', nullable: true })
+  absentAfterMinutes: number | null;
 
   @Column({ name: 'early_leave_after_minutes', type: 'int', default: 0 })
   earlyLeaveAfterMinutes: number;
@@ -98,14 +122,14 @@ export class Shift {
   @Column({ name: 'crosses_midnight', type: 'boolean', default: false })
   crossesMidnight: boolean;
 
-  @Column({ name: 'allow_overtime', type: 'boolean', default: false })
-  allowOvertime: boolean;
+  @Column({ name: 'allow_overtime', type: 'boolean', nullable: true })
+  allowOvertime: boolean | null;
 
-  @Column({ name: 'max_overtime_minutes', type: 'int', default: 0 })
-  maxOvertimeMinutes: number;
+  @Column({ name: 'max_overtime_minutes', type: 'int', nullable: true })
+  maxOvertimeMinutes: number | null;
 
-  @Column({ name: 'overtime_start_after_minutes', type: 'int', default: 0 })
-  overtimeStartAfterMinutes: number;
+  @Column({ name: 'overtime_start_after_minutes', type: 'int', nullable: true })
+  overtimeStartAfterMinutes: number | null;
 
   @Column({
     name: 'overtime_rate_multiplier',
@@ -147,17 +171,17 @@ export class Shift {
   @Column({ name: 'requires_checkout', type: 'boolean', default: true })
   requiresCheckout: boolean;
 
-  @Column({ name: 'allow_early_checkin', type: 'boolean', default: true })
-  allowEarlyCheckin: boolean;
+  @Column({ name: 'allow_early_checkin', type: 'boolean', nullable: true })
+  allowEarlyCheckin: boolean | null;
 
-  @Column({ name: 'allow_late_checkout', type: 'boolean', default: true })
-  allowLateCheckout: boolean;
+  @Column({ name: 'allow_late_checkout', type: 'boolean', nullable: true })
+  allowLateCheckout: boolean | null;
 
   @Column({ name: 'allow_multiple_checkin', type: 'boolean', default: false })
   allowMultipleCheckin: boolean;
 
-  @Column({ name: 'auto_mark_absent', type: 'boolean', default: true })
-  autoMarkAbsent: boolean;
+  @Column({ name: 'auto_mark_absent', type: 'boolean', nullable: true })
+  autoMarkAbsent: boolean | null;
 
   @Column({ name: 'allow_mobile_attendance', type: 'boolean', default: true })
   allowMobileAttendance: boolean;

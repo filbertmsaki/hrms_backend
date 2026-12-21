@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { HrSharedModule } from '../../shared/hr-shared.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Branch } from '../../branches/entities/branch.entity';
 import { Department } from '../../departments/entities/department.entity';
@@ -24,9 +25,11 @@ import { ShiftRotationRulesController } from './shift-rotation-rules/shift-rotat
 import { ShiftSchedulesService } from './shift-schedules/shift-schedules.service';
 import { ShiftSchedulesController } from './shift-schedules/shift-schedules.controller';
 import { AttendanceAssignmentDomainService } from '../shared/attendance-assignment-domain.service';
+import { WorkforceConfigurationVersionsService } from '../processing/workforce-configuration-versions.service';
 
 @Module({
   imports: [
+    HrSharedModule,
     TypeOrmModule.forFeature([
       Branch,
       Department,
@@ -50,6 +53,7 @@ import { AttendanceAssignmentDomainService } from '../shared/attendance-assignme
     ShiftSchedulesController,
   ],
   providers: [
+    WorkforceConfigurationVersionsService,
     ShiftsService,
     ShiftBreaksService,
     ShiftAssignmentsService,

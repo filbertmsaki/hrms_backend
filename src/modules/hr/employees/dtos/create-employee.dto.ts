@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, TransformFnParams, Type } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
   IsDateString,
   IsEnum,
   IsIn,
@@ -10,6 +11,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  MaxLength,
   ValidateNested,
 } from 'class-validator';
 import { EmployeeAddressInputDto } from './employee-address-input.dto';
@@ -23,28 +25,15 @@ import { EmployeeProfessionalQualificationInputDto } from './employee-profession
 import { EmployeeRelativeInputDto } from './employee-relative-input.dto';
 import { EmploymentStatusEnum } from '../enums/employment-status.enum';
 import { EmploymentTypeEnum } from '../enums/employment-type.enum';
+import {
+  EmployeeCategory,
+  WorkingArrangement,
+} from '../../shared/employment-classification';
 import { EmployeeOnboardingInputDto } from '../../onboarding/dtos/employee-onboarding-input.dto';
 import { EmployeeConfirmationStatusEnum } from '../enums/employee-confirmation-status.enum';
 import { ProfileImageSourceEnum } from '../enums/profile-image-source.enum';
 
 export class CreateEmployeeDto {
-  @ApiPropertyOptional({
-    description:
-      'System generated. Only approved migration operations may supply this value.',
-    example: '00001',
-  })
-  @Transform(({ value }: TransformFnParams): unknown => {
-    if (typeof value !== 'string') {
-      return value;
-    }
-
-    const normalized = value.trim();
-    return normalized.length > 0 ? normalized : undefined;
-  })
-  @IsString()
-  @IsOptional()
-  employee_no?: string;
-
   @IsString()
   @IsNotEmpty()
   first_name: string;
@@ -154,9 +143,29 @@ export class CreateEmployeeDto {
   @IsOptional()
   employment_type?: EmploymentTypeEnum;
 
+  @IsOptional()
+  @IsEnum(EmployeeCategory)
+  employee_category?: EmployeeCategory | null;
+
+  @IsOptional()
+  @IsEnum(WorkingArrangement)
+  working_arrangement?: WorkingArrangement | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  classification_change_reason?: string;
+
   @IsDateString()
   @IsOptional()
   hire_date?: string;
+
+  @ApiPropertyOptional({
+    description: 'Whether the employee has a probation period.',
+  })
+  @IsBoolean()
+  @IsOptional()
+  probation_required?: boolean;
 
   @IsDateString()
   @IsOptional()

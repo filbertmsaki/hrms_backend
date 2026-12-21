@@ -33,6 +33,8 @@ export interface AuthenticatedUser {
   };
   /** Set when the actor was narrowed to the grants carrying these permissions. */
   narrowedFor?: string[];
+  /** For scoped queries, every group must grant access to the same record. */
+  permissionScopeGroups?: AccessGrant[][];
 }
 
 export interface AccessGrant {

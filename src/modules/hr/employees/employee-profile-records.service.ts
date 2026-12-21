@@ -50,6 +50,10 @@ import {
 } from './entities/employee-profile-record-change.entity';
 import { EmployeeRelative } from './entities/employee-relative.entity';
 import { Employee } from './entities/employee.entity';
+import { FamilyContactsService } from './family-contacts.service';
+import { FAMILY_CONTACT_PERMISSIONS } from './family-contact-permissions';
+import { HrAccessService } from '../shared/hr-access.service';
+import { requiresDifferentProfileReviewer } from '../shared/hr.utils';
 
 type Dto = Record<string, unknown>;
 type RecordHandler = {
@@ -104,6 +108,8 @@ export class EmployeeProfileRecordsService {
     private readonly employees: Repository<Employee>,
     private readonly dataSource: DataSource,
     private readonly employeesService: EmployeesService,
+    private readonly familyContacts: FamilyContactsService,
+    private readonly access: HrAccessService,
   ) {
     const s = employeesService as unknown as Record<
       string,
@@ -209,11 +215,20 @@ export class EmployeeProfileRecordsService {
     reason?: string,
   ) {
     const recordType = this.assertType(type);
+    if (recordType === 'relative') {
+      const result = await this.familyContacts.mutate(actor, undefined, {
+        action: 'CREATE',
+        data: body,
+        reason,
+      });
+      return result.change ?? result.contact;
+    }
     const employee = await this.resolveSelf(actor);
     const dto = await this.validateDto(
       this.handlers[recordType].createDto,
       body,
     );
+    this.assertSelfEditableFields(recordType, dto);
     const sensitive = this.isSensitive(recordType);
     const change = this.changes.create({
       company_id: employee.company_id,
@@ -228,7 +243,7 @@ export class EmployeeProfileRecordsService {
       requested_by_user_id: actor.id,
     });
     if (sensitive) return this.present(await this.changes.save(change));
-    return this.present(await this.applyAndSave(change, actor, null));
+    return this.present(await this.applyAndSave(change, actor));
   }
 
   async update(
@@ -239,6 +254,15 @@ export class EmployeeProfileRecordsService {
     reason?: string,
   ) {
     const recordType = this.assertType(type);
+    if (recordType === 'relative') {
+      const result = await this.familyContacts.mutate(actor, undefined, {
+        action: 'UPDATE',
+        id: recordId,
+        data: body,
+        reason,
+      });
+      return result.change ?? result.contact;
+    }
     const employee = await this.resolveSelf(actor);
     await this.loadRecordOrFail(recordType, employee.id, recordId);
     await this.assertNoPending(employee.id, recordType, recordId);
@@ -246,6 +270,7 @@ export class EmployeeProfileRecordsService {
       this.handlers[recordType].updateDto,
       body,
     );
+    this.assertSelfEditableFields(recordType, dto);
     if (!Object.keys(dto).length) {
       throw new BadRequestException('Nothing to change');
     }
@@ -267,7 +292,7 @@ export class EmployeeProfileRecordsService {
       requested_by_user_id: actor.id,
     });
     if (sensitive) return this.present(await this.changes.save(change));
-    return this.present(await this.applyAndSave(change, actor, null));
+    return this.present(await this.applyAndSave(change, actor));
   }
 
   async remove(
@@ -277,6 +302,14 @@ export class EmployeeProfileRecordsService {
     reason?: string,
   ) {
     const recordType = this.assertType(type);
+    if (recordType === 'relative') {
+      const result = await this.familyContacts.mutate(actor, undefined, {
+        action: 'DELETE',
+        id: recordId,
+        reason,
+      });
+      return result.change ?? result.contact;
+    }
     const employee = await this.resolveSelf(actor);
     await this.loadRecordOrFail(recordType, employee.id, recordId);
     await this.assertNoPending(employee.id, recordType, recordId);
@@ -297,7 +330,7 @@ export class EmployeeProfileRecordsService {
       requested_by_user_id: actor.id,
     });
     if (sensitive) return this.present(await this.changes.save(change));
-    return this.present(await this.applyAndSave(change, actor, null));
+    return this.present(await this.applyAndSave(change, actor));
   }
 
   /** Rollbacks always wait for HR. */
@@ -315,6 +348,15 @@ export class EmployeeProfileRecordsService {
       },
     });
     if (!target) throw new NotFoundException('Change not found');
+    if (
+      target.record_type === 'relative' &&
+      !(await this.familyContacts.policy(employee.company_id))
+        .allow_self_service
+    ) {
+      throw new ForbiddenException(
+        'Self-service family contact updates are unavailable.',
+      );
+    }
     await this.assertRollbackable(target);
     const change = this.changes.create({
       company_id: employee.company_id,
@@ -341,6 +383,8 @@ export class EmployeeProfileRecordsService {
       },
     });
     if (!change) throw new NotFoundException('Change not found');
+    if (change.record_type === 'relative')
+      return this.familyContacts.cancel(actor, changeId);
     if (change.status !== 'PENDING_HR') {
       throw new ConflictException('Only pending requests can be cancelled');
     }
@@ -357,7 +401,20 @@ export class EmployeeProfileRecordsService {
     const companyId = this.companyIdOf(actor);
     const where: Record<string, unknown> = { company_id: companyId };
     if (query.status) where.status = query.status;
-    if (query.employee_id) where.employee_id = Number(query.employee_id);
+    const employeeIds = await this.access.getAccessibleEmployeeIds(actor);
+    if (
+      query.employee_id !== undefined &&
+      employeeIds &&
+      !employeeIds.includes(query.employee_id)
+    )
+      return [];
+    if (query.employee_id !== undefined) where.employee_id = query.employee_id;
+    else if (employeeIds) where.employee_id = In(employeeIds);
+    if (!this.familyContacts.can(actor, FAMILY_CONTACT_PERMISSIONS.read)) {
+      where.record_type = In(
+        PROFILE_RECORD_TYPES.filter((type) => type !== 'relative'),
+      );
+    }
     const rows = await this.changes.find({
       where,
       order: { created_at: 'DESC', id: 'DESC' },
@@ -382,25 +439,64 @@ export class EmployeeProfileRecordsService {
         },
       ]),
     );
-    return rows.map((row) => ({
-      ...this.present(row),
-      employee_name: names.get(row.employee_id)?.name ?? null,
-      employee_no: names.get(row.employee_id)?.number ?? null,
-    }));
+    const employeeById = new Map(
+      employees.map((employee) => [employee.id, employee]),
+    );
+    const visible = await Promise.all(
+      rows.map(async (row) => {
+        if (row.record_type !== 'relative') return row;
+        const employee = employeeById.get(row.employee_id);
+        if (
+          !employee ||
+          !(await this.familyContacts.canAccess(
+            actor,
+            employee,
+            FAMILY_CONTACT_PERMISSIONS.read,
+          ))
+        )
+          return null;
+        if (
+          row.status !== 'PENDING_HR' &&
+          !(await this.familyContacts.canAccess(
+            actor,
+            employee,
+            FAMILY_CONTACT_PERMISSIONS.history,
+          ))
+        )
+          return null;
+        return row;
+      }),
+    );
+    return visible
+      .filter((row) => row !== null)
+      .map((row) => ({
+        ...this.present(row),
+        employee_name: names.get(row.employee_id)?.name ?? null,
+        employee_no: names.get(row.employee_id)?.number ?? null,
+        requires_different_reviewer: requiresDifferentProfileReviewer(
+          actor,
+          row.requested_by_user_id,
+        ),
+      }));
   }
 
   async approve(actor: AuthenticatedUser, changeId: number, comment?: string) {
     const change = await this.findPendingForHr(actor, changeId);
-    if (change.requested_by_user_id === actor.id) {
+    if (change.record_type === 'relative')
+      return this.familyContacts.review(actor, changeId, true, comment);
+    if (requiresDifferentProfileReviewer(actor, change.requested_by_user_id)) {
       throw new ForbiddenException('You cannot approve your own request');
     }
-    return this.present(
-      await this.applyAndSave(change, actor, comment ?? null),
-    );
+    return this.present(await this.applyAndSave(change, actor, { comment }));
   }
 
   async reject(actor: AuthenticatedUser, changeId: number, comment?: string) {
     const change = await this.findPendingForHr(actor, changeId);
+    if (change.record_type === 'relative')
+      return this.familyContacts.review(actor, changeId, false, comment);
+    if (requiresDifferentProfileReviewer(actor, change.requested_by_user_id)) {
+      throw new ForbiddenException('You cannot reject your own request');
+    }
     if (!comment?.trim()) {
       throw new BadRequestException('A rejection reason is required');
     }
@@ -420,7 +516,7 @@ export class EmployeeProfileRecordsService {
   private async applyAndSave(
     change: EmployeeProfileRecordChange,
     actor: AuthenticatedUser,
-    comment: string | null,
+    review?: { comment?: string },
   ) {
     const type = change.record_type;
     const h = this.handlers[type];
@@ -468,10 +564,10 @@ export class EmployeeProfileRecordsService {
           );
     change.status = 'APPLIED';
     change.applied_at = new Date();
-    if (change.requested_by_user_id !== actor.id) {
+    if (review) {
       change.reviewed_by_user_id = actor.id;
       change.reviewed_at = new Date();
-      change.review_comment = comment?.trim() || null;
+      change.review_comment = review.comment?.trim() || null;
     }
     return this.changes.save(change);
   }
@@ -589,6 +685,14 @@ export class EmployeeProfileRecordsService {
       where: { id: changeId, company_id: companyId },
     });
     if (!change) throw new NotFoundException('Request not found');
+    if (change.record_type === 'relative')
+      await this.familyContacts.findEmployee(actor, change.employee_id);
+    else {
+      const employeeIds = await this.access.getAccessibleEmployeeIds(actor);
+      if (employeeIds && !employeeIds.includes(change.employee_id)) {
+        throw new NotFoundException('Request not found');
+      }
+    }
     if (change.status !== 'PENDING_HR') {
       throw new ConflictException('This request is no longer pending');
     }
@@ -632,6 +736,12 @@ export class EmployeeProfileRecordsService {
 
   private isSensitive(type: ProfileRecordType) {
     return SENSITIVE_PROFILE_RECORD_TYPES.includes(type);
+  }
+
+  private assertSelfEditableFields(type: ProfileRecordType, dto: Dto) {
+    if (type === 'contact' && 'is_verified' in dto) {
+      throw new BadRequestException('Contact verification must be done by HR');
+    }
   }
 
   private async validateDto(cls: new () => object, body: Dto): Promise<Dto> {
@@ -719,6 +829,8 @@ export class EmployeeProfileRecordsService {
 
   /** API shape: decrypted, with account numbers masked. */
   private present(row: EmployeeProfileRecordChange) {
+    if (row.record_type === 'relative')
+      return this.familyContacts.presentChange(row, true);
     const mask = (data: Dto | null) => {
       if (!data) return null;
       const copy = { ...data };

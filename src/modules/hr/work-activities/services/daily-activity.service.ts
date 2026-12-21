@@ -170,6 +170,9 @@ export class DailyActivityService {
         {
           id: assignment.id,
           name: version.name,
+          activityAggregation: version.activityAggregation,
+          measurementType: version.measurementType,
+          measurementUnit: version.measurementUnit,
           periodId: period.id,
           periodLabel: period.label,
           startDate: period.startDate,
@@ -209,6 +212,57 @@ export class DailyActivityService {
     }
   }
 
+  private async validateKpiMeasurement(
+    report: DailyActivityReport,
+    assignmentId: number | null | undefined,
+    measurement: Record<string, number> | null | undefined,
+  ) {
+    if (measurement == null) return;
+    if (assignmentId == null)
+      throw new BadRequestException(
+        'Link a KPI before recording a KPI measurement.',
+      );
+    const assignment = await this.kpiAssignmentRepository.findOneBy({
+      id: assignmentId,
+      companyId: report.companyId,
+      subjectType: 'employee',
+      subjectId: report.employeeId,
+      status: 'active',
+    });
+    const version =
+      assignment &&
+      (await this.kpiVersionRepository.findOneBy({
+        id: assignment.definitionVersionId,
+        companyId: report.companyId,
+      }));
+    const mode = version?.activityAggregation ?? 'manual';
+    const keys = Object.keys(measurement).sort();
+    if (
+      mode === 'sum' &&
+      keys.join(',') === 'value' &&
+      typeof measurement.value === 'number' &&
+      Number.isFinite(measurement.value)
+    )
+      return;
+    if (
+      mode === 'ratio' &&
+      keys.join(',') === 'denominator,numerator' &&
+      typeof measurement.numerator === 'number' &&
+      Number.isFinite(measurement.numerator) &&
+      measurement.numerator >= 0 &&
+      typeof measurement.denominator === 'number' &&
+      Number.isFinite(measurement.denominator) &&
+      measurement.denominator >= 0 &&
+      measurement.numerator <= measurement.denominator
+    )
+      return;
+    throw new BadRequestException(
+      mode === 'manual'
+        ? 'This KPI does not accept accumulated activity measurements.'
+        : `Enter a valid ${mode === 'sum' ? 'numeric value' : 'numerator and denominator'} for this KPI.`,
+    );
+  }
+
   async listMyKpiLinkedEntries(actor: AuthenticatedUser, assignmentId: number) {
     const companyId = this.getCompanyId(actor);
     const employeeId = this.getEmployeeId(actor);
@@ -231,6 +285,7 @@ export class DailyActivityService {
       .select('entry.id', 'id')
       .addSelect('entry.title', 'title')
       .addSelect('entry.description', 'description')
+      .addSelect('entry.kpiMeasurement', 'kpiMeasurement')
       .addSelect('entry.status', 'status')
       .addSelect('entry.reviewStatus', 'reviewStatus')
       .addSelect('report.id', 'reportId')
@@ -1116,6 +1171,11 @@ export class DailyActivityService {
 
     this.validateEntry(dto, category);
     await this.assertKpiAssignmentForReport(report, dto.kpi_assignment_id);
+    await this.validateKpiMeasurement(
+      report,
+      dto.kpi_assignment_id,
+      dto.kpi_measurement,
+    );
 
     const existingByRequest =
       dto.client_request_id &&
@@ -1136,6 +1196,7 @@ export class DailyActivityService {
         companyId: report.companyId,
         dailyActivityReportId: report.id,
         kpiAssignmentId: dto.kpi_assignment_id ?? null,
+        kpiMeasurement: dto.kpi_measurement ?? null,
         activityCategoryId: dto.activity_category_id,
         projectReference: dto.project_reference?.trim() ?? null,
         taskReference: dto.task_reference?.trim() ?? null,
@@ -1249,10 +1310,34 @@ export class DailyActivityService {
     } as unknown as CreateDailyActivityEntryDto;
 
     this.validateEntry(merged, category);
+    const resultingAssignmentId =
+      dto.kpi_assignment_id !== undefined
+        ? dto.kpi_assignment_id
+        : entry.kpiAssignmentId;
+    const resultingMeasurement =
+      dto.kpi_measurement !== undefined
+        ? dto.kpi_measurement
+        : entry.kpiMeasurement;
+    if (
+      dto.kpi_assignment_id !== undefined &&
+      dto.kpi_assignment_id !== entry.kpiAssignmentId &&
+      entry.kpiMeasurement &&
+      dto.kpi_measurement === undefined
+    )
+      throw new BadRequestException(
+        'Clear or replace the KPI measurement when changing the linked KPI.',
+      );
+    await this.validateKpiMeasurement(
+      report,
+      resultingAssignmentId,
+      resultingMeasurement,
+    );
     if (dto.kpi_assignment_id !== undefined) {
       await this.assertKpiAssignmentForReport(report, dto.kpi_assignment_id);
       entry.kpiAssignmentId = dto.kpi_assignment_id ?? null;
     }
+    if (dto.kpi_measurement !== undefined)
+      entry.kpiMeasurement = dto.kpi_measurement ?? null;
     assertDateRange(
       report.activityDate,
       merged.due_date?.slice(0, 10),
@@ -1572,6 +1657,78 @@ export class DailyActivityService {
       }),
     );
 
+    return this.getReportResponse(report);
+  }
+
+  private async myEditableEvidenceContext(
+    actor: AuthenticatedUser,
+    entryId: number,
+    evidenceId: number,
+  ) {
+    const companyId = this.getCompanyId(actor);
+    const employeeId = this.getEmployeeId(actor);
+    const entry = await this.entryRepository.findOneBy({
+      id: entryId,
+      companyId,
+    });
+    if (!entry) throw new NotFoundException('Daily activity entry not found.');
+    const report = await this.reportRepository.findOneBy({
+      id: entry.dailyActivityReportId,
+      companyId,
+      employeeId,
+    });
+    if (!report)
+      throw new ForbiddenException(
+        'You cannot change this activity’s evidence.',
+      );
+    await this.ensureEditableReport(report);
+    const evidence = await this.evidenceRepository.findOneBy({
+      id: evidenceId,
+      companyId,
+      dailyActivityEntryId: entryId,
+    });
+    if (!evidence) throw new NotFoundException('Activity evidence not found.');
+    return { companyId, employeeId, report, evidence };
+  }
+
+  async replaceMyEvidence(
+    actor: AuthenticatedUser,
+    entryId: number,
+    evidenceId: number,
+    dto: AddDailyActivityEvidenceDto,
+  ) {
+    const { companyId, employeeId, report, evidence } =
+      await this.myEditableEvidenceContext(actor, entryId, evidenceId);
+    const document = await this.dataSource.getRepository(Document).findOneBy({
+      id: dto.document_id,
+      company_id: companyId,
+      entity_type: DocumentEntityTypeEnum.EMPLOYEE,
+      entity_id: employeeId,
+    });
+    if (!document)
+      throw new NotFoundException('Your uploaded document was not found.');
+    evidence.documentId = document.id;
+    if (dto.description !== undefined)
+      evidence.description = dto.description.trim() || null;
+    await this.evidenceRepository.save(evidence);
+    return this.getReportResponse(report);
+  }
+
+  async removeMyEvidence(
+    actor: AuthenticatedUser,
+    entryId: number,
+    evidenceId: number,
+  ) {
+    const { companyId, report } = await this.myEditableEvidenceContext(
+      actor,
+      entryId,
+      evidenceId,
+    );
+    await this.evidenceRepository.delete({
+      id: evidenceId,
+      companyId,
+      dailyActivityEntryId: entryId,
+    });
     return this.getReportResponse(report);
   }
 
@@ -2592,10 +2749,34 @@ export class DailyActivityService {
         })
       : [];
 
-    const evidenceByEntryId = new Map<number, DailyActivityEvidence[]>();
+    const evidenceDocumentIds = [
+      ...new Set(evidence.map((item) => item.documentId)),
+    ];
+    const evidenceDocuments = evidenceDocumentIds.length
+      ? await manager
+          .getRepository(Document)
+          .findBy({ id: In(evidenceDocumentIds), company_id: report.companyId })
+      : [];
+    const evidenceDocumentById = new Map(
+      evidenceDocuments.map((document) => [document.id, document]),
+    );
+    const evidenceByEntryId = new Map<
+      number,
+      Array<
+        DailyActivityEvidence & {
+          fileName: string | null;
+          mimeType: string | null;
+        }
+      >
+    >();
     for (const item of evidence) {
       const bucket = evidenceByEntryId.get(item.dailyActivityEntryId) ?? [];
-      bucket.push(item);
+      const document = evidenceDocumentById.get(item.documentId);
+      bucket.push({
+        ...item,
+        fileName: document?.original_file_name ?? null,
+        mimeType: document?.mime_type ?? null,
+      });
       evidenceByEntryId.set(item.dailyActivityEntryId, bucket);
     }
 

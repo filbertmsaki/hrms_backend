@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { OPERATIONAL_REPORTS } from '../../analytics/services/analytics-core.services';
+import { PAYROLL_REGISTER } from '../../analytics/services/payroll-reporting-period';
 import { ReportOutputFormatEnum } from '../enums/report-output-format.enum';
 import { ReportRunner } from '../interfaces/report-runner.interface';
 import { AttendanceSummaryReportRunner } from './runners/attendance-summary-report-runner.service';
@@ -51,7 +52,10 @@ const operationalDefinition = (
     ReportOutputFormatEnum.XLSX,
     ReportOutputFormatEnum.CSV,
   ],
-  supportedFilterFields: OPERATIONAL_FILTER_FIELDS,
+  supportedFilterFields:
+    reportCode === PAYROLL_REGISTER
+      ? [...OPERATIONAL_FILTER_FIELDS, 'payroll_financial_year']
+      : OPERATIONAL_FILTER_FIELDS,
   requiredPermissions,
   emailDeliverySupported: true,
   backgroundGenerationSupported: false,
@@ -115,7 +119,11 @@ export const REGISTERED_REPORT_DEFINITIONS: RegisteredReportDefinition[] = [
     name: 'Morning Attendance Report',
     description:
       'Morning snapshot of who has checked in, who is late, and who has not yet checked in for the day.',
-    supportedFormats: [ReportOutputFormatEnum.XLSX, ReportOutputFormatEnum.CSV],
+    supportedFormats: [
+      ReportOutputFormatEnum.XLSX,
+      ReportOutputFormatEnum.CSV,
+      ReportOutputFormatEnum.PDF,
+    ],
     supportedFilterFields: ['branch_id', 'department_id'],
     requiredPermissions: ['attendance_summaries:read'],
     emailDeliverySupported: true,
@@ -127,7 +135,11 @@ export const REGISTERED_REPORT_DEFINITIONS: RegisteredReportDefinition[] = [
     name: 'End of Day Attendance Report',
     description:
       'End-of-day attendance snapshot summarizing check-ins, check-outs, absences, and exceptions for the day.',
-    supportedFormats: [ReportOutputFormatEnum.XLSX, ReportOutputFormatEnum.CSV],
+    supportedFormats: [
+      ReportOutputFormatEnum.XLSX,
+      ReportOutputFormatEnum.CSV,
+      ReportOutputFormatEnum.PDF,
+    ],
     supportedFilterFields: ['branch_id', 'department_id'],
     requiredPermissions: ['attendance_summaries:read'],
     emailDeliverySupported: true,

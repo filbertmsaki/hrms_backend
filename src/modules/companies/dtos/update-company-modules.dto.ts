@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsOptional } from 'class-validator';
+import { IsBoolean, IsObject, IsOptional } from 'class-validator';
 
 export class UpdateCompanyModulesDto {
   @ApiPropertyOptional({ example: true })
@@ -11,4 +11,11 @@ export class UpdateCompanyModulesDto {
   @IsBoolean()
   @IsOptional()
   permissions?: boolean;
+
+  @ApiPropertyOptional({
+    example: { payroll: true, 'payroll.payroll-runs': false },
+  })
+  @IsObject()
+  @IsOptional()
+  features?: Record<string, boolean>;
 }

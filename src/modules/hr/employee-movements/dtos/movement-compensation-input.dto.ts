@@ -2,11 +2,16 @@ import { Type } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
+  IsDateString,
+  IsInt,
   IsNumberString,
   IsOptional,
   IsString,
   Length,
   MaxLength,
+  Min,
+  Max,
+  Matches,
   ValidateNested,
 } from 'class-validator';
 
@@ -41,6 +46,12 @@ export class MovementCompensationInputDto {
   @IsOptional()
   salary_structure_code?: string;
 
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  salary_step_number?: number | null;
+
   /**
    * Replaces the employee's structure overrides when sent (an empty list or
    * null clears them). When omitted, current overrides carry over for every
@@ -61,4 +72,9 @@ export class MovementCompensationInputDto {
   @IsString()
   @MaxLength(2000)
   justification: string;
+
+  @IsOptional()
+  @IsDateString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  effective_to?: string;
 }

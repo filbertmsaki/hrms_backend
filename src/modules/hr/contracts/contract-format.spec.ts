@@ -51,10 +51,10 @@ describe('contract PDF formatting', () => {
     const parts = richSegments(
       'made with X ("the Employer") under the Employment and Labour Relations Act, 2004.',
     );
-    expect(parts.find((p) => p.font === 'Times-Bold')?.text).toBe(
+    expect(parts.find((p) => p.font === 'Helvetica-Bold')?.text).toBe(
       '“the Employer”',
     );
-    expect(parts.find((p) => p.font === 'Times-Italic')?.text).toBe(
+    expect(parts.find((p) => p.font === 'Helvetica-Oblique')?.text).toBe(
       'Employment and Labour Relations Act, 2004',
     );
   });

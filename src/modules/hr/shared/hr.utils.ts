@@ -1,6 +1,23 @@
 import { createHash } from 'crypto';
+import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { isAssignmentActive } from '../../../common/utils/access-grants.util';
+
+export function hasHrRole(actor: AuthenticatedUser): boolean {
+  return (
+    actor.scope === 'company' &&
+    actor.roles.some((role) =>
+      ['HR_ADMIN', 'HR_OFFICER', 'HR_MANAGER'].includes(role),
+    )
+  );
+}
+
+export function requiresDifferentProfileReviewer(
+  actor: AuthenticatedUser,
+  requesterUserId: number | null,
+): boolean {
+  return requesterUserId === actor.id && !hasHrRole(actor);
+}
 
 export function buildPaginationMeta(
   totalItems: number,
@@ -72,6 +89,57 @@ export function formatDateOnly(value: Date): string {
 
 export const DEFAULT_ATTENDANCE_TIMEZONE = 'Africa/Dar_es_Salaam';
 
+const offsetFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** Interpret a wall time in its time zone. Repeated times use the first
+ * occurrence and a skipped time advances by the size of the clock change. */
+export function attendanceWallTime(
+  date: string,
+  time: string,
+  timeZone: string,
+): Date {
+  const wallTime = new Date(`${date}T${time}Z`).getTime();
+  if (!Number.isFinite(wallTime)) return new Date(wallTime);
+
+  let formatter = offsetFormatters.get(timeZone);
+  if (!formatter) {
+    try {
+      formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        timeZoneName: 'longOffset',
+      });
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      return new Date(wallTime);
+    }
+    offsetFormatters.set(timeZone, formatter);
+  }
+
+  const offsetAt = (instant: number) => {
+    const offset = formatter
+      .formatToParts(instant)
+      .find((part) => part.type === 'timeZoneName')?.value;
+    const match = offset?.match(/GMT([+-])(\d{2}):(\d{2})(?::(\d{2}))?/);
+    if (!match) return 0;
+    const [, sign, hours, minutes, seconds = '0'] = match;
+    return (
+      (sign === '-' ? -1 : 1) *
+      (Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) *
+      1000
+    );
+  };
+  const day = 86_400_000;
+  const before = offsetAt(wallTime - day);
+  const after = offsetAt(wallTime + day);
+  const candidates = [...new Set([wallTime - before, wallTime - after])].sort(
+    (left, right) => left - right,
+  );
+  const match = candidates.find(
+    (candidate) => candidate + offsetAt(candidate) === wallTime,
+  );
+  return new Date(match ?? wallTime - before);
+}
+
 /**
  * Calendar date (YYYY-MM-DD) of an instant in the attendance timezone.
  * The attendance day runs 00:00–23:59 local time, so a punch at 00:30 EAT
@@ -104,26 +172,10 @@ export function zonedDayBounds(
   timeZone: string = process.env.APP_TIMEZONE?.trim() ||
     DEFAULT_ATTENDANCE_TIMEZONE,
 ): { start: Date; end: Date } {
-  const offsetFor = (day: string) => {
-    try {
-      const probe = new Date(`${day}T12:00:00Z`);
-      const name =
-        new Intl.DateTimeFormat('en-US', {
-          timeZone,
-          timeZoneName: 'longOffset',
-        })
-          .formatToParts(probe)
-          .find((part) => part.type === 'timeZoneName')?.value ?? 'GMT';
-      const match = /GMT([+-]\d{2}):?(\d{2})?/.exec(name);
-      return match ? `${match[1]}:${match[2] ?? '00'}` : '+00:00';
-    } catch {
-      return '+00:00';
-    }
-  };
-  const start = new Date(`${date}T00:00:00${offsetFor(date)}`);
+  const start = attendanceWallTime(date, '00:00:00', timeZone);
   const nextDay = addDaysToDateOnly(date, 1);
   const end = new Date(
-    new Date(`${nextDay}T00:00:00${offsetFor(nextDay)}`).getTime() - 1,
+    attendanceWallTime(nextDay, '00:00:00', timeZone).getTime() - 1,
   );
   return { start, end };
 }

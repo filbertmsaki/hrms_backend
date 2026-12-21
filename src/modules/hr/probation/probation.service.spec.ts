@@ -281,6 +281,66 @@ describe('ProbationService', () => {
   });
 
   describe('ensureCaseForEmployee', () => {
+    it('uses the registration range for both the activation preview and the case', async () => {
+      const employee = buildEmployee({
+        probation_required: true,
+        probation_start_date: '2026-01-31',
+        probation_end_date: '2026-04-30',
+      });
+      const probationCase = createRepositoryMock();
+      const reviewCycle = createRepositoryMock();
+      const employeeRepo = createRepositoryMock();
+      const manager = buildManagerFor({
+        probationCase,
+        reviewCycle,
+        employee: employeeRepo,
+      });
+
+      await expect(
+        service.previewProbationEndDate(10, employee),
+      ).resolves.toEqual({
+        start_date: '2026-01-31',
+        end_date: '2026-04-30',
+      });
+      await service.ensureCaseForEmployee(
+        10,
+        employee,
+        actor,
+        manager as never,
+      );
+
+      expect(policyResolver.resolve).toHaveBeenCalledWith(
+        10,
+        employee,
+        '2026-01-31',
+      );
+      expect(probationCase.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          originalStartDate: '2026-01-31',
+          originalDueDate: '2026-04-30',
+        }),
+      );
+      expect(employeeRepo.update).toHaveBeenCalledWith(
+        employee.id,
+        expect.objectContaining({ confirmation_due_date: '2026-04-30' }),
+      );
+    });
+
+    it('skips automatic probation when registration marks the employee exempt', async () => {
+      const employee = buildEmployee({ probation_required: false });
+      const probationCase = createRepositoryMock();
+      const manager = buildManagerFor({ probationCase });
+
+      await expect(
+        service.previewProbationEndDate(10, employee),
+      ).resolves.toBeNull();
+      await expect(
+        service.ensureCaseForEmployee(10, employee, actor, manager as never),
+      ).resolves.toBeNull();
+      expect(policyResolver.resolve).not.toHaveBeenCalled();
+      expect(probationCase.save).not.toHaveBeenCalled();
+    });
+
     it('snapshots installation rules and uses them for the first cycle when no policy matches', async () => {
       const configured: Record<string, number | boolean> = {
         PROBATION_SELF_ASSESSMENT_REQUIRED: true,

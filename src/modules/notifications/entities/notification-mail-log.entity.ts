@@ -47,6 +47,12 @@ export class NotificationMailLog {
   })
   status: NotificationMailLogStatusEnum;
 
+  @Column({ name: 'attempt_count', type: 'int', default: 0 })
+  attemptCount: number;
+
+  @Column({ name: 'next_retry_at', type: 'timestamptz', nullable: true })
+  nextRetryAt: Date | null;
+
   @Column({
     name: 'provider_message_id',
     type: 'varchar',

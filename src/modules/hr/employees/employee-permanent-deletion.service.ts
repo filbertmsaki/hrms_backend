@@ -15,6 +15,7 @@ import { SecurityEventsService } from '../../security/security-events.service';
 import { HrAccessService } from '../shared/hr-access.service';
 import { Employee } from './entities/employee.entity';
 import { EmploymentStatusEnum } from './enums/employment-status.enum';
+import { isIdentificationCopyPath } from './identification-copy';
 
 type Reference = { table: string; column: string; label: string };
 
@@ -378,6 +379,19 @@ export class EmployeePermanentDeletionService {
         [employee.id],
       );
     employeeDocs.forEach((doc) => doc.file_url && paths.add(doc.file_url));
+
+    const identifications = await manager.query<
+      Array<{ document_url: string | null }>
+    >(
+      'SELECT "document_url" FROM "employee_identifications" WHERE "employee_id" = $1',
+      [employee.id],
+    );
+    for (const { document_url } of identifications) {
+      if (
+        isIdentificationCopyPath(document_url, employee.company_id, employee.id)
+      )
+        paths.add(document_url);
+    }
 
     if (await this.tableExists(manager, 'documents')) {
       const scope = await this.documentScope(

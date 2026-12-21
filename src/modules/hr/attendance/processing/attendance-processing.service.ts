@@ -14,6 +14,7 @@ import { AttendanceEmployeeResolverService } from './attendance-employee-resolve
 import { AttendanceDailySummaryService } from './attendance-daily-summary.service';
 import { ProcessAttendanceRangeDto } from './dtos/process-attendance-range.dto';
 import {
+  addDaysToDateOnly,
   formatDateInTimeZone,
   normalizeDateInput,
 } from '../../shared/hr.utils';
@@ -46,7 +47,11 @@ export class AttendanceProcessingService {
     private readonly checkpointRepository: Repository<AttendanceCheckpoint>,
   ) {}
 
-  async processRange(companyId: number, dto: ProcessAttendanceRangeDto) {
+  async processRange(
+    companyId: number,
+    dto: ProcessAttendanceRangeDto,
+    rawLogIds?: number[],
+  ) {
     const startDate = this.normalizeDate(dto.start_date, 'start_date');
     const endDate = this.normalizeDate(dto.end_date, 'end_date');
     if (endDate < startDate) {
@@ -54,8 +59,8 @@ export class AttendanceProcessingService {
     }
 
     const batchSize = dto.batch_size ?? 500;
-    const forceRebuild = dto.force_rebuild_summaries ?? false;
     const rebuildSummaries = dto.rebuild_summaries ?? true;
+    const affectedDates = new Map<string, AttendanceEmployeeDateTarget>();
 
     const counters = {
       rawLogsScanned: 0,
@@ -71,17 +76,25 @@ export class AttendanceProcessingService {
       startDate,
       endDate,
     );
+    const lastLocalDay = addDaysToDateOnly(endDate, 1);
     let cursor = 0;
 
     while (true) {
       const qb = this.rawLogRepository
         .createQueryBuilder('log')
         .where('log.company_id = :companyId', { companyId })
-        .andWhere('log.event_time >= :start', { start })
-        .andWhere('log.event_time < :endExclusive', { endExclusive })
         .andWhere('log.id > :cursor', { cursor })
         .orderBy('log.id', 'ASC')
         .take(batchSize);
+
+      if (rawLogIds) {
+        qb.andWhere('log.id = ANY(:rawLogIds)', { rawLogIds });
+      } else {
+        qb.andWhere('log.event_time >= :start', { start }).andWhere(
+          'log.event_time < :endExclusive',
+          { endExclusive },
+        );
+      }
 
       if (dto.device_id) {
         qb.andWhere('log.device_id = :deviceId', {
@@ -95,6 +108,10 @@ export class AttendanceProcessingService {
       for (const row of rows) {
         counters.rawLogsScanned += 1;
         cursor = row.id;
+        if (!rawLogIds) {
+          const localDate = this.asDate(row);
+          if (localDate < startDate || localDate > lastLocalDay) continue;
+        }
 
         if (dto.employee_id) {
           const match = await this.employeeResolver.resolveEmployeeId(
@@ -114,6 +131,20 @@ export class AttendanceProcessingService {
         counters.processedSkipped += result.skipped;
         counters.processedFailed += result.failed;
         counters.unmatchedEmployee += result.unmatched;
+
+        if (rawLogIds) {
+          for (const target of result.affectedEmployeeDates) {
+            affectedDates.set(this.toEmployeeDateKey(target), target);
+            // A punch after midnight can belong to the previous day's shift.
+            const previousDate = new Date(`${target.attendanceDate}T00:00:00Z`);
+            previousDate.setUTCDate(previousDate.getUTCDate() - 1);
+            const previous = {
+              employeeId: target.employeeId,
+              attendanceDate: previousDate.toISOString().slice(0, 10),
+            };
+            affectedDates.set(this.toEmployeeDateKey(previous), previous);
+          }
+        }
       }
     }
 
@@ -124,14 +155,18 @@ export class AttendanceProcessingService {
     };
 
     if (rebuildSummaries) {
-      summaryResult = await this.dailySummaryService.rebuildSummariesForRange({
-        companyId,
-        startDate,
-        endDate,
-        employeeId: dto.employee_id,
-        deviceId: dto.device_id,
-        forceRebuild,
-      });
+      summaryResult = rawLogIds
+        ? await this.dailySummaryService.rebuildSummariesForEmployeeDates({
+            companyId,
+            employeeDates: [...affectedDates.values()],
+          })
+        : await this.dailySummaryService.rebuildSummariesForRange({
+            companyId,
+            startDate,
+            endDate,
+            employeeId: dto.employee_id,
+            deviceId: dto.device_id,
+          });
       counters.summariesUpserted = summaryResult.summariesUpserted;
     }
 
@@ -146,89 +181,34 @@ export class AttendanceProcessingService {
     };
   }
 
-  async processIncrementalDate(
-    companyId: number,
-    attendanceDate: string,
-    batchSize = 500,
-  ) {
-    const normalizedAttendanceDate = this.normalizeDate(
-      attendanceDate,
-      'attendanceDate',
-    );
-    const { start, endExclusive } = this.buildDateRangeBounds(
-      normalizedAttendanceDate,
-      normalizedAttendanceDate,
-    );
-    const targetKeys = new Set<string>();
-    const counters = {
-      rawLogsScanned: 0,
-      processedInserted: 0,
-      processedUpdated: 0,
-      processedSkipped: 0,
-      processedFailed: 0,
-      unmatchedEmployee: 0,
-      summariesUpserted: 0,
-      affectedEmployeeDates: 0,
-    };
-
+  /**
+   * Processes every punch one reader number ever made again, on any date. A
+   * newly linked person gets all of them, including those in locked periods,
+   * whose daily results stay as they were closed.
+   */
+  async attachPunches(companyId: number, deviceId: number, employeeNo: string) {
     let cursor = 0;
-
+    let failed = 0;
     while (true) {
       const rows = await this.rawLogRepository
         .createQueryBuilder('log')
         .where('log.company_id = :companyId', { companyId })
-        .andWhere('log.event_time >= :start', { start })
-        .andWhere('log.event_time < :endExclusive', { endExclusive })
-        .andWhere('log.processing_status IN (:...statuses)', {
-          statuses: [
-            AttendanceRawLogProcessingStatusEnum.PENDING,
-            AttendanceRawLogProcessingStatusEnum.FAILED,
-          ],
-        })
+        .andWhere('log.device_id = :deviceId', { deviceId })
+        .andWhere('btrim(log.employee_no) = :employeeNo', { employeeNo })
         .andWhere('log.id > :cursor', { cursor })
         .orderBy('log.id', 'ASC')
-        .take(batchSize)
+        .take(500)
         .getMany();
-
-      if (rows.length === 0) break;
-
+      if (!rows.length) break;
       for (const row of rows) {
-        counters.rawLogsScanned += 1;
         cursor = row.id;
-
-        const result = await this.processRawLog(companyId, row);
-        counters.processedInserted += result.inserted;
-        counters.processedUpdated += result.updated;
-        counters.processedSkipped += result.skipped;
-        counters.processedFailed += result.failed;
-        counters.unmatchedEmployee += result.unmatched;
-
-        for (const target of result.affectedEmployeeDates) {
-          targetKeys.add(this.toEmployeeDateKey(target));
-        }
+        failed += (await this.processRawLog(companyId, row)).failed;
       }
     }
-
-    const affectedEmployeeDates = Array.from(targetKeys).map((key) =>
-      this.fromEmployeeDateKey(key),
-    );
-    counters.affectedEmployeeDates = affectedEmployeeDates.length;
-
-    if (affectedEmployeeDates.length > 0) {
-      const summaryResult =
-        await this.dailySummaryService.rebuildSummariesForEmployeeDates({
-          companyId,
-          employeeDates: affectedEmployeeDates,
-        });
-      counters.summariesUpserted = summaryResult.summariesUpserted;
-    }
-
-    return {
-      companyId,
-      attendanceDate: normalizedAttendanceDate,
-      ...counters,
-      status: counters.processedFailed > 0 ? 'PARTIAL' : 'SUCCESS',
-    };
+    if (failed)
+      throw new Error(
+        `${failed} punches could not be attached. Retry the job.`,
+      );
   }
 
   private async processRawLog(
@@ -303,9 +283,22 @@ export class AttendanceProcessingService {
         resolution.employeeId && rawLog.eventTime
           ? {
               employeeId: resolution.employeeId,
-              attendanceDate: this.asDate(rawLog.eventTime),
+              attendanceDate: this.asDate(rawLog),
             }
           : null;
+
+      if (existingTarget) {
+        counters.affectedEmployeeDates.push(existingTarget);
+      }
+      if (rawLog.employeeId && rawLog.employeeId !== resolution.employeeId) {
+        counters.affectedEmployeeDates.push({
+          employeeId: rawLog.employeeId,
+          attendanceDate: this.asDate(rawLog),
+        });
+      }
+      if (nextTarget) {
+        counters.affectedEmployeeDates.push(nextTarget);
+      }
 
       let processedEvent: AttendanceProcessedEvent;
       if (existing) {
@@ -340,7 +333,7 @@ export class AttendanceProcessingService {
             sourceId: rawLog.id,
             sourceKey,
             eventTime: rawLog.eventTime,
-            attendanceDate: this.asDate(rawLog.eventTime),
+            attendanceDate: this.asDate(rawLog),
             direction: this.directionResolver.resolveHikvision(rawLog),
             eventType: rawLog.eventType,
             verifyMode: rawLog.verifyMode,
@@ -369,7 +362,7 @@ export class AttendanceProcessingService {
                 processedEventId: processedEvent.id,
                 deviceId: rawLog.deviceId,
                 employeeNo: rawLog.employeeNo,
-                attendanceDate: this.asDate(rawLog.eventTime),
+                attendanceDate: this.asDate(rawLog),
                 exceptionType:
                   AttendanceExceptionTypeEnum.DEVICE_CHECKPOINT_NOT_SATISFIED,
                 message: deviceCheckpointResult.reason!,
@@ -388,7 +381,7 @@ export class AttendanceProcessingService {
               processedEventId: processedEvent.id,
               deviceId: rawLog.deviceId,
               employeeNo: rawLog.employeeNo,
-              attendanceDate: this.asDate(rawLog.eventTime),
+              attendanceDate: this.asDate(rawLog),
               exceptionType:
                 resolution.reason === 'EMPTY_EMPLOYEE_NO'
                   ? AttendanceExceptionTypeEnum.EMPTY_EMPLOYEE_NO
@@ -405,13 +398,6 @@ export class AttendanceProcessingService {
             },
           ];
 
-      if (existingTarget) {
-        counters.affectedEmployeeDates.push(existingTarget);
-      }
-      if (nextTarget) {
-        counters.affectedEmployeeDates.push(nextTarget);
-      }
-
       await this.exceptionService.replaceForRawLog(rawLog.id, rawLogExceptions);
 
       await this.rawLogRepository.update(rawLog.id, {
@@ -421,6 +407,10 @@ export class AttendanceProcessingService {
         lastProcessingError: null,
       });
     } catch (error) {
+      if (this.isDuplicateError(error)) {
+        counters.skipped += 1;
+        return counters;
+      }
       try {
         await this.rawLogRepository.update(rawLog.id, {
           processingStatus: AttendanceRawLogProcessingStatusEnum.FAILED,
@@ -430,14 +420,10 @@ export class AttendanceProcessingService {
       } catch {
         // status update failure is non-fatal; original error is handled below
       }
-      if (this.isDuplicateError(error)) {
-        counters.skipped += 1;
-      } else {
-        counters.failed += 1;
-        this.logger.warn(
-          `Failed to process raw log ${rawLog.id}: ${(error as Error).message}`,
-        );
-      }
+      counters.failed += 1;
+      this.logger.warn(
+        `Failed to process raw log ${rawLog.id}: ${(error as Error).message}`,
+      );
     }
 
     return counters;
@@ -489,7 +475,7 @@ export class AttendanceProcessingService {
       processingStatus: string;
     },
   ): Promise<boolean> {
-    const nextAttendanceDate = this.asDate(rawLog.eventTime);
+    const nextAttendanceDate = this.asDate(rawLog);
     let changed = false;
 
     const assign = <K extends keyof AttendanceProcessedEvent>(
@@ -544,28 +530,26 @@ export class AttendanceProcessingService {
   }
 
   /** Attendance day of a device punch: local calendar day, ending 23:59. */
-  private asDate(value: Date): string {
-    return formatDateInTimeZone(new Date(value));
+  private asDate(rawLog: HikvisionAttendanceLog): string {
+    return formatDateInTimeZone(
+      rawLog.eventTime,
+      rawLog.sourceTimezone ?? undefined,
+    );
   }
 
   private buildDateRangeBounds(startDate: string, endDate: string) {
-    const start = new Date(`${startDate}T00:00:00.000Z`);
-    const endExclusive = new Date(`${endDate}T00:00:00.000Z`);
-    endExclusive.setUTCDate(endExclusive.getUTCDate() + 1);
+    // Use an indexed UTC envelope, then check each device's local date. The
+    // following local day can contain check-outs for overnight shifts.
+    const start = new Date(`${addDaysToDateOnly(startDate, -1)}T00:00:00.000Z`);
+    const endExclusive = new Date(
+      `${addDaysToDateOnly(endDate, 3)}T00:00:00.000Z`,
+    );
 
     return { start, endExclusive };
   }
 
   private toEmployeeDateKey(target: AttendanceEmployeeDateTarget): string {
     return `${target.employeeId}:${target.attendanceDate}`;
-  }
-
-  private fromEmployeeDateKey(key: string): AttendanceEmployeeDateTarget {
-    const separatorIndex = key.indexOf(':');
-    return {
-      employeeId: Number(key.slice(0, separatorIndex)),
-      attendanceDate: key.slice(separatorIndex + 1),
-    };
   }
 
   /**

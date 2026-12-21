@@ -49,6 +49,7 @@ export class EmployeeLifecycleService {
     [EmploymentStatusEnum.RESIGNED, new Set([EmploymentStatusEnum.EXITED])],
     [EmploymentStatusEnum.TERMINATED, new Set([EmploymentStatusEnum.EXITED])],
     [EmploymentStatusEnum.RETIRED, new Set([EmploymentStatusEnum.EXITED])],
+    [EmploymentStatusEnum.CONTRACT_EXPIRED, new Set()],
     [EmploymentStatusEnum.DECEASED, new Set()],
     [EmploymentStatusEnum.EXITED, new Set()],
   ]);
@@ -57,6 +58,7 @@ export class EmployeeLifecycleService {
     EmploymentStatusEnum.RESIGNED,
     EmploymentStatusEnum.TERMINATED,
     EmploymentStatusEnum.RETIRED,
+    EmploymentStatusEnum.CONTRACT_EXPIRED,
     EmploymentStatusEnum.DECEASED,
     EmploymentStatusEnum.EXITED,
   ]);

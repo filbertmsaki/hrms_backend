@@ -7,6 +7,10 @@ import { DataSource, EntityManager, In } from 'typeorm';
 import { brandingFromCompanyMetadata } from '../../../common/pdf/hr-document-kit';
 import { Company } from '../../companies/entities/company.entity';
 import { Employee } from '../employees/entities/employee.entity';
+import {
+  formatEmployeeLegalName,
+  getEmployeePreferredFirstName,
+} from '../employees/employee-name.util';
 import { IdentificationTypeEnum } from '../employees/enums/identification-type.enum';
 import {
   EmployeeCompensationVersion,
@@ -284,13 +288,8 @@ export class LetterPlaceholdersService {
     const today = isoDateInTimezone(now, tz);
 
     const values: Record<string, string> = {
-      employee_name: fullName(
-        employee.first_name,
-        employee.middle_name,
-        employee.last_name,
-      ),
-      employee_first_name:
-        clean(employee.preferred_name) || clean(employee.first_name),
+      employee_name: formatEmployeeLegalName(employee),
+      employee_first_name: getEmployeePreferredFirstName(employee),
       employee_title: titleFromGender(employee.gender),
       employee_number: clean(employee.employee_no),
       employee_email: email,

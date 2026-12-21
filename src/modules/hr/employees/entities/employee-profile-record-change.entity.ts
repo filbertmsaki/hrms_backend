@@ -27,6 +27,7 @@ export type ProfileRecordType = (typeof PROFILE_RECORD_TYPES)[number];
 
 /** Records whose create/edit/delete must be approved by HR first. */
 export const SENSITIVE_PROFILE_RECORD_TYPES: readonly ProfileRecordType[] = [
+  'contact',
   'relative',
   'identification',
   'bank_account',

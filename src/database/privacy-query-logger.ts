@@ -1,43 +1,48 @@
 import { AdvancedConsoleLogger, QueryRunner } from 'typeorm';
 
-/** Feedback SQL can contain identities and anonymous answers in adjacent queries. */
+const operations = new Set([
+  'SELECT',
+  'INSERT',
+  'UPDATE',
+  'DELETE',
+  'WITH',
+  'CREATE',
+  'ALTER',
+  'DROP',
+  'START',
+  'COMMIT',
+  'ROLLBACK',
+  'SET',
+]);
+
+/** SQL, bound values and driver error details can all contain employee data. */
 export class PrivacyQueryLogger extends AdvancedConsoleLogger {
-  private sensitive(query: string) {
-    return /feedback_(responses|participation)|oidc_(providers|requests|identities)/i.test(
-      query,
-    );
+  private operation(query: string) {
+    const verb = /^\s*([a-z]+)\b/i.exec(query)?.[1]?.toUpperCase();
+    return verb && operations.has(verb) ? verb : 'Database operation';
   }
-  logQuery(query: string, parameters?: unknown[], runner?: QueryRunner) {
-    if (!this.sensitive(query)) super.logQuery(query, parameters, runner);
+  logQuery(query: string, _parameters?: unknown[], runner?: QueryRunner) {
+    super.logQuery(this.operation(query), undefined, runner);
   }
   logQueryError(
-    error: string | Error,
+    _error: string | Error,
     query: string,
-    parameters?: unknown[],
+    _parameters?: unknown[],
     runner?: QueryRunner,
   ) {
-    if (this.sensitive(query))
-      super.logQueryError(
-        'Sensitive database operation failed (details redacted)',
-        '[sensitive operation]',
-        undefined,
-        runner,
-      );
-    else
-      super.logQueryError(
-        error instanceof Error ? error.message : error,
-        query,
-        parameters,
-        runner,
-      );
+    super.logQueryError(
+      'Database operation failed (details redacted)',
+      this.operation(query),
+      undefined,
+      runner,
+    );
   }
   logQuerySlow(
     time: number,
     query: string,
-    parameters?: unknown[],
+    _parameters?: unknown[],
     runner?: QueryRunner,
   ) {
-    if (!this.sensitive(query))
-      super.logQuerySlow(time, query, parameters, runner);
+    super.logQuerySlow(time, this.operation(query), undefined, runner);
   }
 }

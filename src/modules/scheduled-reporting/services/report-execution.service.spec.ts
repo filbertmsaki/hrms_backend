@@ -5,8 +5,20 @@ import { ReportExecution } from '../entities/report-execution.entity';
 import { ReportTemplate } from '../entities/report-template.entity';
 import { ReportExecutionStatusEnum } from '../enums/report-execution-status.enum';
 import { ReportExecutionService } from './report-execution.service';
+import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
+import type { ReportAccessService } from './report-access.service';
 
 describe('ReportExecutionService', () => {
+  const actor: AuthenticatedUser = {
+    id: 1,
+    email: 'operator@example.test',
+    scope: 'company',
+    userType: 'COMPANY_USER',
+    companyId: 4,
+    companyMembershipId: 9,
+    permissions: [],
+    roles: [],
+  };
   let service: ReportExecutionService;
   let executionRepository: {
     findOne: jest.Mock;
@@ -15,6 +27,7 @@ describe('ReportExecutionService', () => {
   };
   let templateRepository: { findOne: jest.Mock };
   let filesService: { readManagedFile: jest.Mock };
+  let reportAccess: { requireDefinition: jest.Mock; requireActor: jest.Mock };
 
   beforeEach(() => {
     executionRepository = {
@@ -24,11 +37,18 @@ describe('ReportExecutionService', () => {
     };
     templateRepository = { findOne: jest.fn() };
     filesService = { readManagedFile: jest.fn() };
+    reportAccess = {
+      requireDefinition: jest
+        .fn()
+        .mockResolvedValue({ reportCode: 'EMPLOYEE_DIRECTORY' }),
+      requireActor: jest.fn(),
+    };
 
     service = new ReportExecutionService(
       executionRepository as unknown as Repository<ReportExecution>,
       templateRepository as unknown as Repository<ReportTemplate>,
       filesService as unknown as FilesService,
+      reportAccess as unknown as ReportAccessService,
     );
   });
 
@@ -37,7 +57,7 @@ describe('ReportExecutionService', () => {
       templateRepository.findOne.mockResolvedValue(null);
 
       await expect(
-        service.queueManualExecution(4, 99, 1, {}),
+        service.queueManualExecution(actor, 99, {}),
       ).rejects.toBeInstanceOf(NotFoundException);
     });
 
@@ -49,7 +69,7 @@ describe('ReportExecutionService', () => {
       });
 
       await expect(
-        service.queueManualExecution(4, 1, 1, {}),
+        service.queueManualExecution(actor, 1, {}),
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
@@ -64,7 +84,7 @@ describe('ReportExecutionService', () => {
         outputFormat: 'CSV',
       });
 
-      const result = await service.queueManualExecution(4, 1, 9, {
+      const result = await service.queueManualExecution(actor, 1, {
         dateFrom: '2026-08-01',
         dateTo: '2026-08-01',
       });
@@ -87,7 +107,7 @@ describe('ReportExecutionService', () => {
     it('rejects when the execution does not exist', async () => {
       executionRepository.findOne.mockResolvedValue(null);
 
-      await expect(service.retryExecution(4, 1, 9)).rejects.toBeInstanceOf(
+      await expect(service.retryExecution(actor, 1)).rejects.toBeInstanceOf(
         NotFoundException,
       );
     });
@@ -100,7 +120,7 @@ describe('ReportExecutionService', () => {
         maxRetryAttempts: 3,
       });
 
-      await expect(service.retryExecution(4, 1, 9)).rejects.toBeInstanceOf(
+      await expect(service.retryExecution(actor, 1)).rejects.toBeInstanceOf(
         BadRequestException,
       );
     });
@@ -113,7 +133,7 @@ describe('ReportExecutionService', () => {
         maxRetryAttempts: 3,
       });
 
-      await expect(service.retryExecution(4, 1, 9)).rejects.toBeInstanceOf(
+      await expect(service.retryExecution(actor, 1)).rejects.toBeInstanceOf(
         BadRequestException,
       );
     });
@@ -129,7 +149,7 @@ describe('ReportExecutionService', () => {
       };
       executionRepository.findOne.mockResolvedValue(execution);
 
-      const result = await service.retryExecution(4, 1, 9);
+      const result = await service.retryExecution(actor, 1);
 
       expect(result.status).toBe(ReportExecutionStatusEnum.PENDING);
       expect(result.retryCount).toBe(1);
@@ -145,9 +165,9 @@ describe('ReportExecutionService', () => {
         status: ReportExecutionStatusEnum.GENERATED,
       });
 
-      await expect(service.downloadExecutionFile(4, 1)).rejects.toBeInstanceOf(
-        BadRequestException,
-      );
+      await expect(
+        service.downloadExecutionFile(actor, 1),
+      ).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('returns the file buffer for a GENERATED execution', async () => {
@@ -160,10 +180,15 @@ describe('ReportExecutionService', () => {
       });
       filesService.readManagedFile.mockResolvedValue(Buffer.from('data'));
 
-      const result = await service.downloadExecutionFile(4, 1);
+      const result = await service.downloadExecutionFile(actor, 1);
 
       expect(result.filename).toBe('report.csv');
       expect(result.buffer.toString()).toBe('data');
+      expect(reportAccess.requireActor).toHaveBeenCalledWith(
+        actor,
+        'EMPLOYEE_DIRECTORY',
+        'download',
+      );
     });
   });
 });

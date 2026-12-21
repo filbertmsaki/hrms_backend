@@ -34,6 +34,39 @@ import {
 } from '../hr/notifications/events';
 import type { SafeSendMailOptions } from './mail-recipient-safety.util';
 import type { MailSendResult } from './mail-send-result.interface';
+import { isEmployeeImportPlaceholderEmail } from '../users/employee-import-placeholder-email.util';
+
+type MailRecipients = ISendMailOptions['to'];
+type MailRecipient = string | { name?: string; address: string };
+
+/**
+ * Drops the placeholder addresses given to employees imported without an
+ * email; undefined when no recipient is left.
+ */
+export function withoutPlaceholderRecipients(
+  value: MailRecipients,
+): MailRecipients {
+  if (value === undefined || value === null) return undefined;
+  const items: MailRecipient[] = Array.isArray(value) ? value : [value];
+  const list = items.flatMap((item): MailRecipient[] =>
+    typeof item === 'string'
+      ? item
+          .split(',')
+          .map((part) => part.trim())
+          .filter(Boolean)
+      : [item],
+  );
+  const kept = list.filter(
+    (item) =>
+      !isEmployeeImportPlaceholderEmail(
+        typeof item === 'string'
+          ? item.replace(/^.*<([^>]+)>\s*$/, '$1')
+          : item.address,
+      ),
+  );
+  if (!kept.length) return undefined;
+  return kept.length === list.length ? value : (kept as MailRecipients);
+}
 
 @Injectable()
 export class MailService {
@@ -284,10 +317,17 @@ export class MailService {
     approverName: string,
     event: EmployeeMovementApprovalRequiredEvent,
   ): Promise<MailSendResult> {
+    const step = event.salaryApproval?.step.toLowerCase();
+    let subject = `Action Required: Movement Approval for ${event.employeeName}`;
+    if (event.salaryApproval?.escalatedToHr) {
+      subject = `Blocked ${step} salary approval for ${event.employeeName} needs HR action`;
+    } else if (step) {
+      subject = `Salary adjustment awaiting ${step} approval for ${event.employeeName}`;
+    }
     return this.sendMail(
       {
         to,
-        subject: `Action Required: Movement Approval for ${event.employeeName}`,
+        subject,
         template: 'hr-employee-movement-approval-required',
         context: { ...this.baseCtx(), approverName, ...event },
       },
@@ -844,12 +884,37 @@ export class MailService {
     actionUrl?: string | null,
     actionLabel = 'View details',
   ): Promise<MailSendResult> {
-    const resolvedActionUrl = this.resolveNotificationActionUrl(actionUrl);
-    const safeMessage = this.escapeHtml(message).replace(/\r?\n/g, '<br>');
-    const safeActionLabel = this.escapeHtml(actionLabel);
+    const mail = this.renderGenericNotificationEmail(
+      message,
+      actionUrl,
+      actionLabel,
+    );
     const safeOptions: SafeSendMailOptions = {
       to,
       subject,
+      ...mail,
+      mailSafetyContext: {
+        sourceModule: 'Notifications.sendGenericNotificationEmail',
+      },
+    };
+    const result = (await this.mailerService.sendMail(safeOptions)) as
+      | { messageId?: string; response?: string }
+      | undefined;
+    return {
+      messageId: result?.messageId ?? null,
+      response: result?.response ?? null,
+    };
+  }
+
+  renderGenericNotificationEmail(
+    message: string,
+    actionUrl?: string | null,
+    actionLabel = 'View details',
+  ) {
+    const resolvedActionUrl = this.resolveNotificationActionUrl(actionUrl);
+    const safeMessage = this.escapeHtml(message).replace(/\r?\n/g, '<br>');
+    const safeActionLabel = this.escapeHtml(actionLabel);
+    return {
       html: `<p>${safeMessage}</p>${
         resolvedActionUrl
           ? `<p><a href="${this.escapeHtml(resolvedActionUrl)}">${safeActionLabel}</a></p>`
@@ -858,18 +923,6 @@ export class MailService {
       text: resolvedActionUrl
         ? `${message}\n\n${actionLabel}: ${resolvedActionUrl}`
         : message,
-      mailSafetyContext: {
-        sourceModule: 'Notifications.sendGenericNotificationEmail',
-      },
-    };
-
-    const result = (await this.mailerService.sendMail(safeOptions)) as
-      | { messageId?: string; response?: string }
-      | undefined;
-
-    return {
-      messageId: result?.messageId ?? null,
-      response: result?.response ?? null,
     };
   }
 
@@ -915,8 +968,21 @@ export class MailService {
     options: ISendMailOptions,
     sourceModule: string,
   ): Promise<MailSendResult> {
+    const recipients = {
+      to: withoutPlaceholderRecipients(options.to),
+      cc: withoutPlaceholderRecipients(options.cc),
+      bcc: withoutPlaceholderRecipients(options.bcc),
+    };
+    if (options.to && !recipients.to) {
+      // Imported employees without an email have an unroutable placeholder.
+      this.logger.log(
+        `Email via ${sourceModule} skipped: the recipient has no email address yet.`,
+      );
+      return { messageId: null, response: null };
+    }
     const safeOptions: SafeSendMailOptions = {
       ...(options as SafeSendMailOptions),
+      ...recipients,
       mailSafetyContext: {
         sourceModule,
       },

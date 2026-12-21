@@ -1,3 +1,4 @@
+import { PDF_STANDARD_MARGINS } from '../../../../common/pdf/hr-document-kit';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import ExcelJS from 'exceljs';
@@ -1009,7 +1010,10 @@ export class EmployeeFinanceLoanReportsService {
     if (format !== 'pdf') {
       throw new BadRequestException('Format must be pdf or xlsx.');
     }
-    const document = new PDFDocument({ margin: 40, size: 'A4' });
+    const document = new PDFDocument({
+      margins: PDF_STANDARD_MARGINS,
+      size: 'A4',
+    });
     const chunks: Buffer[] = [];
     document.on('data', (chunk: Buffer) => chunks.push(chunk));
     const finished = new Promise<Buffer>((resolve, reject) => {
@@ -1052,22 +1056,35 @@ export class EmployeeFinanceLoanReportsService {
         .font('Helvetica')
         .text(value);
     }
+    const left = document.page.margins.left;
+    const contentWidth =
+      document.page.width - left - document.page.margins.right;
     const table = (
       title: string,
       headers: string[],
-      widths: number[],
+      relativeWidths: number[],
       rows: string[][],
     ) => {
+      // Column proportions scaled to the 1 inch-margin content width.
+      const total = relativeWidths.reduce((sum, w) => sum + w, 0);
+      const widths = relativeWidths.map((w) => (w * contentWidth) / total);
       document
         .moveDown(0.8)
         .font('Helvetica-Bold')
         .fontSize(10)
-        .text(title, 40);
+        .text(title, left);
       document.moveDown(0.2).fontSize(8);
       const drawRow = (cells: string[], bold: boolean) => {
-        if (document.y > 770) document.addPage();
+        if (
+          document.y + 12 >
+          document.page.height - document.page.margins.bottom
+        ) {
+          document.addPage();
+          // Repeat the column headers at the top of the continued table.
+          if (!bold) drawRow(headers, true);
+        }
         const y = document.y;
-        let x = 40;
+        let x = left;
         document.font(bold ? 'Helvetica-Bold' : 'Helvetica');
         cells.forEach((cell, index) => {
           document.text(cell, x, y, {

@@ -19,7 +19,17 @@ import {
   Not,
 } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
-import { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
+import {
+  ActionItemsService,
+  UpsertActionItemInput,
+} from '../../action-inbox/action-items.service';
+import { ActionItemTypeEnum } from '../../action-inbox/enums/action-item-type.enum';
+import { NotificationOrchestratorService } from '../../../notifications/notification-orchestrator.service';
+import { NotificationChannelEnum } from '../../../notifications/enums/notification-channel.enum';
+import {
+  EmployeeCompensationVersion,
+  EmployeeCompensationVersionStatusEnum,
+} from '../../employee-movements/entities/employee-compensation-version.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
 import { HrAccessService } from '../../shared/hr-access.service';
@@ -35,6 +45,7 @@ import {
   PayrollCalendar,
   PayrollPeriod,
 } from '../entities/payroll-calendar.entities';
+import { PayrollSettings } from '../entities/payroll-settings.entity';
 import {
   EmployeePayrollEnrollmentStatusEnum as Status,
   PayrollCalendarStatusEnum,
@@ -54,6 +65,12 @@ import {
   toEnrollmentEmployee,
 } from './employee-payroll-enrollment.service';
 import { PayrollAuditService } from './payroll-audit.service';
+import { periodPayableDates } from './payroll-proration';
+import { loadPayrollExitDates } from './payroll-exit-dates';
+import {
+  lockPayrollLifecycle,
+  STARTED_PAYROLL_PERIODS,
+} from './payroll-change-window';
 import {
   assertExpectedVersion,
   cleanText,
@@ -61,6 +78,7 @@ import {
   payrollBusinessDate,
 } from './payroll-setup.helpers';
 import { PayrollSetupStatusService } from './payroll-setup-status.service';
+import { periodSettings } from './payroll-period-settings';
 
 type EnrollmentRow = EmployeePayrollEnrollment & {
   employee: Employee;
@@ -76,12 +94,6 @@ type Validated = {
 
 const ENROLLMENT = 'EMPLOYEE_PAYROLL_ENROLLMENT';
 const AWAITING_ACTIVATION = [Status.APPROVED, Status.SCHEDULED];
-const STARTED_PERIODS = [
-  PayrollPeriodStatusEnum.OPEN,
-  PayrollPeriodStatusEnum.PROCESSING,
-  PayrollPeriodStatusEnum.LOCKED,
-  PayrollPeriodStatusEnum.CLOSED,
-];
 
 /**
  * Payroll → Activation (phase 3): validates approved enrollments against the
@@ -100,6 +112,8 @@ export class PayrollActivationService {
     private readonly setupStatus: PayrollSetupStatusService,
     private readonly enrollmentReadiness: EnrollmentReadinessService,
     private readonly enrollments: EmployeePayrollEnrollmentService,
+    private readonly actions: ActionItemsService,
+    private readonly notifications: NotificationOrchestratorService,
   ) {}
 
   /* ---------- Enrollments ---------- */
@@ -130,12 +144,13 @@ export class PayrollActivationService {
     qb.orderBy('employee.first_name', 'ASC')
       .addOrderBy('employee.last_name', 'ASC')
       .addOrderBy('enrollment.id', 'ASC');
-    let rows = (await qb.getMany()) as EnrollmentRow[];
-    if (query.ready !== undefined)
-      rows = rows.filter(
-        (row) => (row.validationSummary?.ready ?? false) === query.ready,
-      );
-    return this.enrollments.toSummaries(companyId, rows);
+    const rows = (await qb.getMany()) as EnrollmentRow[];
+    const summaries = await this.enrollments.toSummaries(companyId, rows);
+    return query.ready === undefined
+      ? summaries
+      : summaries.filter(
+          (row) => (row.validation?.ready ?? false) === query.ready,
+        );
   }
 
   /** `EnrollmentDetail` of one enrollment, for Payroll → Activation. */
@@ -249,6 +264,24 @@ export class PayrollActivationService {
 
   async applyScheduledTransitions(now = new Date()) {
     const today = payrollBusinessDate(now);
+    const salaries = this.dataSource.getRepository(EmployeeCompensationVersion);
+    await salaries.update(
+      {
+        status: In([
+          EmployeeCompensationVersionStatusEnum.ACTIVE,
+          EmployeeCompensationVersionStatusEnum.SCHEDULED,
+        ]),
+        effectiveTo: LessThan(today),
+      },
+      { status: EmployeeCompensationVersionStatusEnum.SUPERSEDED },
+    );
+    await salaries.update(
+      {
+        status: EmployeeCompensationVersionStatusEnum.SCHEDULED,
+        effectiveFrom: LessThanOrEqual(today),
+      },
+      { status: EmployeeCompensationVersionStatusEnum.ACTIVE },
+    );
     const repository = this.dataSource.getRepository(EmployeePayrollEnrollment);
     let lastId = 0;
     for (;;) {
@@ -334,7 +367,7 @@ export class PayrollActivationService {
           reason: `This enrollment starts on ${enrollment.effectiveFrom}.`,
         };
       const row = await this.findRow(manager, companyId, id);
-      const { validation, fingerprint } =
+      const { validation, matchesApproval, contractWarning } =
         await this.enrollmentReadiness.evaluate(
           actor,
           manager,
@@ -354,10 +387,7 @@ export class PayrollActivationService {
       let reason: string | null = null;
       if (!validation.ready)
         reason = `The enrollment is not ready to activate: ${failedErrors(validation).join(' ')}`;
-      else if (
-        enrollment.approvalFingerprint &&
-        enrollment.approvalFingerprint !== fingerprint
-      )
+      else if (!matchesApproval(enrollment.approvalFingerprint))
         reason =
           'Payroll information changed after approval. Submit the enrollment for approval again.';
       else if (previous && previous.effectiveFrom >= enrollment.effectiveFrom)
@@ -373,10 +403,12 @@ export class PayrollActivationService {
             ]),
           ],
           enrollment.effectiveFrom,
+          Boolean(previous),
         )
       )
-        reason =
-          'This start date affects a payroll period that has already opened.';
+        reason = previous
+          ? 'This replacement affects a payroll period that has already opened.'
+          : 'This start date affects a locked or closed payroll period.';
       if (reason) {
         await this.storeValidation(manager, id, validation, {
           at: now,
@@ -450,6 +482,9 @@ export class PayrollActivationService {
             effective_from: saved.effectiveFrom,
             ended_enrollment_id: previous?.id ?? null,
             warnings: validation.warningCount,
+            activated_at: now,
+            submitted_by_company_user_id: saved.submittedByCompanyUserId,
+            ...(contractWarning && { contract_warning: contractWarning }),
             source: actor ? 'MANUAL' : 'SCHEDULED',
           },
           beforeValues: { ...before, validationSummary: undefined },
@@ -457,12 +492,35 @@ export class PayrollActivationService {
         },
         manager,
       );
+      if (contractWarning)
+        await this.enrollments.notifyContractWarning(
+          manager,
+          saved,
+          contractWarning,
+          row.employee,
+          actor,
+        );
       return { validation, activated: true };
     });
   }
 
-  async hold(actor: AuthenticatedUser, id: number, reason: string) {
-    return this.setHold(actor, id, cleanText(reason));
+  async hold(
+    actor: AuthenticatedUser,
+    id: number,
+    reason: string,
+    reviewOn?: string,
+    releaseOn?: string,
+  ) {
+    const today = payrollBusinessDate();
+    if (
+      (reviewOn && reviewOn < today) ||
+      (releaseOn && releaseOn < today) ||
+      (reviewOn && releaseOn && releaseOn < reviewOn)
+    )
+      throw new BadRequestException(
+        'Review and expected release dates must be current and in chronological order.',
+      );
+    return this.setHold(actor, id, cleanText(reason), reviewOn, releaseOn);
   }
 
   async release(actor: AuthenticatedUser, id: number) {
@@ -600,11 +658,17 @@ export class PayrollActivationService {
     if (calendarId && !calendar)
       throw new NotFoundException('Payroll calendar not found.');
     if (!calendar) return [];
-    const periods = await this.dataSource.getRepository(PayrollPeriod).find({
-      where: { companyId, calendarId: calendar.id },
-      order: { sequence: 'ASC' },
-    });
-    return periods.map(toPeriodSummary);
+    const [periods, settings] = await Promise.all([
+      this.dataSource.getRepository(PayrollPeriod).find({
+        where: { companyId, calendarId: calendar.id },
+        order: { sequence: 'ASC' },
+      }),
+      this.dataSource.getRepository(PayrollSettings).findOneBy({ companyId }),
+    ]);
+    return periods.map((period) => ({
+      ...toPeriodSummary(period),
+      ...periodSettings(period, settings),
+    }));
   }
 
   async readiness(actor: AuthenticatedUser, id: number) {
@@ -701,10 +765,13 @@ export class PayrollActivationService {
     actor: AuthenticatedUser,
     id: number,
     reason: string | null,
+    reviewOn?: string,
+    releaseOn?: string,
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const holding = reason !== null;
     await this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
       const enrollment = await this.lockEnrollment(manager, companyId, id);
       await this.assertAccessible(actor, enrollment.employeeId);
       if (!ACTIVATION_STATUSES.some((status) => status === enrollment.status))
@@ -727,7 +794,69 @@ export class PayrollActivationService {
       profile.payrollHold = holding;
       profile.payrollHoldReason = reason;
       profile.updatedByCompanyUserId = actor.companyMembershipId ?? null;
-      await repository.save(profile);
+      const savedProfile = await repository.save(profile);
+      const source = {
+        companyId,
+        sourceModule: 'payroll',
+        sourceEntityType: 'PAYROLL_HOLD_REVIEW',
+        sourceEntityId: profile.id,
+      };
+      const actions: UpsertActionItemInput[] = [];
+      if (holding && actor.companyMembershipId) {
+        const forReview = {
+          ...source,
+          assigneeCompanyUserId: actor.companyMembershipId,
+          assigneeEmployeeId: actor.employeeId,
+          actionType: ActionItemTypeEnum.TASK,
+          metadata: { workflow_permission: 'payroll:activate' },
+          actionUrl: `/dashboard/payroll/activation?tab=employees&enrollment=${enrollment.id}`,
+        };
+        actions.push({
+          ...forReview,
+          sourceKey: `payroll:hold:${profile.id}:review`,
+          title: 'Review payroll hold',
+          dueAt: reviewOn ? new Date(`${reviewOn}T09:00:00+03:00`) : null,
+        });
+        if (releaseOn)
+          actions.push({
+            ...forReview,
+            sourceKey: `payroll:hold:${profile.id}:release`,
+            title: 'Review expected payroll release',
+            dueAt: new Date(`${releaseOn}T09:00:00+03:00`),
+          });
+      }
+      await this.actions.syncWorkflowActions(manager, source, actions);
+      if (before.payrollHold !== holding) {
+        const employee = await manager.findOneBy(Employee, {
+          company_id: companyId,
+          id: enrollment.employeeId,
+        });
+        if (
+          employee?.company_user_id &&
+          employee.employment_status === EmploymentStatusEnum.ACTIVE
+        ) {
+          await this.notifications.create(
+            {
+              company_id: companyId,
+              receiver_company_user_id: employee.company_user_id,
+              sender_company_user_id: actor.companyMembershipId,
+              event_key: holding
+                ? 'hr.payroll.hold_applied'
+                : 'hr.payroll.hold_released',
+              related_module: 'payroll',
+              entity_type: ENROLLMENT,
+              entity_id: enrollment.id,
+              title: holding ? 'Payroll hold applied' : 'Payroll hold released',
+              message:
+                'Contact Payroll through HRMS if you have questions about this change.',
+              action_url: '/dashboard/me/finance',
+              channels: [NotificationChannelEnum.IN_APP],
+              dedupe_key: `payroll-hold-state:${profile.id}:${savedProfile.version}`,
+            },
+            manager,
+          );
+        }
+      }
       await this.auditService.log(
         {
           actor,
@@ -741,6 +870,8 @@ export class PayrollActivationService {
             employee_id: enrollment.employeeId,
             payroll_profile_id: profile.id,
             reason,
+            review_on: reviewOn ?? null,
+            expected_release_on: releaseOn ?? null,
           },
           beforeValues: before,
           afterValues: {
@@ -769,7 +900,7 @@ export class PayrollActivationService {
     period: PayrollPeriod,
     manager: EntityManager,
   ) {
-    const [setup, calendar, calendarPeriods] = await Promise.all([
+    const [setup, calendar, calendarPeriods, settings] = await Promise.all([
       this.setupStatus.statusForCompany(
         companyId,
         period.startDate,
@@ -783,7 +914,9 @@ export class PayrollActivationService {
         where: { companyId, calendarId: period.calendarId },
         order: { sequence: 'ASC' },
       }),
+      manager.getRepository(PayrollSettings).findOneBy({ companyId }),
     ]);
+    const schedule = periodSettings(period, settings);
     const rows = (await this.rowsQuery(manager, companyId)
       .andWhere('enrollment.calendarId = :calendarId', {
         calendarId: period.calendarId,
@@ -844,6 +977,8 @@ export class PayrollActivationService {
     const earlierScheduled = calendarPeriods.find(
       (item) =>
         item.sequence < period.sequence &&
+        (!settings?.openingPeriodStart ||
+          item.startDate >= settings.openingPeriodStart) &&
         item.status === PayrollPeriodStatusEnum.SCHEDULED,
     );
     const otherOpen = calendarPeriods.find(
@@ -851,6 +986,10 @@ export class PayrollActivationService {
         item.id !== period.id && item.status === PayrollPeriodStatusEnum.OPEN,
     );
     const blockingIssues: string[] = [];
+    if (schedule.beforeOpeningPeriod)
+      blockingIssues.push(
+        `This period is before the configured first live payroll period (${settings?.openingPeriodStart}).`,
+      );
     const incompleteSteps = setup.steps
       .filter((step) => !step.complete)
       .map((step) => step.title);
@@ -871,9 +1010,14 @@ export class PayrollActivationService {
         `${earlierScheduled.name} is still scheduled; periods open in order.`,
       );
     if (otherOpen) blockingIssues.push(`${otherOpen.name} is already open.`);
-    if (awaiting.length)
+    const awaitingAtOpen = awaiting.filter(
+      ({ row }) =>
+        row.effectiveFrom <= period.startDate ||
+        row.effectiveFrom <= payrollBusinessDate(),
+    );
+    if (awaitingAtOpen.length)
       blockingIssues.push(
-        `${awaiting.length} approved enrollment(s) covering this period still await activation.`,
+        `${awaitingAtOpen.length} approved enrollment(s) covering this period still await activation.`,
       );
     if (!active.length)
       blockingIssues.push(
@@ -892,6 +1036,7 @@ export class PayrollActivationService {
 
     const readiness = {
       ...toPeriodSummary(period),
+      ...schedule,
       ready: blockingIssues.length === 0,
       blockingIssues,
       setup: {
@@ -918,6 +1063,21 @@ export class PayrollActivationService {
         warningCount: item.validation.warningCount,
         onHold: onHold(item),
         firstError: failedErrors(item.validation)[0] ?? null,
+        payeIssues: item.validation.checks
+          .filter(
+            ({ code, passed }) =>
+              !passed &&
+              [
+                'TIN',
+                'TAX_PROFILE',
+                'PAYROLL_JURISDICTION',
+                'INCOME_TAX_RULE',
+              ].includes(code),
+          )
+          .map(({ code, message, fixHref }) => ({ code, message, fixHref })),
+        contractWarning:
+          item.validation.checks.find((check) => check.contractWarning)
+            ?.contractWarning ?? null,
       })),
       notEnrolled,
     };
@@ -996,10 +1156,7 @@ export class PayrollActivationService {
     manager: EntityManager,
     companyId: number,
   ) {
-    await manager.query('SELECT pg_advisory_xact_lock(hashtext($1), $2::int)', [
-      'payroll-enrollment-lifecycle',
-      companyId,
-    ]);
+    await lockPayrollLifecycle(manager, companyId);
   }
 
   private async hasStartedPeriod(
@@ -1007,11 +1164,16 @@ export class PayrollActivationService {
     companyId: number,
     calendarIds: number[],
     firstAffectedDate: string,
+    includeOpen = true,
   ) {
     return manager.getRepository(PayrollPeriod).existsBy({
       companyId,
       calendarId: In(calendarIds),
-      status: In(STARTED_PERIODS),
+      status: In(
+        includeOpen
+          ? STARTED_PAYROLL_PERIODS
+          : [PayrollPeriodStatusEnum.LOCKED, PayrollPeriodStatusEnum.CLOSED],
+      ),
       endDate: MoreThanOrEqual(firstAffectedDate),
     });
   }
@@ -1037,21 +1199,35 @@ export class PayrollActivationService {
     );
     const results: Validated[] = [];
     const setupCache: SetupReadinessCache = new Map();
+    const scheduledExits = period
+      ? await loadPayrollExitDates(
+          manager,
+          period.companyId,
+          rows.map((row) => row.employeeId),
+        )
+      : new Map<number, string>();
     for (const row of rows) {
-      const start =
-        period && period.startDate > row.effectiveFrom
-          ? period.startDate
-          : row.effectiveFrom;
-      const end =
-        period && row.effectiveTo && row.effectiveTo < period.endDate
-          ? row.effectiveTo
-          : period?.endDate;
+      const window = period
+        ? periodPayableDates(
+            period,
+            row.employee.hire_date,
+            row.effectiveFrom,
+            row.effectiveTo,
+            row.employee.exit_date ??
+              scheduledExits.get(row.employeeId) ??
+              null,
+          )
+        : null;
+      if (window && window.from > window.to) continue;
+      const start = window?.from ?? row.effectiveFrom;
+      const end = window?.to;
+      const earnedPayrollWindow = Boolean(end && start <= end);
       const { validation } = await this.enrollmentReadiness.evaluate(
         actor,
         manager,
         row,
         start,
-        { allowHold: true, setupCache },
+        { allowHold: true, setupCache, earnedPayrollWindow },
       );
       let result = validation;
       if (validation.ready && end && end !== start) {
@@ -1060,7 +1236,7 @@ export class PayrollActivationService {
           manager,
           row,
           end,
-          { allowHold: true, setupCache },
+          { allowHold: true, setupCache, earnedPayrollWindow },
         );
         if (!ending.ready || ending.warningCount > validation.warningCount) {
           result = ending;
@@ -1122,6 +1298,7 @@ function toPeriodSummary(period: PayrollPeriod) {
     status: period.status,
     version: period.version,
     openedAt: iso(period.openedAt),
+    automaticCalculationError: period.automaticCalculationError ?? null,
   };
 }
 

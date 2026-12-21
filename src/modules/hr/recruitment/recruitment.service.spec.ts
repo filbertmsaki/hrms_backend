@@ -143,7 +143,16 @@ describe('RecruitmentService', () => {
     });
     const finance = {
       ...(actor as object),
-      permissions: ['payroll:config'],
+      scope: 'company',
+      permissions: ['recruitment:finance-review'],
+      grants: [
+        {
+          permissions: ['recruitment:finance-review'],
+          scopes: ['company'],
+          branchIds: null,
+          departmentIds: null,
+        },
+      ],
       roles: [],
     } as never;
     const result = await service.rejectRequest(

@@ -10,6 +10,8 @@ import { Employee } from '../employees/entities/employee.entity';
 import { HrAccessService } from './hr-access.service';
 import { CodeGeneratorService } from './code-generator.service';
 import { PositionAvailabilityService } from './position-availability.service';
+import { HrEvidenceController } from './hr-evidence.controller';
+import { HrEvidenceService } from './hr-evidence.service';
 
 @Module({
   imports: [
@@ -22,13 +24,16 @@ import { PositionAvailabilityService } from './position-availability.service';
       Employee,
     ]),
   ],
+  controllers: [HrEvidenceController],
   providers: [
+    HrEvidenceService,
     HrAccessService,
     TenantGuard,
     CodeGeneratorService,
     PositionAvailabilityService,
   ],
   exports: [
+    HrEvidenceService,
     HrAccessService,
     TenantGuard,
     CodeGeneratorService,

@@ -43,32 +43,14 @@ const actor = (grants = [managerGrant, timeGrant]): AuthenticatedUser => ({
 });
 
 describe('access grants', () => {
-  const original = process.env.RBAC_SCOPED_GRANTS;
-  afterEach(() => {
-    process.env.RBAC_SCOPED_GRANTS = original;
-  });
-
-  it('keeps the legacy flat scope when switched off', () => {
-    process.env.RBAC_SCOPED_GRANTS = 'false';
-    const user = actor();
-    expect(narrowActorToPermissions(user, ['leave_requests:approve'])).toBe(
-      user,
-    );
-  });
-
-  it('narrows by default when the switch is not set', () => {
-    delete process.env.RBAC_SCOPED_GRANTS;
+  it('narrows by default', () => {
     const narrowed = narrowActorToPermissions(actor(), [
       'leave_requests:approve',
     ]);
     expect(narrowed.permissions).not.toContain('data_scope:company');
   });
 
-  describe('with RBAC_SCOPED_GRANTS on', () => {
-    beforeEach(() => {
-      process.env.RBAC_SCOPED_GRANTS = 'true';
-    });
-
+  describe('permission matching', () => {
     it('does not let one role widen another role’s actions', () => {
       const narrowed = narrowActorToPermissions(actor(), [
         'leave_requests:approve',
@@ -115,6 +97,38 @@ describe('access grants', () => {
       expect(narrowed.permissions).toContain('data_scope:branch');
       expect(narrowed.permissions).not.toContain('data_scope:company');
       expect(narrowed.scopeOverrides?.branchIds).toEqual([7, 9]);
+    });
+
+    it('keeps the narrower grant when both permissions are required', () => {
+      const narrowed = narrowActorToPermissions(
+        actor(),
+        ['leave_requests:approve', 'attendance_processing:execute'],
+        true,
+      );
+      expect(narrowed.permissions).toContain('data_scope:department');
+      expect(narrowed.permissions).not.toContain('data_scope:company');
+    });
+
+    it('carries separate scope groups for required permissions with different reach', () => {
+      const second = {
+        ...timeGrant,
+        scopes: ['branch' as const],
+        branchIds: [9],
+      };
+      const narrowed = narrowActorToPermissions(
+        actor([managerGrant, second]),
+        ['leave_requests:approve', 'attendance_processing:execute'],
+        true,
+      );
+      expect(narrowed.permissionScopeGroups).toEqual([
+        [managerGrant],
+        [second],
+      ]);
+      expect(
+        narrowed.permissions.filter((permission) =>
+          permission.startsWith('data_scope:'),
+        ),
+      ).toEqual([]);
     });
 
     it('falls back to membership access rows when any grant lacks ids', () => {

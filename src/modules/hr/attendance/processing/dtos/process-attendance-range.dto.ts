@@ -36,11 +36,6 @@ export class ProcessAttendanceRangeDto {
   @IsOptional()
   rebuild_summaries?: boolean = true;
 
-  @ApiPropertyOptional({ default: false })
-  @IsBoolean()
-  @IsOptional()
-  force_rebuild_summaries?: boolean = false;
-
   @ApiPropertyOptional({ example: 500, default: 500 })
   @Type(() => Number)
   @IsInt()

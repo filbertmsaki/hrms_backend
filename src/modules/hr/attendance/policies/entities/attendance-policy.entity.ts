@@ -7,6 +7,7 @@ import {
   ManyToOne,
   OneToMany,
   PrimaryGeneratedColumn,
+  Unique,
   UpdateDateColumn,
 } from 'typeorm';
 import { Company } from '../../../../companies/entities/company.entity';
@@ -15,6 +16,7 @@ import { AttendanceHolidayPolicyModeEnum } from '../enums/attendance-holiday-pol
 import { AttendanceRoundingModeEnum } from '../enums/attendance-rounding-mode.enum';
 
 @Entity('attendance_policies')
+@Unique('attendance_policy_company_identity', ['company_id', 'id'])
 @Index('IDX_attendance_policy_company', ['company_id'])
 @Index('IDX_attendance_policy_company_active', ['company_id', 'is_active'])
 @Index('UQ_attendance_policy_company_name', ['company_id', 'name'], {
@@ -41,6 +43,12 @@ export class AttendancePolicy {
 
   @Column({ type: 'int', default: 480 })
   absent_after_minutes: number;
+
+  @Column({ type: 'int', default: 0 })
+  no_show_grace_minutes: number;
+
+  @Column({ type: 'int', nullable: true })
+  missing_checkout_grace_minutes: number | null;
 
   @Column({ default: true })
   allow_early_checkin: boolean;

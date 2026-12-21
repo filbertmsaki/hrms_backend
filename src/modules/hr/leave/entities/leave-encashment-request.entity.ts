@@ -84,6 +84,9 @@ export class LeaveEncashmentRequest {
   @Column({ type: 'varchar', length: 30, nullable: true })
   payroll_period_code: string | null;
 
+  @Column({ type: 'int', nullable: true })
+  internal_payroll_period_id: number | null;
+
   @Column({ type: 'varchar', length: 3, nullable: true })
   currency: string | null;
 

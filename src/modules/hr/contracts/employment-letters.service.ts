@@ -4,7 +4,6 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import PDFDocument from 'pdfkit';
 import { In, Repository, IsNull } from 'typeorm';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { FilesService } from '../../files/files.service';
@@ -26,6 +25,7 @@ import {
   EmploymentLetterType,
 } from './entities/employment-letter-template.entity';
 import { UpsertEmploymentLetterTemplateDto } from './dto/upsert-employment-letter-template.dto';
+import { renderSystemLetterPdf } from '../letters/system-letter-pdf';
 
 const TEMPLATE_KEYS = [
   'company_name',
@@ -218,7 +218,7 @@ export class EmploymentLettersService {
     type: EmploymentLetterType,
   ) {
     const values = await this.employeeLetterValues(actor, employeeId, type);
-    const buffer = await this.renderPdf(values);
+    const buffer = await this.renderPdf(values, `${type} (Preview)`);
     return {
       file_name: `${type.toLowerCase()}-preview.pdf`,
       mime_type: 'application/pdf',
@@ -334,6 +334,8 @@ export class EmploymentLettersService {
     const company = await this.companyRepository.findOneBy({ id: companyId });
     return {
       template,
+      person,
+      company,
       body: renderEmploymentLetterBody(template.body, {
         ...person,
         company_name: company?.name ?? '',
@@ -351,7 +353,10 @@ export class EmploymentLettersService {
     values: Awaited<ReturnType<EmploymentLettersService['values']>>,
     actorCompanyUserId: number,
   ) {
-    const buffer = await this.renderPdf(values);
+    const buffer = await this.renderPdf(
+      values,
+      `${type}-${entityType}-${entityId}`,
+    );
     const file = await this.filesService.savePrivateBufferFile({
       buffer,
       fileName: `${type.toLowerCase()}-letter.pdf`,
@@ -390,33 +395,30 @@ export class EmploymentLettersService {
     );
   }
 
-  private async renderPdf(
+  /** Template letter in the shared business-letter layout, printed as final. */
+  private renderPdf(
     values: Awaited<ReturnType<EmploymentLettersService['values']>>,
+    referenceNo: string,
   ): Promise<Buffer> {
-    return new Promise<Buffer>((resolve, reject) => {
-      const pdf = new PDFDocument({ margin: 50 });
-      const chunks: Buffer[] = [];
-      pdf.on('data', (chunk: Buffer) => chunks.push(chunk));
-      pdf.on('end', () => resolve(Buffer.concat(chunks)));
-      pdf.on('error', reject);
-      pdf.fontSize(16).font('Helvetica-Bold').text(values.companyName);
-      pdf
-        .moveDown()
-        .fontSize(14)
-        .font('Helvetica-Bold')
-        .text(values.template.title);
-      pdf
-        .moveDown()
-        .fontSize(11)
-        .font('Helvetica')
-        .text(values.body, { lineGap: 3 });
-      pdf
-        .moveDown(2)
-        .font('Helvetica-Bold')
-        .text(values.template.signatoryName);
-      pdf.font('Helvetica').text(values.template.signatoryTitle);
-      pdf.end();
-    });
+    const employeeNo = values.person.employee_number;
+    return renderSystemLetterPdf(
+      {
+        company: values.company,
+        referenceNo,
+        letterTypeLabel: values.template.title,
+        recipient: {
+          name: values.person.employee_name,
+          // Candidates have no number yet ("Assigned after registration").
+          employeeNo: /^[\w./-]+$/.test(employeeNo) ? employeeNo : null,
+        },
+        subject: values.template.title,
+        body: values.body,
+        closing: '',
+        signatoryName: values.template.signatoryName,
+        signatoryTitle: values.template.signatoryTitle,
+      },
+      this.filesService,
+    );
   }
 
   private mapDocument(document: Document) {

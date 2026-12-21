@@ -68,10 +68,7 @@ import {
 } from '../onboarding/onboarding.service';
 import { OnboardingRequest } from '../onboarding/entities/onboarding-request.entity';
 import { ProbationService } from '../probation/probation.service';
-import {
-  EmploymentContract,
-  EmploymentContractStatus,
-} from '../contracts/entities/employment-contract.entity';
+import { EmploymentContract } from '../contracts/entities/employment-contract.entity';
 import { HrAccessService } from '../shared/hr-access.service';
 import { formatDateOnly } from '../shared/hr.utils';
 
@@ -302,9 +299,11 @@ export class EmployeeStatusChangeService {
           label: 'Probation end date',
           required: false,
           state: 'optional',
-          description: probation
-            ? 'Calculated from the hire date and the matching probation policy; a probation case is opened on activation.'
-            : 'Probation does not apply to this employment type.',
+          description: !probation
+            ? 'Probation does not apply to this employee.'
+            : employee.probation_required === true
+              ? 'Set during employee registration. A probation case opens on activation.'
+              : 'Calculated from the hire date and the matching probation policy. A probation case opens on activation.',
           current: employee.probation_end_date,
           default: probation?.end_date ?? null,
         });
@@ -543,7 +542,7 @@ export class EmployeeStatusChangeService {
       description: current
         ? undefined
         : companyDefaultTimetable
-          ? `Covered by the company default timetable "${companyDefaultTimetable.name}". You can still assign a specific schedule.`
+          ? `Covered by the default work schedule "${companyDefaultTimetable.name}". You can still assign a specific schedule.`
           : 'Activation requires an active shift or timetable assignment.',
       current,
       default: defaultValue,
@@ -637,12 +636,7 @@ export class EmployeeStatusChangeService {
         companyId,
         employeeId,
       })
-      .andWhere('c.status = :signed', {
-        signed: EmploymentContractStatus.SIGNED,
-      })
-      .andWhere('c.startDate <= :onDate', { onDate })
-      .andWhere('(c.endDate IS NULL OR c.endDate >= :onDate)', { onDate })
-      .andWhere('(c.endedAt IS NULL OR c.endedAt > :onDate)', { onDate })
+      .andWhere(activeContractPredicate('c', ':onDate'), { onDate })
       .orderBy('c.version', 'DESC')
       .getOne();
   }
@@ -1854,3 +1848,4 @@ export class EmployeeStatusChangeService {
     }
   }
 }
+import { activeContractPredicate } from '../contracts/contract-lifecycle';

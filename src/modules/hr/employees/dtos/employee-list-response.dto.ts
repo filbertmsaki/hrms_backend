@@ -2,6 +2,10 @@ import { ApiProperty } from '@nestjs/swagger';
 import { EmploymentStatusEnum } from '../enums/employment-status.enum';
 import { EmploymentTypeEnum } from '../enums/employment-type.enum';
 import { ProfileImageSourceEnum } from '../enums/profile-image-source.enum';
+import {
+  EmployeeCategory,
+  WorkingArrangement,
+} from '../../shared/employment-classification';
 
 export type EmployeeListRow = {
   id: number | string;
@@ -26,6 +30,8 @@ export type EmployeeListRow = {
   managerLastName: string | null;
   employmentStatus: EmploymentStatusEnum;
   employmentType: EmploymentTypeEnum;
+  employeeCategory?: EmployeeCategory | null;
+  workingArrangement?: WorkingArrangement | null;
   hireDate: string | null;
 };
 
@@ -96,6 +102,12 @@ export class EmployeeListResponseDto {
   @ApiProperty({ enum: EmploymentTypeEnum })
   employmentType: EmploymentTypeEnum;
 
+  @ApiProperty({ enum: EmployeeCategory, nullable: true })
+  employeeCategory: EmployeeCategory | null;
+
+  @ApiProperty({ enum: WorkingArrangement, nullable: true })
+  workingArrangement: WorkingArrangement | null;
+
   @ApiProperty({ nullable: true, example: '2025-01-01' })
   hireDate: string | null;
 
@@ -156,6 +168,10 @@ export class EmployeeListResponseDto {
       rawRow,
       'employmentType',
     ) as EmploymentTypeEnum;
+    dto.employeeCategory =
+      getRowValue<EmployeeCategory>(rawRow, 'employeeCategory') ?? null;
+    dto.workingArrangement =
+      getRowValue<WorkingArrangement>(rawRow, 'workingArrangement') ?? null;
     dto.hireDate = getRowValue<string | null>(rawRow, 'hireDate') ?? null;
 
     return dto;

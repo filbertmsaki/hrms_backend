@@ -33,18 +33,16 @@ import {
 /** Where Alliance differs from the default company templates. */
 const ALLIANCE_OVERRIDES: CompanyTemplateOverrides = {
   attendance: {
-    policyName: 'Alliance Standard Attendance Policy',
+    policyName: 'Standard Office Attendance Policy',
+    officeScheduleOnly: true,
     timetableDescription:
       'Standard Alliance Company schedule: Mon–Fri 08:15–17:15, Saturday 09:00–13:00, Sunday off.',
   },
   // A private insurer: NSSF applies, PSSSF does not.
   payroll: { employerSector: 'PRIVATE' },
 };
-
-function positiveInteger(value: string | undefined, fallback: number): number {
-  const parsed = Number.parseInt(value?.trim() ?? '', 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
+const OFFICE_POLICY = 'Standard Office Attendance Policy';
+const LEGACY_OFFICE_POLICY = 'Alliance Standard Attendance Policy';
 
 /**
  * Alliance Insurance Corporation Limited: company profile, the default
@@ -57,23 +55,25 @@ export async function seedAlliance(
   context: SeedContext,
 ): Promise<void> {
   const company = await seedCompanyProfile(manager, context);
+  const [existingPolicy] = await manager.query<{ name: string }[]>(
+    'SELECT name FROM attendance_policies WHERE company_id = $1 AND name IN ($2,$3) ORDER BY is_active DESC, (name = $2) DESC LIMIT 1',
+    [company.id, OFFICE_POLICY, LEGACY_OFFICE_POLICY],
+  );
+  const policyName = existingPolicy?.name ?? OFFICE_POLICY;
   await initializeCompany(manager, company, {
     mode: 'active',
     jurisdiction: 'TZ-MAINLAND',
-    overrides: ALLIANCE_OVERRIDES,
-    employeeNumbering: {
-      prefix: process.env.EMPLOYEE_NUMBER_DEFAULT_PREFIX ?? '',
-      padding: positiveInteger(process.env.EMPLOYEE_NUMBER_DEFAULT_PADDING, 5),
-      nextNumber: positiveInteger(
-        process.env.EMPLOYEE_NUMBER_DEFAULT_NEXT_NUMBER,
-        1,
-      ),
+    overrides: {
+      ...ALLIANCE_OVERRIDES,
+      attendance: { ...ALLIANCE_OVERRIDES.attendance, policyName },
     },
+    employeeNumberPrefix: process.env.EMPLOYEE_NUMBER_DEFAULT_PREFIX?.trim(),
     dryRun: context.dryRun,
     log: context.log,
   });
   await seedCompanyAdmin(manager, company, context);
   await seedPlatformOwnerAccess(manager, company, context);
+  await seedDefaultAttendanceAssignment(manager, company.id, policyName);
 
   await seedBranches(manager, company, context);
   await seedDepartments(manager, company, context);
@@ -83,6 +83,31 @@ export async function seedAlliance(
   const deviceId = await seedHqDevice(manager, company, context);
   const org = await seedAccessOrganization(manager, company, context);
   await seedAllAccessGroup(manager, company, context, deviceId, org);
+}
+
+async function seedDefaultAttendanceAssignment(
+  manager: EntityManager,
+  companyId: number,
+  policyName: string,
+) {
+  await manager.query('SELECT pg_advisory_xact_lock(41952, $1)', [companyId]);
+  await manager.query(
+    `
+    INSERT INTO workforce_assignments
+      (company_id, scope_type, scope_id, effective_from, assigned_by, reason, timetable_id, policy_id)
+    SELECT $1, 'COMPANY', 0, (CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Dar_es_Salaam')::date,
+           actor.id, 'Default Alliance office work schedule', t.id, p.id
+    FROM timetables t JOIN attendance_policies p ON p.company_id = t.company_id
+    CROSS JOIN LATERAL (SELECT id FROM company_users WHERE company_id = $1 AND status = 'active' ORDER BY id LIMIT 1) actor
+    WHERE t.company_id = $1 AND t.code = 'STD-OFFICE' AND t.is_default AND t.status = 'ACTIVE'
+      AND p.name = $2 AND p.is_active
+      AND NOT EXISTS (SELECT 1 FROM workforce_assignments a
+        WHERE a.company_id = $1 AND a.scope_type = 'COMPANY' AND a.scope_id = 0
+          AND a.origin = 'SCOPED' AND a.status = 'ACTIVE'
+          AND (a.effective_to IS NULL OR a.effective_to >= (CURRENT_TIMESTAMP AT TIME ZONE 'Africa/Dar_es_Salaam')::date))
+  `,
+    [companyId, policyName],
+  );
 }
 
 async function seedCompanyProfile(

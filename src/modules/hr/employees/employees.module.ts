@@ -1,4 +1,5 @@
 import { ContractExitModule } from '../contracts/contract-exit.module';
+import { EmploymentContractsModule } from '../contracts/employment-contracts.module';
 import { forwardRef, Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { FilesModule } from '../../files/files.module';
@@ -16,6 +17,7 @@ import { ShiftEngineModule } from '../attendance/shift/shift-engine.module';
 import { TimetableEngineModule } from '../attendance/timetable/timetable-engine.module';
 import { Position } from '../positions/entities/position.entity';
 import { OnboardingModule } from '../onboarding/onboarding.module';
+import { ProbationModule } from '../probation/probation.module';
 import { HrSharedModule } from '../shared/hr-shared.module';
 import { HrLaunchReadinessModule } from '../launch-readiness/hr-launch-readiness.module';
 import { EmployeesController } from './employees.controller';
@@ -33,7 +35,10 @@ import { EmployeeNumberController } from './employee-number.controller';
 import { EmployeeNumberService } from './employee-number.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
 import { EmployeesService } from './employees.service';
+import { EmploymentClassificationCronService } from './employment-classification-cron.service';
+import { EmploymentClassificationReportService } from './employment-classification-report.service';
 import { EmployeeProfileRecordsService } from './employee-profile-records.service';
+import { FamilyContactsModule } from './family-contacts.module';
 import {
   HrProfileRecordChangesController,
   MyProfileRecordsController,
@@ -72,6 +77,7 @@ import { ConditionalBullModule } from '../../../infrastructure/queues/conditiona
 @Module({
   imports: [
     ContractExitModule,
+    EmploymentContractsModule,
     TypeOrmModule.forFeature([
       Employee,
       EmployeeProfileRecordChange,
@@ -114,7 +120,9 @@ import { ConditionalBullModule } from '../../../infrastructure/queues/conditiona
     UsersModule,
     DefaultAvatarsModule,
     HrSharedModule,
+    FamilyContactsModule,
     forwardRef(() => OnboardingModule),
+    forwardRef(() => ProbationModule),
     HrLaunchReadinessModule,
     LeaveModule,
     ShiftEngineModule,
@@ -133,6 +141,8 @@ import { ConditionalBullModule } from '../../../infrastructure/queues/conditiona
   ],
   providers: [
     EmployeesService,
+    EmploymentClassificationCronService,
+    EmploymentClassificationReportService,
     EmployeeProfileRecordsService,
     EmployeePermanentDeletionService,
     EmployeeImportService,

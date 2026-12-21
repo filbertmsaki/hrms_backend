@@ -40,9 +40,14 @@ import { AttendanceMobilePunch } from './entities/attendance-mobile-punch.entity
 import { AttendanceMobileDeviceRegistration } from './entities/attendance-mobile-device-registration.entity';
 import { AttendanceMobileDeviceRegistrationAudit } from './entities/attendance-mobile-device-registration-audit.entity';
 import { ReleaseAttendanceMobileDeviceDto } from './dtos/release-attendance-mobile-device.dto';
+import { RequestAttendanceMobileDeviceDto } from './dtos/request-attendance-mobile-device.dto';
 import { AttendanceEventIngestionService } from '../processing/attendance-event-ingestion.service';
 import { AttendanceScheduleResolverService } from '../processing/attendance-schedule-resolver.service';
 import { ResolvedAttendanceSchedule } from '../processing/entities/resolved-attendance-schedule.type';
+import {
+  attendanceSessionWindow,
+  isAttendancePunchInWindow,
+} from '../processing/attendance-punch-window';
 import { AttendanceProcessedEventDirectionEnum } from '../processing/enums/attendance-processed-event-direction.enum';
 import { HikvisionAttendanceLog } from '../../../hikvision/entities/hikvision-attendance-log.entity';
 import { AttendanceCompanyConfigService } from '../shared/attendance-company-config.service';
@@ -153,7 +158,7 @@ export class AttendanceMobilePunchesService {
       companyId,
       employee,
       attendanceDate: context.attendanceDate,
-      window: context.window,
+      window: attendanceSessionWindow(context.schedule, at, context.window),
     });
     return { ...state, attendanceDate: context.attendanceDate };
   }
@@ -166,18 +171,30 @@ export class AttendanceMobilePunchesService {
     return this.punchRepo.findByClientRequest(companyId, employeeId, requestId);
   }
 
-  async getMyPunchPolicy(companyId: number) {
-    const policy = await this.resolvePolicy(companyId, null);
+  async getMyPunchPolicy(companyId: number, employeeId?: number) {
+    const context = employeeId
+      ? await this.resolvePunchAttendanceContext({
+          companyId,
+          employeeId,
+          punchTime: new Date(),
+        })
+      : undefined;
+    const policy = await this.resolvePolicy(
+      companyId,
+      context?.schedule.policyId ?? null,
+      context?.schedule.policyVersionId ? context.attendanceDate : undefined,
+    );
     return {
       allow_web_punches: this.policyAllowsPunchChannel(policy, 'WEB'),
       allow_mobile_punches: this.policyAllowsPunchChannel(policy, 'MOBILE'),
       require_selfie_for_check_in: policy?.require_selfie_for_check_in ?? false,
       require_selfie_for_check_out:
         policy?.require_selfie_for_check_out ?? false,
+      mobile_selfie_replaced_by_device_approval: true,
       allow_location_exception_override:
         policy?.allow_location_exception_override ?? false,
-      prevent_mobile_device_sharing:
-        policy?.prevent_mobile_device_sharing ?? false,
+      prevent_mobile_device_sharing: true,
+      personal_device_approval_required: true,
       allow_offline_punches: policy?.allow_offline_punches ?? false,
       offline_max_age_hours: policy?.offline_max_age_hours ?? 24,
       require_geo_fencing: policy?.require_geo_fencing ?? false,
@@ -241,9 +258,29 @@ export class AttendanceMobilePunchesService {
       params.companyId,
       employee.id,
     );
+    const isOfflineQueued = params.dto.offlineQueued === true;
+    const clientCapturedAt = params.dto.clientCapturedAt
+      ? new Date(params.dto.clientCapturedAt)
+      : null;
+    if (clientCapturedAt && Number.isNaN(clientCapturedAt.getTime()))
+      throw new BadRequestException('clientCapturedAt is invalid');
+    if (isOfflineQueued && !clientCapturedAt)
+      throw new BadRequestException(
+        'clientCapturedAt is required for offline queued attendance.',
+      );
+    const punchTime =
+      isOfflineQueued && clientCapturedAt ? clientCapturedAt : new Date();
+    const context = await this.resolvePunchAttendanceContext({
+      companyId: params.companyId,
+      employeeId: employee.id,
+      punchTime,
+    });
     const policy = await this.resolvePolicy(
       params.companyId,
-      params.policySetId ?? null,
+      params.policySetId ?? context.schedule.policyId ?? null,
+      !params.policySetId && context.schedule.policyVersionId
+        ? context.attendanceDate
+        : undefined,
     );
 
     const channel = params.channel ?? 'MOBILE';
@@ -253,20 +290,21 @@ export class AttendanceMobilePunchesService {
       );
     }
 
+    // Personal-device mobile attendance replaces a selfie with approved device
+    // enrollment. Browser attendance retains the configured selfie requirement.
     const selfieRequired =
       params.punchType === AttendancePunchTypeEnum.CHECK_IN
         ? policy?.require_selfie_for_check_in === true
         : policy?.require_selfie_for_check_out === true;
-    if (selfieRequired && !params.dto.selfie) {
+    if (params.channel === 'WEB' && selfieRequired && !params.dto.selfie) {
       throw new BadRequestException(
-        `A selfie is required for attendance ${params.punchType === AttendancePunchTypeEnum.CHECK_IN ? 'check-in' : 'check-out'} by the active attendance policy.`,
+        'A selfie is required for browser attendance by the active attendance policy.',
       );
     }
 
     const requiredCheckpoints = await this.findRequiredCheckpoints(
       policy?.id ?? null,
     );
-    const isOfflineQueued = params.dto.offlineQueued === true;
     if (isOfflineQueued && !policy?.allow_offline_punches) {
       throw new BadRequestException(
         'Offline attendance submissions are not enabled by the active company policy.',
@@ -299,24 +337,10 @@ export class AttendanceMobilePunchesService {
       );
     }
 
-    const clientCapturedAt = params.dto.clientCapturedAt
-      ? new Date(params.dto.clientCapturedAt)
-      : null;
-    if (clientCapturedAt && Number.isNaN(clientCapturedAt.getTime())) {
-      throw new BadRequestException('clientCapturedAt is invalid');
-    }
-    if (isOfflineQueued && !clientCapturedAt) {
-      throw new BadRequestException(
-        'clientCapturedAt is required for offline queued attendance.',
-      );
-    }
-
     const maximumClockSkewSeconds =
       this.configService.get<number>(
         'ATTENDANCE_MOBILE_MAX_CLOCK_SKEW_SECONDS',
       ) ?? 300;
-    const punchTime =
-      isOfflineQueued && clientCapturedAt ? clientCapturedAt : new Date();
     if (clientCapturedAt) {
       const clockSkewSeconds =
         Math.abs(Date.now() - clientCapturedAt.getTime()) / 1000;
@@ -359,9 +383,23 @@ export class AttendanceMobilePunchesService {
       companyId: params.companyId,
       employee,
       punchType: params.punchType,
+      context,
       punchTime,
     });
     const attendanceDate = punchAvailability.attendanceDate;
+    const direction =
+      params.punchType === AttendancePunchTypeEnum.CHECK_IN ? 'IN' : 'OUT';
+    if (
+      !isAttendancePunchInWindow(
+        punchAvailability.schedule,
+        direction,
+        punchTime,
+      )
+    ) {
+      throw new BadRequestException(
+        'The punch is outside the configured shift window.',
+      );
+    }
     if (
       channel === 'MOBILE' &&
       punchAvailability.schedule.shiftId !== null &&
@@ -432,7 +470,12 @@ export class AttendanceMobilePunchesService {
       });
     }
 
-    if (policy?.prevent_mobile_device_sharing && deviceIdentifier) {
+    if (params.channel !== 'WEB' && !deviceIdentifier) {
+      throw new BadRequestException(
+        'An approved attendance device is required.',
+      );
+    }
+    if (params.channel !== 'WEB' && deviceIdentifier) {
       await this.registerOrValidateMobileDevice({
         companyId: params.companyId,
         employeeId: employee.id,
@@ -960,6 +1003,258 @@ export class AttendanceMobilePunchesService {
     }));
   }
 
+  async getMyPrimaryDevice(params: {
+    companyId: number;
+    employeeId: number;
+    deviceIdentifier: string;
+  }) {
+    const identifier = this.normalizeOptionalString(params.deviceIdentifier);
+    if (!identifier)
+      throw new BadRequestException('Device identifier is required.');
+    const registrations = this.requireDeviceRegistrationRepository();
+    const [primary, currentDevice] = await Promise.all([
+      registrations.findOne({
+        where: {
+          companyId: params.companyId,
+          employeeId: params.employeeId,
+          status: 'ACTIVE',
+        },
+      }),
+      registrations.findOne({
+        where: { companyId: params.companyId, deviceIdentifier: identifier },
+      }),
+    ]);
+    const deviceUnavailableReason =
+      currentDevice?.employeeId &&
+      currentDevice.employeeId !== params.employeeId &&
+      (currentDevice.status === 'ACTIVE' || currentDevice.status === 'PENDING')
+        ? 'ASSIGNED_TO_OTHER_EMPLOYEE'
+        : null;
+    return {
+      status: !primary
+        ? 'NONE'
+        : primary.deviceIdentifier === identifier
+          ? 'CURRENT_PRIMARY'
+          : 'OTHER_PRIMARY',
+      can_check_in: primary?.deviceIdentifier === identifier,
+      can_enroll: !primary && !deviceUnavailableReason,
+      device_unavailable_reason: deviceUnavailableReason,
+      primary_device: primary ? this.mapDeviceRegistration(primary) : null,
+    };
+  }
+
+  async setPrimaryDevice(params: {
+    companyId: number;
+    employeeId: number;
+    dto: RequestAttendanceMobileDeviceDto;
+  }) {
+    const identifier = this.normalizeOptionalString(
+      params.dto.deviceIdentifier,
+    );
+    if (!identifier)
+      throw new BadRequestException('Device identifier is required.');
+    const repository = this.requireDeviceRegistrationRepository();
+    return repository.manager.transaction(async (manager) => {
+      const registrations = manager.getRepository(
+        AttendanceMobileDeviceRegistration,
+      );
+      // Lock the device row before the employee advisory lock, matching the
+      // administrator approval path and avoiding an opposing lock order.
+      const existing = await registrations.findOne({
+        where: { companyId: params.companyId, deviceIdentifier: identifier },
+        lock: { mode: 'pessimistic_write' },
+      });
+      await manager.query('SELECT pg_advisory_xact_lock($1, $2)', [
+        params.companyId,
+        params.employeeId,
+      ]);
+      const primary = await registrations.findOne({
+        where: {
+          companyId: params.companyId,
+          employeeId: params.employeeId,
+          status: 'ACTIVE',
+        },
+      });
+      if (primary) {
+        if (primary.deviceIdentifier === identifier)
+          return this.mapDeviceRegistration(primary);
+        throw new ConflictException(
+          'Another phone is already your primary attendance device. Ask an administrator to release it before changing phones.',
+        );
+      }
+      if (existing?.employeeId && existing.employeeId !== params.employeeId) {
+        throw new ConflictException(
+          'This phone is assigned to another employee. An administrator must release it first.',
+        );
+      }
+      const registration =
+        existing ??
+        registrations.create({
+          companyId: params.companyId,
+          deviceIdentifier: identifier,
+          firstSeenAt: new Date(),
+        });
+      registration.employeeId = params.employeeId;
+      registration.status = 'ACTIVE';
+      registration.deviceInfo = params.dto.deviceInfo ?? null;
+      registration.lastSeenAt = new Date();
+      await registrations.save(registration);
+      const audits = manager.getRepository(
+        AttendanceMobileDeviceRegistrationAudit,
+      );
+      await audits.save(
+        audits.create({
+          companyId: params.companyId,
+          registrationId: registration.id,
+          deviceIdentifier: identifier,
+          action: 'ENROLLED',
+          previousEmployeeId: registration.lastEmployeeId ?? null,
+          employeeId: params.employeeId,
+          actorCompanyUserId: null,
+          reason: 'Employee selected this phone as primary attendance device.',
+          deviceInfo: registration.deviceInfo,
+        }),
+      );
+      return this.mapDeviceRegistration(registration);
+    });
+  }
+
+  async requestMobileDeviceRegistration(params: {
+    companyId: number;
+    employeeId: number;
+    dto: RequestAttendanceMobileDeviceDto;
+  }) {
+    const repository = this.requireDeviceRegistrationRepository();
+    const identifier = this.normalizeOptionalString(
+      params.dto.deviceIdentifier,
+    );
+    if (!identifier)
+      throw new BadRequestException('Device identifier is required.');
+    return repository.manager.transaction(async (manager) => {
+      const registrations = manager.getRepository(
+        AttendanceMobileDeviceRegistration,
+      );
+      const existing = await registrations.findOne({
+        where: { companyId: params.companyId, deviceIdentifier: identifier },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (
+        existing?.status === 'ACTIVE' &&
+        existing.employeeId === params.employeeId
+      ) {
+        return this.mapDeviceRegistration(existing);
+      }
+      if (
+        existing?.status === 'ACTIVE' &&
+        existing.employeeId !== params.employeeId
+      ) {
+        throw new ConflictException(
+          'This phone is assigned to another employee. An administrator must release it first.',
+        );
+      }
+      if (
+        existing?.status === 'PENDING' &&
+        existing.employeeId !== params.employeeId
+      ) {
+        throw new ConflictException(
+          'This phone has a pending request for another employee.',
+        );
+      }
+      if (existing?.status === 'PENDING')
+        return this.mapDeviceRegistration(existing);
+      const registration =
+        existing ??
+        registrations.create({
+          companyId: params.companyId,
+          deviceIdentifier: identifier,
+          firstSeenAt: new Date(),
+          lastSeenAt: new Date(),
+        });
+      registration.employeeId = params.employeeId;
+      registration.status = 'PENDING';
+      registration.deviceInfo = params.dto.deviceInfo ?? null;
+      registration.lastSeenAt = new Date();
+      await registrations.save(registration);
+      const audits = manager.getRepository(
+        AttendanceMobileDeviceRegistrationAudit,
+      );
+      await audits.save(
+        audits.create({
+          companyId: params.companyId,
+          registrationId: registration.id,
+          deviceIdentifier: identifier,
+          action: 'REQUESTED',
+          previousEmployeeId: registration.lastEmployeeId ?? null,
+          employeeId: params.employeeId,
+          actorCompanyUserId: null,
+          reason: 'Employee requested personal attendance device enrollment.',
+          deviceInfo: registration.deviceInfo,
+        }),
+      );
+      return this.mapDeviceRegistration(registration);
+    });
+  }
+
+  async approveMobileDeviceRegistration(params: {
+    companyId: number;
+    id: number;
+    actorId: number;
+  }) {
+    const repository = this.requireDeviceRegistrationRepository();
+    return repository.manager.transaction(async (manager) => {
+      const registrations = manager.getRepository(
+        AttendanceMobileDeviceRegistration,
+      );
+      const registration = await registrations.findOne({
+        where: { companyId: params.companyId, id: params.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (
+        !registration ||
+        registration.status !== 'PENDING' ||
+        !registration.employeeId
+      ) {
+        throw new BadRequestException(
+          'Only a pending employee device request can be approved.',
+        );
+      }
+      await manager.query('SELECT pg_advisory_xact_lock($1, $2)', [
+        params.companyId,
+        registration.employeeId,
+      ]);
+      const active = await registrations.findOne({
+        where: {
+          companyId: params.companyId,
+          employeeId: registration.employeeId,
+          status: 'ACTIVE',
+        },
+      });
+      if (active)
+        throw new ConflictException(
+          'Release the employee’s current device before approving a replacement.',
+        );
+      registration.status = 'ACTIVE';
+      await registrations.save(registration);
+      const audits = manager.getRepository(
+        AttendanceMobileDeviceRegistrationAudit,
+      );
+      await audits.save(
+        audits.create({
+          companyId: params.companyId,
+          registrationId: registration.id,
+          deviceIdentifier: registration.deviceIdentifier,
+          action: 'APPROVED',
+          previousEmployeeId: registration.lastEmployeeId ?? null,
+          employeeId: registration.employeeId,
+          actorCompanyUserId: params.actorId,
+          reason: 'Administrator approved personal attendance device.',
+          deviceInfo: registration.deviceInfo,
+        }),
+      );
+      return this.mapDeviceRegistration(registration);
+    });
+  }
+
   async listMobileDeviceRegistrationAudit(companyId: number, id: number) {
     const repository = this.requireDeviceRegistrationRepository();
     const registration = await repository.findOne({ where: { companyId, id } });
@@ -1020,6 +1315,7 @@ export class AttendanceMobilePunchesService {
       }
 
       const previousEmployeeId = registration.employeeId;
+      const wasPending = registration.status === 'PENDING';
       registration.employeeId = null;
       registration.lastEmployeeId = previousEmployeeId;
       registration.status = 'UNBOUND';
@@ -1033,7 +1329,7 @@ export class AttendanceMobilePunchesService {
           companyId: params.companyId,
           registrationId: registration.id,
           deviceIdentifier: registration.deviceIdentifier,
-          action: 'RELEASED',
+          action: wasPending ? 'REJECTED' : 'RELEASED',
           previousEmployeeId,
           employeeId: null,
           actorCompanyUserId: params.releasedByCompanyUserId,
@@ -1261,119 +1557,22 @@ export class AttendanceMobilePunchesService {
     deviceInfo: Record<string, unknown> | null;
   }): Promise<void> {
     const repository = this.requireDeviceRegistrationRepository();
-    try {
-      await repository.manager.transaction(async (manager) => {
-        const registrationRepository = manager.getRepository(
-          AttendanceMobileDeviceRegistration,
-        );
-        const auditRepository = manager.getRepository(
-          AttendanceMobileDeviceRegistrationAudit,
-        );
-        const registration = await registrationRepository.findOne({
-          where: {
-            companyId: params.companyId,
-            deviceIdentifier: params.deviceIdentifier,
-          },
-          lock: { mode: 'pessimistic_write' },
-        });
-
-        if (registration?.status === 'ACTIVE') {
-          if (registration.employeeId !== params.employeeId) {
-            throw new ConflictException(
-              'This mobile app installation is registered to another employee. Contact an attendance administrator to review or release the device.',
-            );
-          }
-          registration.lastSeenAt = new Date();
-          registration.deviceInfo =
-            params.deviceInfo ?? registration.deviceInfo;
-          await registrationRepository.save(registration);
-          return;
-        }
-
-        if (registration?.status === 'UNBOUND') {
-          const previousEmployeeId = registration.lastEmployeeId;
-          registration.employeeId = params.employeeId;
-          registration.status = 'ACTIVE';
-          registration.lastSeenAt = new Date();
-          registration.deviceInfo =
-            params.deviceInfo ?? registration.deviceInfo;
-          await registrationRepository.save(registration);
-          await auditRepository.save(
-            auditRepository.create({
-              companyId: params.companyId,
-              registrationId: registration.id,
-              deviceIdentifier: params.deviceIdentifier,
-              action: 'REASSIGNED',
-              previousEmployeeId,
-              employeeId: params.employeeId,
-              actorCompanyUserId: null,
-              reason:
-                'Re-enrolled by the authenticated employee after administrative device release.',
-              deviceInfo: registration.deviceInfo,
-            }),
-          );
-          return;
-        }
-
-        const usedByAnotherEmployee =
-          await this.punchRepo.deviceIsUsedByAnotherEmployee({
-            companyId: params.companyId,
-            employeeId: params.employeeId,
-            deviceIdentifier: params.deviceIdentifier,
-          });
-        if (usedByAnotherEmployee) {
-          throw new ConflictException(
-            'This mobile app installation appears in another employee’s attendance history. Contact an attendance administrator to verify ownership and release it if appropriate.',
-          );
-        }
-
-        const created = await registrationRepository.save(
-          registrationRepository.create({
-            companyId: params.companyId,
-            employeeId: params.employeeId,
-            deviceIdentifier: params.deviceIdentifier,
-            deviceInfo: params.deviceInfo,
-            status: 'ACTIVE',
-            firstSeenAt: new Date(),
-            lastSeenAt: new Date(),
-            lastEmployeeId: null,
-            releasedByCompanyUserId: null,
-            releasedAt: null,
-            releaseReason: null,
-          }),
-        );
-        await auditRepository.save(
-          auditRepository.create({
-            companyId: params.companyId,
-            registrationId: created.id,
-            deviceIdentifier: params.deviceIdentifier,
-            action: 'ENROLLED',
-            previousEmployeeId: null,
-            employeeId: params.employeeId,
-            actorCompanyUserId: null,
-            reason: 'First attendance punch from this app installation.',
-            deviceInfo: params.deviceInfo,
-          }),
-        );
-      });
-    } catch (error) {
-      if (!this.isUniqueViolation(error)) throw error;
-      const concurrentRegistration = await repository.findOne({
-        where: {
-          companyId: params.companyId,
-          deviceIdentifier: params.deviceIdentifier,
-        },
-      });
-      if (
-        concurrentRegistration?.status === 'ACTIVE' &&
-        concurrentRegistration.employeeId === params.employeeId
-      ) {
-        return;
-      }
-      throw new ConflictException(
-        'This mobile app installation was registered concurrently to another employee. Contact an attendance administrator to review the device.',
+    const approved = await repository.findOne({
+      where: {
+        companyId: params.companyId,
+        employeeId: params.employeeId,
+        deviceIdentifier: params.deviceIdentifier,
+        status: 'ACTIVE',
+      },
+    });
+    if (!approved) {
+      throw new ForbiddenException(
+        'This phone needs administrator approval before attendance punches. Request enrollment from the attendance screen.',
       );
     }
+    approved.lastSeenAt = new Date();
+    approved.deviceInfo = params.deviceInfo ?? approved.deviceInfo;
+    await repository.save(approved);
   }
 
   async approveOverride(params: {
@@ -1786,16 +1985,17 @@ export class AttendanceMobilePunchesService {
     employee: Employee;
     punchType: AttendancePunchTypeEnum;
     punchTime: Date;
+    context: Awaited<
+      ReturnType<
+        AttendanceMobilePunchesService['resolvePunchAttendanceContext']
+      >
+    >;
   }): Promise<{
     attendanceDate: string;
     schedule: ResolvedAttendanceSchedule;
     window: { start: Date; end: Date };
   }> {
-    const context = await this.resolvePunchAttendanceContext({
-      companyId: params.companyId,
-      employeeId: params.employee.id,
-      punchTime: params.punchTime,
-    });
+    const { context } = params;
 
     this.assertEmployeeCanPunch(params.employee, context.attendanceDate);
 
@@ -1803,7 +2003,11 @@ export class AttendanceMobilePunchesService {
       companyId: params.companyId,
       employee: params.employee,
       attendanceDate: context.attendanceDate,
-      window: context.window,
+      window: attendanceSessionWindow(
+        context.schedule,
+        params.punchTime,
+        context.window,
+      ),
     });
 
     if (params.punchType === AttendancePunchTypeEnum.CHECK_IN) {
@@ -2089,6 +2293,10 @@ export class AttendanceMobilePunchesService {
         this.inferRawLogDirection(log) ===
         AttendanceProcessedEventDirectionEnum.OUT,
     );
+    const isInWindow = (timestamp: Date | null | undefined) =>
+      !!timestamp &&
+      timestamp >= params.window.start &&
+      timestamp <= params.window.end;
 
     return {
       hasCheckIn:
@@ -2096,13 +2304,13 @@ export class AttendanceMobilePunchesService {
         hasPendingOfflineCheckIn ||
         hasProcessedCheckIn ||
         hasRawCheckIn ||
-        Boolean(dailySummary?.checkInAt),
+        isInWindow(dailySummary?.checkInAt),
       hasCheckOut:
         hasMobileCheckOut ||
         hasPendingOfflineCheckOut ||
         hasProcessedCheckOut ||
         hasRawCheckOut ||
-        Boolean(dailySummary?.checkOutAt),
+        isInWindow(dailySummary?.checkOutAt),
     };
   }
 
@@ -2158,7 +2366,21 @@ export class AttendanceMobilePunchesService {
     }
   }
 
-  private async resolvePolicy(companyId: number, policySetId: number | null) {
+  private async resolvePolicy(
+    companyId: number,
+    policySetId: number | null,
+    workDate?: string,
+  ) {
+    if (workDate && policySetId) {
+      return (
+        await this.attendanceCompanyConfigService.resolveForWorkDate(
+          companyId,
+          undefined,
+          workDate,
+          policySetId,
+        )
+      ).policy;
+    }
     return this.attendanceCompanyConfigService.resolvePolicyForCompany(
       companyId,
       policySetId,

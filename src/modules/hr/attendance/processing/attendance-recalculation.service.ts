@@ -1,9 +1,11 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, LessThan, Repository } from 'typeorm';
 import { SortDirection } from '../../../../common/dto/pagination.dto';
+import { PostgresAdvisoryLockService } from '../../../../common/database/postgres-advisory-lock.service';
 import { buildPaginationMeta } from '../../shared/hr.utils';
+import { formatEmployeeDisplayName } from '../../employees/employee-name.util';
 import { AttendanceDevice } from '../../../access-control/attendance-devices/entities/attendance-device.entity';
 import { AttendanceDeviceStatusEnum } from '../../../access-control/attendance-devices/enums/attendance-device-status.enum';
 import { AttendanceDeviceSyncModeEnum } from '../../../access-control/attendance-devices/enums/attendance-device-sync-mode.enum';
@@ -43,6 +45,10 @@ type AttendanceFetchTarget = {
   employeeNos: string[] | null;
 };
 
+const MAX_AUTOMATIC_JOB_ATTEMPTS = 5;
+const RETRY_DELAY_MS = 5 * 60_000;
+const LEGACY_WORKER_GRACE_MS = 30 * 60_000;
+
 @Injectable()
 export class AttendanceRecalculationService {
   private readonly logger = new Logger(AttendanceRecalculationService.name);
@@ -57,6 +63,7 @@ export class AttendanceRecalculationService {
     private readonly moduleRef: ModuleRef,
     private readonly attendanceProcessingService: AttendanceProcessingService,
     private readonly attendanceDailySummaryService: AttendanceDailySummaryService,
+    private readonly advisoryLocks: PostgresAdvisoryLockService,
   ) {}
 
   async deletePreviousDaySuccessfulJobs(
@@ -144,103 +151,230 @@ export class AttendanceRecalculationService {
   }
 
   async executeJob(jobId: number) {
+    const execution = await this.advisoryLocks.runWithLock(
+      `attendance:recalculation:${jobId}`,
+      () => this.executeClaimedJob(jobId),
+    );
+    if (!execution.acquired) {
+      throw new BadRequestException('Recalculation job is already processing');
+    }
+    return execution.result!;
+  }
+
+  private async executeClaimedJob(jobId: number) {
+    const previous = await this.jobRepository.findOne({ where: { id: jobId } });
+    if (!previous) throw new BadRequestException('Recalculation job not found');
+    if (previous.status === AttendanceProcessingJobStatusEnum.PROCESSING) {
+      if (
+        !previous.lockManaged &&
+        previous.updatedAt.getTime() > Date.now() - LEGACY_WORKER_GRACE_MS
+      ) {
+        throw new BadRequestException(
+          'Recalculation job is already processing',
+        );
+      }
+      if (previous.attempts >= MAX_AUTOMATIC_JOB_ATTEMPTS) {
+        const status = AttendanceProcessingJobStatusEnum.FAILED;
+        const error =
+          'The worker stopped before completing the final automatic attempt.';
+        await this.jobRepository.update(
+          { id: jobId, attempts: previous.attempts, status: previous.status },
+          { status, lastError: error, processedAt: new Date() },
+        );
+        return { jobId, status, error };
+      }
+    } else if (
+      previous.status !== AttendanceProcessingJobStatusEnum.PENDING &&
+      previous.status !== AttendanceProcessingJobStatusEnum.FAILED
+    ) {
+      throw new BadRequestException(
+        `Recalculation job cannot be executed from status ${previous.status}`,
+      );
+    }
+
     const claimResult = await this.jobRepository
       .createQueryBuilder()
       .update(AttendanceRecalculationJob)
       .set({
         status: AttendanceProcessingJobStatusEnum.PROCESSING,
         lastError: null,
+        lockManaged: true,
         attempts: () => 'attempts + 1',
       })
       .where('id = :jobId', { jobId })
-      .andWhere('status IN (:...statuses)', {
-        statuses: [
-          AttendanceProcessingJobStatusEnum.PENDING,
-          AttendanceProcessingJobStatusEnum.FAILED,
-        ],
+      .andWhere('status = :previousStatus AND attempts = :previousAttempts', {
+        previousStatus: previous.status,
+        previousAttempts: previous.attempts,
       })
       .execute();
 
     if (!claimResult.affected) {
-      const existingJob = await this.jobRepository.findOne({
-        where: { id: jobId },
-      });
-      if (!existingJob) {
-        throw new BadRequestException('Recalculation job not found');
+      throw new BadRequestException('Recalculation job is already processing');
+    }
+
+    const job = previous;
+    const owner = {
+      id: jobId,
+      attempts: previous.attempts + 1,
+      status: AttendanceProcessingJobStatusEnum.PROCESSING,
+    };
+    let result: Awaited<
+      ReturnType<AttendanceRecalculationService['executeRefreshMode']>
+    >;
+    let mode: AttendanceRefreshRunModeEnum;
+
+    try {
+      mode = this.resolveRefreshMode(job);
+      const linkedEmployeeNo = job.metadata?.linked_employee_no;
+      if (typeof linkedEmployeeNo === 'string' && job.employeeId) {
+        await this.attendanceProcessingService.attachPunches(
+          job.companyId,
+          this.resolveMetadataDeviceId(job)!,
+          linkedEmployeeNo,
+        );
+        // The punches now have their owner, so the days only need new results.
+        mode = AttendanceRefreshRunModeEnum.SUMMARIES_ONLY;
       }
-      if (existingJob.status === AttendanceProcessingJobStatusEnum.PROCESSING) {
+      if (job.metadata?.rebuild_summaries === false) {
+        result = { employeeCount: 0, daysComputed: 0, summariesUpserted: 0 };
+      } else {
+        const rawLogIds = job.metadata?.raw_log_ids;
+        result = await this.executeRefreshMode({
+          companyId: job.companyId,
+          startDate: job.dateFrom,
+          endDate: job.dateTo,
+          employeeId: job.employeeId ?? undefined,
+          deviceId: this.resolveMetadataDeviceId(job),
+          mode,
+          requestedByCompanyUserId: job.requestedByCompanyUserId ?? null,
+          rawLogIds: Array.isArray(rawLogIds)
+            ? rawLogIds.filter(
+                (id): id is number =>
+                  typeof id === 'number' && Number.isSafeInteger(id) && id > 0,
+              )
+            : undefined,
+        });
+      }
+      if (
+        'status' in result &&
+        (result.status === 'PARTIAL' || result.status === 'FAILED')
+      ) {
+        throw new Error(
+          `Device refresh returned ${result.status.toLowerCase()} results.`,
+        );
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Recalculation failed';
+      const status = AttendanceProcessingJobStatusEnum.FAILED;
+      const saved = await this.jobRepository.update(owner, {
+        status,
+        lastError: message,
+        processedAt: new Date(),
+      });
+      if (!saved.affected)
         throw new BadRequestException(
           'Recalculation job is already processing',
         );
-      }
-      throw new BadRequestException(
-        `Recalculation job cannot be executed from status ${existingJob.status}`,
-      );
-    }
-
-    const job = await this.jobRepository.findOne({ where: { id: jobId } });
-    if (!job) throw new BadRequestException('Recalculation job not found');
-
-    try {
-      const mode = this.resolveRefreshMode(job);
-      const result = await this.executeRefreshMode({
-        companyId: job.companyId,
-        startDate: job.dateFrom,
-        endDate: job.dateTo,
-        employeeId: job.employeeId ?? undefined,
-        deviceId: this.resolveMetadataDeviceId(job),
-        mode,
-        requestedByCompanyUserId: job.requestedByCompanyUserId ?? null,
-      });
-
-      job.status = AttendanceProcessingJobStatusEnum.SUCCESS;
-      job.processedAt = new Date();
-      job.metadata = {
-        ...(job.metadata ?? {}),
-        refresh_mode: mode,
-        result,
-      };
-      await this.jobRepository.save(job);
+      this.logger.warn(`Recalculation job ${job.id} failed: ${message}`);
 
       return {
         jobId: job.id,
-        status: job.status,
-        result,
-      };
-    } catch (error) {
-      job.status = AttendanceProcessingJobStatusEnum.FAILED;
-      job.lastError = (error as Error).message;
-      job.processedAt = new Date();
-      await this.jobRepository.save(job);
-      this.logger.warn(
-        `Recalculation job ${job.id} failed: ${(error as Error).message}`,
-      );
-
-      return {
-        jobId: job.id,
-        status: job.status,
-        error: job.lastError,
+        status,
+        error: message,
       };
     }
+    const status = AttendanceProcessingJobStatusEnum.SUCCESS;
+    const saved = await this.jobRepository.update(owner, {
+      status,
+      processedAt: new Date(),
+      metadata: { ...(job.metadata ?? {}), refresh_mode: mode, result },
+    });
+    if (!saved.affected)
+      throw new BadRequestException('Recalculation job is already processing');
+    return { jobId, status, result };
   }
 
-  async processPendingJobs(limit = 20) {
+  async processPendingJobs(
+    limit = 20,
+    scope?: { companyId: number; employeeIds: number[] | null },
+  ) {
+    const allowedEmployees = {
+      ...(scope && { companyId: scope.companyId }),
+      ...(scope?.employeeIds && { employeeId: In(scope.employeeIds) }),
+    };
     const jobs = await this.jobRepository.find({
-      where: { status: AttendanceProcessingJobStatusEnum.PENDING },
-      order: { createdAt: 'ASC' },
-      take: limit,
+      where: [
+        {
+          ...allowedEmployees,
+          status: AttendanceProcessingJobStatusEnum.PENDING,
+        },
+        {
+          ...allowedEmployees,
+          status: AttendanceProcessingJobStatusEnum.FAILED,
+          attempts: LessThan(MAX_AUTOMATIC_JOB_ATTEMPTS),
+          processedAt: LessThan(new Date(Date.now() - RETRY_DELAY_MS)),
+        },
+        {
+          ...allowedEmployees,
+          status: AttendanceProcessingJobStatusEnum.PROCESSING,
+          lockManaged: true,
+        },
+        {
+          ...allowedEmployees,
+          status: AttendanceProcessingJobStatusEnum.PROCESSING,
+          lockManaged: false,
+          updatedAt: LessThan(new Date(Date.now() - LEGACY_WORKER_GRACE_MS)),
+        },
+      ],
+      order: { updatedAt: 'ASC', id: 'ASC' },
+      take: limit * 2,
     });
 
     const results = [] as unknown[];
     for (const job of jobs) {
-      results.push(await this.executeJob(job.id));
+      if (results.length >= limit) break;
+      try {
+        results.push(await this.executeJob(job.id));
+      } catch (error) {
+        if (!(error instanceof BadRequestException)) throw error;
+      }
     }
 
     return {
       requested: limit,
-      processed: jobs.length,
+      processed: results.length,
       results,
     };
+  }
+
+  /** Gives a newly linked person their past punches, then their daily results. */
+  async attachDevicePerson(input: {
+    companyId: number;
+    employeeId: number;
+    deviceId: number;
+    employeeNo: string;
+    dateFrom: string;
+    dateTo: string;
+    rebuildSummaries: boolean;
+    requestedByCompanyUserId: number | null;
+  }) {
+    const job = await this.createJob({
+      companyId: input.companyId,
+      employeeId: input.employeeId,
+      dateFrom: input.dateFrom,
+      dateTo: input.dateTo,
+      requestedByCompanyUserId: input.requestedByCompanyUserId,
+      reason: 'DEVICE_PERSON_LINKED',
+      metadata: {
+        refresh_mode: AttendanceRefreshRunModeEnum.DATABASE_ONLY,
+        device_id: input.deviceId,
+        linked_employee_no: input.employeeNo,
+        rebuild_summaries: input.rebuildSummaries,
+      },
+    });
+    void this.executeQueuedJobInBackground(job.id);
+    return job;
   }
 
   private async createJob(input: {
@@ -265,6 +399,32 @@ export class AttendanceRecalculationService {
         metadata: input.metadata ?? null,
       }),
     );
+  }
+
+  async processDeviceLogs(input: {
+    companyId: number;
+    employeeId?: number | null;
+    dateFrom: string;
+    dateTo: string;
+    deviceId?: number;
+    rawLogIds: number[];
+    requestedByCompanyUserId?: number | null;
+    metadata?: Record<string, unknown>;
+  }) {
+    const job = await this.createJob({
+      ...input,
+      employeeId: input.employeeId ?? null,
+      requestedByCompanyUserId: input.requestedByCompanyUserId ?? null,
+      reason: input.deviceId
+        ? `Hikvision attendance sync for device ${input.deviceId}`
+        : 'Attendance device log recovery',
+      metadata: {
+        ...input.metadata,
+        device_id: input.deviceId,
+        raw_log_ids: input.rawLogIds,
+      },
+    });
+    return this.executeJob(job.id);
   }
 
   private resolveRefreshMode(
@@ -295,6 +455,7 @@ export class AttendanceRecalculationService {
     employeeId?: number;
     deviceId?: number;
     requestedByCompanyUserId?: number | null;
+    rawLogIds?: number[];
   }) {
     if (input.mode === AttendanceRefreshRunModeEnum.SUMMARIES_ONLY) {
       return this.attendanceDailySummaryService.rebuildSummariesForRange({
@@ -303,7 +464,6 @@ export class AttendanceRecalculationService {
         endDate: input.endDate,
         employeeId: input.employeeId,
         deviceId: input.deviceId,
-        forceRebuild: true,
       });
     }
 
@@ -311,14 +471,20 @@ export class AttendanceRecalculationService {
       return this.fetchAttendanceAndProcess(input);
     }
 
-    return this.attendanceProcessingService.processRange(input.companyId, {
+    const range = {
       start_date: input.startDate,
       end_date: input.endDate,
       employee_id: input.employeeId,
       device_id: input.deviceId,
       rebuild_summaries: true,
-      force_rebuild_summaries: true,
-    });
+    };
+    return input.rawLogIds
+      ? this.attendanceProcessingService.processRange(
+          input.companyId,
+          range,
+          input.rawLogIds,
+        )
+      : this.attendanceProcessingService.processRange(input.companyId, range);
   }
 
   private async fetchAttendanceAndProcess(input: {
@@ -337,7 +503,6 @@ export class AttendanceRecalculationService {
         employee_id: input.employeeId,
         device_id: input.deviceId,
         rebuild_summaries: true,
-        force_rebuild_summaries: true,
       });
 
     return {
@@ -366,7 +531,11 @@ export class AttendanceRecalculationService {
     }
   }
 
-  async findJobs(companyId: number, query: QueryAttendanceProcessingJobsDto) {
+  async findJobs(
+    companyId: number,
+    query: QueryAttendanceProcessingJobsDto,
+    employeeIds: number[] | null = null,
+  ) {
     const {
       page = 1,
       limit = 20,
@@ -391,6 +560,11 @@ export class AttendanceRecalculationService {
         'employee.preferred_name',
       ])
       .where('job.company_id = :companyId', { companyId });
+
+    if (employeeIds)
+      qb.andWhere('job.employee_id IN (:...scopedEmployeeIds)', {
+        scopedEmployeeIds: employeeIds.length ? employeeIds : [0],
+      });
 
     if (status) qb.andWhere('job.status = :status', { status });
     if (employee_id)
@@ -424,13 +598,7 @@ export class AttendanceRecalculationService {
         ...row,
         companyName: company.name,
         employeeName: employee
-          ? [
-              employee.preferred_name || employee.first_name,
-              employee.middle_name,
-              employee.last_name,
-            ]
-              .filter(Boolean)
-              .join(' ')
+          ? formatEmployeeDisplayName(employee)
           : 'All employees',
       })),
       meta: buildPaginationMeta(total, rows.length, limit, page),

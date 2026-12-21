@@ -1,12 +1,25 @@
 import Decimal from 'decimal.js';
 import { PayrollMoney } from './payroll-money.util';
+import type {
+  ApprovedPayeRelief,
+  ApprovedPayeTransfer,
+} from './paye-approved-inputs';
 import {
+  PayrollFrequencyEnum,
   StatutoryApplicabilityEnum,
   StatutoryCalculationBaseEnum,
   StatutoryCalculationMethodEnum,
   StatutorySchemeTypeEnum,
 } from '../payroll.enums';
-import type { StatutoryEligibilityRules } from '../entities/statutory.entities';
+import type {
+  PayeEarningSource,
+  PayeEarningTreatment,
+  StatutoryEligibilityRules,
+} from '../entities/statutory.entities';
+import {
+  EmployeeTaxCategory,
+  EmployeeTaxResidency,
+} from '../../employees/entities/employee-tax-details.entity';
 
 export type TaxBandInput = {
   lowerBound: string;
@@ -15,17 +28,51 @@ export type TaxBandInput = {
   rate: string;
 };
 
+export type SubmonthlyFrequency =
+  | PayrollFrequencyEnum.WEEKLY
+  | PayrollFrequencyEnum.FORTNIGHTLY;
+
+export type StatutoryPayCycleRule = {
+  frequency: SubmonthlyFrequency;
+  method: 'MONTH_TO_DATE' | 'PER_PAY_RUN';
+  baseCeiling: string | null;
+  bands: TaxBandInput[];
+};
+
+export type StatutoryPayCycleContext = {
+  frequency: SubmonthlyFrequency;
+  contributionMonth: string;
+  payeTransfer?: ApprovedPayeTransfer;
+  prior: Pick<
+    StatutoryLine,
+    | 'scheme_code'
+    | 'scheme_type'
+    | 'version_id'
+    | 'employee_amount'
+    | 'employer_amount'
+    | 'pay_cycle'
+    | 'paye_special'
+  >[];
+};
+
 const dec = (value: string | number | null | undefined) =>
   new Decimal(
     value === null || value === undefined || value === '' ? 0 : value,
   );
 
+export type TaxBandValidationOptions = {
+  requireMatchingFixedAmounts?: boolean;
+};
+
 /**
  * Checks a progressive table: bands start at 0, are contiguous and ordered,
- * and only the last band is open-ended. A fixed amount that does not equal
- * the tax due at the band's lower bound is reported as a warning.
+ * and only the last band is open-ended. PAYE approval requires each fixed
+ * amount after the first band to carry forward the preceding band's tax.
  */
-export function taxBandProblems(bands: TaxBandInput[]) {
+export function taxBandProblems(
+  bands: TaxBandInput[],
+  { requireMatchingFixedAmounts = false }: TaxBandValidationOptions = {},
+) {
   const errors: string[] = [];
   const warnings: string[] = [];
   if (!bands.length) {
@@ -57,16 +104,25 @@ export function taxBandProblems(bands: TaxBandInput[]) {
           `${label} must start where band ${index} ends (${previous.upperBound ?? 'open'}).`,
         );
       } else {
-        const expected = dec(previous.fixedAmount).plus(
-          dec(previous.upperBound)
-            .minus(previous.lowerBound)
-            .times(previous.rate)
-            .div(100),
-        );
-        if (!expected.toDecimalPlaces(2).eq(dec(band.fixedAmount)))
-          warnings.push(
-            `${label}: fixed amount ${band.fixedAmount} differs from the tax due at ${band.lowerBound} (${expected.toFixed(2)}).`,
-          );
+        const expected = dec(previous.fixedAmount)
+          .plus(
+            dec(previous.upperBound)
+              .minus(previous.lowerBound)
+              .times(previous.rate)
+              .div(100),
+          )
+          .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        if (!expected.eq(dec(band.fixedAmount))) {
+          if (requireMatchingFixedAmounts) {
+            errors.push(
+              `${label} expects accumulated tax of ${expected.toFixed(2)} from band ${index}. Entered amount is ${band.fixedAmount}.`,
+            );
+          } else {
+            warnings.push(
+              `${label}: fixed amount ${band.fixedAmount} differs from the tax due at ${band.lowerBound} (${expected.toFixed(2)}).`,
+            );
+          }
+        }
       }
     }
   });
@@ -99,6 +155,7 @@ export type StatutorySchemeInput = {
   employerComponentCode: string | null;
   versionId: number | null;
   versionNumber: number | null;
+  membershipNumberRequired?: boolean;
   calculationMethod: StatutoryCalculationMethodEnum;
   calculationBase: StatutoryCalculationBaseEnum;
   employeeRate: string | null;
@@ -108,7 +165,11 @@ export type StatutorySchemeInput = {
   eligibilityRules: StatutoryEligibilityRules | null;
   deductBeforePaye: boolean;
   generatesLiability: boolean;
+  remittanceDueRule?: import('../entities/statutory.entities').StatutorySchemeVersion['remittanceDueRule'];
+  legalReference?: string | null;
   bands: TaxBandInput[];
+  payCycleRules?: StatutoryPayCycleRule[];
+  payeEarningTreatments?: PayeEarningTreatment[];
 };
 
 /** Earnings bases, built from components' inclusion flags. */
@@ -117,19 +178,97 @@ export type StatutoryEarnings = {
   basic: string;
   /** Earnings flagged include_in_paye. */
   payeEarnings: string;
+  separatePaye?: PayeSpecialAssessment;
   pensionable: string;
   sdlBase: string;
   wcfBase: string;
+  consolidatedSalary?: string;
 };
 
 export type StatutoryEmployeeContext = {
+  authorizedPreTaxDeductions?: string;
   /** Scheme codes the employee is a member of (membership number on file). */
   memberships: string[];
+  pensionMemberships?: readonly PensionMembershipEvidence[];
+  pensionJurisdiction?: string;
+  pensionMembershipDate?: string;
   loanBeneficiary: boolean;
+  loanSchemeCodes?: string[];
+  studentLoanLimits?: Record<
+    string,
+    { id: number; remaining: string; installment?: string }
+  >;
   employmentType?: string | null;
   taxResidencyCode?: string | null;
+  employmentTaxCategory?: string | null;
+  requirePayeCoverage?: boolean;
+  payeJurisdiction?: string;
+  historicalArrearsComponents?: readonly string[];
+  payeReliefs?: ApprovedPayeRelief[];
   employerHeadcount?: number | null;
   employerSector?: 'PUBLIC' | 'PRIVATE' | null;
+  payCycle?: StatutoryPayCycleContext;
+};
+
+export type PensionMembershipEvidence = {
+  schemeCode: string;
+  membershipNumber: string | null;
+  verifiedAt: Date | null;
+  verificationReference: string | null;
+};
+
+export function pensionFundJurisdiction(schemeCode: string) {
+  switch (schemeCode) {
+    case 'NSSF':
+    case 'PSSSF':
+      return 'TZ_MAINLAND';
+    case 'ZSSF':
+      return 'TZ_ZANZIBAR';
+    default:
+      return undefined;
+  }
+}
+
+/** Empty employment categories on older PAYE versions cover primary employment. */
+export function payeEmploymentCategories(
+  rules?: StatutoryEligibilityRules | null,
+) {
+  return rules?.employment_tax_categories?.length
+    ? rules.employment_tax_categories
+    : [EmployeeTaxCategory.PRIMARY_EMPLOYMENT];
+}
+
+export function payeCoverageOverlaps(
+  left?: StatutoryEligibilityRules | null,
+  right?: StatutoryEligibilityRules | null,
+) {
+  const intersects = (first?: string[] | null, second?: string[] | null) =>
+    !first?.length ||
+    !second?.length ||
+    first.some((item) => second.includes(item));
+  const residenciesOverlap = Object.values(EmployeeTaxResidency).some(
+    (code) =>
+      (!left?.tax_residency_codes?.length ||
+        left.tax_residency_codes.includes(code)) &&
+      (!right?.tax_residency_codes?.length ||
+        right.tax_residency_codes.includes(code)),
+  );
+  return (
+    (!left?.sector || !right?.sector || left.sector === right.sector) &&
+    intersects(left?.employment_types, right?.employment_types) &&
+    residenciesOverlap &&
+    intersects(payeEmploymentCategories(left), payeEmploymentCategories(right))
+  );
+}
+
+export type PayeSpecialAssessment = {
+  taxable_base: string;
+  withholding: string;
+  earnings?: {
+    source: PayeEarningSource;
+    component_code: string | null;
+    gross: string;
+  }[];
 };
 
 export type StatutoryLine = {
@@ -146,6 +285,24 @@ export type StatutoryLine = {
   employer_component_code: string | null;
   deduct_before_paye: boolean;
   generates_liability: boolean;
+  remittance_due_rule?: StatutorySchemeInput['remittanceDueRule'];
+  legal_reference?: string | null;
+  loan_statement_id?: number;
+  paye_special?: PayeSpecialAssessment;
+  paye_ordinary_before_reliefs?: string;
+  paye_reliefs?: {
+    id: number;
+    relief_code: string;
+    amount: string;
+    approved_limit?: string;
+  }[];
+  pay_cycle?: {
+    frequency: SubmonthlyFrequency;
+    method: StatutoryPayCycleRule['method'];
+    contribution_month: string;
+    eligible_base: string;
+    transfer_review_id?: number;
+  };
 };
 
 /**
@@ -154,19 +311,31 @@ export type StatutoryLine = {
  * null when it applies. Used by the calculator and by enrollment validation.
  */
 export function statutorySkipReason(
-  scheme: StatutorySchemeInput,
+  scheme: Pick<
+    StatutorySchemeInput,
+    'schemeCode' | 'schemeType' | 'applicability' | 'eligibilityRules'
+  >,
   context: StatutoryEmployeeContext,
 ): string | null {
   const rules = scheme.eligibilityRules ?? {};
+  if (rules.employer_exemption_reference)
+    return `Employer exemption: ${rules.employer_exemption_reference}`;
+  const requirePayeDetails =
+    scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
+    context.requirePayeCoverage;
   switch (scheme.applicability) {
     case StatutoryApplicabilityEnum.ENROLLED_MEMBERS:
       if (!context.memberships.includes(scheme.schemeCode))
         return 'Employee is not a member of this scheme.';
       break;
-    case StatutoryApplicabilityEnum.LOAN_BENEFICIARIES:
-      if (!context.loanBeneficiary)
-        return 'Employee is not a loan beneficiary.';
+    case StatutoryApplicabilityEnum.LOAN_BENEFICIARIES: {
+      const loanSchemes = context.loanSchemeCodes;
+      const isBeneficiary = loanSchemes
+        ? loanSchemes.includes(scheme.schemeCode)
+        : context.loanBeneficiary;
+      if (!isBeneficiary) return 'Employee is not a loan beneficiary.';
       break;
+    }
     default:
       break;
   }
@@ -179,23 +348,152 @@ export function statutorySkipReason(
     return `Applies to employers with at least ${rules.minimum_employer_headcount} employees.`;
   if (
     rules.employment_types?.length &&
-    context.employmentType &&
-    !rules.employment_types.includes(context.employmentType)
+    ((context.employmentType &&
+      !rules.employment_types.includes(context.employmentType)) ||
+      (!context.employmentType && requirePayeDetails))
   )
-    return `Not applicable to ${context.employmentType} employment.`;
+    return context.employmentType
+      ? `Not applicable to ${context.employmentType} employment.`
+      : 'Employment type is required for this PAYE rule.';
   if (
     rules.tax_residency_codes?.length &&
-    context.taxResidencyCode &&
-    !rules.tax_residency_codes.includes(context.taxResidencyCode)
+    context.taxResidencyCode !== undefined &&
+    (!context.taxResidencyCode ||
+      !rules.tax_residency_codes.includes(context.taxResidencyCode))
   )
-    return `Not applicable to tax residency ${context.taxResidencyCode}.`;
+    return context.taxResidencyCode
+      ? `Not applicable to tax residency ${context.taxResidencyCode}.`
+      : 'Tax residency is required for this scheme.';
+  if (rules.employment_tax_categories?.length) {
+    const category = context.employmentTaxCategory;
+    if (!category || !rules.employment_tax_categories.includes(category)) {
+      return 'A different employment tax category applies.';
+    }
+  } else if (
+    scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
+    context.employmentTaxCategory &&
+    !payeEmploymentCategories(rules).includes(context.employmentTaxCategory)
+  ) {
+    return 'Secondary employment needs an explicitly approved PAYE rule.';
+  }
   if (
     rules.sector &&
-    context.employerSector &&
-    rules.sector !== context.employerSector
+    ((context.employerSector && rules.sector !== context.employerSector) ||
+      (!context.employerSector && requirePayeDetails))
   )
     return `Applies to ${rules.sector.toLowerCase()}-sector employers only.`;
   return null;
+}
+
+/** Schemes are scoped to the employee's branch and approved rule date by the caller. */
+export function selectPensionScheme(
+  schemes: StatutorySchemeInput[],
+  context: StatutoryEmployeeContext,
+): {
+  scheme?: StatutorySchemeInput;
+  problem?: string;
+  missingCodes?: string[];
+} {
+  const membershipEvidence = context.pensionMemberships;
+  const inBranch = (code: string) => {
+    const fundJurisdiction = pensionFundJurisdiction(code);
+    return (
+      !context.pensionJurisdiction ||
+      !fundJurisdiction ||
+      fundJurisdiction === context.pensionJurisdiction
+    );
+  };
+  const pensions = schemes.filter(
+    ({ schemeType, schemeCode }) =>
+      schemeType === StatutorySchemeTypeEnum.PENSION && inBranch(schemeCode),
+  );
+  const eligible = pensions.filter(
+    (scheme) =>
+      !statutorySkipReason(scheme, {
+        ...context,
+        memberships: [...context.memberships, scheme.schemeCode],
+      }),
+  );
+  const requiresMembership = (scheme: StatutorySchemeInput) =>
+    scheme.applicability === StatutoryApplicabilityEnum.ENROLLED_MEMBERS ||
+    (!!membershipEvidence &&
+      (Boolean(pensionFundJurisdiction(scheme.schemeCode)) ||
+        scheme.membershipNumberRequired));
+  const matching = eligible.filter((scheme) =>
+    requiresMembership(scheme)
+      ? context.memberships.includes(scheme.schemeCode)
+      : !statutorySkipReason(scheme, context),
+  );
+  const jurisdiction = context.pensionJurisdiction
+    ? ` in ${context.pensionJurisdiction}`
+    : '';
+  if (matching.length > 1) {
+    const rules = matching.map(({ schemeCode, versionNumber }) =>
+      versionNumber === null ? schemeCode : `${schemeCode} v${versionNumber}`,
+    );
+    return {
+      problem: `Multiple approved pension rules apply${jurisdiction} (${rules.join(', ')}). Review the effective enrollments and approved rates so only one fund applies.`,
+    };
+  }
+  const scheme = matching[0];
+  if (!scheme) {
+    if (membershipEvidence) {
+      const missingCodes = [
+        ...new Set(
+          eligible
+            .filter(requiresMembership)
+            .map(({ schemeCode }) => schemeCode),
+        ),
+      ];
+      if (missingCodes.length)
+        return {
+          missingCodes,
+          problem: `Record an effective pension membership${jurisdiction} for ${missingCodes.join(' or ')}.`,
+        };
+      const hasLocalEnrollment = membershipEvidence.some(
+        ({ schemeCode }) =>
+          inBranch(schemeCode) &&
+          (pensionFundJurisdiction(schemeCode) ||
+            pensions.some((item) => item.schemeCode === schemeCode)),
+      );
+      if (
+        hasLocalEnrollment ||
+        (context.pensionJurisdiction && !pensions.length)
+      )
+        return {
+          problem: `No approved pension rule applies to this employee${jurisdiction} on the calculation date.`,
+        };
+    }
+    return {};
+  }
+  if (membershipEvidence && requiresMembership(scheme)) {
+    const records = membershipEvidence.filter(
+      ({ schemeCode }) => schemeCode === scheme.schemeCode,
+    );
+    if (records.length > 1)
+      return {
+        problem: `Multiple ${scheme.schemeCode} membership records are effective on the calculation date. Review the membership dates.`,
+      };
+    const record = records[0];
+    const membershipDate = context.pensionMembershipDate;
+    if (
+      !record?.membershipNumber?.trim() &&
+      (scheme.membershipNumberRequired ||
+        pensionFundJurisdiction(scheme.schemeCode))
+    )
+      return {
+        problem: membershipDate
+          ? `The ${scheme.schemeCode} membership effective on ${membershipDate} has no membership number.`
+          : `The effective ${scheme.schemeCode} membership needs a membership number.`,
+      };
+    if (!record?.verifiedAt || !record.verificationReference?.trim())
+      return {
+        problem: membershipDate
+          ? `The ${scheme.schemeCode} membership effective on ${membershipDate} still needs verification.`
+          : `Verify the effective ${scheme.schemeCode} membership before calculating pension.`,
+      };
+  }
+  return { scheme };
 }
 
 function baseAmount(
@@ -214,6 +512,8 @@ function baseAmount(
       return earnings.sdlBase;
     case StatutoryCalculationBaseEnum.WCF_BASE:
       return earnings.wcfBase;
+    case StatutoryCalculationBaseEnum.CONSOLIDATED_SALARY:
+      return earnings.consolidatedSalary ?? '0.00';
     case StatutoryCalculationBaseEnum.TAXABLE_INCOME:
       return taxableIncome;
   }
@@ -223,9 +523,141 @@ function capped(amount: string, ceiling: string | null) {
   return ceiling === null ? amount : PayrollMoney.min(amount, ceiling);
 }
 
+function nonnegative(amount: string) {
+  return PayrollMoney.toCents(amount) < 0n ? '0.00' : amount;
+}
+
+type StatutoryAmounts = { employee: string; employer: string };
+
+function amountsForBase(
+  scheme: StatutorySchemeInput,
+  base: string,
+  bands = scheme.bands,
+): StatutoryAmounts {
+  if (scheme.calculationMethod === StatutoryCalculationMethodEnum.PROGRESSIVE)
+    return { employee: progressiveTax(base, bands), employer: '0.00' };
+  return {
+    employee: scheme.employeeRate
+      ? PayrollMoney.multiplyPercent(base, scheme.employeeRate)
+      : '0.00',
+    employer: scheme.employerRate
+      ? PayrollMoney.multiplyPercent(base, scheme.employerRate)
+      : '0.00',
+  };
+}
+
+function amountsForPayCycle(
+  scheme: StatutorySchemeInput,
+  eligibleBase: string,
+  cycle: StatutoryPayCycleContext,
+) {
+  const rule = scheme.payCycleRules?.find(
+    ({ frequency }) => frequency === cycle.frequency,
+  );
+  if (!rule)
+    return {
+      error: `${scheme.schemeCode} needs an approved ${cycle.frequency.toLowerCase()} calculation rule.`,
+    } as const;
+  const transfer =
+    scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX
+      ? cycle.payeTransfer
+      : undefined;
+  const carry = transfer?.method === 'CARRY_FORWARD';
+  if (carry && rule.method !== 'MONTH_TO_DATE')
+    return {
+      error:
+        'An approved PAYE carry-forward requires a month-to-date withholding rule.',
+    } as const;
+  const previous = cycle.prior.filter(
+    (line) =>
+      line.scheme_code === scheme.schemeCode ||
+      (carry && line.scheme_type === StatutorySchemeTypeEnum.INCOME_TAX),
+  );
+  if (
+    previous.some(
+      (line) =>
+        !line.pay_cycle ||
+        line.pay_cycle.frequency !== cycle.frequency ||
+        line.pay_cycle.contribution_month !== cycle.contributionMonth ||
+        (line.scheme_code === scheme.schemeCode &&
+          line.pay_cycle.method !== rule.method) ||
+        (line.scheme_code === scheme.schemeCode &&
+          rule.method === 'MONTH_TO_DATE' &&
+          line.version_id !== scheme.versionId),
+    )
+  )
+    return {
+      error: `${scheme.schemeCode} changed pay-cycle treatment during ${cycle.contributionMonth}. Reconcile the previously posted statutory amounts before continuing.`,
+    } as const;
+
+  const payCycle = {
+    frequency: cycle.frequency,
+    method: rule.method,
+    contribution_month: cycle.contributionMonth,
+    eligible_base: eligibleBase,
+    ...(transfer && { transfer_review_id: transfer.id }),
+  };
+  if (rule.method === 'PER_PAY_RUN') {
+    const base = capped(nonnegative(eligibleBase), rule.baseCeiling);
+    return { base, ...amountsForBase(scheme, base, rule.bands), payCycle };
+  }
+
+  const previousBase = PayrollMoney.add(
+    ...previous.map((line) => line.pay_cycle!.eligible_base),
+  );
+  const base = capped(
+    nonnegative(PayrollMoney.add(previousBase, eligibleBase)),
+    scheme.baseCeiling,
+  );
+  const cumulative = amountsForBase(scheme, base);
+  const employee =
+    PayrollMoney.toCents(cumulative.employee) -
+    previous.reduce(
+      (total, line) =>
+        total +
+        PayrollMoney.toCents(line.employee_amount) -
+        PayrollMoney.toCents(line.paye_special?.withholding),
+      0n,
+    );
+  const employer =
+    PayrollMoney.toCents(cumulative.employer) -
+    previous.reduce(
+      (total, line) => total + PayrollMoney.toCents(line.employer_amount),
+      0n,
+    );
+  if (employee < 0n || employer < 0n)
+    return {
+      error: `${scheme.schemeCode} requires a statutory correction for ${cycle.contributionMonth} before the current run can be posted.`,
+    } as const;
+  return {
+    base: nonnegative(
+      PayrollMoney.fromCents(
+        PayrollMoney.toCents(base) -
+          PayrollMoney.toCents(
+            capped(nonnegative(previousBase), scheme.baseCeiling),
+          ),
+      ),
+    ),
+    employee: PayrollMoney.fromCents(employee),
+    employer: PayrollMoney.fromCents(employer),
+    payCycle,
+  };
+}
+
+/** Replays an assessed scheme on recorded earnings without resolving employee eligibility again. */
+export function calculateStatutoryCharge(
+  scheme: StatutorySchemeInput,
+  eligibleBase: string,
+  cycle?: StatutoryPayCycleContext,
+) {
+  if (cycle) return amountsForPayCycle(scheme, eligibleBase, cycle);
+  const base = capped(eligibleBase, scheme.baseCeiling);
+  return { base, ...amountsForBase(scheme, base) };
+}
+
 /**
  * Calculates statutory deductions and employer contributions for one
- * employee-month. Percentage schemes run first; employee contributions marked
+ * employee pay run. Percentage schemes run first; employee contributions marked
  * deduct-before-PAYE reduce taxable income; progressive schemes (PAYE) run on
  * taxable income last.
  */
@@ -235,12 +667,63 @@ export function calculateStatutoryObligations(
   context: StatutoryEmployeeContext,
 ) {
   const lines: StatutoryLine[] = [];
+  const problems: string[] = [];
   const skipped: { scheme_code: string; reason: string }[] = [];
-  const percentage = schemes.filter(
+  const missingTaxDetails =
+    context.requirePayeCoverage &&
+    (!Object.values<string>(EmployeeTaxResidency).includes(
+      context.taxResidencyCode ?? '',
+    ) ||
+      !Object.values<string>(EmployeeTaxCategory).includes(
+        context.employmentTaxCategory ?? '',
+      ));
+  const incomeTaxSchemes = schemes.filter(
+    ({ schemeType }) => schemeType === StatutorySchemeTypeEnum.INCOME_TAX,
+  );
+  const applicableTax = missingTaxDetails
+    ? []
+    : incomeTaxSchemes.filter(
+        (scheme) => !statutorySkipReason(scheme, context),
+      );
+  const overlappingTax = applicableTax.length > 1;
+  if (missingTaxDetails) {
+    problems.push(
+      'Effective tax residency and employment tax category are required to select a PAYE rule.',
+    );
+  } else if (overlappingTax) {
+    problems.push(
+      `More than one approved PAYE rule applies (${applicableTax.map(({ schemeCode }) => schemeCode).join(', ')}). Make the eligibility rules mutually exclusive.`,
+    );
+  } else if (context.requirePayeCoverage && !applicableTax.length) {
+    problems.push(
+      `No approved PAYE rule applies to ${context.taxResidencyCode} / ${context.employmentTaxCategory} in ${context.payeJurisdiction ?? 'the payroll jurisdiction'} on the calculation date.`,
+    );
+  }
+  const blockedTax = missingTaxDetails
+    ? incomeTaxSchemes
+    : overlappingTax
+      ? applicableTax
+      : [];
+  const pension = selectPensionScheme(schemes, context);
+  if (pension.problem) problems.push(pension.problem);
+  const calculable = schemes.filter((scheme) => {
+    if (scheme.schemeType !== StatutorySchemeTypeEnum.PENSION)
+      return !blockedTax.includes(scheme);
+    if (scheme === pension.scheme) return true;
+    skipped.push({
+      scheme_code: scheme.schemeCode,
+      reason:
+        statutorySkipReason(scheme, context) ??
+        pension.problem ??
+        'The employee is enrolled in a different pension fund.',
+    });
+    return false;
+  });
+  const percentage = calculable.filter(
     (item) =>
       item.calculationMethod === StatutoryCalculationMethodEnum.PERCENTAGE,
   );
-  const progressive = schemes.filter(
+  const progressive = calculable.filter(
     (item) =>
       item.calculationMethod === StatutoryCalculationMethodEnum.PROGRESSIVE,
   );
@@ -250,6 +733,7 @@ export function calculateStatutoryObligations(
     base: string,
     employeeAmount: string,
     employerAmount: string,
+    payCycle?: StatutoryLine['pay_cycle'],
   ): StatutoryLine => ({
     scheme_code: scheme.schemeCode,
     scheme_name: scheme.schemeName,
@@ -264,9 +748,56 @@ export function calculateStatutoryObligations(
     employer_component_code: scheme.employerComponentCode,
     deduct_before_paye: scheme.deductBeforePaye,
     generates_liability: scheme.generatesLiability,
+    remittance_due_rule: scheme.remittanceDueRule,
+    legal_reference: scheme.legalReference,
+    ...(payCycle ? { pay_cycle: payCycle } : {}),
   });
 
-  let preTaxDeductions = '0.00';
+  const append = (scheme: StatutorySchemeInput, eligibleBase: string) => {
+    const amounts = calculateStatutoryCharge(
+      scheme,
+      eligibleBase,
+      context.payCycle,
+    );
+    if ('error' in amounts && amounts.error !== undefined) {
+      problems.push(amounts.error);
+      return '0.00';
+    }
+    const limit =
+      scheme.schemeType === StatutorySchemeTypeEnum.STUDENT_LOAN
+        ? context.studentLoanLimits?.[scheme.schemeCode]
+        : undefined;
+    const employee = limit
+      ? PayrollMoney.min(
+          nonnegative(amounts.employee),
+          limit.installment == null
+            ? limit.remaining
+            : PayrollMoney.min(limit.remaining, limit.installment),
+        )
+      : amounts.employee;
+    const result = line(
+      scheme,
+      amounts.base,
+      employee,
+      amounts.employer,
+      'payCycle' in amounts ? amounts.payCycle : undefined,
+    );
+    if (
+      scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
+      earnings.separatePaye
+    ) {
+      result.paye_special = earnings.separatePaye;
+      result.employee_amount = PayrollMoney.add(
+        employee,
+        earnings.separatePaye.withholding,
+      );
+    }
+    if (limit) result.loan_statement_id = limit.id;
+    lines.push(result);
+    return employee;
+  };
+
+  let preTaxDeductions = context.authorizedPreTaxDeductions ?? '0.00';
   for (const scheme of percentage) {
     const reason = statutorySkipReason(scheme, context);
     if (reason) {
@@ -282,25 +813,47 @@ export function calculateStatutoryObligations(
       });
       continue;
     }
-    const base = capped(
+    const employee = append(
+      scheme,
       baseAmount(scheme.calculationBase, earnings, '0.00'),
-      scheme.baseCeiling,
     );
-    const employee = scheme.employeeRate
-      ? PayrollMoney.multiplyPercent(base, scheme.employeeRate)
-      : '0.00';
-    const employer = scheme.employerRate
-      ? PayrollMoney.multiplyPercent(base, scheme.employerRate)
-      : '0.00';
     if (scheme.deductBeforePaye)
       preTaxDeductions = PayrollMoney.add(preTaxDeductions, employee);
-    lines.push(line(scheme, base, employee, employer));
   }
 
-  const taxableRaw = PayrollMoney.add(
+  let taxableRaw = PayrollMoney.add(
     earnings.payeEarnings,
     `-${preTaxDeductions}`,
   );
+  const ordinaryBeforeReliefs = taxableRaw;
+  const payableIncomeTax =
+    applicableTax.length === 1 ? applicableTax[0] : undefined;
+  const reliefs: NonNullable<StatutoryLine['paye_reliefs']> = [];
+  if (payableIncomeTax && context.payeReliefs?.length) {
+    if (
+      payableIncomeTax.calculationBase !==
+      StatutoryCalculationBaseEnum.TAXABLE_INCOME
+    )
+      problems.push(
+        'The approved PAYE relief requires a rule based on taxable income.',
+      );
+    else {
+      for (const relief of context.payeReliefs) {
+        const approvedLimit = PayrollMoney.min(
+          relief.amount,
+          relief.maximum_per_payment,
+        );
+        const amount = PayrollMoney.min(nonnegative(taxableRaw), approvedLimit);
+        taxableRaw = PayrollMoney.add(taxableRaw, `-${amount}`);
+        reliefs.push({
+          id: relief.id,
+          relief_code: relief.relief_code,
+          amount,
+          approved_limit: approvedLimit,
+        });
+      }
+    }
+  }
   const taxableIncome =
     PayrollMoney.toCents(taxableRaw) < 0n ? '0.00' : taxableRaw;
 
@@ -310,18 +863,54 @@ export function calculateStatutoryObligations(
       skipped.push({ scheme_code: scheme.schemeCode, reason });
       continue;
     }
-    const base = capped(
-      baseAmount(scheme.calculationBase, earnings, taxableIncome),
-      scheme.baseCeiling,
+    append(
+      scheme,
+      baseAmount(
+        scheme.calculationBase,
+        earnings,
+        context.payCycle ? taxableRaw : taxableIncome,
+      ),
     );
-    lines.push(line(scheme, base, progressiveTax(base, scheme.bands), '0.00'));
   }
 
+  const currentWithholding = lines.find(
+    ({ scheme_type }) => scheme_type === StatutorySchemeTypeEnum.INCOME_TAX,
+  );
+  if (currentWithholding && reliefs.length)
+    currentWithholding.paye_reliefs = reliefs;
+  if (
+    currentWithholding?.calculation_base ===
+    StatutoryCalculationBaseEnum.TAXABLE_INCOME
+  )
+    currentWithholding.paye_ordinary_before_reliefs = ordinaryBeforeReliefs;
+
+  const priorTaxes =
+    context.payCycle?.prior.filter(
+      ({ scheme_type }) => scheme_type === StatutorySchemeTypeEnum.INCOME_TAX,
+    ) ?? [];
+  if (
+    !context.payCycle?.payeTransfer &&
+    priorTaxes.some((prior) =>
+      lines.some(
+        (line) =>
+          line.scheme_type === prior.scheme_type &&
+          line.scheme_code !== prior.scheme_code,
+      ),
+    )
+  )
+    problems.push(
+      'The applicable PAYE scheme changed in the same payment month. Reconcile the earlier payroll before continuing.',
+    );
+
   return {
-    taxable_income: taxableIncome,
+    taxable_income: PayrollMoney.add(
+      taxableIncome,
+      earnings.separatePaye?.taxable_base,
+    ),
     pre_tax_deductions: preTaxDeductions,
     lines,
     skipped,
+    problems,
     total_employee_deductions: PayrollMoney.add(
       ...lines.map((item) => item.employee_amount),
     ),

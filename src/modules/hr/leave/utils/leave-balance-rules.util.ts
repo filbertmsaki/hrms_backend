@@ -16,7 +16,7 @@ type AvailableDaysSource = Pick<
   | 'expired_days'
   | 'attendance_deduction_days'
 > &
-  Partial<Pick<LeaveBalance, 'retained_days'>>;
+  Partial<Pick<LeaveBalance, 'retained_days' | 'policy_id'>>;
 
 const toNumber = (value: string | number | null | undefined): number => {
   if (value === null || value === undefined) {
@@ -55,14 +55,14 @@ export function calculateAvailableLeaveDays(
   options: { accruedDays?: number } = {},
 ): number {
   const openingBalance = openingOrCarriedDays(balance);
-  // Older rows may hold 0 accrual, so 0 falls back to the entitlement.
+  // Policy-calculated balances can have zero earned days before accrual starts.
+  // Legacy balances without a recorded policy may only hold the entitlement.
+  const storedAccrual = toNumber(balance.accrued_days);
   const accruedDays =
-    options.accruedDays !== undefined
-      ? options.accruedDays
-      : toNumber(balance.accrued_days)
-        ? toNumber(balance.accrued_days)
-        : toNumber(balance.entitlement_days) ||
-          toNumber(balance.allocated_days);
+    options.accruedDays ??
+    (balance.policy_id != null || storedAccrual !== 0
+      ? storedAccrual
+      : toNumber(balance.entitlement_days) || toNumber(balance.allocated_days));
 
   return (
     openingBalance +

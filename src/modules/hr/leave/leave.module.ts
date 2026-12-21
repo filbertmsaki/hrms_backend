@@ -93,6 +93,7 @@ import { ConditionalBullModule } from '../../../infrastructure/queues/conditiona
 
 import { NotificationsModule } from '../../notifications/notifications.module';
 import { LeaveEvidenceCronService } from './services/leave-evidence-cron.service';
+import { LeaveReturnReminderService } from './services/leave-return-reminder.service';
 import { PostgresAdvisoryLockService } from '../../../common/database/postgres-advisory-lock.service';
 
 import { LeaveEngineController } from './leave-engine.controller';
@@ -104,6 +105,7 @@ import { LeaveStatutoryRuleSet } from './entities/leave-statutory-rule-set.entit
 import { LeaveEncashmentCalculatorService } from './services/leave-encashment-calculator.service';
 import { LeaveRolloverService } from './services/leave-rollover.service';
 import { LeaveStatutoryService } from './services/leave-statutory.service';
+import { LeaveExitHistoryService } from './services/leave-exit-history.service';
 
 @Module({
   imports: [
@@ -179,6 +181,7 @@ import { LeaveStatutoryService } from './services/leave-statutory.service';
     LeaveService,
     LeaveVerificationService,
     LeaveEvidenceCronService,
+    LeaveReturnReminderService,
     PostgresAdvisoryLockService,
     LeaveAuditService,
     LeaveManagementRuleService,
@@ -201,6 +204,7 @@ import { LeaveStatutoryService } from './services/leave-statutory.service';
     LeaveBalanceImportService,
     LeaveBalanceImportProcessor,
     LeaveStatutoryService,
+    LeaveExitHistoryService,
     LeaveEncashmentCalculatorService,
     LeaveRolloverService,
     LeaveCompOffServiceProvider,
@@ -212,6 +216,8 @@ import { LeaveStatutoryService } from './services/leave-statutory.service';
     LeaveBalanceLedgerService,
     LeaveBalanceService,
     LeaveStatutoryService,
+    LeaveExitHistoryService,
+    LeaveEncashmentCalculatorService,
     TypeOrmModule,
   ],
 })

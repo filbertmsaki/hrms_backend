@@ -52,6 +52,8 @@ describe('KPI report exports', () => {
     );
     expect(values).toContain('\'=HYPERLINK("bad")');
     expect(values).toContain('One approved achievement.');
+    expect(values).toContain('6 Nov 2026, 00:00 UTC');
+    expect(values).not.toContain('{}');
   });
 
   it('generates a PDF from the same report document', async () => {
@@ -71,6 +73,7 @@ describe('KPI report authorization', () => {
   const companies = {
     findOneBy: jest.fn().mockResolvedValue({ name: 'Example Company' }),
   };
+  const periods = { findOneBy: jest.fn().mockResolvedValue(null) };
   const employees = {
     find: jest.fn().mockResolvedValue([]),
     findOneBy: jest
@@ -89,6 +92,7 @@ describe('KPI report authorization', () => {
   const service = new KpiReportService(
     analytics as never,
     companies as never,
+    periods as never,
     employees as never,
     achievements as never,
     evidence as never,
@@ -138,6 +142,15 @@ describe('KPI report authorization', () => {
       expect.objectContaining({ employeeId: 7 }),
     );
     expect(report.summary[0]).toContain('Test Employee');
+  });
+
+  it('uses the authorized reporting period label in the export', async () => {
+    periods.findOneBy.mockResolvedValueOnce({ label: 'IT December 2026' });
+    const report = await service.create(actor('EMPLOYEE'), 'individual', {
+      periodId: 8,
+    });
+    expect(report.period).toBe('IT December 2026');
+    expect(periods.findOneBy).toHaveBeenCalledWith({ id: 8, companyId: 1 });
   });
 
   it('uses the employee name in scorecard report rows', async () => {

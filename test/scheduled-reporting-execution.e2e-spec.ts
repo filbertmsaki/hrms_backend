@@ -6,12 +6,14 @@ process.env.DB_NAME = process.env.DB_NAME ?? 'hrms_test_db';
 
 import 'reflect-metadata';
 import { ConfigService } from '@nestjs/config';
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
 import { AppDataSource } from '../src/database/data-source';
 import { PostgresAdvisoryLockService } from '../src/common/database/postgres-advisory-lock.service';
 import { FilesService } from '../src/modules/files/files.service';
 import { Company } from '../src/modules/companies/entities/company.entity';
 import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
+import { CompanyUserPermission } from '../src/modules/companies/entities/company-user-permission.entity';
+import { Permission } from '../src/modules/permissions/entities/permission.entity';
 import { User } from '../src/modules/users/entities/user.entity';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../src/modules/hr/employees/enums/employment-status.enum';
@@ -26,6 +28,7 @@ import { ReportExecutionStatusEnum } from '../src/modules/scheduled-reporting/en
 import { ReportEmailDeliveryStatusEnum } from '../src/modules/scheduled-reporting/enums/report-email-delivery-status.enum';
 import { ReportScheduleDispatcherService } from '../src/modules/scheduled-reporting/services/report-schedule-dispatcher.service';
 import { ReportExecutionWorkerService } from '../src/modules/scheduled-reporting/services/report-execution-worker.service';
+import { ReportAccessService } from '../src/modules/scheduled-reporting/services/report-access.service';
 import { ReportRegistryService } from '../src/modules/scheduled-reporting/services/report-registry.service';
 import { AttendanceSummaryReportRunner } from '../src/modules/scheduled-reporting/services/runners/attendance-summary-report-runner.service';
 import { EmployeeMasterReportRunner } from '../src/modules/scheduled-reporting/services/runners/employee-master-report-runner.service';
@@ -154,6 +157,17 @@ describe('Scheduled reporting dispatcher + worker (e2e, real Postgres)', () => {
       }),
     );
     companyUserId = membership.id;
+    const permissions = await dataSource.getRepository(Permission).findBy({
+      name: In(['scheduled_reports:run', 'employees:read']),
+    });
+    expect(permissions).toHaveLength(2);
+    await dataSource.getRepository(CompanyUserPermission).save(
+      permissions.map(({ id }) => ({
+        company_user_id: companyUserId,
+        permission_id: id,
+        scope_type: 'company' as const,
+      })),
+    );
 
     const employee = await dataSource.getRepository(Employee).save(
       dataSource.getRepository(Employee).create({
@@ -195,6 +209,7 @@ describe('Scheduled reporting dispatcher + worker (e2e, real Postgres)', () => {
         name: `E2E Daily Directory ${suffix}`.slice(0, 150),
         scheduleType: ReportScheduleTypeEnum.DAILY,
         isActive: true,
+        createdByCompanyUserId: companyUserId,
         nextRunAt: new Date(Date.now() - 60000),
         maxRetryAttempts: 3,
       }),
@@ -250,6 +265,7 @@ describe('Scheduled reporting dispatcher + worker (e2e, real Postgres)', () => {
         source: 'MANUAL' as never,
         status: ReportExecutionStatusEnum.PENDING,
         emailDeliveryStatus: ReportEmailDeliveryStatusEnum.PENDING,
+        triggeredByCompanyUserId: companyUserId,
         idempotencyKey: `e2e-worker-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         reportDateFrom: new Date().toISOString().slice(0, 10),
         reportDateTo: new Date().toISOString().slice(0, 10),
@@ -291,7 +307,6 @@ describe('Scheduled reporting dispatcher + worker (e2e, real Postgres)', () => {
     const worker = new ReportExecutionWorkerService(
       dataSource.getRepository(ReportExecution),
       dataSource.getRepository(ReportTemplate),
-      dataSource.getRepository(ReportDefinition),
       dataSource.getRepository(ReportSmtpConfiguration),
       dataSource.getRepository(ReportTemplateRecipient),
       dataSource.getRepository(ReportExecutionRecipient),
@@ -299,6 +314,11 @@ describe('Scheduled reporting dispatcher + worker (e2e, real Postgres)', () => {
       new PostgresAdvisoryLockService(dataSource),
       registry,
       filesService,
+      new ReportAccessService(
+        dataSource.getRepository(ReportDefinition),
+        dataSource.getRepository(CompanyUser),
+        registry,
+      ),
     );
 
     // The execution worker guards its work with a Postgres session-level

@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, IsNull, Repository } from 'typeorm';
 import { recordImportedGroupChange } from './record-imported-group-change';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { AttendanceDevice } from '../../access-control/attendance-devices/entities/attendance-device.entity';
@@ -52,6 +52,7 @@ import {
   AccessGrant,
   calculateEffectiveAccess,
 } from './effective-access-calculator';
+import { buildAnyCredentialUserVerifyModeCandidates } from '../../hikvision/helpers/user-verify-mode.helper';
 
 @Injectable()
 export class AccessControlSyncService {
@@ -311,7 +312,11 @@ export class AccessControlSyncService {
       : [];
     if (
       excludedGroupId &&
-      !groups.some((group) => group.id === excludedGroupId)
+      (!membershipGroupIds.includes(excludedGroupId) ||
+        (!groups.some((group) => group.id === excludedGroupId) &&
+          !(await this.accessGroupRepository.exists({
+            where: { companyId, id: excludedGroupId },
+          }))))
     ) {
       throw new NotFoundException(
         'Active group membership not found for this employee',
@@ -324,7 +329,10 @@ export class AccessControlSyncService {
     const [groupDoors, groupDevices, assignment] = await Promise.all([
       groupIds.length
         ? this.accessGroupDoorRepository.find({
-            where: { accessGroupId: In(groupIds), deviceId },
+            where: [
+              { accessGroupId: In(groupIds), deviceId },
+              { accessGroupId: In(groupIds), deviceId: IsNull() },
+            ],
           })
         : ([] as AccessGroupDoor[]),
       groupIds.length
@@ -383,9 +391,17 @@ export class AccessControlSyncService {
       );
     if (device.status !== AttendanceDeviceStatusEnum.ACTIVE)
       issues.push('Device is not active.');
-    if (groupDoors.length && !assignment?.employeeNo?.trim())
+    const readerDoors = groupDoors.filter(
+      (row) =>
+        row.deviceId === deviceId ||
+        (row.deviceId === null &&
+          doors.some(
+            (door) => door.id === row.doorId && door.deviceId === deviceId,
+          )),
+    );
+    if (readerDoors.length && !assignment?.employeeNo?.trim())
       issues.push('Employee needs a device-specific employee number.');
-    for (const row of groupDoors) {
+    for (const row of readerDoors) {
       const group = includedGroups.find(
         (entry) => entry.id === row.accessGroupId,
       );
@@ -2439,28 +2455,11 @@ export class AccessControlSyncService {
     hasFingerprint: boolean,
     hasCard: boolean,
   ): string[] {
-    if (hasFingerprint && hasCard && hasPassword) {
-      return ['fpAndCardAndPw', 'cardOrFpOrPw'];
-    }
-    if (hasFingerprint && hasPassword) {
-      return ['fpAndPw', 'cardOrFpOrPw', 'fpAndCardAndPw'];
-    }
-    if (hasCard && hasPassword) {
-      return ['cardAndPw', 'cardOrFpOrPw', 'fpAndCardAndPw'];
-    }
-    if (hasFingerprint && hasCard) {
-      return ['fpAndCard', 'fpOrCard', 'cardOrFpOrPw'];
-    }
-    if (hasFingerprint) {
-      return ['fp', 'fpOrCard', 'cardOrFpOrPw'];
-    }
-    if (hasCard) {
-      return ['card', 'fpOrCard', 'cardOrFpOrPw'];
-    }
-    if (hasPassword) {
-      return ['cardOrFpOrPw', 'cardAndPw', 'fpAndPw', 'fpAndCardAndPw'];
-    }
-    return ['cardOrFpOrPw'];
+    return buildAnyCredentialUserVerifyModeCandidates(
+      hasPassword,
+      hasFingerprint,
+      hasCard,
+    );
   }
 
   private async resolveSupportedUserVerifyModeForDevice(

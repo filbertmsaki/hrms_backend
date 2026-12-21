@@ -1,7 +1,10 @@
 import { EntityManager } from 'typeorm';
 import { provisionDefaultAvatarsForCompany } from '../hr/default-avatars/default-avatar-library';
 import { initializeCompanyBankDirectory } from '../hr/employees/company-bank-directory';
-import { EmployeeNumberSequence } from '../hr/employees/entities/employee-number-sequence.entity';
+import {
+  claimEmployeeNumberPrefix,
+  EMPLOYEE_NUMBER_PREFIX,
+} from '../hr/employees/employee-number.service';
 import { provisionStandardActivityCategories } from '../hr/work-activities/constants/activity-category-catalog';
 import { Permission } from '../permissions/entities/permission.entity';
 import { COMPANY_ROLE_SEEDS } from '../roles/company-role-catalog';
@@ -49,7 +52,7 @@ export interface CompanyInitializationOptions {
   jurisdiction?: 'TZ-MAINLAND';
   overrides?: CompanyTemplateOverrides;
   /** Created only when given; otherwise HR configures numbering in the app. */
-  employeeNumbering?: { prefix: string; padding: number; nextNumber: number };
+  employeeNumberPrefix?: string;
   dryRun?: boolean;
   log?: (scope: string, message: string) => void;
 }
@@ -86,11 +89,11 @@ export async function initializeCompany(
     'CompanyRoles',
     `Ensured ${COMPANY_ROLE_SEEDS.length} company roles for "${company.name}" (existing roles left unchanged)`,
   );
-  if (options.employeeNumbering) {
+  if (options.employeeNumberPrefix) {
     await provisionEmployeeNumbering(
       manager,
       company,
-      options.employeeNumbering,
+      options.employeeNumberPrefix,
       log,
     );
   }
@@ -106,11 +109,12 @@ export async function initializeCompany(
   await provisionOnboardingWorkflow(manager, company, template);
   await provisionOffboardingWorkflow(manager, company, template);
   await provisionProbationPolicy(manager, company, template);
+  // Holidays before payroll: the payroll calendar moves pay dates off them.
+  await provisionTzHolidays(manager, company, template);
   await provisionPayroll(manager, company, template);
   await provisionFinanceProducts(manager, company, template);
 
   // Tanzania jurisdiction pack.
-  await provisionTzHolidays(manager, company, template);
   await provisionTzStatutoryLeaveDrafts(manager, company, template);
 
   // Assets and reports.
@@ -136,30 +140,27 @@ export async function initializeCompany(
 async function provisionEmployeeNumbering(
   manager: EntityManager,
   company: TemplateCompany,
-  numbering: { prefix: string; padding: number; nextNumber: number },
+  configuredPrefix: string,
   log: (scope: string, message: string) => void,
 ): Promise<void> {
-  const repository = manager.getRepository(EmployeeNumberSequence);
-  if (await repository.existsBy({ company_id: company.id })) {
-    log(
-      'EmployeeNumberSequence',
-      `Sequence already exists for "${company.name}"; left unchanged`,
-    );
-    return;
+  const prefix = configuredPrefix.toUpperCase();
+  if (!EMPLOYEE_NUMBER_PREFIX.test(prefix)) {
+    throw new Error(`Invalid employee number prefix for ${company.name}`);
   }
-  const prefix = numbering.prefix.trim().toUpperCase();
-  await repository.save(
-    repository.create({
-      company_id: company.id,
-      prefix,
-      padding: numbering.padding,
-      next_number: numbering.nextNumber,
-      updated_by_company_user_id: null,
-    }),
+  const [existing] = await manager.query<{ prefix: string | null }[]>(
+    'SELECT prefix FROM employee_number_sequences WHERE company_id=$1 FOR UPDATE',
+    [company.id],
   );
-  const preview = `${prefix ? `${prefix}/` : ''}${'0'.repeat(numbering.padding)}`;
+  if (existing?.prefix) return;
+  await claimEmployeeNumberPrefix(manager, company.id, prefix);
+  await manager.query(
+    `INSERT INTO employee_number_sequences (company_id,prefix) VALUES ($1,$2)
+     ON CONFLICT (company_id) DO UPDATE SET prefix=excluded.prefix,updated_at=now()
+     WHERE employee_number_sequences.prefix IS NULL`,
+    [company.id, prefix],
+  );
   log(
     'EmployeeNumberSequence',
-    `Created ${preview} for "${company.name}" (next=${numbering.nextNumber})`,
+    `Configured employee numbering for "${company.name}"`,
   );
 }

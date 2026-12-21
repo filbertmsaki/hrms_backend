@@ -7,6 +7,7 @@ import { LeaveModule } from '../hr/leave/leave.module';
 import { HrSharedModule } from '../hr/shared/hr-shared.module';
 import { WorkActivitiesModule } from '../hr/work-activities/work-activities.module';
 import { AnalyticsController } from './controllers/analytics.controller';
+import { PayrollReportWorkspaceController } from './controllers/payroll-report-workspace.controller';
 import {
   AnalyticsAccessLog,
   AnalyticsAlertRule,
@@ -51,6 +52,8 @@ import {
   AnalyticsSourceRegistryService,
   AnalyticsStatutoryReportService,
 } from './services/analytics-core.services';
+import { StatutoryFilingExportService } from './services/statutory-filing-export.service';
+import { PayrollReportWorkspaceService } from './services/payroll-report-workspace.service';
 
 const analyticsEntities = [
   AnalyticsAccessLog,
@@ -86,7 +89,7 @@ const analyticsEntities = [
     WorkActivitiesModule,
     TypeOrmModule.forFeature(analyticsEntities),
   ],
-  controllers: [AnalyticsController],
+  controllers: [AnalyticsController, PayrollReportWorkspaceController],
   providers: [
     AnalyticsAlertService,
     AnalyticsAuditService,
@@ -107,6 +110,8 @@ const analyticsEntities = [
     AnalyticsSnapshotService,
     AnalyticsSourceRegistryService,
     AnalyticsStatutoryReportService,
+    StatutoryFilingExportService,
+    PayrollReportWorkspaceService,
   ],
   exports: [
     AnalyticsDashboardService,

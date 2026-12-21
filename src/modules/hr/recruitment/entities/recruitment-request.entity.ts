@@ -6,6 +6,11 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
+import { EmploymentContractType } from '../../contracts/entities/employment-contract.entity';
+import {
+  EmployeeCategory,
+  WorkingArrangement,
+} from '../../shared/employment-classification';
 
 export enum RecruitmentRequestStatus {
   PENDING_MANAGER = 'PENDING_MANAGER',
@@ -43,6 +48,30 @@ export class RecruitmentRequest {
 
   @Column({ name: 'job_description', type: 'text' })
   jobDescription: string;
+
+  @Column({
+    name: 'employee_category',
+    type: 'varchar',
+    length: 32,
+    nullable: true,
+  })
+  employeeCategory: EmployeeCategory | null;
+
+  @Column({
+    name: 'working_arrangement',
+    type: 'varchar',
+    length: 16,
+    nullable: true,
+  })
+  workingArrangement: WorkingArrangement | null;
+
+  @Column({
+    name: 'proposed_contract_type',
+    type: 'varchar',
+    length: 30,
+    nullable: true,
+  })
+  proposedContractType: EmploymentContractType | null;
 
   @Column({ name: 'closes_on', type: 'date', nullable: true })
   closesOn: string | null;

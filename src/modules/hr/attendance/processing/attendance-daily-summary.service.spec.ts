@@ -1,3 +1,4 @@
+import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
 import { EntityManager, Repository } from 'typeorm';
 import { AttendanceDailySummaryService } from './attendance-daily-summary.service';
 import { AttendanceProcessedEvent } from './entities/attendance-processed-event.entity';
@@ -10,11 +11,7 @@ import { LeaveRequest } from '../../leave/entities/leave-request.entity';
 import { LeaveType } from '../../leave/entities/leave-type.entity';
 import { EmployeeDeviceAssignment } from '../../../access-control/employee-device-assignments/entity/employee-device-assignment.entity';
 import { Employee } from '../../employees/entities/employee.entity';
-import { EmployeeTimetable } from '../timetable/employee-timetables/entities/employee-timetable.entity';
-import { Timetable } from '../timetable/timetables/entities/timetable.entity';
-import { ShiftAssignment } from '../shift/shift-assignments/entities/shift-assignment.entity';
 import { ShiftBreak } from '../shift/shift-breaks/entities/shift-break.entity';
-import { ShiftSchedule } from '../shift/shift-schedules/entities/shift-schedule.entity';
 import { TimetableDay } from '../timetable/timetable-days/entities/timetable-day.entity';
 import { AttendanceDailySummaryAdjustment } from './entities/attendance-daily-summary-adjustment.entity';
 import { AttendanceProcessingExceptionsService } from './attendance-processing-exceptions.service';
@@ -104,10 +101,6 @@ describe('AttendanceDailySummaryService', () => {
   let businessTripRepository: MockRepo<OfficialDutyAssignment>;
   let employeeRepository: MockRepo<Employee>;
   let employeeDeviceAssignmentRepository: MockRepo<EmployeeDeviceAssignment>;
-  let employeeTimetableRepository: MockRepo<EmployeeTimetable>;
-  let timetableRepository: MockRepo<Timetable>;
-  let shiftAssignmentRepository: MockRepo<ShiftAssignment>;
-  let shiftScheduleRepository: MockRepo<ShiftSchedule>;
   let shiftBreakRepository: MockRepo<ShiftBreak>;
   let timetableDayRepository: MockRepo<TimetableDay>;
   let scheduleResolver: { resolveForDate: jest.Mock };
@@ -123,11 +116,6 @@ describe('AttendanceDailySummaryService', () => {
   let leaveBuilder: ReturnType<typeof createQueryBuilderMock>;
   let tripBuilder: ReturnType<typeof createQueryBuilderMock>;
   let employeeFilterBuilder: ReturnType<typeof createQueryBuilderMock>;
-  let shiftScheduleExpectationBuilder: ReturnType<
-    typeof createQueryBuilderMock
-  >;
-  let shiftExpectationBuilder: ReturnType<typeof createQueryBuilderMock>;
-  let timetableExpectationBuilder: ReturnType<typeof createQueryBuilderMock>;
 
   beforeEach(() => {
     processedEventRepository = createRepositoryMock();
@@ -140,10 +128,6 @@ describe('AttendanceDailySummaryService', () => {
     businessTripRepository = createRepositoryMock();
     employeeRepository = createRepositoryMock();
     employeeDeviceAssignmentRepository = createRepositoryMock();
-    employeeTimetableRepository = createRepositoryMock();
-    timetableRepository = createRepositoryMock();
-    shiftAssignmentRepository = createRepositoryMock();
-    shiftScheduleRepository = createRepositoryMock();
     shiftBreakRepository = createRepositoryMock();
     timetableDayRepository = createRepositoryMock();
     scheduleResolver = {
@@ -167,10 +151,8 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder = createQueryBuilderMock();
     leaveBuilder = createQueryBuilderMock();
     tripBuilder = createQueryBuilderMock();
+    tripBuilder.getMany.mockResolvedValue([]);
     employeeFilterBuilder = createQueryBuilderMock();
-    shiftScheduleExpectationBuilder = createQueryBuilderMock();
-    shiftExpectationBuilder = createQueryBuilderMock();
-    timetableExpectationBuilder = createQueryBuilderMock();
 
     processedEventRepository.createQueryBuilder
       .mockReturnValueOnce(timezoneBuilder)
@@ -183,16 +165,6 @@ describe('AttendanceDailySummaryService', () => {
     );
     leaveRequestRepository.createQueryBuilder.mockReturnValue(leaveBuilder);
     businessTripRepository.createQueryBuilder.mockReturnValue(tripBuilder);
-    shiftScheduleRepository.createQueryBuilder.mockReturnValue(
-      shiftScheduleExpectationBuilder,
-    );
-    shiftAssignmentRepository.createQueryBuilder.mockReturnValue(
-      shiftExpectationBuilder,
-    );
-    employeeTimetableRepository.createQueryBuilder.mockReturnValue(
-      timetableExpectationBuilder,
-    );
-    timetableRepository.findOne.mockResolvedValue(null);
 
     service = new AttendanceDailySummaryService(
       processedEventRepository as unknown as Repository<AttendanceProcessedEvent>,
@@ -204,12 +176,8 @@ describe('AttendanceDailySummaryService', () => {
       businessTripRepository as unknown as Repository<OfficialDutyAssignment>,
       employeeRepository as unknown as Repository<Employee>,
       employeeDeviceAssignmentRepository as unknown as Repository<EmployeeDeviceAssignment>,
-      employeeTimetableRepository as unknown as Repository<EmployeeTimetable>,
-      shiftAssignmentRepository as unknown as Repository<ShiftAssignment>,
-      shiftScheduleRepository as unknown as Repository<ShiftSchedule>,
       shiftBreakRepository as unknown as Repository<ShiftBreak>,
       timetableDayRepository as unknown as Repository<TimetableDay>,
-      timetableRepository as unknown as Repository<Timetable>,
       scheduleResolver as unknown as AttendanceScheduleResolverService,
       exceptionService as unknown as AttendanceProcessingExceptionsService,
       leaveBalanceService as unknown as LeaveBalanceService,
@@ -243,7 +211,7 @@ describe('AttendanceDailySummaryService', () => {
     );
   });
 
-  it('refreshes only summaries whose arrival grace has elapsed or is not recorded', async () => {
+  it('refreshes overdue arrivals and closes a no-show even with an older saved cutoff', async () => {
     const query = createQueryBuilderMock();
     dailySummaryRepository.createQueryBuilder.mockReturnValue(query);
     query.getMany.mockResolvedValue([
@@ -268,6 +236,41 @@ describe('AttendanceDailySummaryService', () => {
         scheduleStartAt: new Date('2026-06-12T08:00:00Z'),
         flags: {},
       },
+      {
+        companyId: 1,
+        employeeId: 4,
+        attendanceDate: '2026-06-12',
+        scheduleStartAt: new Date('2026-06-12T06:00:00Z'),
+        scheduleEndAt: new Date('2026-06-12T09:00:00Z'),
+        arrivalStatus: 'OVERDUE_CHECK_IN',
+        calculationVersion: 5,
+        flags: {
+          attendanceProcessingClosesAt: Date.parse('2026-06-12T21:00:00Z'),
+        },
+      },
+      {
+        companyId: 1,
+        employeeId: 5,
+        attendanceDate: '2026-06-12',
+        scheduleStartAt: new Date('2026-06-12T06:00:00Z'),
+        scheduleEndAt: new Date('2026-06-12T09:00:00Z'),
+        checkInAt: new Date('2026-06-12T06:00:00Z'),
+        flags: {
+          attendanceProcessingClosesAt: Date.parse('2026-06-12T21:00:00Z'),
+        },
+      },
+      {
+        companyId: 1,
+        employeeId: 6,
+        attendanceDate: '2026-06-12',
+        scheduleStartAt: new Date('2026-06-12T08:00:00Z'),
+        scheduleEndAt: new Date('2026-06-12T17:00:00Z'),
+        arrivalStatus: 'OVERDUE_CHECK_IN',
+        calculationVersion: 7,
+        flags: {
+          attendanceProcessingClosesAt: Date.parse('2026-06-12T09:00:00Z'),
+        },
+      },
     ]);
     const recompute = jest
       .spyOn(service, 'recomputeForEmployeeDate')
@@ -277,8 +280,10 @@ describe('AttendanceDailySummaryService', () => {
       new Date('2026-06-12T09:00:00Z'),
     );
     expect(recompute.mock.calls).toEqual([
-      [1, 1, '2026-06-12'],
-      [1, 3, '2026-06-12'],
+      [1, 1, '2026-06-12', true, true, true],
+      [1, 3, '2026-06-12', true, true, true],
+      [1, 4, '2026-06-12', true, true, true],
+      [1, 6, '2026-06-12', true, true, true],
     ]);
   });
 
@@ -310,28 +315,39 @@ describe('AttendanceDailySummaryService', () => {
     ]);
   });
 
-  it('waits until the post-shift processing window ends before marking a no-show absent', () => {
-    const checkWindow = (
+  it('uses the configured absence threshold before the checkout window closes', () => {
+    const closesAt = (
       service as unknown as {
-        hasAttendanceProcessingWindowEnded: (
+        attendanceProcessingClosesAt: (
           schedule: ResolvedAttendanceSchedule,
-          now: Date,
-        ) => boolean;
+          hasPunch: boolean,
+        ) => number | null;
       }
-    ).hasAttendanceProcessingWindowEnded.bind(service);
+    ).attendanceProcessingClosesAt.bind(service);
     const schedule = buildSchedule({
       scheduleEndAt: new Date('2026-06-12T17:00:00.000Z'),
+      absentAfterMinutes: 240,
+      graceInMinutes: 15,
+      noShowGraceMinutes: 10,
+      missingCheckoutGraceMinutes: 30,
     });
 
-    expect(checkWindow(schedule, new Date('2026-06-13T04:59:59.999Z'))).toBe(
-      false,
+    expect(closesAt(schedule, false)).toBe(
+      new Date('2026-06-12T12:15:00.000Z').getTime(),
     );
-    expect(checkWindow(schedule, new Date('2026-06-13T05:00:00.001Z'))).toBe(
-      true,
+    expect(closesAt({ ...schedule, absentAfterMinutes: 0 }, false)).toBe(
+      new Date('2026-06-12T17:10:00.000Z').getTime(),
+    );
+    expect(closesAt(schedule, true)).toBe(
+      new Date('2026-06-12T17:30:00.000Z').getTime(),
     );
     expect(
-      checkWindow(buildSchedule({ scheduleEndAt: null }), new Date()),
-    ).toBe(false);
+      closesAt(
+        { ...schedule, flexibleStartTo: new Date('2026-06-12T09:00:00Z') },
+        false,
+      ),
+    ).toBe(new Date('2026-06-12T13:15:00Z').getTime());
+    expect(closesAt(buildSchedule({ scheduleEndAt: null }), false)).toBeNull();
   });
 
   it('keeps attendance adjustments and leave refresh inside the approval transaction', async () => {
@@ -344,7 +360,6 @@ describe('AttendanceDailySummaryService', () => {
     };
     const scopedRepository = {
       findOne: jest.fn().mockResolvedValue({ id: 501 }),
-      findOneOrFail: jest.fn().mockResolvedValue({ id: 501 }),
       createQueryBuilder: () => query,
       create: jest.fn((value: unknown) => value),
       save: jest.fn(),
@@ -370,7 +385,7 @@ describe('AttendanceDailySummaryService', () => {
       );
       expect(scopedRepository.save).toHaveBeenCalled();
       expect(adjustmentRepository.save).not.toHaveBeenCalled();
-      expect(scopedRepository.findOneOrFail).toHaveBeenCalledWith(
+      expect(scopedRepository.findOne).toHaveBeenCalledWith(
         expect.objectContaining({ lock: { mode: 'pessimistic_write' } }),
       );
       await service['inTransaction'](manager)[
@@ -391,7 +406,11 @@ describe('AttendanceDailySummaryService', () => {
   });
 
   it('persists absences for scheduled no-show days', async () => {
-    employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+    employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      id: 1,
+      exit_date: null,
+    });
     dailySummaryRepository.findOne.mockResolvedValue(null);
     timezoneBuilder.getRawOne.mockResolvedValue(null);
     scheduleResolver.resolveForDate.mockResolvedValue(buildSchedule());
@@ -399,9 +418,6 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-    timetableExpectationBuilder.getOne.mockResolvedValue(null);
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -429,6 +445,59 @@ describe('AttendanceDailySummaryService', () => {
     );
   });
 
+  it('persists a missing schedule for an eligible employee who has no account or punches', async () => {
+    employeeRepository.findOne.mockResolvedValue({
+      id: 1,
+      employment_status: EmploymentStatusEnum.ACTIVE,
+    });
+    employeeFilterBuilder.getRawMany.mockResolvedValue([{ employeeId: 1 }]);
+    dailySummaryRepository.findOne.mockResolvedValue(null);
+    timezoneBuilder.getRawOne.mockResolvedValue(null);
+    scheduleResolver.resolveForDate.mockResolvedValue(
+      buildSchedule({
+        source: 'NONE',
+        shiftId: null,
+        scheduleStartAt: null,
+        scheduleEndAt: null,
+      }),
+    );
+    processedEventBuilder.getMany.mockResolvedValue([]);
+    mobilePunchBuilder.getMany.mockResolvedValue([]);
+    leaveBuilder.getOne.mockResolvedValue(null);
+    tripBuilder.getOne.mockResolvedValue(null);
+    adjustmentRepository.findOne.mockResolvedValue(null);
+
+    await expect(
+      service.rebuildSummariesForRange({
+        companyId: 10,
+        startDate: '2026-06-12',
+        endDate: '2026-06-12',
+      }),
+    ).resolves.toEqual({
+      employeeCount: 1,
+      daysComputed: 1,
+      summariesUpserted: 1,
+    });
+    expect(dailySummaryRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attendanceStatus: AttendanceDailyStatusEnum.NO_SHIFT_SCHEDULE,
+        scheduleSnapshot: expect.objectContaining({
+          classification: 'NO_SCHEDULE',
+        }) as unknown,
+      }),
+    );
+    expect(exceptionService.replaceForEmployeeDate).toHaveBeenCalledWith(
+      10,
+      1,
+      '2026-06-12',
+      [
+        expect.objectContaining({
+          exceptionType: 'NO_SCHEDULE_FOUND',
+        }),
+      ],
+    );
+  });
+
   it.each([
     [{}, AttendanceDailyStatusEnum.BUSINESS_TRIP],
     [{ isOffDay: true }, AttendanceDailyStatusEnum.OFF_DAY],
@@ -436,7 +505,11 @@ describe('AttendanceDailySummaryService', () => {
   ] as const)(
     'applies approved trip coverage to the work calendar (%#)',
     async (day, status) => {
-      employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+      employeeRepository.findOne.mockResolvedValue({
+        employment_status: EmploymentStatusEnum.ACTIVE,
+        id: 1,
+        exit_date: null,
+      });
       dailySummaryRepository.findOne.mockResolvedValue(null);
       timezoneBuilder.getRawOne.mockResolvedValue(null);
       scheduleResolver.resolveForDate.mockResolvedValue(buildSchedule(day));
@@ -447,9 +520,6 @@ describe('AttendanceDailySummaryService', () => {
         id: 18,
         activityType: 'BUSINESS_TRIP',
       });
-      shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-      shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-      timetableExpectationBuilder.getOne.mockResolvedValue(null);
       adjustmentRepository.findOne.mockResolvedValue(null);
       shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -475,6 +545,7 @@ describe('AttendanceDailySummaryService', () => {
 
   it('records exempt no-show days as not tracked without exceptions', async () => {
     employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
       id: 1,
       exit_date: null,
       attendance_exempt_from: '2026-06-01',
@@ -486,9 +557,6 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-    timetableExpectationBuilder.getOne.mockResolvedValue(null);
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -510,6 +578,7 @@ describe('AttendanceDailySummaryService', () => {
 
   it('keeps tracking days before the exemption date', async () => {
     employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
       id: 1,
       exit_date: null,
       attendance_exempt_from: '2026-06-13',
@@ -521,9 +590,6 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-    timetableExpectationBuilder.getOne.mockResolvedValue(null);
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -538,6 +604,7 @@ describe('AttendanceDailySummaryService', () => {
 
   it('marks exempt employees present, not late, when they punch', async () => {
     employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
       id: 1,
       exit_date: null,
       attendance_exempt_from: '2026-06-01',
@@ -566,9 +633,6 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-    timetableExpectationBuilder.getOne.mockResolvedValue(null);
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -583,7 +647,11 @@ describe('AttendanceDailySummaryService', () => {
   });
 
   it('treats approved mobile punches as attendance events', async () => {
-    employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+    employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      id: 1,
+      exit_date: null,
+    });
     dailySummaryRepository.findOne.mockResolvedValue(null);
     timezoneBuilder.getRawOne.mockResolvedValue(null);
     scheduleResolver.resolveForDate.mockResolvedValue(
@@ -598,9 +666,6 @@ describe('AttendanceDailySummaryService', () => {
     ]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-    timetableExpectationBuilder.getOne.mockResolvedValue(null);
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -617,7 +682,11 @@ describe('AttendanceDailySummaryService', () => {
   });
 
   it('deducts unpaid shift breaks from worked minutes', async () => {
-    employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+    employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      id: 1,
+      exit_date: null,
+    });
     dailySummaryRepository.findOne.mockResolvedValue(null);
     timezoneBuilder.getRawOne.mockResolvedValue(null);
     scheduleResolver.resolveForDate.mockResolvedValue(buildSchedule());
@@ -640,9 +709,6 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-    timetableExpectationBuilder.getOne.mockResolvedValue(null);
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([
       { durationMinutes: 60, isPaid: false },
@@ -658,8 +724,111 @@ describe('AttendanceDailySummaryService', () => {
     );
   });
 
+  it('deducts a split-shift gap exactly once and records both working sessions', async () => {
+    employeeRepository.findOne.mockResolvedValue({
+      id: 1,
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      exit_date: null,
+    });
+    const hours = (time: string) => new Date(`2026-06-12T${time}:00Z`);
+    const intervals = [
+      { startAt: hours('08:00'), endAt: hours('11:00') },
+      { startAt: hours('14:00'), endAt: hours('17:00') },
+    ];
+    scheduleResolver.resolveForDate.mockResolvedValue({
+      ...buildSchedule(),
+      expectedWorkMinutes: 360,
+      unpaidBreakMinutes: 0,
+      workingIntervals: intervals,
+    });
+    processedEventBuilder.getMany.mockResolvedValue(
+      ['08:00', '11:00', '14:00', '17:00'].map((time, index) => ({
+        id: index + 20,
+        rawLogId: index + 100,
+        deviceId: 5,
+        employeeNo: 'EMP-001',
+        eventTime: hours(time),
+      })),
+    );
+    mobilePunchBuilder.getMany.mockResolvedValue([]);
+    leaveBuilder.getOne.mockResolvedValue(null);
+    tripBuilder.getOne.mockResolvedValue(null);
+    adjustmentRepository.findOne.mockResolvedValue(null);
+
+    await service.recomputeForEmployeeDate(10, 1, '2026-06-12');
+
+    expect(dailySummaryRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workMinutes: 360,
+        breakMinutes: 180,
+        scheduleSnapshot: expect.objectContaining({
+          scheduled: expect.objectContaining({
+            workingMinutes: 360,
+            intervals: intervals.map(({ startAt, endAt }) => ({
+              startsAt: startAt.toISOString(),
+              endsAt: endAt.toISOString(),
+            })),
+          }),
+        }),
+      }),
+    );
+  });
+
+  it('requires separate punch pairs for independently assigned shifts', async () => {
+    employeeRepository.findOne.mockResolvedValue({
+      id: 1,
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      exit_date: null,
+    });
+    const hours = (time: string) => new Date(`2026-06-12T${time}:00Z`);
+    const intervals = [
+      { startAt: hours('08:00'), endAt: hours('11:00') },
+      { startAt: hours('14:00'), endAt: hours('17:00') },
+    ];
+    scheduleResolver.resolveForDate.mockResolvedValue(
+      buildSchedule({
+        source: 'MULTIPLE_SHIFTS',
+        expectedWorkMinutes: 360,
+        unpaidBreakMinutes: 0,
+        scheduleStartAt: intervals[0].startAt,
+        scheduleEndAt: intervals[1].endAt,
+        workingIntervals: intervals,
+        shiftSessions: intervals.map((interval, index) => ({
+          ...interval,
+          shiftId: index + 1,
+          expectedMinutes: 180,
+          workingIntervals: [interval],
+          night: false,
+        })),
+      }),
+    );
+    processedEventBuilder.getMany.mockResolvedValue(
+      ['08:00', '17:00'].map((time, index) => ({
+        id: index + 1,
+        rawLogId: index + 10,
+        employeeNo: 'EMP-001',
+        eventTime: hours(time),
+        direction: index ? 'OUT' : 'IN',
+      })),
+    );
+    mobilePunchBuilder.getMany.mockResolvedValue([]);
+    leaveBuilder.getOne.mockResolvedValue(null);
+    tripBuilder.getOne.mockResolvedValue(null);
+    adjustmentRepository.findOne.mockResolvedValue(null);
+
+    await service.recomputeForEmployeeDate(10, 1, '2026-06-12');
+
+    expect(dailySummaryRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({ workMinutes: 0, punchStatus: 'INVALID' }),
+    );
+  });
+
   it('keeps an overnight shift on its start date and accepts exact schedule boundaries', async () => {
-    employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+    employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      id: 1,
+      exit_date: null,
+    });
     dailySummaryRepository.findOne.mockResolvedValue(null);
     timezoneBuilder.getRawOne.mockResolvedValue(null);
     scheduleResolver.resolveForDate.mockResolvedValue(
@@ -689,9 +858,6 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-    timetableExpectationBuilder.getOne.mockResolvedValue(null);
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -719,6 +885,7 @@ describe('AttendanceDailySummaryService', () => {
 
   it('removes summaries after an employee exit date', async () => {
     employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
       id: 1,
       exit_date: '2026-06-10',
     });
@@ -774,12 +941,17 @@ describe('AttendanceDailySummaryService', () => {
   });
 
   it('marks a day as late when check-in crosses only the late threshold', async () => {
-    employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+    employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      id: 1,
+      exit_date: null,
+    });
     dailySummaryRepository.findOne.mockResolvedValue(null);
     timezoneBuilder.getRawOne.mockResolvedValue(null);
     scheduleResolver.resolveForDate.mockResolvedValue(
       buildSchedule({
-        lateAfterMinutes: 10,
+        graceInMinutes: 30,
+        lateAfterMinutes: 30,
         halfDayAfterMinutes: 240,
         absentAfterMinutes: 480,
       }),
@@ -790,7 +962,7 @@ describe('AttendanceDailySummaryService', () => {
         rawLogId: 201,
         deviceId: 5,
         employeeNo: 'EMP-001',
-        eventTime: new Date('2026-06-12T08:15:00Z'),
+        eventTime: new Date('2026-06-12T08:45:00Z'),
       },
       {
         id: 22,
@@ -803,9 +975,6 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-    timetableExpectationBuilder.getOne.mockResolvedValue(null);
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -814,13 +983,64 @@ describe('AttendanceDailySummaryService', () => {
     expect(dailySummaryRepository.save).toHaveBeenCalledWith(
       expect.objectContaining({
         attendanceStatus: AttendanceDailyStatusEnum.LATE,
-        lateMinutes: 5,
+        lateMinutes: 45,
+      }),
+    );
+  });
+
+  it('reduces the work requirement for approved first-half leave', async () => {
+    employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      id: 1,
+    });
+    dailySummaryRepository.findOne.mockResolvedValue(null);
+    timezoneBuilder.getRawOne.mockResolvedValue(null);
+    scheduleResolver.resolveForDate.mockResolvedValue(
+      buildSchedule({
+        expectedWorkMinutes: 480,
+        fullDayWorkMinutes: 480,
+        halfDayWorkMinutes: 240,
+        lateAfterMinutes: 10,
+      }),
+    );
+    processedEventBuilder.getMany.mockResolvedValue([
+      { id: 21, eventTime: new Date('2026-06-12T12:30:00Z'), direction: 'IN' },
+      { id: 22, eventTime: new Date('2026-06-12T17:00:00Z'), direction: 'OUT' },
+    ]);
+    mobilePunchBuilder.getMany.mockResolvedValue([]);
+    leaveBuilder.getOne.mockResolvedValue({
+      duration_type: 'HALF_DAY',
+      half_day_session: 'FIRST_HALF',
+      leave_type: { code: 'ANNUAL', name: 'Annual leave', is_paid: true },
+    });
+    tripBuilder.getOne.mockResolvedValue(null);
+    adjustmentRepository.findOne.mockResolvedValue(null);
+    shiftBreakRepository.find.mockResolvedValue([
+      { isPaid: false, durationMinutes: 60 },
+    ]);
+
+    await service.recomputeForEmployeeDate(10, 1, '2026-06-12');
+
+    expect(dailySummaryRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attendanceStatus: AttendanceDailyStatusEnum.PRESENT,
+        lateMinutes: 0,
+        workMinutes: 240,
+        flags: expect.objectContaining({
+          expectedWorkMinutes: 240,
+          approvedTimeOffMinutes: 240,
+          approvedTimeOffType: 'Annual leave',
+        }),
       }),
     );
   });
 
   it('caps overtime minutes using the resolved schedule limits', async () => {
-    employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+    employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      id: 1,
+      exit_date: null,
+    });
     dailySummaryRepository.findOne.mockResolvedValue(null);
     timezoneBuilder.getRawOne.mockResolvedValue(null);
     scheduleResolver.resolveForDate.mockResolvedValue(
@@ -849,9 +1069,6 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-    timetableExpectationBuilder.getOne.mockResolvedValue(null);
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -866,7 +1083,11 @@ describe('AttendanceDailySummaryService', () => {
   });
 
   it('applies the remaining monthly overtime allowance after earlier summaries', async () => {
-    employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+    employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      id: 1,
+      exit_date: null,
+    });
     dailySummaryRepository.findOne.mockResolvedValue(null);
     dailySummaryRepository.find.mockResolvedValue([
       { attendanceDate: '2026-06-11', overtimeMinutes: 45 },
@@ -897,9 +1118,6 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-    timetableExpectationBuilder.getOne.mockResolvedValue(null);
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -926,7 +1144,11 @@ describe('AttendanceDailySummaryService', () => {
   });
 
   it('marks worked off days distinctly while counting worked minutes as overtime', async () => {
-    employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+    employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      id: 1,
+      exit_date: null,
+    });
     dailySummaryRepository.findOne.mockResolvedValue(null);
     timezoneBuilder.getRawOne.mockResolvedValue(null);
     scheduleResolver.resolveForDate.mockResolvedValue(
@@ -954,9 +1176,6 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue(null);
-    timetableExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -973,7 +1192,11 @@ describe('AttendanceDailySummaryService', () => {
   it.each([{ isOffDay: true }, { isHoliday: true }])(
     'does not count special-day work as overtime when the shift disables overtime (%#)',
     async (specialDay) => {
-      employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+      employeeRepository.findOne.mockResolvedValue({
+        employment_status: EmploymentStatusEnum.ACTIVE,
+        id: 1,
+        exit_date: null,
+      });
       dailySummaryRepository.findOne.mockResolvedValue(null);
       timezoneBuilder.getRawOne.mockResolvedValue(null);
       scheduleResolver.resolveForDate.mockResolvedValue(
@@ -998,9 +1221,6 @@ describe('AttendanceDailySummaryService', () => {
       mobilePunchBuilder.getMany.mockResolvedValue([]);
       leaveBuilder.getOne.mockResolvedValue(null);
       tripBuilder.getOne.mockResolvedValue(null);
-      shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-      shiftExpectationBuilder.getOne.mockResolvedValue(null);
-      timetableExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
       adjustmentRepository.findOne.mockResolvedValue(null);
       shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -1013,7 +1233,11 @@ describe('AttendanceDailySummaryService', () => {
   );
 
   it('keeps off days without punches as off days', async () => {
-    employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+    employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      id: 1,
+      exit_date: null,
+    });
     dailySummaryRepository.findOne.mockResolvedValue(null);
     timezoneBuilder.getRawOne.mockResolvedValue(null);
     scheduleResolver.resolveForDate.mockResolvedValue(
@@ -1025,9 +1249,6 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue(null);
-    timetableExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -1042,7 +1263,11 @@ describe('AttendanceDailySummaryService', () => {
   });
 
   it('treats optional holidays with attendance events as worked days', async () => {
-    employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+    employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      id: 1,
+      exit_date: null,
+    });
     dailySummaryRepository.findOne.mockResolvedValue(null);
     timezoneBuilder.getRawOne.mockResolvedValue(null);
     scheduleResolver.resolveForDate.mockResolvedValue(
@@ -1071,9 +1296,6 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-    timetableExpectationBuilder.getOne.mockResolvedValue(null);
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -1094,7 +1316,11 @@ describe('AttendanceDailySummaryService', () => {
   });
 
   it('rounds work and overtime minutes and marks overtime for manual review when approval is required', async () => {
-    employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+    employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      id: 1,
+      exit_date: null,
+    });
     dailySummaryRepository.findOne.mockResolvedValue(null);
     timezoneBuilder.getRawOne.mockResolvedValue(null);
     scheduleResolver.resolveForDate.mockResolvedValue(
@@ -1124,9 +1350,6 @@ describe('AttendanceDailySummaryService', () => {
     mobilePunchBuilder.getMany.mockResolvedValue([]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-    timetableExpectationBuilder.getOne.mockResolvedValue(null);
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 
@@ -1149,7 +1372,11 @@ describe('AttendanceDailySummaryService', () => {
   });
 
   it('marks single-punch days for manual review when they exceed the allowed missing punch count', async () => {
-    employeeRepository.findOne.mockResolvedValue({ id: 1, exit_date: null });
+    employeeRepository.findOne.mockResolvedValue({
+      employment_status: EmploymentStatusEnum.ACTIVE,
+      id: 1,
+      exit_date: null,
+    });
     dailySummaryRepository.findOne.mockResolvedValue(null);
     timezoneBuilder.getRawOne.mockResolvedValue(null);
     scheduleResolver.resolveForDate.mockResolvedValue(
@@ -1167,9 +1394,6 @@ describe('AttendanceDailySummaryService', () => {
     ]);
     leaveBuilder.getOne.mockResolvedValue(null);
     tripBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleExpectationBuilder.getOne.mockResolvedValue(null);
-    shiftExpectationBuilder.getOne.mockResolvedValue({ id: 1 });
-    timetableExpectationBuilder.getOne.mockResolvedValue(null);
     adjustmentRepository.findOne.mockResolvedValue(null);
     shiftBreakRepository.find.mockResolvedValue([]);
 

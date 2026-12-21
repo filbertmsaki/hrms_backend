@@ -4,7 +4,6 @@ import { Repository } from 'typeorm';
 import { SortDirection } from '../../../../../common/dto/pagination.dto';
 import { buildPaginationMeta } from '../../../shared/hr.utils';
 import { ShiftRotationGroup } from './entities/shift-rotation-group.entity';
-import { CreateShiftRotationGroupDto } from './dtos/create-shift-rotation-group.dto';
 import { UpdateShiftRotationGroupDto } from './dtos/update-shift-rotation-group.dto';
 import { ShiftRotationGroupQueryDto } from './dtos/shift-rotation-group-query.dto';
 import {
@@ -29,33 +28,6 @@ export class ShiftRotationGroupsService {
     });
     if (!item) throw new NotFoundException('Shift rotation group not found');
     return item;
-  }
-
-  async create(companyId: number, dto: CreateShiftRotationGroupDto) {
-    const name = normalizeTrimmedText(dto.name);
-    const code = normalizeTrimmedText(dto.code);
-
-    await ensureUniqueEntity(
-      this.rotationGroupRepository,
-      { companyId, name },
-      'Rotation group name already exists for this company',
-    );
-    await ensureUniqueEntity(
-      this.rotationGroupRepository,
-      { companyId, code },
-      'Rotation group code already exists for this company',
-    );
-
-    return this.rotationGroupRepository.save(
-      this.rotationGroupRepository.create({
-        companyId,
-        name,
-        code,
-        cycleDays: dto.cycle_days,
-        description: normalizeNullableText(dto.description) ?? null,
-        status: dto.status,
-      }),
-    );
   }
 
   async findAll(companyId: number, query: ShiftRotationGroupQueryDto) {

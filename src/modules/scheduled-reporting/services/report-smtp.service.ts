@@ -120,6 +120,8 @@ export class ReportSmtpService {
       text: string;
       html?: string;
       sourceModule: string;
+      requireTls?: boolean;
+      attachments?: SafeSendMailOptions['attachments'];
     },
   ): Promise<{
     messageId: string | null;
@@ -139,6 +141,14 @@ export class ReportSmtpService {
     if (!configuration) {
       throw new BadRequestException(
         'No active, tested default SMTP configuration is available. Configure and test one on the SMTP page first.',
+      );
+    }
+    if (
+      input.requireTls &&
+      configuration.securityType === ReportSmtpSecurityTypeEnum.NONE
+    ) {
+      throw new BadRequestException(
+        'Notification SMTP requires SSL/TLS or STARTTLS.',
       );
     }
 
@@ -169,14 +179,22 @@ export class ReportSmtpService {
       subject: input.subject,
       text: input.text,
       html: input.html,
+      attachments: input.attachments,
       replyTo: configuration.replyToEmail ?? undefined,
       mailSafetyContext: { sourceModule: input.sourceModule },
     };
-    applyMailRecipientSafety(
-      mailOptions,
-      resolveMailRecipientSafetyConfigFromConfigService(this.configService),
-      this.logger,
+    const routing = resolveMailRecipientSafetyConfigFromConfigService(
+      this.configService,
     );
+    if (
+      input.attachments?.length &&
+      (routing.environment !== 'production' || routing.overrideEnabled)
+    ) {
+      throw new BadRequestException(
+        'Employee attachments require production delivery to the original recipient.',
+      );
+    }
+    applyMailRecipientSafety(mailOptions, routing, this.logger);
 
     try {
       const result = await transporter.sendMail(mailOptions);

@@ -1,5 +1,5 @@
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 import {
   PAYROLL_APPROVE_PERMISSIONS,
   PAYROLL_PREPARE_PERMISSIONS,
@@ -22,7 +22,13 @@ import { OnboardingNumberSequence } from './entities/onboarding-number-sequence.
 import { Document } from '../documents/entities/document.entity';
 import { Employee } from '../employees/entities/employee.entity';
 import { EmployeeBankAccount } from '../employees/entities/employee-bank-account.entity';
+import { EmployeeBranchAssignment } from '../employees/entities/employee-branch-assignment.entity';
+import { EmployeeIdentification } from '../employees/entities/employee-identification.entity';
+import { EmployeeTaxDetails } from '../employees/entities/employee-tax-details.entity';
 import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
+import { EmployeeStatutoryMembership } from '../payroll/entities/employee-payroll-enrollment.entities';
+import { PayrollSettings } from '../payroll/entities/payroll-settings.entity';
+import { StatutoryScheme } from '../payroll/entities/statutory.entities';
 import {
   EmployeeCompensationVersion,
   EmployeeCompensationVersionStatusEnum,
@@ -35,6 +41,7 @@ import { Department } from '../departments/entities/department.entity';
 import { Branch } from '../branches/entities/branch.entity';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import { CompanyUserRole } from '../../companies/entities/company-user-role.entity';
+import { CompanyUserPermission } from '../../companies/entities/company-user-permission.entity';
 import { Role } from '../../roles/entities/role.entity';
 import { HrAccessService } from '../shared/hr-access.service';
 import { OnboardingAuditService } from './services/onboarding-audit.service';
@@ -47,11 +54,7 @@ import { OnboardingRequestStatusEnum } from './enums/onboarding-request-status.e
 import { OnboardingTaskStatusEnum } from './enums/onboarding-task-status.enum';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { CompanyUserBranchAccess } from '../branches/entities/company-user-branch-access.entity';
-import { ShiftSchedule } from '../attendance/shift/shift-schedules/entities/shift-schedule.entity';
-import { EmployeeTimetable } from '../attendance/timetable/employee-timetables/entities/employee-timetable.entity';
 import { EmployeeDeviceAssignment } from '../../access-control/employee-device-assignments/entity/employee-device-assignment.entity';
-import { ShiftSchedulesService } from '../attendance/shift/shift-schedules/shift-schedules.service';
-import { EmployeeTimetablesService } from '../attendance/timetable/employee-timetables/employee-timetables.service';
 import { EmployeeDeviceAssignmentsService } from '../../access-control/employee-device-assignments/service/employee-device-assignments.service';
 import { OnboardingAttendanceModeEnum } from './enums/onboarding-attendance-mode.enum';
 import { OnboardingStepTypeEnum } from './enums/onboarding-step-type.enum';
@@ -100,8 +103,6 @@ describe('OnboardingService', () => {
     initializeApprovalsForRequest: jest.Mock;
   };
   let filesService: { savePrivateBase64File: jest.Mock };
-  let shiftSchedulesService: { create: jest.Mock };
-  let employeeTimetablesService: { create: jest.Mock };
   let employeeDeviceAssignmentsService: { assignDevices: jest.Mock };
   let probationService: { ensureCaseForEmployee: jest.Mock };
   let actor: AuthenticatedUser;
@@ -124,9 +125,6 @@ describe('OnboardingService', () => {
     const branchAccessRepository =
       createRepositoryMock<CompanyUserBranchAccess>();
     const roleRepository = createRepositoryMock<Role>();
-    const shiftScheduleRepository = createRepositoryMock<ShiftSchedule>();
-    const employeeTimetableRepository =
-      createRepositoryMock<EmployeeTimetable>();
     const employeeDeviceAssignmentRepository =
       createRepositoryMock<EmployeeDeviceAssignment>();
 
@@ -156,12 +154,6 @@ describe('OnboardingService', () => {
     };
     filesService = {
       savePrivateBase64File: jest.fn(),
-    };
-    shiftSchedulesService = {
-      create: jest.fn(),
-    };
-    employeeTimetablesService = {
-      create: jest.fn(),
     };
     employeeDeviceAssignmentsService = {
       assignDevices: jest.fn(),
@@ -197,20 +189,21 @@ describe('OnboardingService', () => {
       companyUserRoleRepository as unknown as Repository<CompanyUserRole>,
       branchAccessRepository as unknown as Repository<CompanyUserBranchAccess>,
       roleRepository as unknown as Repository<Role>,
-      shiftScheduleRepository as unknown as Repository<ShiftSchedule>,
-      employeeTimetableRepository as unknown as Repository<EmployeeTimetable>,
       employeeDeviceAssignmentRepository as unknown as Repository<EmployeeDeviceAssignment>,
       hrAccessService as unknown as HrAccessService,
       onboardingAuditService as unknown as OnboardingAuditService,
       onboardingWorkflowService as unknown as OnboardingWorkflowService,
       leaveBalanceService as unknown as LeaveBalanceService,
-      shiftSchedulesService as unknown as ShiftSchedulesService,
-      employeeTimetablesService as unknown as EmployeeTimetablesService,
       employeeDeviceAssignmentsService as unknown as EmployeeDeviceAssignmentsService,
       { emit: jest.fn() } as unknown as EventEmitter2,
       { get: jest.fn().mockReturnValue(undefined) } as unknown as ConfigService,
       filesService as unknown as FilesService,
       probationService as unknown as ProbationService,
+      {
+        summary: jest
+          .fn()
+          .mockResolvedValue({ complete: true, exception: false, missing: {} }),
+      } as never,
     );
   });
 
@@ -1481,6 +1474,47 @@ describe('OnboardingService', () => {
       ).rejects.toThrow('You cannot start your own onboarding request');
       expect(dataSource.transaction).not.toHaveBeenCalled();
     });
+
+    it('lets an HR officer approve a section of their own employee details', async () => {
+      actor.employeeId = 501;
+      actor.companyMembershipId = 77;
+      actor.roles = ['HR_OFFICER'];
+      actor.permissions = ['onboarding_requests:update'];
+      const request = { ...ownRequest(), version: 2 };
+      onboardingRequestRepository.findOne.mockResolvedValue(request);
+      const query = {
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        setParameter: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      onboardingRequestRepository.createQueryBuilder = jest
+        .fn()
+        .mockReturnValue(query);
+      jest
+        .spyOn(service, 'findOneOnboardingRequest')
+        .mockResolvedValue({} as never);
+
+      await service.reviewEmployeeDetails(
+        10,
+        55,
+        { sections: [{ section_key: 'banking', status: 'approved' }] },
+        actor,
+      );
+
+      expect(hrAccessService.assertCanAccessEmployee).toHaveBeenCalledWith(
+        actor,
+        request.employee,
+      );
+      expect(request.metadata).toMatchObject({
+        employee_details_review: {
+          sections: {
+            banking: { status: 'approved', reviewed_by_company_user_id: 77 },
+          },
+        },
+      });
+    });
   });
 
   describe('cancel concurrency', () => {
@@ -1660,12 +1694,6 @@ describe('OnboardingService', () => {
         findOne: jest.fn().mockResolvedValue({
           payrollEnabled: true,
           payrollHold: false,
-          taxpayerIdentificationNumber: '123456789',
-          socialSecuritySchemeCode: 'NSSF',
-          socialSecurityNumber: 'NSSF-123',
-          healthInsuranceSchemeCode: 'NHIF',
-          healthInsuranceNumber: 'NHIF-123',
-          primaryBankAccountId: null,
         }),
       };
       const salaryRepo = {
@@ -1689,9 +1717,9 @@ describe('OnboardingService', () => {
         }),
       };
       const bankRepo = {
-        findOne: jest
+        find: jest
           .fn()
-          .mockResolvedValueOnce({ verification_status: 'VERIFIED' }),
+          .mockResolvedValue([{ verification_status: 'VERIFIED' }]),
       };
 
       const manager = {
@@ -1711,6 +1739,30 @@ describe('OnboardingService', () => {
           if (entity === Employee) return employeeRepo;
           if (entity === LeaveType) return leaveTypeRepo;
           if (entity === EmployeePayrollProfile) return payrollProfileRepo;
+          if (entity === EmployeeTaxDetails)
+            return {
+              find: jest.fn().mockResolvedValue([
+                {
+                  effectiveFrom: '2026-01-01',
+                  effectiveTo: null,
+                  taxResidencyCode: 'RESIDENT',
+                },
+              ]),
+            };
+          if (entity === PayrollSettings)
+            return { findOne: jest.fn().mockResolvedValue(null) };
+          if (
+            entity === EmployeeBranchAssignment ||
+            entity === EmployeeStatutoryMembership ||
+            entity === StatutoryScheme
+          )
+            return { find: jest.fn().mockResolvedValue([]) };
+          if (entity === EmployeeIdentification)
+            return {
+              find: jest
+                .fn()
+                .mockResolvedValue([{ identification_number: '123456789' }]),
+            };
           if (entity === EmployeeCompensationVersion) return salaryRepo;
           if (entity === EmploymentContract) return contractRepo;
           if (entity === EmployeeBankAccount) return bankRepo;
@@ -1727,6 +1779,9 @@ describe('OnboardingService', () => {
       expect(manager.query).toHaveBeenCalledWith(
         expect.stringContaining('INSERT INTO access_reconciliation_operations'),
         expect.arrayContaining(['EMPLOYEE_STATUS']),
+      );
+      expect(manager.query).toHaveBeenCalledWith(
+        "SELECT set_config('hrms.staffing_intake', 'true', true)",
       );
 
       expect(employeeRepo.save).toHaveBeenCalledWith(
@@ -1782,7 +1837,16 @@ describe('OnboardingService', () => {
     const manager = {
       getRepository: jest.fn((entity: unknown) => {
         if (entity === OnboardingRequest) return requestRepo;
-        if (entity === OnboardingTask || entity === OnboardingApproval)
+        if (
+          entity === OnboardingTask ||
+          entity === OnboardingApproval ||
+          entity === EmployeeIdentification ||
+          entity === EmployeeTaxDetails ||
+          entity === EmployeeBranchAssignment ||
+          entity === EmployeeStatutoryMembership ||
+          entity === EmployeeBankAccount ||
+          entity === StatutoryScheme
+        )
           return { find: jest.fn().mockResolvedValue([]) };
         if (entity === Employee) return employeeRepo;
         return missingRepo;
@@ -2059,6 +2123,7 @@ describe('OnboardingService', () => {
           hire_date: '2026-02-01',
         }),
         findOne: jest.fn().mockResolvedValue(contract),
+        find: jest.fn().mockResolvedValue([]),
       })),
     } as unknown as EntityManager;
 
@@ -2470,6 +2535,9 @@ describe('OnboardingService', () => {
       companyMembershipId: 5,
       roles: ['HR_ADMIN'],
       permissions: ['data_scope:company', 'employees:read', approve],
+      grants: [
+        { permissions: ['employees:read', approve], scopes: ['company'] },
+      ],
     } as unknown as AuthenticatedUser;
 
     function buildManager(
@@ -2512,6 +2580,8 @@ describe('OnboardingService', () => {
               ),
             };
           if (entity === CompanyUserRole) return assignmentRepo;
+          if (entity === CompanyUserPermission)
+            return { find: jest.fn().mockResolvedValue([]) };
           if (entity === Branch) return branchRepo;
           throw new Error('Unexpected repository');
         }),
@@ -2637,7 +2707,7 @@ describe('OnboardingService', () => {
       expect(assignmentRepo.save).not.toHaveBeenCalled();
     });
 
-    it('blocks segregation-of-duties conflicts with 409', async () => {
+    it('saves an overlapping payroll assignment and returns a warning', async () => {
       const { manager, assignmentRepo } = buildManager(
         [{ id: 8, name: 'PAYROLL_APPROVER', permissions: [approve] }],
         [{ role_id: 9, name: 'PAYROLL_OFFICER', permissions: [prepare] }],
@@ -2650,8 +2720,15 @@ describe('OnboardingService', () => {
           manager,
           scopeActor,
         ),
-      ).rejects.toBeInstanceOf(ConflictException);
-      expect(assignmentRepo.save).not.toHaveBeenCalled();
+      ).resolves.toEqual([
+        expect.objectContaining({
+          rule: 'payroll-maker-checker',
+          severity: 'warning',
+        }),
+      ]);
+      expect(assignmentRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ company_user_id: 44, role_id: 8 }),
+      );
     });
 
     it('checks conflicts using the dated window of the new assignment', async () => {
@@ -2659,7 +2736,7 @@ describe('OnboardingService', () => {
         [{ id: 8, name: 'PAYROLL_APPROVER', permissions: [approve] }],
         [{ role_id: 9, name: 'PAYROLL_OFFICER', permissions: [prepare] }],
       );
-      // Existing role is open-ended, so any window overlaps: still blocked.
+      // An open-ended preparer role overlaps the new fixed-term assignment.
       await expect(
         service['assignProvisioningRoles'](
           10,
@@ -2671,8 +2748,15 @@ describe('OnboardingService', () => {
           manager,
           scopeActor,
         ),
-      ).rejects.toBeInstanceOf(ConflictException);
-      expect(assignmentRepo.save).not.toHaveBeenCalled();
+      ).resolves.toEqual([
+        expect.objectContaining({
+          rule: 'payroll-maker-checker',
+          severity: 'warning',
+        }),
+      ]);
+      expect(assignmentRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ role_id: 8, valid_to: '2027-01-01' }),
+      );
     });
   });
 });

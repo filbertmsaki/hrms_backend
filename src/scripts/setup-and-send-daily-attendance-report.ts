@@ -16,7 +16,8 @@ function requiredEnv(name: string): string {
 
 async function main() {
   const input: SetupDailyAttendanceReportInput = {
-    companyId: Number(process.env.REPORT_COMPANY_ID ?? '1'),
+    companyId: Number(requiredEnv('REPORT_COMPANY_ID')),
+    ownerMembershipId: Number(requiredEnv('REPORT_OWNER_MEMBERSHIP_ID')),
     recipientEmail: requiredEnv('REPORT_RECIPIENT_EMAIL'),
     smtpHost: requiredEnv('MAIL_HOST'),
     smtpPort: Number(process.env.MAIL_PORT ?? '587'),
@@ -32,6 +33,15 @@ async function main() {
     fallbackToLatestAvailable:
       (process.env.REPORT_FALLBACK_TO_LATEST ?? 'true') !== 'false',
   };
+  if (
+    ![input.companyId, input.ownerMembershipId].every(
+      (id) => Number.isSafeInteger(id) && id > 0,
+    )
+  ) {
+    throw new Error(
+      'Report company and owner membership must be positive integer IDs.',
+    );
+  }
 
   await AppDataSource.initialize();
 

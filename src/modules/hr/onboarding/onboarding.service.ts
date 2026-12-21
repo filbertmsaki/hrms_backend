@@ -1,3 +1,5 @@
+import { writeWorkforceAssignment } from '../attendance/shared/write-workforce-assignment';
+import { allowStaffingIntake } from '../shared/department-staffing';
 import { ReopenOnboardingRequestDto } from './dtos/reopen-onboarding-request.dto';
 import { recordEmployeeReconciliation } from '../../access-control/service/record-employee-reconciliation';
 import {
@@ -22,7 +24,7 @@ import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user
 import type { AuditRequestContext } from '../../../common/interfaces/audit-request-context.interface';
 import { hasPermission } from '../../../common/utils/permission.util';
 import { roleDelegatedPermissions } from '../../../common/utils/access-grants.util';
-import { assertCanDelegatePermissions } from '../../../common/utils/permission-scope.util';
+import { assertCanDelegateCompanyReach } from '../../../common/utils/permission-scope.util';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import {
   onboardingPositionId,
@@ -39,19 +41,14 @@ import {
   type RoleAssignmentScopeValues,
 } from '../../companies/role-assignment-scope';
 import {
-  assertNoRoleConflicts,
   evaluateRoleConflicts,
+  getRoleAssignmentWarnings,
 } from '../../companies/role-conflicts';
 import {
   roleScopesById,
   type OnboardingRoleScopeDto,
 } from './dtos/onboarding-provisioning.dto';
 import { Role } from '../../roles/entities/role.entity';
-import { ShiftSchedule } from '../attendance/shift/shift-schedules/entities/shift-schedule.entity';
-import { ShiftSchedulesService } from '../attendance/shift/shift-schedules/shift-schedules.service';
-import { EmployeeTimetableStatusEnum } from '../attendance/timetable/employee-timetables/enums/employee-timetable-status.enum';
-import { EmployeeTimetablesService } from '../attendance/timetable/employee-timetables/employee-timetables.service';
-import { EmployeeTimetable } from '../attendance/timetable/employee-timetables/entities/employee-timetable.entity';
 import { AttendancePolicy } from '../attendance/policies/entities/attendance-policy.entity';
 import { Branch } from '../branches/entities/branch.entity';
 import { CompanyUserBranchAccess } from '../branches/entities/company-user-branch-access.entity';
@@ -61,7 +58,27 @@ import { DocumentModuleEnum } from '../documents/enums/document-module.enum';
 import { Department } from '../departments/entities/department.entity';
 import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import { Employee } from '../employees/entities/employee.entity';
-import { EmployeeBankAccount } from '../employees/entities/employee-bank-account.entity';
+import { FamilyContactsService } from '../employees/family-contacts.service';
+import {
+  contactDesignations,
+  isActiveFamilyContact,
+} from '../employees/family-contact-rules';
+import {
+  resolveEmployeePayrollData,
+  selectEmployeePayrollBank,
+} from '../employees/employee-payroll-source';
+import { employeeStatutoryReadiness } from '../payroll/services/employee-statutory-readiness';
+import { loadEffectiveStatutorySchemes } from '../payroll/services/statutory-configuration.service';
+import {
+  employeeBranchPayrollJurisdiction,
+  usesBranchPayrollJurisdiction,
+} from '../payroll/services/payroll-paye-jurisdiction';
+import { statutorySkipReason } from '../payroll/services/statutory-calculator';
+import {
+  StatutoryApplicabilityEnum,
+  StatutorySchemeTypeEnum,
+} from '../payroll/payroll.enums';
+import { PayrollSettings } from '../payroll/entities/payroll-settings.entity';
 import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
 import {
   EmployeeCompensationVersion,
@@ -81,7 +98,11 @@ import { LeaveBalanceService } from '../leave/services/leave-balance.service';
 import { EmployeeDeviceAssignmentsService } from '../../access-control/employee-device-assignments/service/employee-device-assignments.service';
 import { EmployeeDeviceAssignment } from '../../access-control/employee-device-assignments/entity/employee-device-assignment.entity';
 import { HrAccessService } from '../shared/hr-access.service';
-import { buildPaginationMeta, formatDateOnly } from '../shared/hr.utils';
+import {
+  buildPaginationMeta,
+  formatDateOnly,
+  hasHrRole,
+} from '../shared/hr.utils';
 import { CancelOnboardingRequestDto } from './dtos/cancel-onboarding-request.dto';
 import { AcknowledgeOnboardingDto } from './dtos/acknowledge-onboarding.dto';
 import { CloneOnboardingWorkflowDto } from './dtos/clone-onboarding-workflow.dto';
@@ -273,23 +294,18 @@ export class OnboardingService {
     private readonly branchAccessRepository: Repository<CompanyUserBranchAccess>,
     @InjectRepository(Role)
     private readonly roleRepository: Repository<Role>,
-    @InjectRepository(ShiftSchedule)
-    private readonly shiftScheduleRepository: Repository<ShiftSchedule>,
-    @InjectRepository(EmployeeTimetable)
-    private readonly employeeTimetableRepository: Repository<EmployeeTimetable>,
     @InjectRepository(EmployeeDeviceAssignment)
     private readonly employeeDeviceAssignmentRepository: Repository<EmployeeDeviceAssignment>,
     private readonly hrAccessService: HrAccessService,
     private readonly onboardingAuditService: OnboardingAuditService,
     private readonly onboardingWorkflowService: OnboardingWorkflowService,
     private readonly leaveBalanceService: LeaveBalanceService,
-    private readonly shiftSchedulesService: ShiftSchedulesService,
-    private readonly employeeTimetablesService: EmployeeTimetablesService,
     private readonly employeeDeviceAssignmentsService: EmployeeDeviceAssignmentsService,
     private readonly eventEmitter: EventEmitter2,
     private readonly configService: ConfigService,
     private readonly filesService: FilesService,
     private readonly probationService: ProbationService,
+    private readonly familyContacts: FamilyContactsService,
   ) {}
 
   private getOnboardingWorkflowRepository(
@@ -374,23 +390,6 @@ export class OnboardingService {
     return (
       manager?.getRepository(CompanyUserBranchAccess) ??
       this.branchAccessRepository
-    );
-  }
-
-  private getShiftScheduleRepository(
-    manager?: EntityManager,
-  ): Repository<ShiftSchedule> {
-    return (
-      manager?.getRepository(ShiftSchedule) ?? this.shiftScheduleRepository
-    );
-  }
-
-  private getEmployeeTimetableRepository(
-    manager?: EntityManager,
-  ): Repository<EmployeeTimetable> {
-    return (
-      manager?.getRepository(EmployeeTimetable) ??
-      this.employeeTimetableRepository
     );
   }
 
@@ -936,7 +935,7 @@ export class OnboardingService {
   ) {
     const normalized = this.normalizeProvisioning(provisioning);
     if (!normalized?.role_ids?.length) return;
-    const conflicts = await this.assignProvisioningRoles(
+    await this.assignProvisioningRoles(
       companyId,
       employee,
       normalized,
@@ -944,14 +943,6 @@ export class OnboardingService {
       actor,
       true,
     );
-    const blocking = conflicts.filter(
-      (conflict) => conflict.severity === 'blocking',
-    );
-    if (blocking.length)
-      throw new ConflictException({
-        message: 'Role assignment breaks segregation of duties',
-        conflicts: blocking,
-      });
   }
 
   private async assignProvisioningRoles(
@@ -1041,15 +1032,16 @@ export class OnboardingService {
     const conflicts =
       companyUserId == null
         ? evaluateRoleConflicts(candidates)
-        : await assertNoRoleConflicts(manager, companyUserId, candidates, {
-            preview,
-          });
+        : await getRoleAssignmentWarnings(manager, companyUserId, candidates);
     for (const role of roles) {
       if (actor && (!existing.has(role.id) || normalizedScopes.has(role.id))) {
-        assertCanDelegatePermissions(
+        const scope = normalizedScopes.get(role.id) ?? existing.get(role.id);
+        assertCanDelegateCompanyReach(
           actor,
           roleDelegatedPermissions(role),
           companyId,
+          scope?.scope_type ?? role.default_scope_type,
+          scope?.scope_ids,
         );
       }
     }
@@ -1127,7 +1119,7 @@ export class OnboardingService {
     }
   }
 
-  private async assignProvisioningShift(
+  private async assignProvisioningSchedule(
     companyId: number,
     request: Pick<OnboardingRequest, 'planned_start_date'>,
     employee: Employee,
@@ -1135,101 +1127,35 @@ export class OnboardingService {
     actor: AuthenticatedUser,
     manager: EntityManager,
   ): Promise<void> {
-    if (!provisioning.shift_assignment) {
-      return;
-    }
+    const shift =
+      provisioning.attendance_mode === OnboardingAttendanceModeEnum.SHIFT
+        ? provisioning.shift_assignment
+        : undefined;
+    const timetable =
+      provisioning.attendance_mode === OnboardingAttendanceModeEnum.TIMETABLE
+        ? provisioning.timetable_assignment
+        : undefined;
+    const assignment = shift ?? timetable;
+    if (!assignment) return;
 
-    const effectiveFrom = this.resolveProvisioningEffectiveFrom(
-      request,
-      employee,
-      provisioning.shift_assignment.effective_from,
-    );
-    const effectiveTo = provisioning.shift_assignment.effective_to ?? null;
-
-    const existingQuery = this.getShiftScheduleRepository(manager)
-      .createQueryBuilder('schedule')
-      .where('schedule.company_id = :companyId', { companyId })
-      .andWhere('schedule.employee_id = :employeeId', {
-        employeeId: employee.id,
-      })
-      .andWhere('schedule.shift_id = :shiftId', {
-        shiftId: provisioning.shift_assignment.shift_id,
-      })
-      .andWhere('schedule.effective_from = :effectiveFrom', { effectiveFrom });
-
-    if (effectiveTo) {
-      existingQuery.andWhere('schedule.effective_to = :effectiveTo', {
-        effectiveTo,
-      });
-    } else {
-      existingQuery.andWhere('schedule.effective_to IS NULL');
-    }
-
-    const existing = await existingQuery.getOne();
-
-    if (existing) {
-      return;
-    }
-
-    await this.shiftSchedulesService.create(
-      companyId,
-      {
-        employee_id: employee.id,
-        shift_id: provisioning.shift_assignment.shift_id,
-        effective_from: effectiveFrom,
-        effective_to: effectiveTo,
-        assigned_by: actor.companyMembershipId ?? null,
-        remarks:
-          'Provisioned from onboarding workflow as centralized shift override',
-      },
+    await writeWorkforceAssignment(
       manager,
-    );
-  }
-
-  private async assignProvisioningTimetable(
-    companyId: number,
-    request: Pick<OnboardingRequest, 'planned_start_date'>,
-    employee: Employee,
-    provisioning: OnboardingProvisioningPayload,
-    actor: AuthenticatedUser,
-    manager: EntityManager,
-  ): Promise<void> {
-    if (!provisioning.timetable_assignment) {
-      return;
-    }
-
-    const effectiveFrom = this.resolveProvisioningEffectiveFrom(
-      request,
-      employee,
-      provisioning.timetable_assignment.effective_from,
-    );
-
-    const existing = await this.getEmployeeTimetableRepository(manager).findOne(
-      {
-        where: {
-          companyId,
-          employeeId: employee.id,
-          timetableId: provisioning.timetable_assignment.timetable_id,
-          effectiveFrom,
-        },
-      },
-    );
-
-    if (existing) {
-      return;
-    }
-
-    await this.employeeTimetablesService.create(
       companyId,
+      actor.companyMembershipId ?? null,
       {
-        employee_id: employee.id,
-        timetable_id: provisioning.timetable_assignment.timetable_id,
-        effective_from: effectiveFrom,
-        effective_to: provisioning.timetable_assignment.effective_to ?? null,
-        status: EmployeeTimetableStatusEnum.ACTIVE,
-        assigned_by: actor.companyMembershipId ?? null,
+        scope_type: 'EMPLOYEE',
+        scope_id: employee.id,
+        shift_id: shift?.shift_id,
+        timetable_id: timetable?.timetable_id,
+        effective_from: this.resolveProvisioningEffectiveFrom(
+          request,
+          employee,
+          assignment.effective_from,
+        ),
+        effective_to: assignment.effective_to ?? undefined,
+        reason: 'Provisioned during onboarding',
       },
-      manager,
+      'onboarding',
     );
   }
 
@@ -1353,29 +1279,14 @@ export class OnboardingService {
       manager,
     );
 
-    if (provisioning.attendance_mode === OnboardingAttendanceModeEnum.SHIFT) {
-      await this.assignProvisioningShift(
-        companyId,
-        request,
-        employee,
-        provisioning,
-        actor,
-        manager,
-      );
-    }
-
-    if (
-      provisioning.attendance_mode === OnboardingAttendanceModeEnum.TIMETABLE
-    ) {
-      await this.assignProvisioningTimetable(
-        companyId,
-        request,
-        employee,
-        provisioning,
-        actor,
-        manager,
-      );
-    }
+    await this.assignProvisioningSchedule(
+      companyId,
+      request,
+      employee,
+      provisioning,
+      actor,
+      manager,
+    );
 
     if (provisioning.device_assignment?.device_ids.length) {
       const operations = manager.getRepository(OnboardingProvisioningOperation);
@@ -2340,19 +2251,23 @@ export class OnboardingService {
       ],
       family: [
         field(
-          'Relatives and emergency contacts',
+          'Family & Contacts',
           this.reviewList(
-            employee?.relatives?.map((relative) =>
-              [
-                relative.full_name,
-                relative.relationship,
-                relative.phone,
-                relative.email,
-                relative.is_emergency_contact ? 'emergency contact' : '',
-              ]
-                .filter(Boolean)
-                .join(' · '),
-            ) ?? [],
+            (employee?.relatives ?? [])
+              .filter(isActiveFamilyContact)
+              .map((contact) =>
+                contactDesignations(contact)
+                  .map(
+                    (role) =>
+                      ({
+                        relative: 'Relative',
+                        next_of_kin: 'Next of kin',
+                        emergency_contact: 'Emergency contact',
+                      })[role],
+                  )
+                  .join(' · '),
+              )
+              .filter(Boolean),
           ),
         ),
       ],
@@ -4287,11 +4202,13 @@ export class OnboardingService {
       onboardingRequestId,
     );
     await this.hrAccessService.assertCanAccessEmployee(actor, request.employee);
-    this.assertNotOwnOnboardingRequest(
-      actor,
-      request,
-      'You cannot review your own employee details',
-    );
+    if (!hasHrRole(actor)) {
+      this.assertNotOwnOnboardingRequest(
+        actor,
+        request,
+        'You cannot review your own employee details',
+      );
+    }
     if (
       [
         OnboardingRequestStatusEnum.CANCELLED,
@@ -5052,6 +4969,7 @@ export class OnboardingService {
         'EMPLOYEE_STATUS',
         formatDateOnly(new Date()),
       );
+      await allowStaffingIntake(manager);
     }
     employee.employment_status = EmploymentStatusEnum.ACTIVE;
     if (!employee.hire_date) {
@@ -5187,60 +5105,106 @@ export class OnboardingService {
     const employee = await manager.getRepository(Employee).findOneOrFail({
       where: { id: employeeId, company_id: companyId },
     });
-    const [profile, salary, contract] = await Promise.all([
-      manager.getRepository(EmployeePayrollProfile).findOne({
-        where: {
-          companyId,
-          employeeId,
-          payrollEnabled: true,
-          payrollHold: false,
-        },
-      }),
-      manager.getRepository(EmployeeCompensationVersion).findOne({
-        where: {
-          companyId,
-          employeeId,
-          status: EmployeeCompensationVersionStatusEnum.ACTIVE,
-        },
-        order: { effectiveFrom: 'DESC' },
-      }),
-      manager.getRepository(EmploymentContract).findOne({
-        where: {
-          companyId,
-          employeeId,
-          status: EmploymentContractStatus.SIGNED,
-        },
-        order: { version: 'DESC' },
-      }),
-    ]);
+    const effectiveDate =
+      employee.hire_date ?? new Date().toISOString().slice(0, 10);
+    const [profile, salary, contract, source, branch, settings] =
+      await Promise.all([
+        manager.getRepository(EmployeePayrollProfile).findOne({
+          where: {
+            companyId,
+            employeeId,
+            payrollEnabled: true,
+            payrollHold: false,
+          },
+        }),
+        manager.getRepository(EmployeeCompensationVersion).findOne({
+          where: {
+            companyId,
+            employeeId,
+            status: EmployeeCompensationVersionStatusEnum.ACTIVE,
+          },
+          order: { effectiveFrom: 'DESC' },
+        }),
+        manager.getRepository(EmploymentContract).findOne({
+          where: {
+            companyId,
+            employeeId,
+            status: EmploymentContractStatus.SIGNED,
+          },
+          order: { version: 'DESC' },
+        }),
+        resolveEmployeePayrollData(manager, employee, effectiveDate),
+        employeeBranchPayrollJurisdiction(manager, employee, effectiveDate),
+        manager
+          .getRepository(PayrollSettings)
+          .findOne({ where: { companyId } }),
+      ]);
+    const companyJurisdiction = settings?.jurisdictionCode ?? 'TZ_MAINLAND';
+    const employeeJurisdiction = branch.jurisdiction ?? companyJurisdiction;
+    const effectiveSchemes = await loadEffectiveStatutorySchemes(
+      manager,
+      companyId,
+      effectiveDate,
+      companyJurisdiction,
+      employeeJurisdiction,
+    );
+    const schemes = branch.problem
+      ? effectiveSchemes.filter(
+          ({ schemeType }) => !usesBranchPayrollJurisdiction(schemeType),
+        )
+      : effectiveSchemes;
     const missing: string[] = [];
+    if (branch.problem) missing.push('employee branch payroll jurisdiction');
     if (!employee.primary_position_id) missing.push('position');
     if (!employee.reports_to) missing.push('reporting manager');
     if (!profile) missing.push('payroll profile');
-    if (!profile?.taxpayerIdentificationNumber) missing.push('TIN');
-    if (!profile?.socialSecuritySchemeCode || !profile.socialSecurityNumber)
-      missing.push('pension enrollment');
-    if (!profile?.healthInsuranceSchemeCode || !profile.healthInsuranceNumber)
-      missing.push('health enrollment');
-    const bankRepository = manager.getRepository(EmployeeBankAccount);
-    if (!profile?.primaryBankAccountId) {
-      const verifiedBank = await bankRepository.findOne({
-        where: { employee_id: employeeId, verification_status: 'VERIFIED' },
-      });
-      if (!verifiedBank) missing.push('bank account');
-    } else {
-      const bank = await bankRepository.findOne({
-        where: { id: profile.primaryBankAccountId, employee_id: employeeId },
-      });
-      if (!bank || bank.verification_status !== 'VERIFIED') {
-        const verifiedBank = await bankRepository.findOne({
-          where: { employee_id: employeeId, verification_status: 'VERIFIED' },
-        });
-        if (!verifiedBank) missing.push('verified bank account');
-      }
-    }
-    const effectiveDate =
-      employee.hire_date ?? new Date().toISOString().slice(0, 10);
+    const membershipCodes = source.memberships.map((item) => item.schemeCode);
+    const statutoryContext = {
+      memberships: membershipCodes,
+      pensionJurisdiction: branch.problem
+        ? undefined
+        : (branch.jurisdiction ?? settings?.jurisdictionCode),
+      loanBeneficiary: source.memberships.some(
+        (item) =>
+          item.schemeCode === 'HESLB' ||
+          schemes.some(
+            (scheme) =>
+              scheme.schemeCode === item.schemeCode &&
+              (scheme.schemeType === StatutorySchemeTypeEnum.STUDENT_LOAN ||
+                scheme.applicability ===
+                  StatutoryApplicabilityEnum.LOAN_BENEFICIARIES),
+          ),
+      ),
+      employmentType: employee.employment_type?.toUpperCase(),
+      taxResidencyCode: source.tax?.taxResidencyCode,
+      employerSector: settings?.employerSector,
+    };
+    const incomeTaxApplies = schemes.some(
+      (scheme) =>
+        scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
+        !statutorySkipReason(scheme, statutoryContext),
+    );
+    if (!source.taxId && (incomeTaxApplies || !schemes.length))
+      missing.push('TIN');
+    if (!source.tax) missing.push('tax details');
+    const memberships = employeeStatutoryReadiness(
+      schemes,
+      source.memberships,
+      statutoryContext,
+    );
+    if (!memberships.pensionReady) missing.push('pension enrollment');
+    if (!memberships.healthReady) missing.push('health enrollment');
+    if (!memberships.studentLoanReady || !memberships.schemesReady)
+      missing.push('statutory memberships');
+    if (
+      (profile?.paymentMethod ?? settings?.paymentMethod ?? 'BANK_TRANSFER') ===
+        'BANK_TRANSFER' &&
+      !selectEmployeePayrollBank(
+        source.accounts,
+        salary?.currency ?? settings?.currency ?? profile?.currency,
+      )
+    )
+      missing.push('bank account');
     if (
       !salary ||
       !salary.approvedByCompanyUserId ||
@@ -5260,6 +5224,18 @@ export class OnboardingService {
       (contract.endDate && contract.endDate < effectiveDate)
     )
       missing.push('signed employment contract');
+    const family = await this.familyContacts.summary(
+      companyId,
+      employeeId,
+      manager,
+    );
+    if (!family.complete && !family.exception) {
+      missing.push(
+        ...Object.values(family.missing).map(
+          (item) => `Family & Contacts — ${item.label}`,
+        ),
+      );
+    }
     return missing;
   }
 

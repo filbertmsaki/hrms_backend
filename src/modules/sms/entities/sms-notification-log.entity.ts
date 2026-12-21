@@ -106,6 +106,21 @@ export class SmsNotificationLog {
   @Column({ name: 'sent_at', type: 'timestamptz', nullable: true })
   sentAt: Date | null;
 
+  @Column({ name: 'segment_count', type: 'smallint', nullable: true })
+  segmentCount: number | null;
+
+  @Column({
+    name: 'estimated_cost',
+    type: 'numeric',
+    precision: 16,
+    scale: 6,
+    nullable: true,
+  })
+  estimatedCost: string | null;
+
+  @Column({ name: 'cost_currency', type: 'varchar', length: 3, nullable: true })
+  costCurrency: string | null;
+
   @Column({ name: 'retry_of_log_id', type: 'int', nullable: true })
   retryOfLogId: number | null;
 

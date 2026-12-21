@@ -28,6 +28,7 @@ const createClaimBuilderMock = (affected: number) => ({
 
 describe('AttendanceRecalculationService', () => {
   let service: AttendanceRecalculationService;
+  let advisoryLocks: { runWithLock: jest.Mock };
   let claimBuilder: ReturnType<typeof createClaimBuilderMock>;
   let jobRepository: {
     createQueryBuilder: jest.Mock;
@@ -35,6 +36,7 @@ describe('AttendanceRecalculationService', () => {
     findOne: jest.Mock;
     save: jest.Mock;
     find: jest.Mock;
+    update: jest.Mock;
   };
   let attendanceProcessingService: { processRange: jest.Mock };
   let attendanceDailySummaryService: {
@@ -58,6 +60,15 @@ describe('AttendanceRecalculationService', () => {
       findOne: jest.fn(),
       save: jest.fn((job: AttendanceRecalculationJob) => job),
       find: jest.fn(),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+    advisoryLocks = {
+      runWithLock: jest.fn(
+        async (_key: string, apply: () => Promise<unknown>) => ({
+          acquired: true,
+          result: await apply(),
+        }),
+      ),
     };
     attendanceProcessingService = {
       processRange: jest.fn().mockResolvedValue({ status: 'SUCCESS' }),
@@ -88,6 +99,7 @@ describe('AttendanceRecalculationService', () => {
       moduleRef as unknown as ModuleRef,
       attendanceProcessingService as unknown as AttendanceProcessingService,
       attendanceDailySummaryService as unknown as AttendanceDailySummaryService,
+      advisoryLocks as never,
     );
   });
 
@@ -125,7 +137,8 @@ describe('AttendanceRecalculationService', () => {
       employeeId: 7,
       dateFrom: '2026-07-01',
       dateTo: '2026-07-31',
-      status: AttendanceProcessingJobStatusEnum.PROCESSING,
+      status: AttendanceProcessingJobStatusEnum.PENDING,
+      attempts: 0,
       metadata: {
         refresh_mode: AttendanceRefreshModeEnum.FROM_RAW_LOGS,
       },
@@ -140,11 +153,14 @@ describe('AttendanceRecalculationService', () => {
       employee_id: 7,
       device_id: undefined,
       rebuild_summaries: true,
-      force_rebuild_summaries: true,
     });
-    expect(jobRepository.save).toHaveBeenCalledWith(
+    expect(jobRepository.update).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 41,
+        attempts: 1,
+        status: AttendanceProcessingJobStatusEnum.PROCESSING,
+      }),
+      expect.objectContaining({
         status: AttendanceProcessingJobStatusEnum.SUCCESS,
       }),
     );
@@ -157,17 +173,42 @@ describe('AttendanceRecalculationService', () => {
   });
 
   it('rejects duplicate execution when the job is already processing elsewhere', async () => {
-    claimBuilder = createClaimBuilderMock(0);
-    jobRepository.createQueryBuilder.mockReturnValue(claimBuilder);
-    jobRepository.findOne.mockResolvedValue({
-      id: 41,
-      status: AttendanceProcessingJobStatusEnum.PROCESSING,
-    });
+    advisoryLocks.runWithLock.mockResolvedValue({ acquired: false });
 
     await expect(service.executeJob(41)).rejects.toThrow(
       'Recalculation job is already processing',
     );
     expect(attendanceProcessingService.processRange).not.toHaveBeenCalled();
+  });
+
+  it('reclaims an interrupted job under its advisory lock and fences the result by attempt', async () => {
+    jobRepository.findOne.mockResolvedValue({
+      id: 41,
+      companyId: 3,
+      employeeId: 7,
+      dateFrom: '2026-07-01',
+      dateTo: '2026-07-01',
+      status: AttendanceProcessingJobStatusEnum.PROCESSING,
+      attempts: 2,
+      lockManaged: true,
+    });
+    await expect(service.executeJob(41)).resolves.toMatchObject({
+      status: AttendanceProcessingJobStatusEnum.SUCCESS,
+    });
+    expect(advisoryLocks.runWithLock).toHaveBeenCalledWith(
+      'attendance:recalculation:41',
+      expect.any(Function),
+    );
+    expect(jobRepository.update).toHaveBeenCalledWith(
+      {
+        id: 41,
+        attempts: 3,
+        status: AttendanceProcessingJobStatusEnum.PROCESSING,
+      },
+      expect.objectContaining({
+        status: AttendanceProcessingJobStatusEnum.SUCCESS,
+      }),
+    );
   });
 
   it('returns the refreshed job state after async refresh is queued', async () => {
@@ -226,7 +267,6 @@ describe('AttendanceRecalculationService', () => {
       endDate: '2026-07-31',
       employeeId: undefined,
       deviceId: undefined,
-      forceRebuild: true,
     });
     expect(result).toEqual({
       job: null,
@@ -300,7 +340,6 @@ describe('AttendanceRecalculationService', () => {
       employee_id: undefined,
       device_id: undefined,
       rebuild_summaries: true,
-      force_rebuild_summaries: true,
     });
     expect(result.job).toBeNull();
     expect(result.executionResult).toEqual(

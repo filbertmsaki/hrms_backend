@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   ParseIntPipe,
@@ -21,6 +22,7 @@ import { Permissions } from '../../../../common/decorators/permissions.decorator
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { HrAccessService } from '../../../hr/shared/hr-access.service';
 import {
   ApiActionOperation,
   ApiCreateOperation,
@@ -51,6 +53,18 @@ class AccessGroupQueryDto {
   @Min(1)
   @IsOptional()
   device_id?: number;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  door_id?: number;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  employee_id?: number;
 
   @ApiPropertyOptional()
   @Type(() => Number)
@@ -99,7 +113,10 @@ class AccessGroupQueryDto {
 @Controller('access-control/groups')
 @UseGuards(AuthGuard('jwt'), TenantGuard)
 export class AccessGroupsController {
-  constructor(private readonly groupsService: AccessGroupsService) {}
+  constructor(
+    private readonly groupsService: AccessGroupsService,
+    private readonly hrAccess: HrAccessService,
+  ) {}
 
   @Post()
   @UseGuards(PermissionsGuard)
@@ -116,10 +133,18 @@ export class AccessGroupsController {
   @UseGuards(PermissionsGuard)
   @Permissions('access_groups:read')
   @ApiListOperation('Access Group', 'List access groups')
-  findAll(
+  async findAll(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Query() query: AccessGroupQueryDto,
   ) {
+    if (query.employee_id !== undefined) {
+      const allowed = await this.hrAccess.getAccessibleEmployeeIds(req.user);
+      if (allowed !== null && !allowed.includes(query.employee_id)) {
+        throw new ForbiddenException(
+          'You do not have access to the requested employee',
+        );
+      }
+    }
     return this.groupsService.findAll(req.user.companyId!, query);
   }
 
@@ -317,10 +342,13 @@ export class AccessGroupsController {
   listReconciliationOperations(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @Query('employee_id', new ParseIntPipe({ optional: true }))
+    employeeId?: number,
   ) {
     return this.groupsService.listReconciliationOperations(
       req.user.companyId!,
       id,
+      employeeId,
     );
   }
 

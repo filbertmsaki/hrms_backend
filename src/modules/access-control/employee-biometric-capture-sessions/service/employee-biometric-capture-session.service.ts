@@ -30,6 +30,8 @@ import { UpdateBiometricCaptureSessionDto } from '../dto/update-biometric-captur
 import { EmployeeBiometricCaptureSession } from '../entity/employee-biometric-capture-session.entity';
 import { EmployeeBiometricCaptureStatusEnum } from '../enum/employee-biometric-capture-status.enum';
 import { EmployeeBiometricCaptureTypeEnum } from '../enum/employee-biometric-capture-type.enum';
+import { buildAnyCredentialUserVerifyModeCandidates } from '../../../hikvision/helpers/user-verify-mode.helper';
+import { decryptStoredFingerprintTemplate } from '../../../hikvision/helpers/fingerprint-template-crypto.helper';
 
 type FingerprintActor = {
   performedByCompanyUserId?: number;
@@ -548,12 +550,21 @@ export class EmployeeBiometricCaptureSessionService {
       companyId,
       employee.id,
       fingerprintId.value,
+      device.id,
     );
     const metadata = this.toObject(credential.metadata);
     const fingerprint = this.toObject(metadata.fingerprint);
-    const fingerData = this.toSafeString(fingerprint.finger_data ?? '');
+    const fingerData =
+      this.toSafeString(fingerprint.finger_data ?? '') ||
+      // Imported from a reader: the template is kept encrypted.
+      (decryptStoredFingerprintTemplate(
+        this.toObject(metadata.hikvision).encrypted_fingerprint_template,
+      ) ??
+        '');
     if (!fingerData) {
-      throw new BadRequestException('Saved fingerprint is missing fingerData');
+      throw new BadRequestException(
+        'HRMS has no copy of this fingerprint template (it was imported from the reader without one), so it cannot be sent to a reader. If it no longer works, remove it and capture it again.',
+      );
     }
 
     const assignment = await this.findAssignmentOrFail(
@@ -744,6 +755,7 @@ export class EmployeeBiometricCaptureSessionService {
       companyId,
       employee.id,
       fingerprintId.value,
+      device.id,
     );
 
     let responsePayload: Record<string, unknown> | null = null;
@@ -1319,12 +1331,20 @@ export class EmployeeBiometricCaptureSessionService {
     companyId: number,
     employeeId: number,
     fingerprintId: string,
+    deviceId?: number,
   ) {
-    const credential = await this.findFingerprintCredential(
-      companyId,
-      employeeId,
-      fingerprintId,
-    );
+    const credential =
+      (await this.findFingerprintCredential(
+        companyId,
+        employeeId,
+        fingerprintId,
+      )) ??
+      (await this.findImportedFingerprintCredential(
+        companyId,
+        employeeId,
+        fingerprintId,
+        deviceId,
+      ));
 
     if (!credential) {
       throw new NotFoundException('Fingerprint credential not found');
@@ -1439,6 +1459,7 @@ export class EmployeeBiometricCaptureSessionService {
       companyId,
       employee.id,
       fingerprintId.value,
+      device.id,
     );
     const deviceEmployeeNo = await this.resolveDeviceEmployeeNo(
       companyId,
@@ -1512,6 +1533,44 @@ export class EmployeeBiometricCaptureSessionService {
       })
       .orderBy('credential.created_at', 'ASC')
       .getOne();
+  }
+
+  /**
+   * Fingerprints imported from a reader are stored with credential_no
+   * "<fingerprintId>:<cardReaderNo>" and the finger number in fingerprint_id,
+   * so findFingerprintCredential (credential_no only) does not see them.
+   */
+  private async findImportedFingerprintCredential(
+    companyId: number,
+    employeeId: number,
+    fingerprintId: string,
+    deviceId?: number,
+  ) {
+    const query = this.credentialRepository
+      .createQueryBuilder('credential')
+      .where('credential.company_id = :companyId', { companyId })
+      .andWhere('credential.employee_id = :employeeId', { employeeId })
+      .andWhere('credential.credential_type = :type', {
+        type: EmployeeAccessCredentialTypeEnum.FINGERPRINT,
+      })
+      .andWhere('credential.fingerprint_id = :fingerprintId', { fingerprintId })
+      .andWhere('credential.credential_status != :deleted', {
+        deleted: EmployeeAccessCredentialStatusEnum.DELETED,
+      });
+    if (deviceId !== undefined) {
+      // Prefer the reader the action is for.
+      query
+        .addSelect(
+          'CASE WHEN credential.device_id = :deviceId THEN 0 ELSE 1 END',
+          'device_rank',
+        )
+        .setParameter('deviceId', deviceId)
+        .orderBy('device_rank', 'ASC')
+        .addOrderBy('credential.created_at', 'ASC');
+    } else {
+      query.orderBy('credential.created_at', 'ASC');
+    }
+    return query.getOne();
   }
 
   private async countActiveEmployeeFingerprints(
@@ -1612,19 +1671,11 @@ export class EmployeeBiometricCaptureSessionService {
     hasPassword: boolean,
     hasCard: boolean,
   ): string[] {
-    if (hasPassword && hasCard) {
-      return ['fpAndCardAndPw', 'fpAndPw', 'fpAndCard', 'cardOrFpOrPw'];
-    }
-
-    if (hasPassword) {
-      return ['fpAndPw', 'cardOrFpOrPw', 'fpAndCardAndPw'];
-    }
-
-    if (hasCard) {
-      return ['fpAndCard', 'fpOrCard', 'cardOrFpOrPw', 'fp'];
-    }
-
-    return ['fp', 'fpOrCard', 'cardOrFpOrPw'];
+    return buildAnyCredentialUserVerifyModeCandidates(
+      hasPassword,
+      true,
+      hasCard,
+    );
   }
 
   private extractFingerprintSetupStatus(

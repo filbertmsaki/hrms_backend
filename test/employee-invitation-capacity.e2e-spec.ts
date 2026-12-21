@@ -15,6 +15,7 @@ import { CompanyUser } from '../src/modules/companies/entities/company-user.enti
 import { CompanyUserPermission } from '../src/modules/companies/entities/company-user-permission.entity';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
 import { User } from '../src/modules/users/entities/user.entity';
+import { allowStaffingIntake } from '../src/modules/hr/shared/department-staffing';
 import { createE2eApp } from './helpers/create-e2e-app';
 
 describe('Employee invitation position capacity (e2e, real Postgres)', () => {
@@ -230,7 +231,7 @@ describe('Employee invitation position capacity (e2e, real Postgres)', () => {
     );
   });
 
-  it('reserves a seat once and enforces each department independently during simultaneous hiring', async () => {
+  it('allows registration, onboarding and imports while enforcing regular transfers', async () => {
     const [branch] = await dataSource.query<Array<{ id: number }>>(
       "INSERT INTO branches(company_id,name) VALUES($1,'Staffing branch') RETURNING id",
       [companyId],
@@ -244,59 +245,77 @@ describe('Employee invitation position capacity (e2e, real Postgres)', () => {
       'INSERT INTO department_positions(company_id,department_id,position_id,headcount) VALUES ($1,$2,$3,1),($1,$4,$3,1)',
       [companyId, departmentId, position, other.id],
     );
-    const hire = (suffix: string, department: number) =>
+    const hire = (suffix: string, department: number, status = 'active') =>
       dataSource.query<Array<{ id: number }>>(
         `INSERT INTO employees(company_id,employee_no,first_name,last_name,gender,version,hire_date,employment_status,primary_department_id,primary_position_id)
-       VALUES($1,$2,'Test','Hiring','male',1,'2020-01-01','active',$3,$4) RETURNING id`,
-        [companyId, 'SEAT-' + suffix, department, position],
+       VALUES($1,$2,'Test','Hiring','male',1,'2020-01-01',$5,$3,$4) RETURNING id`,
+        [companyId, 'SEAT-' + suffix, department, position, status],
       );
     await dataSource.query(
       `UPDATE companies SET metadata=jsonb_set(COALESCE(metadata::jsonb,'{}'::jsonb),'{enforce_staffing_limit}','true')::json WHERE id=$1`,
       [companyId],
     );
     try {
-      const race = await Promise.allSettled([
-        hire('a', departmentId),
-        hire('b', departmentId),
-      ]);
-      expect(race.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-      const failure = race.find((r) => r.status === 'rejected');
-      expect(failure?.reason).toMatchObject({
-        driverError: { constraint: 'ck_department_staffing_limit' },
+      await hire('registered', departmentId);
+      const [onboardingEmployee] = await hire(
+        'onboarding',
+        departmentId,
+        'onboarding',
+      );
+      await dataSource.transaction(async (manager) => {
+        await allowStaffingIntake(manager);
+        await manager.query(
+          "UPDATE employees SET employment_status='active' WHERE id=$1",
+          [onboardingEmployee.id],
+        );
       });
-      const [seat] = await hire('c', other.id);
+
+      const [transferringEmployee] = await hire('transfer', other.id);
       await expect(
         dataSource.query(
           'UPDATE employees SET primary_department_id=$1 WHERE id=$2',
-          [departmentId, seat.id],
+          [departmentId, transferringEmployee.id],
         ),
       ).rejects.toMatchObject({
         driverError: { constraint: 'ck_department_staffing_limit' },
       });
-      await dataSource.query(
-        "UPDATE employees SET employment_status='terminated' WHERE id=$1",
-        [seat.id],
-      );
+      await dataSource.transaction(async (manager) => {
+        await allowStaffingIntake(manager);
+        await manager.query(
+          'UPDATE employees SET primary_department_id=$1 WHERE id=$2',
+          [departmentId, transferringEmployee.id],
+        );
+      });
+
       await dataSource.query(
         `INSERT INTO employee_invitations(company_id,token_hash,first_name,last_name,gender,email,phone,
         primary_branch_id,primary_department_id,primary_position_id,employment_type,status,email_delivery_status,sms_delivery_status,expires_at)
         VALUES($1,$2,'Test','Pending','male','reservation@example.invalid','+255712345123',$3,$4,$5,'full_time','pending','queued','skipped',now()+interval '1 day')`,
-        [companyId, 'reservation-' + companyId, branch.id, other.id, position],
+        [
+          companyId,
+          'reservation-' + companyId,
+          branch.id,
+          departmentId,
+          position,
+        ],
       );
-      await expect(hire('blocked', other.id)).rejects.toMatchObject({
+      expect(await capacity(position)).toMatchObject({
+        filled: 3,
+        pending_invitations: 1,
+        available: 0,
+        will_overfill: true,
+        enforced: false,
+      });
+
+      const [anotherEmployee] = await hire('manual-transfer', other.id);
+      await expect(
+        dataSource.query(
+          'UPDATE employees SET primary_department_id=$1 WHERE id=$2',
+          [departmentId, anotherEmployee.id],
+        ),
+      ).rejects.toMatchObject({
         driverError: { constraint: 'ck_department_staffing_limit' },
       });
-      await dataSource.transaction(async (manager) => {
-        await manager.query(
-          "UPDATE employee_invitations SET status='accepted' WHERE company_id=$1 AND token_hash=$2",
-          [companyId, 'reservation-' + companyId],
-        );
-        await manager.query(
-          "UPDATE employees SET employment_status='active' WHERE id=$1",
-          [seat.id],
-        );
-      });
-      expect((await capacity(position)).enforced).toBe(true);
     } finally {
       await dataSource.query(
         `UPDATE companies SET metadata=(COALESCE(metadata::jsonb,'{}'::jsonb)-'enforce_staffing_limit')::json WHERE id=$1`,

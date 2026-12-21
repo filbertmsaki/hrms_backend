@@ -11,6 +11,7 @@ import {
 } from '../../hr/payroll/payroll.enums';
 import type { StatutoryEligibilityRules } from '../../hr/payroll/entities/statutory.entities';
 import type { SalaryComponentCalculationConfig } from '../../hr/payroll/entities/salary-component.entity';
+import type { PayrollReportGroup } from '../../hr/payroll/entities/payroll-run.entity';
 
 /*
  * Tanzania Mainland payroll configuration examples (Payroll → Setup).
@@ -168,14 +169,13 @@ export type ComponentSeed = {
   code: string;
   name: string;
   category: Category;
+  reportGroup?: PayrollReportGroup;
   calculationMethod: Calc;
   calculationBase?: SalaryComponentBaseEnum;
   defaultPercentage?: string;
   calculationConfig?: SalaryComponentCalculationConfig;
   frequency?: SalaryComponentFrequencyEnum;
   statutorySchemeCode?: string;
-  /** Earnings only: excluded from PAYE/pension/SDL/WCF, with the legal basis. */
-  statutoryExemption?: string;
   allowEmployeeOverride?: boolean;
   prorate?: boolean;
   /** Locked statutory treatment (Basic Salary and statutory components). */
@@ -236,6 +236,7 @@ export const COMPONENT_SEEDS: ComponentSeed[] = [
   },
   {
     code: 'ACTING',
+    reportGroup: 'ACTING',
     name: 'Acting Allowance',
     category: Category.EARNING,
     calculationMethod: Calc.FIXED_AMOUNT,
@@ -268,7 +269,16 @@ export const COMPONENT_SEEDS: ComponentSeed[] = [
   },
   {
     code: 'ARREARS',
+    reportGroup: 'ARREARS',
     name: 'Salary Arrears',
+    category: Category.EARNING,
+    calculationMethod: Calc.CALCULATED,
+    frequency: SalaryComponentFrequencyEnum.ONE_OFF,
+  },
+  {
+    code: 'ATTENDANCE_REFUND',
+    reportGroup: 'ARREARS',
+    name: 'Attendance deduction refund',
     category: Category.EARNING,
     calculationMethod: Calc.CALCULATED,
     frequency: SalaryComponentFrequencyEnum.ONE_OFF,
@@ -278,8 +288,6 @@ export const COMPONENT_SEEDS: ComponentSeed[] = [
     name: 'Per Diem',
     category: Category.EARNING,
     calculationMethod: Calc.DAILY_RATE,
-    statutoryExemption:
-      'Subsistence for authorized business travel, paid as a reimbursement of expenses and not as an employment emolument. Confirm the treatment with TRA before activating payroll.',
   },
   {
     code: 'LEAVE_ALLOWANCE',
@@ -288,7 +296,20 @@ export const COMPONENT_SEEDS: ComponentSeed[] = [
     calculationMethod: Calc.POLICY_BASED,
     frequency: SalaryComponentFrequencyEnum.ANNUAL,
   },
+  {
+    code: 'LEAVE_ENCASHMENT',
+    name: 'Leave encashment',
+    category: Category.EARNING,
+    calculationMethod: Calc.VARIABLE,
+    frequency: SalaryComponentFrequencyEnum.ONE_OFF,
+  },
   // Employee deductions
+  {
+    code: 'UNPAID_LEAVE',
+    name: 'Unpaid time adjustment',
+    category: Category.DEDUCTION,
+    calculationMethod: Calc.POLICY_BASED,
+  },
   {
     code: 'PAYE',
     name: 'Income Tax',
@@ -331,12 +352,14 @@ export const COMPONENT_SEEDS: ComponentSeed[] = [
   },
   {
     code: 'STAFF_LOAN',
+    reportGroup: 'LOAN',
     name: 'Staff Loan',
     category: Category.DEDUCTION,
     calculationMethod: Calc.INSTALMENT,
   },
   {
     code: 'ADVANCE',
+    reportGroup: 'ADVANCE',
     name: 'Salary Advance',
     category: Category.DEDUCTION,
     calculationMethod: Calc.INSTALMENT,
@@ -571,10 +594,13 @@ export const ACCOUNTING_MAPPING_SEEDS: Record<string, [string, string]> = {
   ACTING: ['ALLOWANCE_EXPENSE', 'SALARY_PAYABLE'],
   PER_DIEM: ['ALLOWANCE_EXPENSE', 'SALARY_PAYABLE'],
   LEAVE_ALLOWANCE: ['ALLOWANCE_EXPENSE', 'SALARY_PAYABLE'],
+  LEAVE_ENCASHMENT: ['ALLOWANCE_EXPENSE', 'SALARY_PAYABLE'],
+  UNPAID_LEAVE: ['SALARY_PAYABLE', 'SALARY_EXPENSE'],
   OVERTIME: ['SALARY_EXPENSE', 'SALARY_PAYABLE'],
   BONUS: ['SALARY_EXPENSE', 'SALARY_PAYABLE'],
   COMMISSION: ['SALARY_EXPENSE', 'SALARY_PAYABLE'],
   ARREARS: ['SALARY_EXPENSE', 'SALARY_PAYABLE'],
+  ATTENDANCE_REFUND: ['SALARY_EXPENSE', 'SALARY_PAYABLE'],
   PAYE: ['SALARY_PAYABLE', 'PAYE_PAYABLE'],
   NSSF_EE: ['SALARY_PAYABLE', 'NSSF_PAYABLE'],
   PSSSF_EE: ['SALARY_PAYABLE', 'PSSSF_PAYABLE'],

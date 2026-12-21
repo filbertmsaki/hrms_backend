@@ -73,6 +73,11 @@ import { LeaveBalanceQueryDto } from './dtos/leave-balance-query.dto';
 import { LeaveBalanceTransactionQueryDto } from './dtos/leave-balance-transaction-query.dto';
 import { LeavePolicyQueryDto } from './dtos/leave-policy-query.dto';
 import { LeaveRequestQueryDto } from './dtos/leave-request-query.dto';
+import {
+  ExtendApprovedLeaveDto,
+  RecordLeaveReturnDto,
+  ReassignLeaveApprovalDto,
+} from './dtos/record-leave-return.dto';
 import { LeaveTeamCalendarQueryDto } from './dtos/leave-team-calendar-query.dto';
 import { LeaveTypeQueryDto } from './dtos/leave-type-query.dto';
 import { LeaveWorkflowQueryDto } from './dtos/leave-workflow-query.dto';
@@ -184,6 +189,19 @@ export class LeaveController {
       id,
       dto,
       req.user,
+    );
+  }
+
+  @Get('encashments/:id/payroll-periods')
+  @UseGuards(PermissionsGuard)
+  @PermissionsAny('leave_balances:manage', 'leave_balances:adjust-manually')
+  listLeaveEncashmentPayrollPeriods(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.leaveService.listLeaveEncashmentPayrollPeriods(
+      req.user.companyId!,
+      id,
     );
   }
 
@@ -1217,6 +1235,56 @@ export class LeaveController {
     @Body() dto: EndLeaveEarlyDto,
   ) {
     return this.leaveService.endLeaveEarly(
+      req.user.companyId!,
+      id,
+      dto,
+      req.user,
+    );
+  }
+
+  @Post('requests/:id/extensions')
+  @UseGuards(PermissionsGuard)
+  @Permissions('leave_requests:create')
+  proposeLeaveExtension(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ExtendApprovedLeaveDto,
+  ) {
+    return this.leaveService.proposeLeaveExtension(
+      req.user.companyId!,
+      id,
+      dto,
+      req.user,
+    );
+  }
+
+  @Post('requests/:id/approvals/:approvalId/reassign')
+  @UseGuards(PermissionsGuard)
+  @Permissions('leave_requests:reassign')
+  reassignLeaveApproval(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Param('approvalId', ParseIntPipe) approvalId: number,
+    @Body() dto: ReassignLeaveApprovalDto,
+  ) {
+    return this.leaveService.reassignLeaveApproval(
+      req.user.companyId!,
+      id,
+      approvalId,
+      dto,
+      req.user,
+    );
+  }
+
+  @Post('requests/:id/return-to-work')
+  @UseGuards(PermissionsGuard)
+  @Permissions('leave_requests:record-return')
+  recordLeaveReturn(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RecordLeaveReturnDto,
+  ) {
+    return this.leaveService.recordLeaveReturn(
       req.user.companyId!,
       id,
       dto,

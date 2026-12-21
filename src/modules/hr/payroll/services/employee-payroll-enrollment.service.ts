@@ -9,22 +9,25 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
+  employeeBranchPayrollJurisdiction,
+  usesBranchPayrollJurisdiction,
+} from './payroll-paye-jurisdiction';
+import {
   DataSource,
   EntityManager,
   In,
+  LessThanOrEqual,
+  MoreThanOrEqual,
   QueryFailedError,
   Repository,
   SelectQueryBuilder,
 } from 'typeorm';
-import {
-  looksMasked,
-  maskAccountNumber,
-} from '../../../../common/crypto/field-encryption';
+import { maskAccountNumber } from '../../../../common/crypto/field-encryption';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
-import { activeRoleAssignmentSql } from '../../../../common/utils/access-grants.util';
+import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
 import { hasPermission } from '../../../../common/utils/permission.util';
+import { CompaniesService } from '../../../companies/companies.service';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
-import { CompanyUserRole } from '../../../companies/entities/company-user-role.entity';
 import { NotificationCategoryEnum } from '../../../notifications/enums/notification-category.enum';
 import { NotificationPriorityEnum } from '../../../notifications/enums/notification-priority.enum';
 import { NotificationTypeEnum } from '../../../notifications/enums/notification-type.enum';
@@ -35,16 +38,18 @@ import {
   EmployeeCompensationVersionStatusEnum,
 } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { EmployeeBankAccount } from '../../employees/entities/employee-bank-account.entity';
-import { EmployeeIdentification } from '../../employees/entities/employee-identification.entity';
 import { Employee } from '../../employees/entities/employee.entity';
+import {
+  employeePayrollNumber,
+  resolveEmployeePayrollAssignment,
+  resolveEmployeePayrollData,
+  selectEmployeePayrollBank,
+} from '../../employees/employee-payroll-source';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
-import { IdentificationTypeEnum } from '../../employees/enums/identification-type.enum';
-import { Position } from '../../positions/entities/position.entity';
 import { HrAccessService } from '../../shared/hr-access.service';
 import {
   BulkCreateEnrollmentsDto,
   EnrollmentListQueryDto,
-  EnrollmentProfileDto,
   SaveEnrollmentDto,
 } from '../dto/enrollment.dto';
 import {
@@ -57,14 +62,19 @@ import {
   PayrollApprovalLevel,
   PayrollApprovalWorkflow,
 } from '../entities/payroll-approval.entities';
-import { PayrollCalendar } from '../entities/payroll-calendar.entities';
 import {
-  EnrollmentInputMembership,
+  PayrollCalendar,
+  PayrollPeriod,
+} from '../entities/payroll-calendar.entities';
+import {
   EnrollmentInputs,
   PayrollEnrollmentInputs,
 } from '../entities/payroll-enrollment-inputs.entity';
 import { PayrollSettings } from '../entities/payroll-settings.entity';
-import { SalaryGrade } from '../entities/salary-grade.entity';
+import {
+  loadEmployeeGradeContext,
+  loadGradeCatalog,
+} from './payroll-grade-timeline';
 import { SalaryStructure } from '../entities/salary-structure.entities';
 import { StatutoryScheme } from '../entities/statutory.entities';
 import {
@@ -77,11 +87,12 @@ import {
   StatutorySchemeTypeEnum,
 } from '../payroll.enums';
 import {
-  ApprovalActor,
-  actorMatchesLevel,
   approvalBlockReason,
+  approvalProblems,
+  allowsOwnEnrollmentApproval,
   buildApprovalSteps,
   currentRoundDecisions,
+  eligibleEnrollmentApprovers,
   nextLevel,
   orderedLevels,
 } from './enrollment-approval';
@@ -91,12 +102,16 @@ import {
   EnrollmentReadinessService,
 } from './enrollment-readiness.service';
 import { toValidationSummary } from './enrollment-validation';
+import {
+  enrollmentContractWarnings,
+  PayrollContractWarning,
+  refreshStoredContractCheck,
+} from './payroll-contract-warning';
 import { PayrollMoney } from './payroll-money.util';
 import { countPayrollEmployerHeadcount } from './payroll-employer-headcount';
-import { approvalProblems } from './payroll-setup-status.service';
+import { loadActiveApprovalMembers } from './payroll-setup-status.service';
 import {
   assertExpectedVersion,
-  dayBefore,
   isoDay,
   payrollBusinessDate,
 } from './payroll-setup.helpers';
@@ -104,8 +119,19 @@ import {
   buildSalaryBreakdown,
   fitSalaryOverridesToStructure,
 } from './salary-breakdown';
-import { SalaryStructureResolver } from './salary-structures.service';
+import { loadApprovedPayeReliefs } from './paye-approved-inputs';
+import { earningsRounding } from './payroll-period-settings';
+import {
+  SalaryStructureResolver,
+  loadSalaryStructureEmploymentTypes,
+  structureEligibilityProblem,
+} from './salary-structures.service';
 import { StatutoryConfigurationService } from './statutory-configuration.service';
+import {
+  loadStudentLoanLimits,
+  studentLoanMembershipIds,
+} from './payroll-student-loan-statements';
+import { payrollSelfApprovalAllowed } from './payroll-self-approval';
 
 const READ = 'payroll:profiles-read';
 const WRITE = 'payroll:profiles';
@@ -175,6 +201,7 @@ type SaveValues = Pick<
   | 'paymentMethod'
   | 'bankAccountId'
   | 'costCenter'
+  | 'costCenterOverride'
   | 'notes'
 >;
 
@@ -225,6 +252,7 @@ export class EmployeePayrollEnrollmentService {
     private readonly structureResolver: SalaryStructureResolver,
     private readonly statutoryService: StatutoryConfigurationService,
     private readonly notificationsService: NotificationsService,
+    private readonly companiesService: CompaniesService,
     private readonly readiness: EnrollmentReadinessService,
     @InjectRepository(EmployeePayrollEnrollment)
     private readonly repository: Repository<EmployeePayrollEnrollment>,
@@ -233,17 +261,60 @@ export class EmployeePayrollEnrollmentService {
   /* ---------- Reads ---------- */
 
   async forEmployee(actor: AuthenticatedUser, employeeId: number) {
+    const { active, pending } = await this.employeeEnrollmentWorkspace(
+      actor,
+      employeeId,
+    );
+    return pending ?? active;
+  }
+
+  async employeeEnrollmentWorkspace(
+    actor: AuthenticatedUser,
+    employeeId: number,
+  ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     await this.assertEmployeeInScope(actor, employeeId);
     const rows = await this.summaryQuery(companyId)
       .andWhere('enrollment.employeeId = :employeeId', { employeeId })
       .andWhere('enrollment.status IN (:...statuses)', {
-        statuses: [...IN_PROGRESS, Status.ACTIVE],
+        statuses: [...IN_PROGRESS, Status.ACTIVE, Status.ENDED],
       })
       .orderBy('enrollment.id', 'DESC')
       .getMany();
-    const current = rows.find((row) => row.status !== Status.ACTIVE) ?? rows[0];
-    return current ? (await this.toSummaries(companyId, [current]))[0] : null;
+    const ended = rows.find((row) => row.status === Status.ENDED);
+    const summaries = await this.toSummaries(
+      companyId,
+      rows.filter((row) => row.status !== Status.ENDED || row.id === ended?.id),
+    );
+    return {
+      active: summaries.find((row) => row.status === Status.ACTIVE) ?? null,
+      pending:
+        summaries.find(
+          (row) => row.status !== Status.ACTIVE && row.status !== Status.ENDED,
+        ) ?? null,
+      ended: summaries.find((row) => row.status === Status.ENDED) ?? null,
+    };
+  }
+
+  async employeeEnrollmentHistory(
+    actor: AuthenticatedUser,
+    employeeId: number,
+    page: number,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    await this.assertEmployeeInScope(actor, employeeId);
+    const pageSize = 20;
+    const [rows, total] = await this.summaryQuery(companyId)
+      .andWhere('enrollment.employeeId = :employeeId', { employeeId })
+      .orderBy('enrollment.id', 'DESC')
+      .skip((page - 1) * pageSize)
+      .take(pageSize)
+      .getManyAndCount();
+    return {
+      entries: await this.toSummaries(companyId, rows),
+      pageSize,
+      total,
+    };
   }
 
   async employeeOptions(
@@ -275,27 +346,23 @@ export class EmployeePayrollEnrollmentService {
     if (!employee) throw new NotFoundException('Employee not found.');
     return {
       employee: toEnrollmentEmployee(employee),
-      compensationOptions: salaries
-        .filter((item) =>
-          coversDate(item.effectiveFrom, item.effectiveTo, date),
-        )
-        .map(
-          ({
-            id,
-            baseSalary,
-            currency,
-            effectiveFrom,
-            effectiveTo,
-            salaryStructureCode,
-          }) => ({
-            id,
-            baseSalary,
-            currency,
-            effectiveFrom,
-            effectiveTo,
-            salaryStructureCode,
-          }),
-        ),
+      compensationOptions: enrollmentSalaryOptions(salaries, date).map(
+        ({
+          id,
+          baseSalary,
+          currency,
+          effectiveFrom,
+          effectiveTo,
+          salaryStructureCode,
+        }) => ({
+          id,
+          baseSalary,
+          currency,
+          effectiveFrom,
+          effectiveTo,
+          salaryStructureCode,
+        }),
+      ),
       bankAccounts: banks
         .filter(
           (item) =>
@@ -313,14 +380,17 @@ export class EmployeePayrollEnrollmentService {
     };
   }
 
-  async preview(actor: AuthenticatedUser, id: number) {
+  async preview(actor: AuthenticatedUser, id: number, asOf?: string) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const row = await this.repository.findOneBy({ id, companyId });
     if (!row) throw new NotFoundException('Enrollment not found.');
     const scoped =
       hasPermission(actor.permissions, READ) ||
-      hasPermission(actor.permissions, WRITE)
-        ? await this.hrAccessService.getAccessibleEmployeeIds(actor)
+      hasPermission(actor.permissions, WRITE) ||
+      hasPermission(actor.permissions, 'payroll:activate')
+        ? await this.hrAccessService.getAccessibleEmployeeIds(
+            narrowActorToPermissions(actor, [READ, WRITE, 'payroll:activate']),
+          )
         : [];
     if (
       scoped !== null &&
@@ -330,10 +400,57 @@ export class EmployeePayrollEnrollmentService {
       throw new ForbiddenException(
         'You do not have permission to preview this enrollment.',
       );
+    const previewPeriod =
+      asOf !== undefined &&
+      (row.status === Status.ACTIVE || row.status === Status.ENDED);
+    const parsedDate = asOf && new Date(`${asOf}T00:00:00Z`);
+    if (
+      asOf !== undefined &&
+      (typeof asOf !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(asOf) ||
+        !parsedDate ||
+        !Number.isFinite(parsedDate.getTime()) ||
+        parsedDate.toISOString().slice(0, 10) !== asOf ||
+        !coversDate(row.effectiveFrom, row.effectiveTo, asOf) ||
+        (!previewPeriod && asOf !== row.effectiveFrom))
+    ) {
+      throw new BadRequestException(
+        'Choose a date covered by this enrollment.',
+      );
+    }
+    let previewDate = asOf;
+    if (previewPeriod && asOf) {
+      const manager = this.dataSource.manager;
+      const [period, employee] = await Promise.all([
+        manager.getRepository(PayrollPeriod).findOneBy({
+          companyId,
+          calendarId: row.calendarId,
+          startDate: LessThanOrEqual(asOf),
+          endDate: MoreThanOrEqual(asOf),
+        }),
+        manager
+          .getRepository(Employee)
+          .findOneByOrFail({ company_id: companyId, id: row.employeeId }),
+      ]);
+      if (!period)
+        throw new BadRequestException(
+          'Choose a date in a pay period on this employee’s calendar.',
+        );
+      row.employee = employee;
+      previewDate = [period.endDate, row.effectiveTo, employee.exit_date]
+        .filter((date): date is string => Boolean(date))
+        .sort()[0];
+      if (previewDate < period.startDate)
+        throw new BadRequestException(
+          'This enrollment has no payable dates in the selected period.',
+        );
+    }
     const { validation } = await this.readiness.evaluate(
       actor,
       this.dataSource.manager,
       row,
+      previewDate,
+      { previewPeriod },
     );
     return validation;
   }
@@ -441,13 +558,10 @@ export class EmployeePayrollEnrollmentService {
   /** Pending enrollments whose current level the actor may decide. */
   async myApprovals(actor: AuthenticatedUser) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
-    const levels = await this.loadLevels(this.dataSource.manager, companyId);
-    const approver = await this.approvalActor(
-      this.dataSource.manager,
-      companyId,
-      actor,
-    );
-    if (!approver.companyUserId) return [];
+    const companyUserId = actor.companyMembershipId ?? null;
+    if (!companyUserId) return [];
+    const manager = this.dataSource.manager;
+    const levels = await this.loadLevels(manager, companyId);
     const rows = await this.summaryQuery(companyId)
       .andWhere('enrollment.status = :status', {
         status: Status.PENDING_APPROVAL,
@@ -456,24 +570,38 @@ export class EmployeePayrollEnrollmentService {
       .addOrderBy('enrollment.id', 'ASC')
       .getMany();
     if (!rows.length) return [];
-    const decisions = await this.dataSource
-      .getRepository(EmployeePayrollEnrollmentApproval)
-      .find({
+    const pending = rows.flatMap((row) => {
+      const level = (row.approvalLevels ?? levels).find(
+        (item) => item.levelOrder === row.currentLevelOrder,
+      );
+      return level ? [{ row, level }] : [];
+    });
+    const [decisions, activeMembers, allowSelfApproval] = await Promise.all([
+      manager.getRepository(EmployeePayrollEnrollmentApproval).find({
         where: { companyId, enrollmentId: In(rows.map((row) => row.id)) },
         order: { decidedAt: 'ASC', id: 'ASC' },
-      });
-    const mine = rows.filter(
-      (row) =>
-        approvalBlockReason({
-          enrollment: row,
-          level:
-            (row.approvalLevels ?? levels).find(
-              (level) => level.levelOrder === row.currentLevelOrder,
-            ) ?? null,
-          decisions: decisions.filter((item) => item.enrollmentId === row.id),
-          actor: approver,
-        }) === null,
-    );
+      }),
+      loadActiveApprovalMembers(
+        manager,
+        companyId,
+        pending.map(({ level }) => level),
+      ),
+      payrollSelfApprovalAllowed(manager, companyId),
+    ]);
+    const mine = pending
+      .filter(
+        ({ row, level }) =>
+          approvalBlockReason({
+            enrollment: row,
+            level,
+            decisions: decisions.filter((item) => item.enrollmentId === row.id),
+            companyUserId,
+            activeApprovers: activeMembers.get(level),
+            allowSelfApproval,
+            beneficiaryCompanyUserId: row.employee.company_user_id,
+          }) === null,
+      )
+      .map(({ row }) => row);
     return this.toSummaries(companyId, mine, levels);
   }
 
@@ -492,8 +620,9 @@ export class EmployeePayrollEnrollmentService {
       hasPermission(actor.permissions, READ) ||
       hasPermission(actor.permissions, WRITE);
     if (canRead) {
-      const employeeIds =
-        await this.hrAccessService.getAccessibleEmployeeIds(actor);
+      const employeeIds = await this.hrAccessService.getAccessibleEmployeeIds(
+        narrowActorToPermissions(actor, [READ, WRITE]),
+      );
       if (employeeIds === null || employeeIds.includes(enrollment.employeeId))
         return this.buildDetail(actor, id);
     }
@@ -515,6 +644,16 @@ export class EmployeePayrollEnrollmentService {
     await this.assertEmployeeInScope(actor, dto.employee_id);
     const saved = await this.createOne(actor, companyId, dto);
     return this.buildDetail(actor, saved.id);
+  }
+
+  async createAutomaticDraft(actor: AuthenticatedUser, dto: SaveEnrollmentDto) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    if (!dto.employee_id || !dto.effective_from)
+      throw new BadRequestException(
+        'Automatic enrollment needs an employee and an effective date.',
+      );
+    await this.assertEmployeeInScope(actor, dto.employee_id);
+    return this.createOne(actor, companyId, dto, true);
   }
 
   /** Creates DRAFT enrollments with defaults; skips employees that can't be enrolled. */
@@ -665,11 +804,8 @@ export class EmployeePayrollEnrollmentService {
         });
         await this.stageInputs(manager, companyId, employee, enrollment, {});
       }
-      const { validation, fingerprint } = await this.readiness.evaluate(
-        actor,
-        manager,
-        enrollment,
-      );
+      const { validation, fingerprint, contractWarning } =
+        await this.readiness.evaluate(actor, manager, enrollment);
       if (!validation.ready)
         throw new BadRequestException({
           message:
@@ -687,27 +823,44 @@ export class EmployeePayrollEnrollmentService {
       enrollment.updatedByCompanyUserId = actor.companyMembershipId ?? null;
       enrollment.rejectionReason = null;
       const levels = await this.loadLevels(manager, companyId);
-      const availability = await approvalProblems(manager, companyId, levels, [
-        enrollment.createdByCompanyUserId,
-        enrollment.submittedByCompanyUserId,
-      ]);
-      if (availability.length)
+      const [settings, beneficiaryCompanyUserId, activeMembers] =
+        await Promise.all([
+          manager.getRepository(PayrollSettings).findOneBy({ companyId }),
+          this.beneficiaryCompanyUserId(
+            manager,
+            companyId,
+            enrollment.employeeId,
+          ),
+          loadActiveApprovalMembers(manager, companyId, levels),
+        ]);
+      const allowSelfApproval = settings?.allowSelfApproval === true;
+      const candidates = eligibleEnrollmentApprovers(activeMembers, {
+        enrollment,
+        beneficiaryCompanyUserId,
+        allowSelfApproval,
+      });
+      const availability = approvalProblems(candidates, allowSelfApproval);
+      if (
+        availability.length &&
+        !hasPermission(actor.permissions, 'payroll:workflow-override')
+      )
         throw new BadRequestException(
-          `The preparer cannot review their enrollment. ${availability.join(' ')}`,
+          `The enrollment needs eligible approvers. ${availability.join(' ')}`,
         );
       enrollment.approvalFingerprint = fingerprint;
       enrollment.approvalLevels = levels;
       enrollment.validationSummary = toValidationSummary(validation);
       const repository = manager.getRepository(EmployeePayrollEnrollment);
       if (!levels.length) {
-        const settings = await manager
-          .getRepository(PayrollSettings)
-          .findOneBy({ companyId });
-        if (settings?.payrollApprovalRequired !== false)
-          throw new BadRequestException(
-            'Configure the required enrollment approval workflow.',
+        if (
+          beneficiaryCompanyUserId !== null &&
+          beneficiaryCompanyUserId === actor.companyMembershipId
+        )
+          throw new ForbiddenException(
+            'A different person must submit your payroll enrollment when submission automatically approves it.',
           );
         enrollment.status = this.approvedStatus(enrollment.effectiveFrom);
+        enrollment.uatOwnApprovalCompanyUserId = null;
         enrollment.approvedAt = enrollment.submittedAt;
         enrollment.currentLevelOrder = null;
         const saved = await repository.save(enrollment);
@@ -722,7 +875,9 @@ export class EmployeePayrollEnrollmentService {
             note: 'No active enrollment approval workflow; approved on submission.',
           }),
         );
-        await this.audit(manager, actor, saved, 'auto_approved', before);
+        await this.audit(manager, actor, saved, 'auto_approved', before, {
+          ...(contractWarning && { contract_warning: contractWarning }),
+        });
         return { saved, notifyLevel: null };
       }
       const first = orderedLevels(levels)[0];
@@ -737,8 +892,9 @@ export class EmployeePayrollEnrollmentService {
         simulated_gross: validation.preview?.grossPay ?? null,
         simulated_net: validation.preview?.netPay ?? null,
         simulated_employer_cost: validation.preview?.employerCost ?? null,
+        ...(contractWarning && { contract_warning: contractWarning }),
       });
-      return { saved, notifyLevel: first };
+      return { saved, notifyLevel: first, recipients: candidates.get(first) };
     });
     if (result.notifyLevel)
       void this.notifyApprovers(
@@ -746,6 +902,7 @@ export class EmployeePayrollEnrollmentService {
         actor,
         result.saved,
         result.notifyLevel,
+        result.recipients,
       );
     return this.buildDetail(actor, id);
   }
@@ -787,38 +944,68 @@ export class EmployeePayrollEnrollmentService {
     return this.buildDetail(actor, id);
   }
 
-  async approve(actor: AuthenticatedUser, id: number, note?: string | null) {
+  async approve(
+    actor: AuthenticatedUser,
+    id: number,
+    note?: string | null,
+    overrideVersion?: number,
+  ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const overriding = overrideVersion !== undefined;
+    if (overriding) {
+      if (!hasPermission(actor.permissions, 'payroll:workflow-override'))
+        throw new ForbiddenException(
+          'Payroll workflow override permission is required.',
+        );
+      if (!note?.trim() || note.trim().length > 2000)
+        throw new BadRequestException(
+          'Enter a reason for the override (up to 2000 characters).',
+        );
+      note = note.trim();
+      await this.assertEnrollmentInScope(actor, companyId, id);
+    }
+    const decision = overriding
+      ? EnrollmentApprovalDecisionEnum.OVERRIDDEN
+      : EnrollmentApprovalDecisionEnum.APPROVED;
     const result = await this.dataSource.transaction(async (manager) => {
-      const { enrollment, level, levels, decisions } =
-        await this.lockForDecision(manager, companyId, actor, id);
-      const { validation, fingerprint } = await this.readiness.evaluate(
-        actor,
-        manager,
+      const {
         enrollment,
-      );
-      if (!validation.ready || fingerprint !== enrollment.approvalFingerprint)
+        level,
+        levels,
+        decisions,
+        allowSelfApproval,
+        beneficiaryCompanyUserId,
+      } = await this.lockForDecision(manager, companyId, actor, id, decision);
+      if (overriding)
+        assertExpectedVersion(enrollment, overrideVersion, 'The enrollment');
+      const { validation, fingerprint, contractWarning, matchesApproval } =
+        await this.readiness.evaluate(actor, manager, enrollment);
+      if (!validation.ready || !matchesApproval(enrollment.approvalFingerprint))
         throw new ConflictException({
           message:
             'Payroll inputs changed after submission. Return or withdraw the enrollment and submit it for fresh approvals.',
           validation,
         });
-      const availability = await approvalProblems(
+      const remaining = await loadActiveApprovalMembers(
         manager,
         companyId,
         levels.filter((item) => item.levelOrder > level.levelOrder),
-        [
-          enrollment.createdByCompanyUserId,
-          enrollment.submittedByCompanyUserId,
+      );
+      const candidates = eligibleEnrollmentApprovers(remaining, {
+        enrollment,
+        beneficiaryCompanyUserId,
+        allowSelfApproval,
+        previousApprovers: new Set([
           actor.companyMembershipId ?? null,
           ...currentRoundDecisions(decisions, enrollment.submittedAt).map(
             (item) => item.decidedByCompanyUserId,
           ),
-        ],
-      );
-      if (availability.length)
+        ]),
+      });
+      const availability = approvalProblems(candidates, allowSelfApproval);
+      if (availability.length && !overriding)
         throw new ConflictException(
-          `This decision would leave a later stage without an independent approver. ${availability.join(' ')}`,
+          `This decision would leave a later stage without an eligible approver. ${availability.join(' ')}`,
         );
       const before = { ...enrollment };
       await this.recordDecision(
@@ -826,7 +1013,7 @@ export class EmployeePayrollEnrollmentService {
         actor,
         enrollment,
         level,
-        EnrollmentApprovalDecisionEnum.APPROVED,
+        decision,
         note ?? null,
       );
       const next = nextLevel(levels, level.levelOrder);
@@ -834,23 +1021,51 @@ export class EmployeePayrollEnrollmentService {
         enrollment.currentLevelOrder = next.levelOrder;
       } else {
         enrollment.status = this.approvedStatus(enrollment.effectiveFrom);
+        enrollment.uatOwnApprovalCompanyUserId = null;
         enrollment.currentLevelOrder = null;
         enrollment.approvedAt = new Date();
       }
       enrollment.updatedByCompanyUserId = actor.companyMembershipId ?? null;
+      enrollment.approvalFingerprint = fingerprint;
+      enrollment.validationSummary = toValidationSummary(validation);
       const saved = await manager
         .getRepository(EmployeePayrollEnrollment)
         .save(enrollment);
-      await this.audit(manager, actor, saved, 'approved', before, {
-        level_order: level.levelOrder,
-        level_name: level.name,
-        note: note ?? null,
-        final: !next,
-      });
-      return { saved, next };
+      await this.audit(
+        manager,
+        actor,
+        saved,
+        overriding ? 'stage_overridden' : 'approved',
+        before,
+        {
+          level_order: level.levelOrder,
+          level_name: level.name,
+          note: note ?? null,
+          final: !next,
+          ...(overriding && {
+            assignment: level,
+            submission_fingerprint: fingerprint,
+          }),
+          ...(actor.companyMembershipId === beneficiaryCompanyUserId && {
+            uat_own_enrollment_approval_exception_used: true,
+          }),
+          ...(contractWarning && { contract_warning: contractWarning }),
+        },
+      );
+      return {
+        saved,
+        next,
+        recipients: next ? candidates.get(next) : undefined,
+      };
     });
     if (result.next)
-      void this.notifyApprovers(companyId, actor, result.saved, result.next);
+      void this.notifyApprovers(
+        companyId,
+        actor,
+        result.saved,
+        result.next,
+        result.recipients,
+      );
     else
       void this.notifyPreparer(
         companyId,
@@ -872,12 +1087,16 @@ export class EmployeePayrollEnrollmentService {
     const cleanReason = reason?.trim();
     if (!cleanReason)
       throw new BadRequestException('A reason is required to reject.');
+    const decision = returned
+      ? EnrollmentApprovalDecisionEnum.RETURNED
+      : EnrollmentApprovalDecisionEnum.REJECTED;
     const saved = await this.dataSource.transaction(async (manager) => {
       const { enrollment, level } = await this.lockForDecision(
         manager,
         companyId,
         actor,
         id,
+        decision,
       );
       const before = { ...enrollment };
       await this.recordDecision(
@@ -885,9 +1104,7 @@ export class EmployeePayrollEnrollmentService {
         actor,
         enrollment,
         level,
-        returned
-          ? EnrollmentApprovalDecisionEnum.RETURNED
-          : EnrollmentApprovalDecisionEnum.REJECTED,
+        decision,
         cleanReason,
       );
       enrollment.status = returned ? Status.RETURNED : Status.REJECTED;
@@ -936,6 +1153,7 @@ export class EmployeePayrollEnrollmentService {
         );
       const before = { ...row };
       row.status = Status.CANCELLED;
+      row.uatOwnApprovalCompanyUserId = null;
       row.currentLevelOrder = null;
       row.endReason = reason;
       row.updatedByCompanyUserId = actor.companyMembershipId ?? null;
@@ -979,22 +1197,24 @@ export class EmployeePayrollEnrollmentService {
     levels?: LevelWithLabel[],
   ) {
     if (!rows.length) return [];
-    const [workflowLevels, currency, profiles] = await Promise.all([
-      levels ?? this.loadLevels(this.dataSource.manager, companyId),
-      this.companyCurrency(companyId),
-      this.dataSource.getRepository(EmployeePayrollProfile).find({
-        where: {
-          companyId,
-          employeeId: In([...new Set(rows.map((row) => row.employeeId))]),
-        },
-        select: {
-          id: true,
-          employeeId: true,
-          payrollHold: true,
-          payrollHoldReason: true,
-        },
-      }),
-    ]);
+    const [workflowLevels, currency, profiles, contractWarnings] =
+      await Promise.all([
+        levels ?? this.loadLevels(this.dataSource.manager, companyId),
+        this.companyCurrency(companyId),
+        this.dataSource.getRepository(EmployeePayrollProfile).find({
+          where: {
+            companyId,
+            employeeId: In([...new Set(rows.map((row) => row.employeeId))]),
+          },
+          select: {
+            id: true,
+            employeeId: true,
+            payrollHold: true,
+            payrollHoldReason: true,
+          },
+        }),
+        enrollmentContractWarnings(this.dataSource.manager, companyId, rows),
+      ]);
     const holds = new Map(
       profiles.map((profile) => [profile.employeeId, profile]),
     );
@@ -1004,6 +1224,7 @@ export class EmployeePayrollEnrollmentService {
         row.approvalLevels ?? workflowLevels,
         currency,
         holds.get(row.employeeId) ?? null,
+        contractWarnings.get(row.id) ?? null,
       ),
     );
   }
@@ -1016,63 +1237,54 @@ export class EmployeePayrollEnrollmentService {
       .getOne();
     if (!enrollment) throw new NotFoundException('Enrollment not found.');
     const manager = this.dataSource.manager;
-    const [levels, decisions, approver, currency] = await Promise.all([
-      enrollment.approvalLevels ?? this.loadLevels(manager, companyId),
-      manager.getRepository(EmployeePayrollEnrollmentApproval).find({
-        where: { companyId, enrollmentId: enrollment.id },
-        order: { decidedAt: 'ASC', id: 'ASC' },
-      }),
-      this.approvalActor(manager, companyId, actor),
-      this.companyCurrency(companyId),
-    ]);
-    const [bankAccount, liveProfile, liveMemberships, staged] =
+    const [levels, decisions, allowSelfApproval, currency, contractWarnings] =
       await Promise.all([
-        enrollment.bankAccountId
-          ? manager.getRepository(EmployeeBankAccount).findOneBy({
-              id: enrollment.bankAccountId,
-              employee_id: enrollment.employeeId,
-            })
-          : null,
-        manager.getRepository(EmployeePayrollProfile).findOneBy({
-          companyId,
-          employeeId: enrollment.employeeId,
+        enrollment.approvalLevels ?? this.loadLevels(manager, companyId),
+        manager.getRepository(EmployeePayrollEnrollmentApproval).find({
+          where: { companyId, enrollmentId: enrollment.id },
+          order: { decidedAt: 'ASC', id: 'ASC' },
         }),
+        payrollSelfApprovalAllowed(manager, companyId),
+        this.companyCurrency(companyId),
+        enrollmentContractWarnings(manager, companyId, [enrollment]),
+      ]);
+    const level =
+      levels.find((item) => item.levelOrder === enrollment.currentLevelOrder) ??
+      null;
+    const [source, assignment, liveProfile, staged, activeMembers] =
+      await Promise.all([
+        resolveEmployeePayrollData(
+          manager,
+          enrollment.employee,
+          enrollment.effectiveFrom,
+        ),
+        resolveEmployeePayrollAssignment(
+          manager,
+          enrollment.employee,
+          enrollment.effectiveFrom,
+        ),
         manager
-          .getRepository(EmployeeStatutoryMembership)
-          .createQueryBuilder('membership')
-          .where('membership.companyId = :companyId', { companyId })
-          .andWhere('membership.employeeId = :employeeId', {
-            employeeId: enrollment.employeeId,
-          })
-          .andWhere(
-            '(membership.effectiveTo IS NULL OR membership.effectiveTo >= :onDate)',
-            { onDate: enrollment.effectiveFrom },
-          )
-          .orderBy('membership.schemeCode', 'ASC')
-          .addOrderBy('membership.effectiveFrom', 'ASC')
-          .getMany(),
+          .getRepository(EmployeePayrollProfile)
+          .findOneBy({ companyId, employeeId: enrollment.employeeId }),
         manager
           .getRepository(PayrollEnrollmentInputs)
           .findOneBy({ enrollmentId: enrollment.id }),
+        loadActiveApprovalMembers(manager, companyId, level ? [level] : []),
       ]);
-    const profile = staged
-      ? {
-          ...staged.payload.profile,
-          id: liveProfile?.id ?? null,
-          payrollHold: liveProfile?.payrollHold ?? false,
-          payrollHoldReason: liveProfile?.payrollHoldReason ?? null,
-        }
-      : liveProfile;
-    const memberships = staged
-      ? staged.payload.memberships.map((item, index) => ({
-          ...item,
-          id: -(index + 1),
-        }))
-      : liveMemberships.map((item) => ({
-          ...item,
-          verificationReference: null,
-          exceptionReference: null,
-        }));
+    const { tax, taxId, memberships } = source;
+    const bank =
+      enrollment.paymentMethod === BANK_TRANSFER
+        ? selectEmployeePayrollBank(
+            source.accounts,
+            enrollment.compensationVersion?.currency ?? currency,
+          )
+        : null;
+    const bankAccount = bank
+      ? await manager
+          .getRepository(EmployeeBankAccount)
+          .findOneBy({ id: bank.id, employee_id: enrollment.employeeId })
+      : null;
+    const payrollNumber = employeePayrollNumber(enrollment.employee);
     const schemes = memberships.length
       ? await manager.getRepository(StatutoryScheme).find({
           where: {
@@ -1086,12 +1298,16 @@ export class EmployeePayrollEnrollmentService {
         .map((item) => item.decidedByCompanyUserId)
         .filter((value): value is number => typeof value === 'number'),
     );
-    const level =
-      levels.find((item) => item.levelOrder === enrollment.currentLevelOrder) ??
-      null;
     const canApprove =
-      approvalBlockReason({ enrollment, level, decisions, actor: approver }) ===
-      null;
+      approvalBlockReason({
+        enrollment,
+        level,
+        decisions,
+        companyUserId: actor.companyMembershipId ?? null,
+        activeApprovers: level ? activeMembers.get(level) : undefined,
+        allowSelfApproval,
+        beneficiaryCompanyUserId: enrollment.employee.company_user_id,
+      }) === null;
     const steps = buildApprovalSteps({ enrollment, levels, decisions }).map(
       (step) => ({
         levelOrder: step.levelOrder,
@@ -1110,11 +1326,35 @@ export class EmployeePayrollEnrollmentService {
           : null,
       }),
     );
+    const effectiveGrade = (
+      await loadEmployeeGradeContext(
+        manager,
+        enrollment.employee,
+        await loadGradeCatalog(manager, companyId),
+      )
+    ).on(enrollment.effectiveFrom, undefined, enrollment.gradeCode).grade;
     return {
-      ...toEnrollmentSummary(enrollment, levels, currency, profile),
-      gradeCode: enrollment.gradeCode,
+      ...toEnrollmentSummary(
+        enrollment,
+        levels,
+        currency,
+        liveProfile,
+        contractWarnings.get(id) ?? null,
+      ),
+      gradeCode: effectiveGrade?.code ?? null,
+      gradeBand: effectiveGrade && {
+        minimumAmount: effectiveGrade.minimumAmount,
+        maximumAmount: effectiveGrade.maximumAmount,
+        currency: effectiveGrade.currency,
+        versionNumber: effectiveGrade.versionNumber,
+      },
+      salaryStepNumber:
+        enrollment.compensationVersion?.salaryStepNumber ?? null,
       paymentMethod: enrollment.paymentMethod,
-      costCenter: enrollment.costCenter,
+      costCenter: enrollment.costCenterOverride
+        ? enrollment.costCenter
+        : assignment.costCenter,
+      costCenterOverride: enrollment.costCenterOverride,
       payrollGroup: staged?.payload.payrollGroup ?? null,
       expenseAllocations: staged?.payload.expenseAllocations ?? [],
       deductions: staged?.payload.deductions ?? [],
@@ -1133,19 +1373,17 @@ export class EmployeePayrollEnrollmentService {
             accountCurrency: bankAccount.account_currency,
           }
         : null,
-      profile: profile
-        ? {
-            id: profile.id,
-            payrollNumber: profile.payrollNumber,
-            taxpayerIdentificationNumber: maskAccountNumber(
-              profile.taxpayerIdentificationNumber,
-            ),
-            taxResidencyCode: profile.taxResidencyCode,
-            employmentTaxCategory: profile.employmentTaxCategory,
-            payrollHold: profile.payrollHold,
-            payrollHoldReason: profile.payrollHoldReason,
-          }
-        : null,
+      profile: {
+        id: liveProfile?.id ?? null,
+        payrollNumber,
+        taxpayerIdentificationNumber: maskAccountNumber(
+          taxId?.identification_number,
+        ),
+        taxResidencyCode: tax?.taxResidencyCode ?? null,
+        employmentTaxCategory: tax?.employmentTaxCategory ?? null,
+        payrollHold: liveProfile?.payrollHold ?? false,
+        payrollHoldReason: liveProfile?.payrollHoldReason ?? null,
+      },
       memberships: memberships.map((item) => ({
         id: item.id,
         schemeCode: item.schemeCode,
@@ -1155,15 +1393,17 @@ export class EmployeePayrollEnrollmentService {
         membershipNumber: maskAccountNumber(item.membershipNumber),
         effectiveFrom: item.effectiveFrom,
         effectiveTo: item.effectiveTo,
-        verificationReference: item.verificationReference,
-        exceptionReference: item.exceptionReference,
+        verificationReference: item.verifiedAt
+          ? item.verificationReference
+          : null,
+        exceptionReference: item.verifiedAt ? item.exceptionReference : null,
       })),
       salary: {
         compensationVersionId: enrollment.compensationVersionId,
         baseSalary: enrollment.compensationVersion?.baseSalary ?? null,
         breakdown: await this.salaryBreakdown(
           enrollment,
-          profile,
+          tax ?? null,
           memberships,
           schemes,
         ),
@@ -1179,10 +1419,23 @@ export class EmployeePayrollEnrollmentService {
         decidedAt: item.decidedAt,
       })),
       canApprove,
+      canOverride: Boolean(
+        enrollment.status === Status.PENDING_APPROVAL &&
+        level &&
+        actor.companyMembershipId &&
+        actor.companyMembershipId !== enrollment.employee.company_user_id &&
+        hasPermission(actor.permissions, 'payroll:workflow-override'),
+      ),
+      canReject:
+        canApprove &&
+        actor.companyMembershipId !== enrollment.employee.company_user_id,
       canEdit:
         EDITABLE.includes(enrollment.status) &&
         hasPermission(actor.permissions, WRITE),
-      validationSummary: enrollment.validationSummary,
+      validationSummary: refreshStoredContractCheck(
+        enrollment.validationSummary,
+        contractWarnings.get(id) ?? null,
+      ),
     };
   }
 
@@ -1192,9 +1445,25 @@ export class EmployeePayrollEnrollmentService {
     actor: AuthenticatedUser,
     companyId: number,
     dto: SaveEnrollmentDto,
+    automatic = false,
   ) {
     try {
       return await this.dataSource.transaction(async (manager) => {
+        if (automatic) {
+          const settings = await manager
+            .getRepository(PayrollSettings)
+            .findOne({
+              where: { companyId },
+              lock: { mode: 'pessimistic_read' },
+            });
+          if (
+            !settings?.automaticEmployeeEnrollment ||
+            settings.automaticEnrollmentPreparerId !== actor.companyMembershipId
+          )
+            throw new ConflictException(
+              'Automatic payroll enrollment is inactive.',
+            );
+        }
         const employee = await manager.getRepository(Employee).findOne({
           where: { id: dto.employee_id!, company_id: companyId },
           lock: { mode: 'pessimistic_write' },
@@ -1205,6 +1474,13 @@ export class EmployeePayrollEnrollmentService {
             `Only active or onboarding employees can be enrolled (${fullName(employee)} is ${employee.employment_status}).`,
           );
         const repository = manager.getRepository(EmployeePayrollEnrollment);
+        if (
+          automatic &&
+          (await repository.existsBy({ companyId, employeeId: employee.id }))
+        )
+          throw new ConflictException(
+            'Automatic enrollment only prepares first-time payroll enrollment.',
+          );
         const open = await repository.findOne({
           where: {
             companyId,
@@ -1241,7 +1517,10 @@ export class EmployeePayrollEnrollmentService {
           saved,
           dto,
         );
-        await this.audit(manager, actor, saved, 'created', null, related);
+        await this.audit(manager, actor, saved, 'created', null, {
+          ...related,
+          ...(automatic && { automatic: true }),
+        });
         return saved;
       });
     } catch (error) {
@@ -1282,15 +1561,37 @@ export class EmployeePayrollEnrollmentService {
         );
       if (
         !APPROVED_COMPENSATION.includes(compensation.status) ||
-        !coversDate(
-          compensation.effectiveFrom,
-          compensation.effectiveTo,
-          effectiveFrom,
+        !(
+          coversDate(
+            compensation.effectiveFrom,
+            compensation.effectiveTo,
+            effectiveFrom,
+          ) ||
+          (compensation.effectiveFrom > effectiveFrom &&
+            compensation.effectiveFrom.slice(0, 7) ===
+              effectiveFrom.slice(0, 7))
         )
       )
         throw new BadRequestException(
-          'Choose an approved salary that covers the payroll start date.',
+          'Choose an approved salary effective on the payroll start date or later in the same period.',
         );
+      if (compensation.effectiveFrom > effectiveFrom) {
+        const approvedOptions = enrollmentSalaryOptions(
+          await manager.getRepository(EmployeeCompensationVersion).find({
+            where: {
+              companyId,
+              employeeId: employee.id,
+              status: In(APPROVED_COMPENSATION),
+            },
+            order: { effectiveFrom: 'DESC', id: 'DESC' },
+          }),
+          effectiveFrom,
+        );
+        if (!approvedOptions.some((option) => option.id === compensation?.id))
+          throw new BadRequestException(
+            'Choose the first approved salary applicable to the payroll period.',
+          );
+      }
     } else if (dto.compensation_version_id === null) {
       compensation = null;
     } else if (
@@ -1306,7 +1607,7 @@ export class EmployeePayrollEnrollmentService {
           })
         : null;
     } else {
-      compensation = pickCompensation(
+      const options = enrollmentSalaryOptions(
         await manager.getRepository(EmployeeCompensationVersion).find({
           where: {
             companyId,
@@ -1317,14 +1618,27 @@ export class EmployeePayrollEnrollmentService {
         }),
         effectiveFrom,
       );
+      compensation = options[0] ?? null;
     }
 
+    const approvedStructureCode = compensation?.salaryStructureCode
+      ?.trim()
+      .toUpperCase();
+    if (
+      dto.salary_structure_code &&
+      approvedStructureCode &&
+      dto.salary_structure_code !== approvedStructureCode
+    ) {
+      throw new BadRequestException(
+        'Change the salary structure through a salary revision before updating enrollment.',
+      );
+    }
     const salaryStructureCode =
+      approvedStructureCode ??
       dto.salary_structure_code ??
       (dto.compensation_version_id
         ? null
         : existing?.salaryStructureCode || null) ??
-      compensation?.salaryStructureCode?.trim().toUpperCase() ??
       '';
     if (
       salaryStructureCode &&
@@ -1337,39 +1651,43 @@ export class EmployeePayrollEnrollmentService {
         `Salary structure ${salaryStructureCode} does not exist.`,
       );
 
-    let gradeCode: string | null;
-    if (dto.grade_code !== undefined) {
-      gradeCode = dto.grade_code;
-      if (
-        gradeCode &&
-        !(await manager
-          .getRepository(SalaryGrade)
-          .existsBy({ companyId, code: gradeCode }))
-      )
-        throw new BadRequestException(
-          `Salary grade ${gradeCode} does not exist.`,
-        );
-    } else if (
-      existing &&
-      existing.salaryStructureCode === salaryStructureCode
-    ) {
-      gradeCode = existing.gradeCode;
-    } else {
-      const position = employee.primary_position_id
-        ? await manager.getRepository(Position).findOne({
-            where: { id: employee.primary_position_id, company_id: companyId },
-            relations: { payroll_salary_grade: true },
-          })
-        : null;
-      gradeCode =
-        position?.payroll_salary_grade?.code ??
-        (await this.structureGradeCode(
-          manager,
+    const assignment = await resolveEmployeePayrollAssignment(
+      manager,
+      employee,
+      effectiveFrom,
+    );
+    const resolved = salaryStructureCode
+      ? await this.structureResolver.resolve(
           companyId,
           salaryStructureCode,
           effectiveFrom,
-        ));
+          manager,
+        )
+      : null;
+    if (resolved) {
+      const employmentTypes = resolved.structure.eligibleEmploymentType
+        ? await loadSalaryStructureEmploymentTypes(manager, employee)
+        : null;
+      const problem = structureEligibilityProblem(
+        resolved.structure,
+        employmentTypes?.on(effectiveFrom) ?? employee.employment_type,
+        assignment.position?.id ?? null,
+        employmentTypes?.matches(
+          effectiveFrom,
+          resolved.structure.eligibleEmploymentType,
+        ),
+      );
+      if (problem) throw new BadRequestException(problem);
     }
+    const gradeCode =
+      (
+        await loadEmployeeGradeContext(
+          manager,
+          employee,
+          await loadGradeCatalog(manager, companyId),
+        )
+      ).on(effectiveFrom, resolved?.structure.salaryGradeId).grade?.code ??
+      null;
 
     const paymentMethod =
       dto.payment_method ??
@@ -1381,62 +1699,13 @@ export class EmployeePayrollEnrollmentService {
       )?.paymentMethod ??
       PayrollPaymentMethodEnum.BANK_TRANSFER;
 
-    let bankAccountId: number | null;
-    if (dto.bank_account_id !== undefined) {
-      bankAccountId = dto.bank_account_id;
-      if (
-        bankAccountId &&
-        !(await manager
-          .getRepository(EmployeeBankAccount)
-          .existsBy({ id: bankAccountId, employee_id: employee.id }))
-      )
-        throw new BadRequestException(
-          'The selected bank account does not belong to this employee.',
-        );
-    } else if (existing) {
-      bankAccountId = existing.bankAccountId;
-    } else {
-      bankAccountId =
-        paymentMethod === BANK_TRANSFER
-          ? await this.defaultBankAccount(
-              manager,
-              companyId,
-              employee.id,
-              effectiveFrom,
-            )
-          : null;
-    }
-
-    let costCenter: string | null;
-    if (dto.cost_center !== undefined) costCenter = dto.cost_center ?? null;
-    else if (existing) costCenter = existing.costCenter;
-    else {
-      const centers = manager.getRepository(CostCenter);
-      const assigned = employee.cost_center_id
-        ? await centers.findOneBy({
-            id: employee.cost_center_id,
-            company_id: companyId,
-            status: 'active',
-          })
-        : null;
-      const departmental = employee.primary_department_id
-        ? await centers.find({
-            where: {
-              company_id: companyId,
-              department_id: employee.primary_department_id,
-              status: 'active',
-            },
-            order: { code: 'ASC' },
-          })
-        : [];
-      const scoped = departmental.filter(
-        (item) =>
-          item.branch_id === employee.primary_branch_id ||
-          item.branch_id === null,
-      );
-      costCenter =
-        assigned?.code ?? (scoped.length === 1 ? scoped[0].code : null);
-    }
+    const costCenterOverride =
+      dto.cost_center !== undefined
+        ? !!dto.cost_center
+        : (existing?.costCenterOverride ?? false);
+    const costCenter = costCenterOverride
+      ? (dto.cost_center ?? existing?.costCenter ?? null)
+      : null;
     if (
       costCenter &&
       !(await manager.getRepository(CostCenter).existsBy({
@@ -1454,7 +1723,8 @@ export class EmployeePayrollEnrollmentService {
       compensationVersionId: compensation?.id ?? null,
       gradeCode,
       paymentMethod,
-      bankAccountId,
+      bankAccountId: null,
+      costCenterOverride,
       costCenter: costCenter?.slice(0, 60) ?? null,
       notes:
         dto.notes !== undefined
@@ -1473,9 +1743,6 @@ export class EmployeePayrollEnrollmentService {
   ) {
     const repository = manager.getRepository(PayrollEnrollmentInputs);
     const staged = await repository.findOneBy({ enrollmentId: enrollment.id });
-    const live = await manager
-      .getRepository(EmployeePayrollProfile)
-      .findOneBy({ companyId, employeeId: employee.id });
     const active = staged
       ? null
       : await manager.getRepository(EmployeePayrollEnrollment).findOneBy({
@@ -1488,50 +1755,6 @@ export class EmployeePayrollEnrollmentService {
       : null;
     const prior = staged?.payload ?? inherited?.payload;
     const inputs: EnrollmentInputs = {
-      profile: {
-        payrollNumber:
-          dto.profile?.payroll_number?.trim() ??
-          prior?.profile.payrollNumber ??
-          live?.payrollNumber ??
-          employee.employee_no,
-        taxpayerIdentificationNumber:
-          staged && prior
-            ? prior.profile.taxpayerIdentificationNumber
-            : (live?.taxpayerIdentificationNumber ?? null),
-        taxResidencyCode:
-          dto.profile?.tax_residency_code ??
-          prior?.profile.taxResidencyCode ??
-          live?.taxResidencyCode ??
-          'RESIDENT',
-        employmentTaxCategory:
-          dto.profile?.employment_tax_category ??
-          prior?.profile.employmentTaxCategory ??
-          live?.employmentTaxCategory ??
-          'PRIMARY_EMPLOYMENT',
-      },
-      memberships:
-        prior?.memberships ??
-        (
-          await manager.getRepository(EmployeeStatutoryMembership).findBy({
-            companyId,
-            employeeId: employee.id,
-          })
-        )
-          .filter((item) =>
-            coversDate(
-              item.effectiveFrom,
-              item.effectiveTo,
-              enrollment.effectiveFrom,
-            ),
-          )
-          .map((item) => ({
-            schemeCode: item.schemeCode,
-            membershipNumber: item.membershipNumber,
-            effectiveFrom: item.effectiveFrom,
-            effectiveTo: item.effectiveTo,
-            verificationReference: null,
-            exceptionReference: null,
-          })),
       payrollGroup:
         dto.payroll_group === undefined
           ? (prior?.payrollGroup ?? employee.employment_type ?? null)
@@ -1539,84 +1762,6 @@ export class EmployeePayrollEnrollmentService {
       expenseAllocations: prior?.expenseAllocations ?? [],
       deductions: prior?.deductions ?? [],
     };
-    const candidateTin = dto.profile?.taxpayer_identification_number;
-    if (candidateTin !== undefined && !looksMasked(candidateTin))
-      inputs.profile.taxpayerIdentificationNumber = await this.checkedTin(
-        manager,
-        companyId,
-        employee.id,
-        candidateTin,
-      );
-    else if (!staged && !inputs.profile.taxpayerIdentificationNumber) {
-      const ids = await manager.getRepository(EmployeeIdentification).find({
-        where: {
-          employee_id: employee.id,
-          identification_type: IdentificationTypeEnum.TAX_ID,
-          is_verified: true,
-        },
-        order: { is_primary: 'DESC', id: 'DESC' },
-      });
-      inputs.profile.taxpayerIdentificationNumber =
-        ids.find((item) =>
-          coversDate(
-            item.issue_date,
-            item.expiry_date,
-            enrollment.effectiveFrom,
-          ),
-        )?.identification_number ?? null;
-    }
-    if (dto.memberships) {
-      const codes = dto.memberships.map((item) => item.scheme_code);
-      if (new Set(codes).size !== codes.length)
-        throw new BadRequestException('List each statutory scheme once.');
-      const known = codes.length
-        ? await manager
-            .getRepository(StatutoryScheme)
-            .countBy({ companyId, code: In(codes) })
-        : 0;
-      if (known !== codes.length)
-        throw new BadRequestException(
-          'Select statutory schemes from company setup.',
-        );
-      inputs.memberships = dto.memberships.map((item) => {
-        const existing = inputs.memberships.find(
-          (old) => old.schemeCode === item.scheme_code,
-        );
-        const number =
-          item.membership_number === undefined ||
-          looksMasked(item.membership_number)
-            ? (existing?.membershipNumber ?? null)
-            : item.membership_number;
-        const effectiveFrom =
-          item.effective_from ??
-          existing?.effectiveFrom ??
-          enrollment.effectiveFrom;
-        const effectiveTo =
-          item.effective_to === undefined
-            ? (existing?.effectiveTo ?? null)
-            : item.effective_to;
-        if (effectiveTo && effectiveTo < effectiveFrom)
-          throw new BadRequestException(
-            `${item.scheme_code} membership ends before it starts.`,
-          );
-        return {
-          schemeCode: item.scheme_code,
-          membershipNumber: number,
-          effectiveFrom,
-          effectiveTo,
-          verificationReference:
-            item.verification_reference === undefined
-              ? number === existing?.membershipNumber
-                ? (existing?.verificationReference ?? null)
-                : null
-              : item.verification_reference,
-          exceptionReference:
-            item.exception_reference === undefined
-              ? (existing?.exceptionReference ?? null)
-              : item.exception_reference,
-        };
-      });
-    }
     if (dto.expense_allocations) {
       const allocations = dto.expense_allocations;
       const centers = allocations.map((item) => item.cost_center);
@@ -1685,9 +1830,6 @@ export class EmployeePayrollEnrollmentService {
       repository.create({ enrollmentId: enrollment.id, payload: inputs }),
     );
     return {
-      staged_membership_schemes: inputs.memberships.map(
-        (item) => item.schemeCode,
-      ),
       staged_deductions: inputs.deductions.map((item) => item.componentCode),
     };
   }
@@ -1698,34 +1840,14 @@ export class EmployeePayrollEnrollmentService {
     actor?: AuthenticatedUser,
   ) {
     const { companyId, employeeId } = enrollment;
-    const staged = await manager
-      .getRepository(PayrollEnrollmentInputs)
-      .findOneBy({ enrollmentId: enrollment.id });
-    if (!staged) return;
     const employee = await manager
       .getRepository(Employee)
       .findOneByOrFail({ id: employeeId, company_id: companyId });
-    const { profile, memberships } = staged.payload;
-    await this.saveProfile(manager, actor, companyId, employee, enrollment, {
-      payroll_number: profile.payrollNumber,
-      taxpayer_identification_number: profile.taxpayerIdentificationNumber,
-      tax_residency_code: profile.taxResidencyCode,
-      employment_tax_category: profile.employmentTaxCategory,
-    });
-    await this.replaceMemberships(
-      manager,
-      actor,
-      companyId,
-      employeeId,
-      enrollment.effectiveFrom,
-      memberships,
-    );
+    await this.saveProfile(manager, actor, companyId, employee, enrollment);
   }
 
   /**
-   * Creates the payroll profile when the employee has none (payroll number =
-   * employee number, payroll not yet enabled: phase 3 enables it on
-   * activation) and applies the given profile fields.
+   * Publishes the payroll settings for the activated assignment.
    */
   private async saveProfile(
     manager: EntityManager,
@@ -1733,28 +1855,24 @@ export class EmployeePayrollEnrollmentService {
     companyId: number,
     employee: Employee,
     enrollment: EmployeePayrollEnrollment,
-    input: EnrollmentProfileDto | undefined,
-  ): Promise<'created' | 'updated' | null> {
+  ): Promise<'created' | 'updated'> {
     const repository = manager.getRepository(EmployeePayrollProfile);
     const existing = await repository.findOne({
       where: { companyId, employeeId: employee.id },
       lock: { mode: 'pessimistic_write' },
     });
-    if (existing && !input) return null;
     const before = existing ? profileAuditValues(existing) : null;
+    const calendar = await manager
+      .getRepository(PayrollCalendar)
+      .findOneByOrFail({ companyId, id: enrollment.calendarId });
     const profile =
       existing ??
       repository.create({
         companyId,
         employeeId: employee.id,
-        payrollNumber: employee.employee_no,
-        taxpayerIdentificationNumber: null,
-        taxResidencyCode: 'RESIDENT',
-        employmentTaxCategory: 'PRIMARY_EMPLOYMENT',
         paymentMethod: enrollment.paymentMethod,
-        primaryBankAccountId: enrollment.bankAccountId,
         currency: await this.companyCurrency(companyId, manager),
-        payFrequency: 'MONTHLY',
+        payFrequency: calendar.frequency,
         payrollEnabled: false,
         payrollHold: false,
         payrollHoldReason: null,
@@ -1762,45 +1880,12 @@ export class EmployeePayrollEnrollmentService {
         effectiveTo: null,
         createdByCompanyUserId: actor?.companyMembershipId ?? null,
       });
-    if (input?.payroll_number !== undefined)
-      profile.payrollNumber = input.payroll_number;
-    if (!profile.payrollNumber?.trim())
-      profile.payrollNumber = employee.employee_no;
-    profile.payrollNumber = profile.payrollNumber.trim();
-    if (
-      input?.taxpayer_identification_number !== undefined &&
-      !looksMasked(input.taxpayer_identification_number)
-    )
-      profile.taxpayerIdentificationNumber = await this.checkedTin(
-        manager,
-        companyId,
-        employee.id,
-        input.taxpayer_identification_number,
-      );
-    if (input?.tax_residency_code)
-      profile.taxResidencyCode = input.tax_residency_code;
-    if (input?.employment_tax_category)
-      profile.employmentTaxCategory = input.employment_tax_category;
     profile.updatedByCompanyUserId = actor?.companyMembershipId ?? null;
     profile.payrollEnabled = true;
     profile.paymentMethod = enrollment.paymentMethod;
-    profile.primaryBankAccountId = enrollment.bankAccountId;
+    profile.payFrequency = calendar.frequency;
     profile.effectiveFrom = enrollment.effectiveFrom;
 
-    const taken = await repository
-      .createQueryBuilder('profile')
-      .where('profile.companyId = :companyId', { companyId })
-      .andWhere('profile.employeeId <> :employeeId', {
-        employeeId: employee.id,
-      })
-      .andWhere('lower(trim(profile.payrollNumber)) = lower(:payrollNumber)', {
-        payrollNumber: profile.payrollNumber,
-      })
-      .getExists();
-    if (taken)
-      throw new ConflictException(
-        `Payroll number ${profile.payrollNumber} is already used by another employee.`,
-      );
     const saved = await repository.save(profile);
     await this.auditService.log(
       {
@@ -1820,139 +1905,6 @@ export class EmployeePayrollEnrollmentService {
     return existing ? 'updated' : 'created';
   }
 
-  /** TIN rules of the payroll profile: 9 digits, unique in the company. */
-  private async checkedTin(
-    manager: EntityManager,
-    companyId: number,
-    employeeId: number,
-    value: string | null | undefined,
-  ) {
-    const tin = value?.trim();
-    if (!tin) return null;
-    const digits = tin.replace(/[^0-9]/g, '');
-    if (digits.length !== 9 || !/^[0-9\s-]+$/.test(tin))
-      throw new BadRequestException('TIN must contain 9 digits.');
-    const onProfile = await manager
-      .getRepository(EmployeePayrollProfile)
-      .createQueryBuilder('profile')
-      .where('profile.companyId = :companyId', { companyId })
-      .andWhere('profile.employeeId <> :employeeId', { employeeId })
-      .andWhere(
-        "regexp_replace(profile.taxpayerIdentificationNumber, '[^0-9]', '', 'g') = :tin",
-        { tin: digits },
-      )
-      .getExists();
-    const onIdentification =
-      !onProfile &&
-      (await manager
-        .getRepository(EmployeeIdentification)
-        .createQueryBuilder('identification')
-        .innerJoin(
-          Employee,
-          'employee',
-          'employee.id = identification.employee_id',
-        )
-        .where('employee.company_id = :companyId', { companyId })
-        .andWhere('identification.employee_id <> :employeeId', { employeeId })
-        .andWhere('identification.identification_type = :type', {
-          type: IdentificationTypeEnum.TAX_ID,
-        })
-        .andWhere(
-          "identification.identification_number NOT LIKE '[ARCHIVED_IDENTIFICATION]%'",
-        )
-        .andWhere(
-          "regexp_replace(identification.identification_number, '[^0-9]', '', 'g') = :tin",
-          { tin: digits },
-        )
-        .getExists());
-    if (onProfile || onIdentification)
-      throw new ConflictException(
-        'TIN belongs to another employee in this company.',
-      );
-    return tin;
-  }
-
-  /** Publish membership changes on their effective dates, retaining ended rows. */
-  private async replaceMemberships(
-    manager: EntityManager,
-    actor: AuthenticatedUser | undefined,
-    companyId: number,
-    employeeId: number,
-    effectiveFrom: string,
-    items: EnrollmentInputMembership[],
-  ) {
-    const repository = manager.getRepository(EmployeeStatutoryMembership);
-    const existing = await repository.find({
-      where: { companyId, employeeId },
-      lock: { mode: 'pessimistic_write' },
-    });
-    const old = existing.filter(
-      (item) => !item.effectiveTo || item.effectiveTo >= effectiveFrom,
-    );
-    const before = old.map(membershipAuditValues);
-    const next = items
-      .filter((item) => !item.effectiveTo || item.effectiveTo >= effectiveFrom)
-      .map((item) => ({
-        ...item,
-        effectiveFrom:
-          item.effectiveFrom < effectiveFrom
-            ? effectiveFrom
-            : item.effectiveFrom,
-      }));
-    const actorId = actor?.companyMembershipId ?? null;
-    for (const record of old) {
-      const keepAtDate = next.some(
-        (item) =>
-          item.schemeCode === record.schemeCode &&
-          item.effectiveFrom === record.effectiveFrom,
-      );
-      if (keepAtDate) continue;
-      if (record.effectiveFrom >= effectiveFrom) {
-        await repository.delete({ id: record.id });
-      } else {
-        record.effectiveTo = dayBefore(effectiveFrom);
-        record.updatedByCompanyUserId = actorId;
-        await repository.save(record);
-      }
-    }
-    const after: ReturnType<typeof membershipAuditValues>[] = [];
-    for (const item of next) {
-      const same = old.find(
-        (record) =>
-          record.schemeCode === item.schemeCode &&
-          record.effectiveFrom === item.effectiveFrom,
-      );
-      const row =
-        same ??
-        repository.create({
-          companyId,
-          employeeId,
-          schemeCode: item.schemeCode,
-          effectiveFrom: item.effectiveFrom,
-        });
-      row.effectiveTo = item.effectiveTo;
-      row.membershipNumber = item.membershipNumber;
-      row.updatedByCompanyUserId = actorId;
-      after.push(membershipAuditValues(await repository.save(row)));
-    }
-    await this.auditService.log(
-      {
-        actor,
-        companyId,
-        action: 'payroll.enrollment.memberships_replaced',
-        entityType: 'EMPLOYEE_STATUTORY_MEMBERSHIP',
-        entityId: employeeId,
-        summary: {
-          employee_id: employeeId,
-          scheme_codes: next.map((item) => item.schemeCode),
-        },
-        beforeValues: { memberships: before },
-        afterValues: { memberships: after },
-      },
-      manager,
-    );
-  }
-
   /* ---------- Internals: approval ---------- */
 
   private async lockForDecision(
@@ -1960,6 +1912,7 @@ export class EmployeePayrollEnrollmentService {
     companyId: number,
     actor: AuthenticatedUser,
     id: number,
+    decision = EnrollmentApprovalDecisionEnum.APPROVED,
   ) {
     const enrollment = await this.lock(manager, companyId, id);
     if (enrollment.status !== Status.PENDING_APPROVAL)
@@ -1975,17 +1928,44 @@ export class EmployeePayrollEnrollmentService {
       throw new ConflictException(
         'The approval workflow changed after this enrollment was submitted. Withdraw it and submit it again.',
       );
-    const decisions = await manager
-      .getRepository(EmployeePayrollEnrollmentApproval)
-      .find({ where: { companyId, enrollmentId: enrollment.id } });
-    const reason = approvalBlockReason({
+    const [
+      decisions,
+      allowSelfApproval,
+      beneficiaryCompanyUserId,
+      activeMembers,
+    ] = await Promise.all([
+      manager.getRepository(EmployeePayrollEnrollmentApproval).find({
+        where: { companyId, enrollmentId: enrollment.id },
+      }),
+      payrollSelfApprovalAllowed(manager, companyId),
+      this.beneficiaryCompanyUserId(manager, companyId, enrollment.employeeId),
+      loadActiveApprovalMembers(manager, companyId, [level]),
+    ]);
+    const reason =
+      decision === EnrollmentApprovalDecisionEnum.OVERRIDDEN
+        ? !actor.companyMembershipId ||
+          actor.companyMembershipId === beneficiaryCompanyUserId
+          ? 'You cannot override your own payroll enrollment.'
+          : null
+        : approvalBlockReason({
+            enrollment,
+            level,
+            decisions,
+            companyUserId: actor.companyMembershipId ?? null,
+            activeApprovers: activeMembers.get(level),
+            allowSelfApproval,
+            beneficiaryCompanyUserId,
+            decision,
+          });
+    if (reason) throw new ForbiddenException(reason);
+    return {
       enrollment,
       level,
+      levels,
       decisions,
-      actor: await this.approvalActor(manager, companyId, actor),
-    });
-    if (reason) throw new ForbiddenException(reason);
-    return { enrollment, level, levels, decisions };
+      allowSelfApproval,
+      beneficiaryCompanyUserId,
+    };
   }
 
   private recordDecision(
@@ -2042,62 +2022,77 @@ export class EmployeePayrollEnrollmentService {
     }));
   }
 
-  /** The actor's membership and the roles of its active role assignments. */
-  private async approvalActor(
-    manager: EntityManager,
-    companyId: number,
-    actor: AuthenticatedUser,
-  ): Promise<ApprovalActor> {
-    const companyUserId = actor.companyMembershipId ?? null;
-    if (!companyUserId) return { companyUserId: null, roleIds: [] };
-    const assignments = await manager
-      .getRepository(CompanyUserRole)
-      .createQueryBuilder('assignment')
-      .innerJoin('assignment.company_user', 'member')
-      .where('assignment.company_user_id = :companyUserId', { companyUserId })
-      .andWhere('member.company_id = :companyId', { companyId })
-      .andWhere('member.status = :memberStatus', { memberStatus: 'active' })
-      .andWhere(activeRoleAssignmentSql('assignment'))
-      .select(['assignment.id', 'assignment.role_id'])
-      .getMany();
-    return {
-      companyUserId,
-      roleIds: assignments.map((item) => item.role_id),
-    };
-  }
-
-  /** Matches any level of the workflow, or decided a level of this enrollment. */
+  /** Matches the current level or decided a level of this enrollment. */
   private async isApproverOf(
     companyId: number,
     actor: AuthenticatedUser,
     enrollmentId: number,
   ) {
     const manager = this.dataSource.manager;
-    const approver = await this.approvalActor(manager, companyId, actor);
-    if (!approver.companyUserId) return false;
-    const row = await manager
-      .getRepository(EmployeePayrollEnrollment)
-      .findOneBy({ companyId, id: enrollmentId });
-    if (row?.status === Status.PENDING_APPROVAL) {
+    const companyUserId = actor.companyMembershipId;
+    if (!companyUserId) return false;
+    const row = await manager.getRepository(EmployeePayrollEnrollment).findOne({
+      where: { companyId, id: enrollmentId },
+      relations: { employee: true },
+      select: {
+        id: true,
+        status: true,
+        currentLevelOrder: true,
+        approvalLevels: true,
+        uatOwnApprovalCompanyUserId: true,
+        employee: { id: true, company_user_id: true },
+      },
+    });
+    if (!row) return false;
+    const beneficiaryCompanyUserId = row.employee.company_user_id;
+    if (row.status === Status.PENDING_APPROVAL) {
       const levels =
         row.approvalLevels ?? (await this.loadLevels(manager, companyId));
-      if (
-        levels.some(
-          (level) =>
-            level.levelOrder === row.currentLevelOrder &&
-            actorMatchesLevel(level, approver),
-        )
-      )
-        return true;
+      const level = levels.find(
+        (item) => item.levelOrder === row.currentLevelOrder,
+      );
+      if (level) {
+        const activeMembers = await loadActiveApprovalMembers(
+          manager,
+          companyId,
+          [level],
+        );
+        if (activeMembers.get(level)?.has(companyUserId)) {
+          return (
+            beneficiaryCompanyUserId !== companyUserId ||
+            allowsOwnEnrollmentApproval(level, companyUserId, {
+              enrollment: row,
+              beneficiaryCompanyUserId,
+              allowSelfApproval: await payrollSelfApprovalAllowed(
+                manager,
+                companyId,
+              ),
+            })
+          );
+        }
+      }
     }
+    if (beneficiaryCompanyUserId === companyUserId) return false;
     return manager.getRepository(EmployeePayrollEnrollmentApproval).existsBy({
       companyId,
       enrollmentId,
-      decidedByCompanyUserId: approver.companyUserId,
+      decidedByCompanyUserId: companyUserId,
     });
   }
 
   /* ---------- Internals: lookups ---------- */
+
+  private async beneficiaryCompanyUserId(
+    manager: EntityManager,
+    companyId: number,
+    employeeId: number,
+  ) {
+    const employee = await manager.getRepository(Employee).findOne({
+      where: { id: employeeId, company_id: companyId },
+      select: { id: true, company_user_id: true },
+    });
+    return employee?.company_user_id ?? null;
+  }
 
   private async lock(manager: EntityManager, companyId: number, id: number) {
     const enrollment = await manager
@@ -2168,63 +2163,6 @@ export class EmployeePayrollEnrollmentService {
     return calendar.id;
   }
 
-  private async structureGradeCode(
-    manager: EntityManager,
-    companyId: number,
-    code: string,
-    onDate: string,
-  ) {
-    const resolved = await this.structureResolver.resolve(
-      companyId,
-      code,
-      onDate,
-      manager,
-    );
-    if (!resolved?.structure.salaryGradeId) return null;
-    return (
-      (
-        await manager.getRepository(SalaryGrade).findOne({
-          where: { id: resolved.structure.salaryGradeId, companyId },
-          select: { id: true, code: true },
-        })
-      )?.code ?? null
-    );
-  }
-
-  /** Profile's primary account, else the employee's primary, else the only one. */
-  private async defaultBankAccount(
-    manager: EntityManager,
-    companyId: number,
-    employeeId: number,
-    date: string,
-  ) {
-    const profile = await manager
-      .getRepository(EmployeePayrollProfile)
-      .findOne({
-        where: { companyId, employeeId },
-        select: { id: true, primaryBankAccountId: true },
-      });
-    const accounts = (
-      await manager.getRepository(EmployeeBankAccount).find({
-        where: { employee_id: employeeId, verification_status: 'VERIFIED' },
-        select: {
-          id: true,
-          is_primary: true,
-          effective_from: true,
-          effective_to: true,
-        },
-        order: { id: 'ASC' },
-      })
-    ).filter((item) =>
-      coversDate(item.effective_from, item.effective_to, date),
-    );
-    return (
-      accounts.find((item) => item.id === profile?.primaryBankAccountId)?.id ??
-      accounts.find((item) => item.is_primary)?.id ??
-      (accounts.length === 1 ? accounts[0].id : null)
-    );
-  }
-
   private async companyCurrency(companyId: number, manager?: EntityManager) {
     return (
       (
@@ -2251,10 +2189,16 @@ export class EmployeePayrollEnrollmentService {
   /** Same shape as the structure preview, for this employee's salary. */
   private async salaryBreakdown(
     enrollment: EmployeePayrollEnrollment,
-    profile: Pick<EmployeePayrollProfile, 'taxResidencyCode'> | null,
+    profile: { taxResidencyCode: string; employmentTaxCategory: string } | null,
     memberships: Pick<
       EmployeeStatutoryMembership,
-      'schemeCode' | 'effectiveFrom' | 'effectiveTo'
+      | 'id'
+      | 'schemeCode'
+      | 'effectiveFrom'
+      | 'effectiveTo'
+      | 'verifiedAt'
+      | 'membershipNumber'
+      | 'verificationReference'
     >[],
     schemes: StatutoryScheme[],
   ) {
@@ -2267,51 +2211,167 @@ export class EmployeePayrollEnrollmentService {
       onDate,
     );
     if (!resolved) return null;
-    const membershipCodes = memberships
-      .filter(
-        (item) =>
-          item.effectiveFrom <= onDate &&
-          (!item.effectiveTo || item.effectiveTo >= onDate),
-      )
-      .map((item) => item.schemeCode);
-    const [schemeInputs, settings, activeEmployees] = await Promise.all([
-      this.statutoryService.effectiveSchemeInputs(companyId, onDate),
+    const effectiveMemberships = memberships.filter(
+      (item) =>
+        item.effectiveFrom <= onDate &&
+        (!item.effectiveTo || item.effectiveTo >= onDate),
+    );
+    const membershipCodes = effectiveMemberships.map((item) => item.schemeCode);
+    const [branchPayroll, settings, activeEmployees] = await Promise.all([
+      employeeBranchPayrollJurisdiction(
+        this.dataSource.manager,
+        enrollment.employee,
+        onDate,
+      ),
       this.dataSource.getRepository(PayrollSettings).findOne({
         where: { companyId },
-        select: { id: true, employerSector: true },
+        select: {
+          id: true,
+          employerSector: true,
+          jurisdictionCode: true,
+          decimalPrecision: true,
+          roundingMode: true,
+        },
       }),
       countPayrollEmployerHeadcount(this.dataSource.manager, companyId, onDate),
     ]);
+    const companyJurisdiction = settings?.jurisdictionCode ?? 'TZ_MAINLAND';
+    const payeJurisdiction = branchPayroll.jurisdiction ?? companyJurisdiction;
+    const effectiveSchemes = await this.statutoryService.effectiveSchemeInputs(
+      companyId,
+      onDate,
+      this.dataSource.manager,
+      {
+        companyJurisdiction,
+        branchJurisdiction: payeJurisdiction,
+      },
+    );
+    const schemeInputs = branchPayroll.problem
+      ? effectiveSchemes.filter(
+          ({ schemeType }) => !usesBranchPayrollJurisdiction(schemeType),
+        )
+      : effectiveSchemes;
     const loanBeneficiary = membershipCodes.some(
       (code) =>
         code === 'HESLB' ||
         schemes.find((scheme) => scheme.code === code)?.schemeType ===
           StatutorySchemeTypeEnum.STUDENT_LOAN,
     );
+    const studentLoanLimits = await loadStudentLoanLimits(
+      this.dataSource.manager,
+      companyId,
+      enrollment.employeeId,
+      studentLoanMembershipIds(effectiveMemberships, schemeInputs),
+      onDate,
+    );
+    const payeReliefs = await loadApprovedPayeReliefs(this.dataSource.manager, {
+      companyId,
+      employeeId: enrollment.employeeId,
+      jurisdiction: branchPayroll.problem ? undefined : payeJurisdiction,
+      date: onDate,
+      currency: compensation.currency,
+      residency: profile?.taxResidencyCode,
+      employmentCategory: profile?.employmentTaxCategory,
+    });
+    const breakdown = buildSalaryBreakdown({
+      earningRounding: earningsRounding(settings),
+      lines: resolved.lines,
+      baseSalary: compensation.baseSalary,
+      overrides: fitSalaryOverridesToStructure(
+        compensation.componentOverrides,
+        resolved.components,
+      ),
+      statutorySchemes: schemeInputs,
+      statutoryContext: {
+        memberships: membershipCodes,
+        pensionMemberships: effectiveMemberships,
+        pensionJurisdiction: branchPayroll.problem
+          ? undefined
+          : payeJurisdiction,
+        loanBeneficiary,
+        studentLoanLimits,
+        taxResidencyCode: profile?.taxResidencyCode ?? null,
+        employmentTaxCategory: profile?.employmentTaxCategory ?? null,
+        payeJurisdiction,
+        payeReliefs,
+        employmentType: enrollment.employee?.employment_type ?? null,
+        employerHeadcount: activeEmployees,
+        employerSector: settings?.employerSector ?? null,
+      },
+    });
     return {
       basic_salary: compensation.baseSalary,
       as_of: onDate,
-      ...buildSalaryBreakdown({
-        lines: resolved.lines,
-        baseSalary: compensation.baseSalary,
-        overrides: fitSalaryOverridesToStructure(
-          compensation.componentOverrides,
-          resolved.components,
-        ),
-        statutorySchemes: schemeInputs,
-        statutoryContext: {
-          memberships: membershipCodes,
-          loanBeneficiary,
-          taxResidencyCode: profile?.taxResidencyCode ?? null,
-          employmentType: enrollment.employee?.employment_type ?? null,
-          employerHeadcount: activeEmployees,
-          employerSector: settings?.employerSector ?? null,
-        },
-      }),
+      ...breakdown,
+      warnings: branchPayroll.problem
+        ? [...breakdown.warnings, branchPayroll.problem]
+        : breakdown.warnings,
     };
   }
 
   /* ---------- Internals: audit and notifications ---------- */
+
+  async notifyContractWarning(
+    manager: EntityManager,
+    enrollment: EmployeePayrollEnrollment,
+    warning: PayrollContractWarning,
+    employee: Employee,
+    actor?: AuthenticatedUser,
+  ) {
+    const permission = 'employment_contracts:manage';
+    const members =
+      await this.companiesService.listActiveMembershipsWithPermission(
+        enrollment.companyId,
+        permission,
+        manager,
+      );
+    for (const member of members) {
+      const recipient: AuthenticatedUser = {
+        id: member.userId,
+        email: member.email,
+        scope: 'company',
+        userType: 'COMPANY_USER',
+        companyId: enrollment.companyId,
+        companyMembershipId: member.membershipId,
+        employeeId: member.employeeId ?? undefined,
+        roles: member.roles,
+        grants: member.grants,
+        permissions: member.permissions,
+      };
+      const accessible = await this.hrAccessService.getAccessibleEmployeeIds(
+        narrowActorToPermissions(recipient, [permission]),
+      );
+      if (accessible !== null && !accessible.includes(employee.id)) continue;
+      const actionUrl = hasPermission(member.permissions, 'employees:read')
+        ? warning.fixHref
+        : warning.contractId
+          ? `/dashboard/employees/contracts/${warning.contractId}`
+          : `/dashboard/employees/contracts/new?employee_id=${employee.id}`;
+      await this.notificationsService.createAndPush(
+        {
+          company_id: enrollment.companyId,
+          sender_company_user_id: actor?.companyMembershipId ?? null,
+          receiver_company_user_id: member.membershipId,
+          type: NotificationTypeEnum.PAYROLL_CONTRACT_WARNING,
+          category: NotificationCategoryEnum.HR,
+          title: warning.title,
+          message: `Payroll enrollment for ${fullName(employee)}. ${warning.message} Payroll dates ${warning.periodStart} to ${warning.periodEnd}.`,
+          related_module: 'payroll',
+          entity_type: 'EMPLOYEE_PAYROLL_ENROLLMENT',
+          entity_id: enrollment.id,
+          action_url: actionUrl,
+          dedupe_key: `payroll:contract-warning:${enrollment.id}`,
+          metadata: {
+            employee_id: employee.id,
+            contract_status: warning.status,
+            period_start: warning.periodStart,
+            period_end: warning.periodEnd,
+          },
+        },
+        manager,
+      );
+    }
+  }
 
   private audit(
     manager: EntityManager,
@@ -2342,37 +2402,18 @@ export class EmployeePayrollEnrollmentService {
     );
   }
 
-  /** In-app notice to the approvers of a level (never the preparer). */
+  /** In-app notice to the people eligible for this approval level. */
   private async notifyApprovers(
     companyId: number,
     actor: AuthenticatedUser,
     enrollment: EmployeePayrollEnrollment,
     level: LevelWithLabel,
+    recipients: ReadonlySet<number> | undefined,
   ) {
     try {
-      let recipients: number[] = [];
-      if (level.approverType === PayrollApproverTypeEnum.USER) {
-        if (level.companyUserId) recipients = [level.companyUserId];
-      } else if (level.roleId) {
-        const assignments = await this.dataSource
-          .getRepository(CompanyUserRole)
-          .createQueryBuilder('assignment')
-          .innerJoin('assignment.company_user', 'member')
-          .where('assignment.role_id = :roleId', { roleId: level.roleId })
-          .andWhere('member.company_id = :companyId', { companyId })
-          .andWhere('member.status = :memberStatus', { memberStatus: 'active' })
-          .andWhere(activeRoleAssignmentSql('assignment'))
-          .select(['assignment.id', 'assignment.company_user_id'])
-          .getMany();
-        recipients = assignments.map((item) => item.company_user_id);
-      }
-      const excluded = new Set([
-        enrollment.createdByCompanyUserId,
-        enrollment.submittedByCompanyUserId,
-      ]);
+      if (!recipients?.size) return;
       const name = await this.employeeName(enrollment.employeeId);
-      for (const receiver of new Set(recipients)) {
-        if (excluded.has(receiver)) continue;
+      for (const receiver of recipients) {
         await this.notificationsService.createAndPush({
           company_id: companyId,
           sender_company_user_id: actor.companyMembershipId ?? null,
@@ -2457,6 +2498,7 @@ export function toEnrollmentEmployee(employee: Employee) {
     positionTitle: employee.primary_position?.name ?? null,
     employmentStatus: employee.employment_status,
     hireDate: employee.hire_date,
+    exitDate: employee.exit_date,
     branchName: employee.primary_branch?.name ?? null,
     employmentType: employee.employment_type,
     companyName: employee.company?.name ?? null,
@@ -2474,8 +2516,12 @@ export function toEnrollmentSummary(
   levels: { levelOrder: number; name: string }[],
   fallbackCurrency: string,
   hold: EnrollmentHold | null,
+  contractWarning: PayrollContractWarning | null,
 ) {
-  const validation = row.validationSummary;
+  const validation = refreshStoredContractCheck(
+    row.validationSummary,
+    contractWarning,
+  );
   return {
     id: row.id,
     status: row.status,
@@ -2483,11 +2529,13 @@ export function toEnrollmentSummary(
     employee: toEnrollmentEmployee(row.employee),
     calendarId: row.calendarId,
     calendarName: row.calendar?.name ?? '',
+    calendarFrequency: row.calendar?.frequency ?? null,
     salaryStructureCode: row.salaryStructureCode,
     baseSalary: row.compensationVersion?.baseSalary ?? null,
     currency: row.compensationVersion?.currency ?? fallbackCurrency,
     effectiveFrom: row.effectiveFrom,
     effectiveTo: row.effectiveTo,
+    contractWarning,
     currentLevelOrder: row.currentLevelOrder,
     currentLevelName:
       row.status === Status.PENDING_APPROVAL
@@ -2534,6 +2582,24 @@ function pickCompensation(
   );
 }
 
+function enrollmentSalaryOptions(
+  rows: EmployeeCompensationVersion[],
+  date: string,
+) {
+  const current = rows.filter((item) =>
+    coversDate(item.effectiveFrom, item.effectiveTo, date),
+  );
+  if (current.length) return current;
+  const later = rows.filter(
+    (item) =>
+      item.effectiveFrom > date &&
+      item.effectiveFrom.slice(0, 7) === date.slice(0, 7),
+  );
+  // Salary lists are ordered by effective date descending, then by id descending.
+  const firstDate = later.at(-1)?.effectiveFrom;
+  return later.filter((item) => item.effectiveFrom === firstDate);
+}
+
 function applyEmployeeSearch<T extends object>(
   qb: SelectQueryBuilder<T>,
   search: string,
@@ -2558,22 +2624,6 @@ function profileAuditValues(profile: EmployeePayrollProfile) {
   return {
     id: profile.id,
     employee_id: profile.employeeId,
-    payroll_number: profile.payrollNumber,
-    taxpayer_identification_number: maskAccountNumber(
-      profile.taxpayerIdentificationNumber,
-    ),
-    tax_residency_code: profile.taxResidencyCode,
-    employment_tax_category: profile.employmentTaxCategory,
     payroll_enabled: profile.payrollEnabled,
-  };
-}
-
-function membershipAuditValues(row: EmployeeStatutoryMembership) {
-  return {
-    id: row.id,
-    scheme_code: row.schemeCode,
-    membership_number: maskAccountNumber(row.membershipNumber),
-    effective_from: row.effectiveFrom,
-    effective_to: row.effectiveTo,
   };
 }

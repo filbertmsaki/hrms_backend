@@ -1,10 +1,26 @@
 doctype html
 html(lang="en")
   body(style="font-family: Arial, sans-serif; color: #1f2937;")
-    h2 Movement approval required
+    h2= salaryApproval ? 'Salary adjustment approval required' : 'Movement approval required'
     p Hello #{approverName},
-    p A #{movementType} request (#{movementNo}) for #{employeeName} is awaiting your approval.
+    if salaryApproval
+      p The salary adjustment #{movementNo} for #{employeeName} is awaiting #{salaryApproval.step.toLowerCase()} approval.
+      if salaryApproval.eligibleApproverNames.length
+        p Eligible approvers for this step
+        ul
+          each name in salaryApproval.eligibleApproverNames
+            li= name
+      else
+        p No eligible approver is configured for this step.
+        if salaryApproval.escalatedToHr
+          p Please coordinate with a company administrator to assign an eligible approver.
+    else
+      p A #{movementType} request (#{movementNo}) for #{employeeName} is awaiting your approval.
     p Effective date: #{effectiveDate}
-    p
-      a(href=reviewUrl) Review movement request
+    if salaryApproval && salaryApproval.escalatedToHr
+      p
+        a(href=reviewUrl) View movement cases
+    else if !salaryApproval || salaryApproval.recipientCanApprove
+      p
+        a(href=reviewUrl) Review movement request
     p #{appName}

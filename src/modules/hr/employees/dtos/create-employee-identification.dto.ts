@@ -4,10 +4,13 @@ import {
   IsBoolean,
   IsDateString,
   IsEnum,
+  IsObject,
   IsNotEmpty,
   IsOptional,
   IsString,
+  ValidateNested,
 } from 'class-validator';
+import { Base64FileDto } from '../../../files/dtos/base64-file.dto';
 import { IdentificationTypeEnum } from '../enums/identification-type.enum';
 
 export class CreateEmployeeIdentificationDto {
@@ -41,6 +44,16 @@ export class CreateEmployeeIdentificationDto {
   @IsString()
   @IsOptional()
   document_url?: string;
+
+  @ApiPropertyOptional({
+    type: Base64FileDto,
+    description: 'PDF copy of this identification',
+  })
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => Base64FileDto)
+  file?: Base64FileDto;
 
   @ApiPropertyOptional({ default: false })
   @Type(() => Boolean)

@@ -1,10 +1,12 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import { AttendanceMobilePunch } from '../mobile-punches/entities/attendance-mobile-punch.entity';
 import { AttendancePunchTypeEnum } from '../mobile-punches/enums/attendance-punch-type.enum';
 import { AttendancePunchValidationStatusEnum } from '../mobile-punches/enums/attendance-punch-validation-status.enum';
@@ -12,9 +14,18 @@ import { AttendanceDailySummaryService } from './attendance-daily-summary.servic
 import { AttendanceProcessedEvent } from './entities/attendance-processed-event.entity';
 import { AttendanceEventSourceEnum } from './enums/attendance-event-source.enum';
 import { AttendanceProcessedEventDirectionEnum } from './enums/attendance-processed-event-direction.enum';
+import { Employee } from '../../employees/entities/employee.entity';
+import { NotificationOrchestratorService } from '../../../notifications/notification-orchestrator.service';
+import { NotificationCategoryEnum } from '../../../notifications/enums/notification-category.enum';
+
+const approvedMobileStatuses = [
+  AttendancePunchValidationStatusEnum.APPROVED,
+  AttendancePunchValidationStatusEnum.OVERRIDE_APPROVED,
+];
 
 @Injectable()
 export class AttendanceEventIngestionService {
+  private readonly logger = new Logger(AttendanceEventIngestionService.name);
   constructor(
     @InjectDataSource()
     private readonly dataSource: DataSource,
@@ -23,6 +34,8 @@ export class AttendanceEventIngestionService {
     @InjectRepository(AttendanceProcessedEvent)
     private readonly processedEventRepository: Repository<AttendanceProcessedEvent>,
     private readonly dailySummaryService: AttendanceDailySummaryService,
+    @Optional()
+    private readonly notifications?: NotificationOrchestratorService,
   ) {}
 
   async ingestMobilePunch(
@@ -44,12 +57,7 @@ export class AttendanceEventIngestionService {
         throw new NotFoundException('Attendance mobile punch not found');
       }
 
-      if (
-        ![
-          AttendancePunchValidationStatusEnum.APPROVED,
-          AttendancePunchValidationStatusEnum.OVERRIDE_APPROVED,
-        ].includes(punch.validationStatus)
-      ) {
+      if (!approvedMobileStatuses.includes(punch.validationStatus)) {
         throw new BadRequestException(
           'Only approved attendance punches may be processed',
         );
@@ -97,6 +105,14 @@ export class AttendanceEventIngestionService {
       punch.processingAttempts += 1;
       punch.lastProcessingError = null;
       await punchRepository.save(punch);
+      // Keep an approved punch retryable if its daily summary cannot be saved.
+      await this.dailySummaryService
+        .inTransaction(manager)
+        .recomputeForEmployeeDate(
+          companyId,
+          punch.employeeId,
+          punch.attendanceDate,
+        );
 
       return {
         event,
@@ -105,28 +121,93 @@ export class AttendanceEventIngestionService {
       };
     });
 
-    await this.dailySummaryService.recomputeForEmployeeDate(
-      companyId,
-      result.employeeId,
-      result.attendanceDate,
-    );
+    if (this.notifications) {
+      try {
+        const employee = await this.dataSource.getRepository(Employee).findOne({
+          where: { id: result.employeeId, company_id: companyId },
+          select: { company_user_id: true },
+        });
+        if (employee?.company_user_id) {
+          const checkIn =
+            result.event.direction === AttendanceProcessedEventDirectionEnum.IN;
+          const eventKey = checkIn
+            ? 'attendance.check_in_confirmed'
+            : 'attendance.check_out_confirmed';
+          await this.notifications.create({
+            company_id: companyId,
+            receiver_company_user_id: employee.company_user_id,
+            category: NotificationCategoryEnum.HR,
+            title: checkIn
+              ? 'Attendance check-in recorded'
+              : 'Attendance check-out recorded',
+            message: `Your attendance punch for ${result.attendanceDate} has been recorded.`,
+            related_module: 'attendance',
+            entity_type: 'ATTENDANCE_PROCESSED_EVENT',
+            entity_id: result.event.id,
+            action_url: '/dashboard/attendance/attendance-history',
+            event_key: eventKey,
+            template_code: eventKey,
+            dedupe_key: `attendance:punch-confirmed:${result.event.id}`,
+            payload: { attendance_date: result.attendanceDate },
+          });
+        }
+      } catch (error) {
+        this.logger.warn(
+          `Could not send attendance confirmation for event ${result.event.id}: ${(error as Error).message}`,
+        );
+      }
+    }
 
     return result.event;
   }
 
-  async processPendingMobilePunches(limit = 200, companyId?: number) {
+  async drainPendingMobilePunches() {
+    const configured = Number(
+      process.env.ATTENDANCE_MOBILE_EVENT_BATCH_SIZE ?? 200,
+    );
+    const limit =
+      Number.isSafeInteger(configured) && configured > 0 ? configured : 200;
+    const newest = await this.mobilePunchRepository.findOne({
+      select: { id: true },
+      where: {
+        isProcessed: false,
+        validationStatus: In(approvedMobileStatuses),
+      },
+      order: { id: 'DESC' },
+    });
+    if (!newest) return;
+
+    let afterId = 0;
+    while (afterId < newest.id) {
+      const result = await this.processPendingMobilePunches(
+        limit,
+        undefined,
+        afterId,
+        newest.id,
+      );
+      if (result.selected < limit) break;
+      afterId = result.lastId;
+    }
+  }
+
+  async processPendingMobilePunches(
+    limit = 200,
+    companyId?: number,
+    afterId = 0,
+    throughId?: number,
+  ) {
     const query = this.mobilePunchRepository
       .createQueryBuilder('punch')
       .where('punch.is_processed = false')
       .andWhere('punch.validation_status IN (:...statuses)', {
-        statuses: [
-          AttendancePunchValidationStatusEnum.APPROVED,
-          AttendancePunchValidationStatusEnum.OVERRIDE_APPROVED,
-        ],
+        statuses: approvedMobileStatuses,
       })
-      .orderBy('punch.punch_time', 'ASC')
-      .addOrderBy('punch.id', 'ASC')
+      .andWhere('punch.id > :afterId', { afterId })
+      .orderBy('punch.id', 'ASC')
       .take(limit);
+    if (throughId !== undefined) {
+      query.andWhere('punch.id <= :throughId', { throughId });
+    }
     if (companyId !== undefined) {
       query.andWhere('punch.company_id = :companyId', { companyId });
     }
@@ -141,13 +222,23 @@ export class AttendanceEventIngestionService {
         processed += 1;
       } catch (error) {
         failed += 1;
-        await this.mobilePunchRepository.update(punch.id, {
-          processingAttempts: (punch.processingAttempts ?? 0) + 1,
-          lastProcessingError:
-            error instanceof Error
-              ? error.message
-              : 'Mobile punch processing failed',
-        });
+        const message = (error as Error).message;
+        this.logger.warn(
+          `Attendance mobile punch ${punch.id} for company ${punch.companyId} failed: ${message}`,
+        );
+        try {
+          await this.mobilePunchRepository.update(
+            { id: punch.id, isProcessed: false },
+            {
+              processingAttempts: () => 'processing_attempts + 1',
+              lastProcessingError: message,
+            },
+          );
+        } catch (persistenceError) {
+          this.logger.error(
+            `Could not record attendance mobile punch ${punch.id} failure: ${(persistenceError as Error).message}`,
+          );
+        }
       }
     }
 
@@ -155,6 +246,7 @@ export class AttendanceEventIngestionService {
       selected: punches.length,
       processed,
       failed,
+      lastId: punches.at(-1)?.id ?? afterId,
     };
   }
 }

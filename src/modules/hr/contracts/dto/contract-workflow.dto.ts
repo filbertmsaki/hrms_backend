@@ -22,7 +22,10 @@ import {
 import { Type } from 'class-transformer';
 import { Base64FileDto } from '../../../files/dtos/base64-file.dto';
 import { EmploymentContractType } from '../entities/employment-contract.entity';
-import { ContractSectionDto } from './create-employment-contract.dto';
+import {
+  ContractClassificationDto,
+  ContractSectionDto,
+} from './create-employment-contract.dto';
 
 const SHA256 = /^[0-9a-f]{64}$/;
 
@@ -100,7 +103,7 @@ export class ReassignSignatoryDto {
   signatory_id: number;
 }
 
-export class RenewContractDto {
+export class RenewContractDto extends ContractClassificationDto {
   @IsIn(['RENEWAL', 'AMENDMENT'])
   kind: 'RENEWAL' | 'AMENDMENT';
 

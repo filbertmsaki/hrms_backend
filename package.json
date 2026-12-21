@@ -6,15 +6,18 @@
   "private": true,
   "license": "UNLICENSED",
   "overrides": {
+    "css-what": "8.1.0",
     "@nestjs-modules/mailer": {
       "glob": "14.0.7",
-      "minimatch@^10": "11.0.8"
+      "minimatch@^10": "11.0.13"
     },
     "typeorm": {
       "glob": "14.0.7"
     },
     "exceljs": {
-      "uuid": "11.1.1"
+      "glob": "14.0.7",
+      "uuid": "11.1.1",
+      "unzipper": "0.12.5"
     }
   },
   "scripts": {
@@ -34,6 +37,8 @@
     "migration:run": "npm run typeorm migration:run",
     "migration:run:built": "node ./node_modules/typeorm/cli.js -d dist/database/data-source.js migration:run",
     "migration:show:built": "node ./node_modules/typeorm/cli.js -d dist/database/data-source.js migration:show",
+    "workforce:retire-legacy": "ts-node --transpile-only -r tsconfig-paths/register src/scripts/retire-workforce-legacy-storage.ts",
+    "workforce:retire-legacy:built": "node dist/scripts/retire-workforce-legacy-storage.js",
     "migration:revert:built": "node ./node_modules/typeorm/cli.js -d dist/database/data-source.js migration:revert",
     "seed:run": "ts-node -r tsconfig-paths/register src/database/seeds/run-seed.ts",
     "seed:run:built": "node dist/database/seeds/run-seed.js",
@@ -89,6 +94,7 @@
     "exceljs": "^4.4.0",
     "fast-xml-parser": "^5.8.0",
     "helmet": "^8.3.0",
+    "jszip": "^3.10.1",
     "ms": "^2.1.3",
     "openid-client": "^6.9.1",
     "otplib": "^13.1.1",

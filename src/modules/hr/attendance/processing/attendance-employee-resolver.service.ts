@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
 import { EmployeeDeviceAssignment } from '../../../access-control/employee-device-assignments/entity/employee-device-assignment.entity';
 import { Employee } from '../../employees/entities/employee.entity';
+import { employeeNumberMatches } from '../../employees/employee-number-lookup';
 import { EmployeeDeviceIdentity } from './entities/employee-device-identity.entity';
 
 export type EmployeeResolutionResult = {
@@ -111,7 +112,7 @@ export class AttendanceEmployeeResolverService {
       .createQueryBuilder('employee')
       .innerJoin('employee.company_user', 'companyUser')
       .where('companyUser.company_id = :companyId', { companyId })
-      .andWhere('employee.employee_no = :employeeNo', {
+      .andWhere(employeeNumberMatches('employee', ':employeeNo'), {
         employeeNo: normalized,
       })
       .orderBy('employee.id', 'ASC')

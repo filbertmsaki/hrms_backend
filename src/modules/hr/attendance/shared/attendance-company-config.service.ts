@@ -1,8 +1,9 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AttendancePolicy } from '../policies/entities/attendance-policy.entity';
 import { Employee } from '../../employees/entities/employee.entity';
+import { WorkforceConfigurationVersionsService } from '../processing/workforce-configuration-versions.service';
 
 @Injectable()
 export class AttendanceCompanyConfigService {
@@ -11,6 +12,8 @@ export class AttendanceCompanyConfigService {
     private readonly attendancePolicyRepository: Repository<AttendancePolicy>,
     @InjectRepository(Employee)
     private readonly employeeRepository?: Repository<Employee>,
+    @Optional()
+    private readonly versions?: WorkforceConfigurationVersionsService,
   ) {}
 
   async findActivePolicy(companyId: number): Promise<AttendancePolicy | null> {
@@ -63,5 +66,46 @@ export class AttendanceCompanyConfigService {
       }
     }
     return this.findActivePolicy(companyId);
+  }
+
+  async resolveForWorkDate(
+    companyId: number,
+    employeeId: number | undefined,
+    workDate: string,
+    assignedPolicyId?: number,
+  ): Promise<{ policy: AttendancePolicy | null; versionId?: string }> {
+    const employee =
+      !assignedPolicyId && employeeId
+        ? await this.employeeRepository?.findOne({
+            where: { id: employeeId, company_id: companyId },
+          })
+        : null;
+    const metadataPolicy = Number(employee?.metadata?.attendance_policy_id);
+    const policyId =
+      assignedPolicyId ??
+      (Number.isInteger(metadataPolicy) && metadataPolicy > 0
+        ? metadataPolicy
+        : undefined);
+    const version = policyId
+      ? await this.versions?.find(companyId, 'POLICY', policyId, workDate)
+      : undefined;
+    const selected = version?.configuration
+      ? version
+      : policyId && assignedPolicyId
+        ? undefined
+        : await this.versions?.findCompanyDefault(
+            companyId,
+            'POLICY',
+            workDate,
+          );
+    return selected?.configuration && this.versions
+      ? {
+          policy: this.versions.hydrate(
+            this.attendancePolicyRepository,
+            selected.configuration.master,
+          ),
+          versionId: selected.id,
+        }
+      : { policy: null };
   }
 }

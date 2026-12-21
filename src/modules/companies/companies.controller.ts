@@ -35,6 +35,7 @@ import { CreateCompanyDto } from './dtos/create-company.dto';
 import { UpdateCompanyModulesDto } from './dtos/update-company-modules.dto';
 import { UpdateCompanyDto } from './dtos/update-company.dto';
 import { CompaniesService } from './companies.service';
+import { RequireCompanyWidePermissions } from '../../common/authorization/company-action-policy';
 import {
   ApiActionOperation,
   ApiCreateOperation,
@@ -92,6 +93,7 @@ export class CompaniesController {
   }
 
   @Get('current/users')
+  @RequireCompanyWidePermissions()
   @UseGuards(TenantGuard, PermissionsGuard)
   @Permissions('company_users:read')
   @ApiListOperation('Company Users', 'List active users in the current company')
@@ -106,6 +108,7 @@ export class CompaniesController {
   }
 
   @Post('current/users')
+  @RequireCompanyWidePermissions()
   @UseGuards(TenantGuard, PermissionsGuard)
   @Permissions('company_users:create')
   @ApiCreateOperation(
@@ -126,6 +129,7 @@ export class CompaniesController {
   }
 
   @Delete('current/users/:userId')
+  @RequireCompanyWidePermissions()
   @UseGuards(TenantGuard, PermissionsGuard)
   @Permissions('company_users:delete')
   @ApiDeleteOperation('Company User', 'Remove a user from the current company')
@@ -167,6 +171,7 @@ export class CompaniesController {
   }
 
   @Get('current/users/:userId/roles')
+  @RequireCompanyWidePermissions()
   @UseGuards(TenantGuard, PermissionsGuard)
   @Permissions('company_users:read')
   listRoleAssignments(
@@ -246,7 +251,7 @@ export class CompaniesController {
     return this.companiesService.assignPermission(
       req.user.companyId!,
       userId,
-      dto.permission_id,
+      dto,
       req.user,
       context,
     );
@@ -328,8 +333,15 @@ export class CompaniesController {
   async updateCompanyModules(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateCompanyModulesDto,
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @CurrentAuditContext() context: AuditRequestContext,
   ) {
-    return this.companiesService.updateCompanyModules(id, dto);
+    return this.companiesService.updateCompanyModules(
+      id,
+      dto,
+      req.user,
+      context,
+    );
   }
 
   @Post(':id/activate')

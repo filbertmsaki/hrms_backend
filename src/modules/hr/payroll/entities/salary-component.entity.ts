@@ -16,6 +16,9 @@ import {
   SalaryComponentCategoryEnum,
   SalaryComponentFrequencyEnum,
 } from '../payroll.enums';
+import type { PayrollReportGroup } from './payroll-run.entity';
+import type { EarningAttendanceMetric } from '../earning-attendance-source';
+import type { BenefitValuationKind } from '../benefit-valuation';
 
 /** Extra parameters some calculation methods need. */
 export type SalaryComponentCalculationConfig = {
@@ -27,6 +30,13 @@ export type SalaryComponentCalculationConfig = {
   daily_rate?: string | null;
   /** POLICY_BASED: the payroll or benefit policy key that drives it. */
   policy_key?: string | null;
+  /** FORMULA: decimal expression using other earning codes in brackets. */
+  formula?: string | null;
+  attendance_metric?: EarningAttendanceMetric | null;
+  leave_type_code?: string | null;
+  annual_amount?: string | null;
+  benefit_valuation?: BenefitValuationKind | null;
+  period_input_source?: string | null;
 };
 
 /**
@@ -45,6 +55,17 @@ export type SalaryComponentCalculationConfig = {
   '"default_amount" IS NULL OR "default_amount" >= 0',
 )
 export class SalaryComponent {
+  /** Effective rule selected for this calculation. */
+  earningRuleId?: number;
+  approvedEarningIsFuture?: true;
+
+  @Column({
+    name: 'initial_earning_review_required',
+    type: 'boolean',
+    default: false,
+  })
+  initialEarningReviewRequired: boolean;
+
   @PrimaryGeneratedColumn()
   id: number;
 
@@ -59,6 +80,9 @@ export class SalaryComponent {
 
   @Column({ type: 'varchar', length: 30 })
   category: SalaryComponentCategoryEnum;
+
+  @Column({ name: 'report_group', type: 'varchar', length: 12, nullable: true })
+  reportGroup: PayrollReportGroup | null;
 
   @Column({ name: 'calculation_method', type: 'varchar', length: 30 })
   calculationMethod: SalaryComponentCalculationEnum;
@@ -123,6 +147,9 @@ export class SalaryComponent {
 
   @Column({ name: 'include_in_wcf', default: false })
   includeInWcf: boolean;
+
+  @Column({ name: 'include_in_consolidated_salary', default: false })
+  includeInConsolidatedSalary: boolean;
 
   /** Authorized users may set an employee-specific amount or rate. */
   @Column({ name: 'allow_employee_override', default: false })

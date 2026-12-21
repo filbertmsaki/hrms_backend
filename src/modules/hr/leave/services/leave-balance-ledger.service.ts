@@ -8,6 +8,7 @@ import { LeaveBalanceAdjustment } from '../entities/leave-balance-adjustment.ent
 import { LeaveBalance } from '../entities/leave-balance.entity';
 import { LeaveBalanceTransaction } from '../entities/leave-balance-transaction.entity';
 import { calculateAvailableLeaveDays } from '../utils/leave-balance-rules.util';
+import { formatEmployeeDisplayName } from '../../employees/employee-name.util';
 import {
   openingPreviewFingerprint,
   previewLegacyOpeningBalance,
@@ -200,7 +201,7 @@ export class LeaveBalanceLedgerService {
       .addSelect('SUM(transaction.pending_delta_days)', 'pending_days')
       .addSelect(
         // An encashment reversal restores adjusted_days, so it counts here too.
-        "SUM(CASE WHEN transaction.transaction_type IN ('ADJUSTMENT', 'ENCASHMENT', 'MANUAL_CORRECTION') OR (transaction.transaction_type = 'CANCELLED_REVERSAL' AND transaction.metadata ->> 'encashment_request_id' IS NOT NULL) THEN transaction.amount_days ELSE 0 END)",
+        "SUM(CASE WHEN transaction.transaction_type IN ('ADJUSTMENT', 'ENCASHMENT', 'MANUAL_CORRECTION') OR (transaction.transaction_type = 'CANCELLED_REVERSAL' AND (transaction.metadata ->> 'encashment_request_id' IS NOT NULL OR transaction.metadata ->> 'exit_settlement_id' IS NOT NULL)) THEN transaction.amount_days ELSE 0 END)",
         'adjusted_days',
       )
       .addSelect('COUNT(transaction.id)', 'transaction_count')
@@ -251,12 +252,7 @@ export class LeaveBalanceLedgerService {
       return {
         balance_id: balance.id,
         employee_id: balance.employee_id,
-        employee_name: [
-          balance.employee?.preferred_name || balance.employee?.first_name,
-          balance.employee?.last_name,
-        ]
-          .filter(Boolean)
-          .join(' '),
+        employee_name: formatEmployeeDisplayName(balance.employee ?? {}, false),
         employee_no: balance.employee?.employee_no ?? null,
         leave_type_id: balance.leave_type_id,
         leave_type: balance.leave_type?.name ?? null,
@@ -872,6 +868,9 @@ export class LeaveBalanceLedgerService {
       createdByCompanyUserId?: number | null;
       idempotencyKey: string;
       source?: LeaveBalanceAdjustmentSourceEnum;
+      transactionType?:
+        | LeaveBalanceTransactionTypeEnum.INITIAL_ALLOCATION
+        | LeaveBalanceTransactionTypeEnum.MANUAL_CORRECTION;
       importBatchId?: number | null;
       importRowId?: number | null;
       reference?: string | null;
@@ -885,7 +884,13 @@ export class LeaveBalanceLedgerService {
     },
     manager?: EntityManager,
   ): Promise<LedgerMutationResult> {
-    if (params.amount < 0) {
+    const source = params.source ?? LeaveBalanceAdjustmentSourceEnum.MANUAL;
+    // Employee imports may record an existing deficit as the target balance.
+    if (
+      params.amount < 0 &&
+      (params.mode !== LeaveBalanceAdjustmentModeEnum.SET ||
+        source !== LeaveBalanceAdjustmentSourceEnum.EMPLOYEE_IMPORT)
+    ) {
       throw new BadRequestException('Adjustment amount cannot be negative');
     }
     // Lock the row so concurrent credits cannot both pass the cap check.
@@ -906,7 +911,6 @@ export class LeaveBalanceLedgerService {
     } else if (params.mode === LeaveBalanceAdjustmentModeEnum.SET) {
       delta = params.amount - previousAvailableDays;
     }
-    const source = params.source ?? LeaveBalanceAdjustmentSourceEnum.MANUAL;
     const capMetadata = assertWithinAccumulationCap(
       previousAvailableDays,
       delta,
@@ -921,7 +925,8 @@ export class LeaveBalanceLedgerService {
         leaveTypeId: params.leaveTypeId,
         leaveYear: params.leaveYear,
         effectiveDate: params.effectiveDate,
-        transactionType: LeaveBalanceTransactionTypeEnum.ADJUSTMENT,
+        transactionType:
+          params.transactionType ?? LeaveBalanceTransactionTypeEnum.ADJUSTMENT,
         idempotencyKey: params.idempotencyKey,
         amountDays: delta,
         previousBalanceDays: previousAvailableDays,
@@ -991,6 +996,7 @@ export class LeaveBalanceLedgerService {
       effectiveDate: string;
       days: number;
       requestId: number;
+      exitSettlementId?: number;
       createdByCompanyUserId?: number | null;
       reason?: string | null;
       idempotencyKey: string;
@@ -1019,7 +1025,9 @@ export class LeaveBalanceLedgerService {
         createdByCompanyUserId: params.createdByCompanyUserId ?? null,
         reason: params.reason ?? 'Leave balance encashment approved',
         metadata: {
-          encashment_request_id: params.requestId,
+          ...(params.exitSettlementId
+            ? { exit_settlement_id: params.exitSettlementId }
+            : { encashment_request_id: params.requestId }),
           encashed_days: params.days,
           payroll_handoff_required: true,
         },
@@ -1048,6 +1056,7 @@ export class LeaveBalanceLedgerService {
       companyId: number;
       days: number;
       requestId: number;
+      exitSettlementId?: number;
       createdByCompanyUserId?: number | null;
       reason: string;
       idempotencyKey: string;
@@ -1073,7 +1082,9 @@ export class LeaveBalanceLedgerService {
         reason: params.reason,
         isReversal: true,
         metadata: {
-          encashment_request_id: params.requestId,
+          ...(params.exitSettlementId
+            ? { exit_settlement_id: params.exitSettlementId }
+            : { encashment_request_id: params.requestId }),
           reversed_days: params.days,
         },
       },

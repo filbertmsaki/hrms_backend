@@ -16,6 +16,7 @@ import { ActionItemStatusEnum } from '../action-inbox/enums/action-item-status.e
 import { ActionItemTypeEnum } from '../action-inbox/enums/action-item-type.enum';
 import { AttendanceDailySummary } from '../attendance/processing/entities/attendance-daily-summary.entity';
 import { AttendanceDailyStatusEnum } from '../attendance/processing/enums/attendance-daily-status.enum';
+import { AttendancePunchStatus } from '../attendance/processing/enums/attendance-status-dimensions.enum';
 import { Employee } from '../employees/entities/employee.entity';
 import { DailyActivityReport } from '../work-activities/entities/daily-activity.entities';
 import { FieldVisit } from '../work-activities/entities/field-visit.entities';
@@ -91,6 +92,53 @@ export class HrAlertSchedulerService {
         AttendanceDailyStatusEnum.ABSENT,
         ...LATE_STATUSES,
       ]);
+    }
+    await this.scanMissingPunches(
+      this.dateDaysAgo(0),
+      this.dateDaysAgo(ATTENDANCE_ALERT_LOOKBACK_DAYS),
+    );
+  }
+
+  private async scanMissingPunches(today: string, earliest: string) {
+    const rows = await this.attendanceSummaryRepository
+      .createQueryBuilder('summary')
+      .innerJoinAndSelect('summary.employee', 'employee')
+      .where('summary.attendance_date BETWEEN :earliest AND :today', {
+        earliest,
+        today,
+      })
+      .andWhere('summary.punch_status IN (:...statuses)', {
+        statuses: [
+          AttendancePunchStatus.MISSING_CHECK_IN,
+          AttendancePunchStatus.MISSING_CHECK_OUT,
+        ],
+      })
+      .andWhere('employee.company_user_id IS NOT NULL')
+      .getMany();
+    for (const row of rows) {
+      const missingIn =
+        row.punchStatus === AttendancePunchStatus.MISSING_CHECK_IN;
+      const eventKey = missingIn
+        ? 'attendance.missing_check_in'
+        : 'attendance.missing_check_out';
+      await this.notify({
+        company_id: row.companyId,
+        receiver_company_user_id: row.employee.company_user_id!,
+        type: NotificationTypeEnum.ATTENDANCE_MISSING,
+        category: NotificationCategoryEnum.HR,
+        title: missingIn
+          ? 'Attendance check-in missing'
+          : 'Attendance check-out missing',
+        message: `Review the missing punch on ${row.attendanceDate}.`,
+        related_module: 'attendance',
+        entity_type: 'ATTENDANCE_DAILY_SUMMARY',
+        entity_id: row.id,
+        action_url: '/dashboard/attendance/attendance-history',
+        event_key: eventKey,
+        template_code: eventKey,
+        dedupe_key: `${eventKey}:${row.id}:${row.employee.company_user_id}`,
+        metadata: { attendance_date: row.attendanceDate },
+      });
     }
   }
 

@@ -1,6 +1,7 @@
 export type SelfServiceWorkflowRequestKind =
   | 'attendance_correction'
-  | 'profile_update';
+  | 'profile_update'
+  | 'family_contact';
 
 /**
  * Emitted on every status transition of an attendance correction or profile

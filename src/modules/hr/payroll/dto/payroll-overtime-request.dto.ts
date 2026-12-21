@@ -1,6 +1,7 @@
 import {
   IsDateString,
   IsInt,
+  IsIn,
   IsOptional,
   IsString,
   Max,
@@ -10,6 +11,10 @@ import {
 import { Type } from 'class-transformer';
 
 export class CreatePayrollOvertimeRequestDto {
+  @IsOptional()
+  @IsIn(['ORDINARY', 'CALL_OUT'])
+  pay_kind?: 'ORDINARY' | 'CALL_OUT';
+
   @IsDateString()
   work_date: string;
 
@@ -25,6 +30,13 @@ export class CreatePayrollOvertimeRequestDto {
 }
 
 export class DecidePayrollOvertimeRequestDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(1440)
+  approved_night_minutes?: number;
+
   @IsOptional()
   @IsString()
   @MaxLength(2000)

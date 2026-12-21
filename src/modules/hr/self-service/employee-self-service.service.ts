@@ -10,7 +10,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, In, Repository } from 'typeorm';
+import { Between, EntityManager, In, IsNull, Not, Repository } from 'typeorm';
 import { AttendanceCorrectionRequestTypeEnum } from './enums/attendance-correction-request-type.enum';
 import { AttendanceCorrectionRequest } from './entities/attendance-correction-request.entity';
 import { AttendanceCorrectionDocument } from './entities/attendance-correction-document.entity';
@@ -24,6 +24,7 @@ import { TeamAttendanceQueryDto } from './dtos/team-attendance-query.dto';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { UsersService } from '../../users/users.service';
 import { EmployeesService } from '../employees/employees.service';
+import { FamilyContactsService } from '../employees/family-contacts.service';
 import { LeaveService } from '../leave/leave.service';
 import { CancelLeaveRequestDto } from '../leave/dtos/cancel-leave-request.dto';
 import { UpdateLeaveRequestDto } from '../leave/dtos/update-leave-request.dto';
@@ -48,6 +49,9 @@ import { ShiftAssignment } from '../attendance/shift/shift-assignments/entities/
 import { ShiftAssignmentStatusEnum } from '../attendance/shift/shift-assignments/enums/shift-assignment-status.enum';
 import { EmployeeTimetable } from '../attendance/timetable/employee-timetables/entities/employee-timetable.entity';
 import { EmployeeTimetableStatusEnum } from '../attendance/timetable/employee-timetables/enums/employee-timetable-status.enum';
+import { ResolvedAttendanceSchedule } from '../attendance/processing/entities/resolved-attendance-schedule.type';
+import { withFinalizedSchedule } from '../attendance/processing/entities/employee-daily-schedule.type';
+import { formatDateInTimeZone } from '../shared/hr.utils';
 import { AttendanceScheduleResolverService } from '../attendance/processing/attendance-schedule-resolver.service';
 import { CreateMyLeaveRequestDto } from './dtos/create-my-leave-request.dto';
 import { PreviewMyLeaveRequestDto } from '../leave/dtos/preview-leave-request.dto';
@@ -180,6 +184,7 @@ export class EmployeeSelfServiceService {
     private readonly offboardingService: OffboardingService,
     private readonly hrAccessService: HrAccessService,
     private readonly defaultAvatarsService: DefaultAvatarsService,
+    private readonly familyContacts: FamilyContactsService,
     @Optional()
     @Inject(WorkActivityInsightsService)
     private readonly workActivityInsightsService: WorkActivityInsightsPort = {
@@ -752,7 +757,45 @@ export class EmployeeSelfServiceService {
   async getTodayAttendance(actor: AuthenticatedUser) {
     const companyId = this.ensureCompanyId(actor);
     const employeeId = await this.resolveEmployeeId(actor);
-    const today = this.getCurrentDateString();
+    const now = new Date();
+    let today = formatDateInTimeZone(now, this.getSelfServiceTimezone());
+    let resolvedSchedule =
+      await this.attendanceScheduleResolverService.resolveForDate(
+        companyId,
+        employeeId,
+        today,
+      );
+    if (resolvedSchedule?.timezone) {
+      const scheduleDate = formatDateInTimeZone(now, resolvedSchedule.timezone);
+      if (today !== scheduleDate) {
+        today = scheduleDate;
+        resolvedSchedule =
+          await this.attendanceScheduleResolverService.resolveForDate(
+            companyId,
+            employeeId,
+            today,
+          );
+      }
+      if (
+        !resolvedSchedule?.scheduleStartAt ||
+        now < resolvedSchedule.scheduleStartAt
+      ) {
+        const previousDate = this.addDays(today, -1);
+        const previousSchedule =
+          await this.attendanceScheduleResolverService.resolveForDate(
+            companyId,
+            employeeId,
+            previousDate,
+          );
+        if (
+          previousSchedule?.scheduleEndAt &&
+          now <= previousSchedule.scheduleEndAt
+        ) {
+          today = previousDate;
+          resolvedSchedule = previousSchedule;
+        }
+      }
+    }
     const [summaryResponse, punches] = await Promise.all([
       this.attendanceDailySummaryService.findDailySummaries(companyId, {
         employee_id: employeeId,
@@ -764,14 +807,11 @@ export class EmployeeSelfServiceService {
       this.findAttendancePunchesForDate(companyId, employeeId, today),
     ]);
 
-    const resolvedSchedule =
-      await this.attendanceScheduleResolverService.resolveForDate(
-        companyId,
-        employeeId,
-        today,
-      );
-    let scheduledBreakMinutes = 0;
-    if (resolvedSchedule?.shiftId) {
+    let scheduledBreakMinutes = resolvedSchedule?.unpaidBreakMinutes ?? 0;
+    if (
+      resolvedSchedule?.unpaidBreakMinutes === undefined &&
+      resolvedSchedule?.shiftId
+    ) {
       const shiftBreaks = await this.shiftBreakRepository.find({
         where: { shiftId: resolvedSchedule.shiftId },
       });
@@ -780,7 +820,10 @@ export class EmployeeSelfServiceService {
           item.isPaid ? total : total + Math.max(0, item.durationMinutes ?? 0),
         0,
       );
-    } else if (resolvedSchedule?.timetableId) {
+    } else if (
+      resolvedSchedule?.unpaidBreakMinutes === undefined &&
+      resolvedSchedule?.timetableId
+    ) {
       const dayOfWeek = new Date(`${today}T00:00:00Z`).getUTCDay();
       const timetableDay = await this.timetableDayRepository.findOne({
         where: { timetableId: resolvedSchedule.timetableId, dayOfWeek },
@@ -791,7 +834,21 @@ export class EmployeeSelfServiceService {
     }
 
     const summary = summaryResponse.data[0] ?? null;
-    const punchState = this.resolvePunchState(punches, summary);
+    const splitShift = (resolvedSchedule?.workingIntervals?.length ?? 0) > 1;
+    const currentSession = splitShift
+      ? await this.attendanceMobilePunchesService.getEmployeePunchState(
+          companyId,
+          employeeId,
+          new Date(),
+        )
+      : null;
+    const punchState = currentSession
+      ? currentSession.hasCheckOut
+        ? 'checked_out'
+        : currentSession.hasCheckIn
+          ? 'checked_in'
+          : 'not_checked_in'
+      : this.resolvePunchState(punches, summary);
     const firstPunch = punches[0] ?? null;
     const lastPunch = punches.length > 0 ? punches[punches.length - 1] : null;
 
@@ -809,6 +866,7 @@ export class EmployeeSelfServiceService {
             leave_type_name: summary.leaveTypeName,
             schedule_start_at: summary.scheduleStartAt,
             schedule_end_at: summary.scheduleEndAt,
+            schedule_snapshot: summary.scheduleSnapshot,
             check_in_at: summary.checkInAt,
             check_out_at: summary.checkOutAt,
             work_minutes: summary.workMinutes,
@@ -882,142 +940,112 @@ export class EmployeeSelfServiceService {
     const employeeId = await this.resolveEmployeeId(actor);
     const { fromDate, toDate } = this.resolveScheduleRange(query);
 
-    const [shiftSchedules, assignments, timetables] = await Promise.all([
-      this.shiftScheduleRepository.find({
+    const [schedules, processed, plans] = await Promise.all([
+      this.attendanceScheduleResolverService.resolveForDateRange(
+        companyId,
+        employeeId,
+        this.buildDateRange(fromDate, toDate),
+      ),
+      this.attendanceDailySummaryRepository.find({
         where: {
           companyId,
           employeeId,
+          attendanceDate: Between(fromDate, toDate),
+          scheduleSnapshot: Not(IsNull()),
         },
-        relations: {
-          shift: true,
-          overrideShift: true,
-          holiday: true,
-        },
-        order: {
-          scheduleDate: 'ASC',
-        },
-      }),
-      this.shiftAssignmentRepository.find({
-        where: {
-          companyId,
-          employeeId,
-          status: ShiftAssignmentStatusEnum.ACTIVE,
-        },
-        relations: {
-          shift: true,
-        },
-        order: {
-          effectiveFrom: 'DESC',
+        select: {
+          attendanceDate: true,
+          finalizedAt: true,
+          scheduleSnapshot: true,
         },
       }),
-      this.employeeTimetableRepository.find({
-        where: {
-          companyId,
-          employeeId,
-          status: EmployeeTimetableStatusEnum.ACTIVE,
-        },
-        relations: {
-          timetable: true,
-        },
-        order: {
-          effectiveFrom: 'DESC',
-        },
-      }),
+      this.attendanceScheduleResolverService.dailyPlans?.(
+        companyId,
+        employeeId,
+        fromDate,
+        toDate,
+      ) ?? [],
     ]);
-
+    const plansByDate = new Map(
+      plans.map((plan) => [plan.date, plan.snapshot] as const),
+    );
+    const processedByDate = new Map(
+      processed.map((row) => [row.attendanceDate, row]),
+    );
     const days = await Promise.all(
-      this.buildDateRange(fromDate, toDate).map(async (date) => {
-        const resolved =
-          await this.attendanceScheduleResolverService.resolveForDate(
-            companyId,
-            employeeId,
-            date,
-          );
-        const explicit = shiftSchedules.find((item) =>
-          this.isDateWithinRange(
-            date,
-            item.effectiveFrom ?? item.scheduleDate,
-            item.effectiveTo ?? item.scheduleDate,
-          ),
+      schedules.map(async (current) => {
+        const record = processedByDate.get(current.scheduleDate);
+        const plan = plansByDate.get(current.scheduleDate);
+        const snapshot = record?.finalizedAt
+          ? record.scheduleSnapshot
+          : (plan ?? record?.scheduleSnapshot);
+        const schedule = withFinalizedSchedule(
+          current,
+          record?.finalizedAt ? snapshot : null,
         );
-        if (explicit) {
-          return {
-            date,
-            source: 'shift_schedule',
-            is_off_day: resolved.isOffDay,
-            holiday: this.mapResolvedHoliday(resolved, explicit.holiday, date),
-            shift: await this.mapResolvedScheduleShift(companyId, resolved),
-            timetable: null,
-            remarks: explicit.remarks ?? null,
-          };
-        }
-
-        const assignment = assignments.find((item) =>
-          this.isDateWithinRange(date, item.effectiveFrom, item.effectiveTo),
-        );
-        if (assignment) {
-          return {
-            date,
-            source: 'shift_assignment',
-            is_off_day: resolved.isOffDay,
-            holiday: this.mapResolvedHoliday(resolved, null, date),
-            shift: await this.mapResolvedScheduleShift(companyId, resolved),
-            timetable: null,
-            remarks: null,
-            assignment_window: {
-              effective_from: assignment.effectiveFrom,
-              effective_to: assignment.effectiveTo,
-            },
-          };
-        }
-
-        const timetable = timetables.find((item) =>
-          this.isDateWithinRange(date, item.effectiveFrom, item.effectiveTo),
-        );
-        if (timetable) {
-          return {
-            date,
-            source: 'employee_timetable',
-            is_off_day: resolved.isOffDay,
-            holiday: this.mapResolvedHoliday(resolved, null, date),
-            shift: await this.mapResolvedScheduleShift(companyId, resolved),
-            timetable: {
-              id: timetable.timetable.id,
-              name: timetable.timetable.name,
-              code: timetable.timetable.code,
-              timezone: timetable.timetable.timezone,
-            },
-            remarks: null,
-            assignment_window: {
-              effective_from: timetable.effectiveFrom,
-              effective_to: timetable.effectiveTo,
-            },
-          };
-        }
-
-        if (resolved.source === 'COMPANY_DEFAULT_TIMETABLE') {
-          return {
-            date,
-            source: 'default_timetable',
-            is_off_day: resolved.isOffDay,
-            holiday: this.mapResolvedHoliday(resolved, null, date),
-            shift: await this.mapResolvedScheduleShift(companyId, resolved),
-            timetable: await this.mapResolvedScheduleTimetable(
-              companyId,
-              resolved.timetableId,
-            ),
-            remarks: null,
-          };
-        }
-
         return {
-          date,
-          source: 'unassigned',
-          is_off_day: resolved.isOffDay,
-          holiday: this.mapResolvedHoliday(resolved, null, date),
-          shift: null,
-          timetable: null,
-          remarks: null,
+          date: schedule.scheduleDate,
+          source:
+            schedule.source === 'NONE'
+              ? 'unassigned'
+              : schedule.source === 'COMPANY_DEFAULT_TIMETABLE'
+                ? 'default_timetable'
+                : schedule.source.toLowerCase(),
+          is_off_day: schedule.isOffDay,
+          timezone: schedule.timezone,
+          policy_id: schedule.policyId ?? null,
+          expected_work_minutes: schedule.expectedWorkMinutes ?? null,
+          shift_sessions: snapshot?.shiftSessions ?? [],
+          availability: (schedule.availability ?? []).map(
+            ({ kind, startAt, endAt }) => ({
+              kind,
+              starts_at: startAt,
+              ends_at: endAt,
+              start_time: this.formatTimeInTimezone(startAt, schedule.timezone),
+              end_time: this.formatTimeInTimezone(endAt, schedule.timezone),
+            }),
+          ),
+          working_intervals: schedule.workingIntervals?.map(
+            ({ startAt, endAt }) => ({
+              starts_at: startAt,
+              ends_at: endAt,
+              start_time: this.formatTimeInTimezone(startAt, schedule.timezone),
+              end_time: this.formatTimeInTimezone(endAt, schedule.timezone),
+            }),
+          ),
+          schedule_snapshot:
+            snapshot &&
+            (record?.finalizedAt ||
+              plan ||
+              (snapshot.source === current.source &&
+                snapshot.shiftId === current.shiftId &&
+                snapshot.workScheduleId === current.timetableId &&
+                snapshot.policyId === (current.policyId ?? null) &&
+                snapshot.scheduled.startsAt ===
+                  (current.scheduleStartAt?.toISOString() ?? null) &&
+                snapshot.scheduled.endsAt ===
+                  (current.scheduleEndAt?.toISOString() ?? null)))
+              ? snapshot
+              : null,
+          holiday: schedule.holidayId
+            ? {
+                id: schedule.holidayId,
+                name: schedule.holidayName ?? null,
+                date: schedule.scheduleDate,
+              }
+            : null,
+          shift: await this.mapResolvedScheduleShift(companyId, schedule),
+          timetable: await this.mapResolvedScheduleTimetable(
+            companyId,
+            schedule.timetableId,
+          ),
+          remarks: schedule.remarks ?? null,
+          assignment_window: schedule.effectiveFrom
+            ? {
+                effective_from: schedule.effectiveFrom,
+                effective_to: schedule.effectiveTo ?? null,
+              }
+            : undefined,
         };
       }),
     );
@@ -2088,6 +2116,10 @@ export class EmployeeSelfServiceService {
   ) {
     const companyId = this.ensureCompanyId(actor);
     const employeeId = await this.resolveEmployeeId(actor);
+    await this.assertLegacyEmergencyUpdateAllowed(
+      companyId,
+      dto.requested_changes,
+    );
 
     const request = this.profileUpdateRequestRepository.create({
       companyId,
@@ -2118,6 +2150,11 @@ export class EmployeeSelfServiceService {
           if (!request) {
             throw new NotFoundException('Profile update request not found.');
           }
+
+          await this.assertLegacyEmergencyUpdateAllowed(
+            companyId,
+            request.requestedChanges,
+          );
 
           if (!this.isEditableSelfServiceStatus(request.status)) {
             throw new BadRequestException(
@@ -2163,6 +2200,10 @@ export class EmployeeSelfServiceService {
       );
     }
     if (dto.requested_changes !== undefined) {
+      await this.assertLegacyEmergencyUpdateAllowed(
+        companyId,
+        dto.requested_changes,
+      );
       request.requestedChanges = dto.requested_changes;
     }
     if (dto.reason !== undefined) request.reason = dto.reason ?? null;
@@ -2203,6 +2244,21 @@ export class EmployeeSelfServiceService {
       created_at: r.createdAt,
       updated_at: r.updatedAt,
     };
+  }
+
+  private async assertLegacyEmergencyUpdateAllowed(
+    companyId: number,
+    changes: Record<string, unknown>,
+  ) {
+    if (
+      (changes.emergency_contact_name !== undefined ||
+        changes.emergency_contact_phone !== undefined) &&
+      !(await this.familyContacts.policy(companyId)).allow_self_service
+    ) {
+      throw new ForbiddenException(
+        'Self-service family contact updates are unavailable.',
+      );
+    }
   }
 
   // ─── Manager / Team Attendance ──────────────────────────────────────────────
@@ -2472,7 +2528,7 @@ export class EmployeeSelfServiceService {
           endTime: string;
           expectedWorkMinutes: number;
           requiresCheckout: boolean;
-          allowOvertime: boolean;
+          allowOvertime: boolean | null;
           crossesMidnight: boolean;
         }
       | null
@@ -2508,14 +2564,6 @@ export class EmployeeSelfServiceService {
     }
 
     return { fromDate, toDate };
-  }
-
-  private isDateWithinRange(
-    targetDate: string,
-    startDate: string,
-    endDate: string | null,
-  ) {
-    return targetDate >= startDate && (!endDate || targetDate <= endDate);
   }
 
   private buildDateRange(startDate: string, endDate: string) {
@@ -3009,74 +3057,38 @@ export class EmployeeSelfServiceService {
 
   private async mapResolvedScheduleShift(
     companyId: number,
-    resolved: {
-      shiftId: number | null;
-      scheduleStartAt: Date | null;
-      scheduleEndAt: Date | null;
-      timezone: string;
-      requiresCheckout: boolean;
-      allowOvertime: boolean;
-    },
+    schedule: ResolvedAttendanceSchedule,
   ) {
-    if (!resolved.shiftId) {
+    if (
+      !schedule.shiftId &&
+      !schedule.scheduleStartAt &&
+      !schedule.scheduleEndAt
+    )
       return null;
-    }
-
-    const shift = await this.shiftRepository.findOne({
-      where: {
-        id: resolved.shiftId,
-        companyId,
-      },
-    });
-
-    if (shift) {
-      return this.mapShift(shift);
-    }
-
+    const shift = schedule.shiftId
+      ? await this.shiftRepository.findOne({
+          where: { id: schedule.shiftId, companyId },
+        })
+      : null;
     return {
-      id: resolved.shiftId,
-      name: null,
-      code: null,
+      id: schedule.shiftId,
+      name: shift?.name ?? null,
+      code: shift?.code ?? null,
       start_time: this.formatTimeInTimezone(
-        resolved.scheduleStartAt,
-        resolved.timezone,
+        schedule.scheduleStartAt,
+        schedule.timezone,
       ),
       end_time: this.formatTimeInTimezone(
-        resolved.scheduleEndAt,
-        resolved.timezone,
+        schedule.scheduleEndAt,
+        schedule.timezone,
       ),
-      expected_work_minutes: null,
-      requires_checkout: resolved.requiresCheckout,
-      allow_overtime: resolved.allowOvertime,
-      crosses_midnight: Boolean(
-        resolved.scheduleStartAt &&
-        resolved.scheduleEndAt &&
-        resolved.scheduleEndAt < resolved.scheduleStartAt,
-      ),
-    };
-  }
-
-  private mapResolvedHoliday(
-    resolved: { holidayId: number | null },
-    holiday: { id: number; name: string; date: string } | null,
-    scheduleDate: string,
-  ) {
-    if (holiday) {
-      return {
-        id: holiday.id,
-        name: holiday.name,
-        date: holiday.date,
-      };
-    }
-
-    if (!resolved.holidayId) {
-      return null;
-    }
-
-    return {
-      id: resolved.holidayId,
-      name: null,
-      date: scheduleDate,
+      expected_work_minutes: schedule.expectedWorkMinutes ?? null,
+      requires_checkout: schedule.requiresCheckout,
+      allow_overtime: schedule.allowOvertime,
+      crosses_midnight:
+        schedule.scheduleEndAt !== null &&
+        formatDateInTimeZone(schedule.scheduleEndAt, schedule.timezone) >
+          schedule.scheduleDate,
     };
   }
 

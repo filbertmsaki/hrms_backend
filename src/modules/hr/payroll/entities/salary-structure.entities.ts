@@ -12,6 +12,8 @@ import {
   UpdateDateColumn,
   VersionColumn,
 } from 'typeorm';
+import { EmploymentTypeEnum } from '../../employees/enums/employment-type.enum';
+import { Position } from '../../positions/entities/position.entity';
 import {
   PayrollFrequencyEnum,
   SalaryComponentBaseEnum,
@@ -34,6 +36,9 @@ import { SalaryGrade } from './salary-grade.entity';
   'code',
   'status',
 ])
+@Index('IDX_salary_structure_eligible_position', ['eligiblePositionId'], {
+  where: '"eligible_position_id" IS NOT NULL',
+})
 @Check(
   'CHK_salary_structure_basic_range',
   '"minimum_basic" IS NULL OR "maximum_basic" IS NULL OR "minimum_basic" <= "maximum_basic"',
@@ -76,6 +81,24 @@ export class SalaryStructure {
     nullable: true,
   })
   targetEmployees: string | null;
+
+  @Column({
+    name: 'eligible_employment_type',
+    type: 'varchar',
+    length: 30,
+    nullable: true,
+  })
+  eligibleEmploymentType: EmploymentTypeEnum | null;
+
+  @Column({ name: 'eligible_position_id', type: 'int', nullable: true })
+  eligiblePositionId: number | null;
+
+  @ManyToOne(() => Position, { onDelete: 'RESTRICT' })
+  @JoinColumn({
+    name: 'eligible_position_id',
+    foreignKeyConstraintName: 'salary_structures_eligible_position_id_fkey',
+  })
+  eligiblePosition?: Position | null;
 
   @Column({
     type: 'varchar',
@@ -203,6 +226,14 @@ export class SalaryStructureLine {
     default: StructureLineApplicabilityEnum.ALWAYS,
   })
   applicability: StructureLineApplicabilityEnum;
+
+  @Column({
+    name: 'applicable_employment_type',
+    type: 'varchar',
+    length: 30,
+    nullable: true,
+  })
+  applicableEmploymentType: EmploymentTypeEnum | null;
 
   @Column({ name: 'display_order', type: 'int', default: 100 })
   displayOrder: number;

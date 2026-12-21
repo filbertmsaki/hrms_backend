@@ -4,6 +4,8 @@ import {
   StatutoryCalculationMethodEnum,
   StatutorySchemeTypeEnum,
 } from '../payroll.enums';
+import { EmployeeStatutoryMembership } from '../entities/employee-payroll-enrollment.entities';
+import { employeeStatutoryReadiness } from './employee-statutory-readiness';
 import {
   calculateStatutoryObligations,
   progressiveTax,
@@ -97,6 +99,111 @@ const TZ_SCHEMES = [
   }),
 ];
 
+it('records an employer exemption without calculating the contribution', () => {
+  const exempt = scheme({
+    schemeCode: 'SDL_ZNZ',
+    schemeType: StatutorySchemeTypeEnum.EMPLOYER_LEVY,
+    applicability: StatutoryApplicabilityEnum.EMPLOYER,
+    employerRate: '0',
+    generatesLiability: false,
+    eligibilityRules: { employer_exemption_reference: 'VERIFIED-EXEMPTION' },
+  });
+  const result = calculateStatutoryObligations(
+    [exempt],
+    {
+      gross: '100000',
+      basic: '100000',
+      payeEarnings: '100000',
+      pensionable: '100000',
+      sdlBase: '100000',
+      wcfBase: '100000',
+    },
+    { memberships: [], loanBeneficiary: false },
+  );
+  expect(result.lines).toEqual([]);
+  expect(result.skipped).toEqual([
+    {
+      scheme_code: 'SDL_ZNZ',
+      reason: 'Employer exemption: VERIFIED-EXEMPTION',
+    },
+  ]);
+});
+
+it('keeps a historical health membership when an employer-wide exemption applies', () => {
+  const membership = Object.assign(new EmployeeStatutoryMembership(), {
+    schemeCode: 'ZHSF',
+  });
+  const health = scheme({
+    schemeCode: 'ZHSF',
+    schemeType: StatutorySchemeTypeEnum.HEALTH_INSURANCE,
+    eligibilityRules: { employer_exemption_reference: 'VERIFIED-EXEMPTION' },
+  });
+  const context = { memberships: ['ZHSF'], loanBeneficiary: false };
+  expect(
+    employeeStatutoryReadiness([health], [membership], context).healthReady,
+  ).toBe(true);
+  expect(
+    employeeStatutoryReadiness(
+      [{ ...health, eligibilityRules: null }],
+      [membership],
+      context,
+    ).healthReady,
+  ).toBe(false);
+});
+
+it('caps the HESLB deduction against the verified balance, including clearance', () => {
+  const earnings = {
+    gross: '150000',
+    basic: '100000',
+    payeEarnings: '150000',
+    pensionable: '100000',
+    sdlBase: '150000',
+    wcfBase: '150000',
+  };
+  for (const remaining of ['2000.00', '0.00']) {
+    const result = calculateStatutoryObligations([TZ_SCHEMES[2]], earnings, {
+      memberships: ['HESLB'],
+      loanBeneficiary: true,
+      studentLoanLimits: { HESLB: { id: 10, remaining } },
+    });
+    expect(result.total_employee_deductions).toBe(remaining);
+    expect(result.lines[0]).toMatchObject({
+      scheme_code: 'HESLB',
+      loan_statement_id: 10,
+      employee_amount: remaining,
+      employer_amount: '0.00',
+    });
+  }
+});
+
+it('calculates health insurance on the configured contractual salary base', () => {
+  const zhsf = scheme({
+    schemeCode: 'ZHSF',
+    schemeType: StatutorySchemeTypeEnum.HEALTH_INSURANCE,
+    calculationBase: StatutoryCalculationBaseEnum.CONSOLIDATED_SALARY,
+    employeeRate: '3.5',
+    employerRate: '3.5',
+  });
+  const result = calculateStatutoryObligations(
+    [zhsf],
+    {
+      gross: '150000',
+      basic: '100000',
+      payeEarnings: '150000',
+      pensionable: '100000',
+      sdlBase: '150000',
+      wcfBase: '150000',
+      consolidatedSalary: '120000',
+    },
+    { memberships: ['ZHSF'], loanBeneficiary: false },
+  );
+  expect(result.lines[0]).toMatchObject({
+    base_amount: '120000',
+    employee_amount: '4200.00',
+    employer_amount: '4200.00',
+  });
+});
+
 describe('progressiveTax', () => {
   it.each([
     ['0', '0.00'],
@@ -108,6 +215,169 @@ describe('progressiveTax', () => {
     ['2000000', '428000.00'],
   ])('taxes %s as %s', (income, tax) => {
     expect(progressiveTax(income, PAYE_BANDS)).toBe(tax);
+  });
+});
+
+it('applies independently authorized pre-tax amounts only to the PAYE base', () => {
+  const earnings = {
+    gross: '520000',
+    basic: '520000',
+    payeEarnings: '520000',
+    pensionable: '520000',
+    sdlBase: '520000',
+    wcfBase: '520000',
+  };
+  const paye = TZ_SCHEMES.find((scheme) => scheme.schemeCode === 'PAYE')!;
+  const wcf = TZ_SCHEMES.find((scheme) => scheme.schemeCode === 'WCF')!;
+  const context = { memberships: [], loanBeneficiary: false };
+  const normal = calculateStatutoryObligations([paye, wcf], earnings, context);
+  const adjusted = calculateStatutoryObligations([paye, wcf], earnings, {
+    ...context,
+    authorizedPreTaxDeductions: '10000.00',
+  });
+  expect(normal.taxable_income).toBe('520000.00');
+  expect(adjusted.taxable_income).toBe('510000.00');
+  expect(adjusted.total_employee_deductions).toBe('19200.00');
+  expect(adjusted.total_employer_contributions).toBe(
+    normal.total_employer_contributions,
+  );
+});
+
+describe('employment tax category eligibility', () => {
+  const earnings = {
+    gross: '2000000',
+    basic: '2000000',
+    payeEarnings: '2000000',
+    pensionable: '2000000',
+    sdlBase: '2000000',
+    wcfBase: '2000000',
+  };
+
+  it('uses only the rule approved for secondary employment', () => {
+    const primary = TZ_SCHEMES[0];
+    const secondary = scheme({
+      ...primary,
+      schemeCode: 'OTHER_PAYE',
+      eligibilityRules: { employment_tax_categories: ['SECONDARY_EMPLOYMENT'] },
+      bands: [
+        { lowerBound: '0', upperBound: null, fixedAmount: '0', rate: '25' },
+      ],
+    });
+    const result = calculateStatutoryObligations(
+      [primary, secondary],
+      earnings,
+      {
+        memberships: [],
+        loanBeneficiary: false,
+        taxResidencyCode: 'RESIDENT',
+        employmentTaxCategory: 'SECONDARY_EMPLOYMENT',
+      },
+    );
+    expect(result.problems).toEqual([]);
+    expect(result.lines).toEqual([
+      expect.objectContaining({
+        scheme_code: 'OTHER_PAYE',
+        employee_amount: '500000.00',
+      }),
+    ]);
+  });
+
+  it('reports overlapping approved PAYE rates instead of adding both deductions', () => {
+    const result = calculateStatutoryObligations(
+      [TZ_SCHEMES[0], { ...TZ_SCHEMES[0], schemeCode: 'AMBIGUOUS' }],
+      earnings,
+      {
+        memberships: [],
+        loanBeneficiary: false,
+        employmentTaxCategory: 'PRIMARY_EMPLOYMENT',
+      },
+    );
+    expect(result.problems).toEqual([
+      expect.stringContaining('mutually exclusive'),
+    ]);
+    expect(result.lines).toEqual([]);
+  });
+
+  it.each([
+    ['RESIDENT', 'PRIMARY_EMPLOYMENT', 'ZNZ_RESIDENT'],
+    ['NON_RESIDENT', 'PRIMARY_EMPLOYMENT', 'ZNZ_NON_RESIDENT'],
+    ['RESIDENT', 'SECONDARY_EMPLOYMENT', 'ZNZ_SECONDARY'],
+    ['NON_RESIDENT', 'SECONDARY_EMPLOYMENT', 'ZNZ_SECONDARY'],
+  ])(
+    'selects a single rule for %s and %s',
+    (taxResidencyCode, employmentTaxCategory, expected) => {
+      const paye = TZ_SCHEMES[0];
+      const result = calculateStatutoryObligations(
+        [
+          scheme({
+            ...paye,
+            schemeCode: 'ZNZ_RESIDENT',
+            eligibilityRules: { tax_residency_codes: ['RESIDENT'] },
+          }),
+          scheme({
+            ...paye,
+            schemeCode: 'ZNZ_NON_RESIDENT',
+            eligibilityRules: { tax_residency_codes: ['NON_RESIDENT'] },
+          }),
+          scheme({
+            ...paye,
+            schemeCode: 'ZNZ_SECONDARY',
+            eligibilityRules: {
+              employment_tax_categories: ['SECONDARY_EMPLOYMENT'],
+            },
+          }),
+        ],
+        earnings,
+        {
+          memberships: [],
+          loanBeneficiary: false,
+          requirePayeCoverage: true,
+          taxResidencyCode,
+          employmentTaxCategory,
+        },
+      );
+      expect(result.problems).toEqual([]);
+      expect(result.lines.map(({ scheme_code }) => scheme_code)).toEqual([
+        expected,
+      ]);
+    },
+  );
+
+  it('blocks calculation when no approved rule covers the employee or the classification is incomplete', () => {
+    const context = {
+      memberships: [],
+      loanBeneficiary: false,
+      requirePayeCoverage: true,
+    };
+    const missingRule = calculateStatutoryObligations(
+      [TZ_SCHEMES[0]],
+      earnings,
+      {
+        ...context,
+        taxResidencyCode: 'NON_RESIDENT',
+        employmentTaxCategory: 'SECONDARY_EMPLOYMENT',
+      },
+    );
+    expect(missingRule.problems).toEqual([
+      expect.stringContaining('No approved PAYE rule'),
+    ]);
+    expect(missingRule.lines).toEqual([]);
+
+    const missingDetails = calculateStatutoryObligations(
+      [TZ_SCHEMES[0]],
+      earnings,
+      {
+        ...context,
+        taxResidencyCode: 'RESIDENT',
+        employmentTaxCategory: null,
+      },
+    );
+    expect(missingDetails.problems).toEqual([
+      expect.stringContaining(
+        'Effective tax residency and employment tax category',
+      ),
+    ]);
+    expect(missingDetails.lines).toEqual([]);
   });
 });
 
@@ -137,6 +407,34 @@ describe('taxBandProblems', () => {
       // Band 4 is checked against the (wrong) band 3 it follows.
       'Band 4: fixed amount 68000 differs from the tax due at 760000 (73000.00).',
     ]);
+  });
+
+  it('requires the rounded accumulated amount when checking PAYE approval', () => {
+    const bands = [
+      { lowerBound: '0', upperBound: '100.25', fixedAmount: '0', rate: '2' },
+      {
+        lowerBound: '100.25',
+        upperBound: null,
+        fixedAmount: '2.00',
+        rate: '5',
+      },
+    ];
+    expect(
+      taxBandProblems(bands, { requireMatchingFixedAmounts: true }),
+    ).toEqual({
+      errors: [
+        'Band 2 expects accumulated tax of 2.01 from band 1. Entered amount is 2.00.',
+      ],
+      warnings: [],
+    });
+    expect(
+      taxBandProblems([bands[0], { ...bands[1], fixedAmount: '2.01' }], {
+        requireMatchingFixedAmounts: true,
+      }),
+    ).toEqual({
+      errors: [],
+      warnings: [],
+    });
   });
 });
 

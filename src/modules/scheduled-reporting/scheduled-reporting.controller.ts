@@ -17,6 +17,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import type { Request as ExpressRequest, Response } from 'express';
 import { Permissions } from '../../common/decorators/permissions.decorator';
+import { RequireCompanyWidePermissions } from '../../common/authorization/company-action-policy';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { TenantGuard } from '../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
@@ -42,6 +43,7 @@ import { ReportExecutionService } from './services/report-execution.service';
 @ApiTags('Scheduled Reporting')
 @ApiBearerAuth('access-token')
 @Controller('scheduled-reporting')
+@RequireCompanyWidePermissions()
 @UseGuards(AuthGuard('jwt'), TenantGuard)
 export class ScheduledReportingController {
   constructor(
@@ -52,8 +54,10 @@ export class ScheduledReportingController {
   @Get('report-definitions')
   @UseGuards(PermissionsGuard)
   @Permissions('scheduled_reports:read')
-  listReportDefinitions() {
-    return this.scheduledReportingService.listReportDefinitions();
+  listReportDefinitions(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+  ) {
+    return this.scheduledReportingService.listReportDefinitions(req.user);
   }
 
   @Get('smtp-configurations')
@@ -203,7 +207,11 @@ export class ScheduledReportingController {
     const { companyId } = this.scheduledReportingService.assertCompanyActor(
       req.user,
     );
-    return this.scheduledReportingService.findTemplates(companyId, query);
+    return this.scheduledReportingService.findTemplates(
+      companyId,
+      query,
+      req.user,
+    );
   }
 
   @Post('templates')
@@ -233,7 +241,11 @@ export class ScheduledReportingController {
     const { companyId } = this.scheduledReportingService.assertCompanyActor(
       req.user,
     );
-    return this.scheduledReportingService.findOneTemplate(companyId, id);
+    return this.scheduledReportingService.findOneTemplate(
+      companyId,
+      id,
+      req.user,
+    );
   }
 
   @Patch('templates/:id')
@@ -265,7 +277,11 @@ export class ScheduledReportingController {
     const { companyId } = this.scheduledReportingService.assertCompanyActor(
       req.user,
     );
-    return this.scheduledReportingService.removeTemplate(companyId, id);
+    return this.scheduledReportingService.removeTemplate(
+      companyId,
+      id,
+      req.user,
+    );
   }
 
   @Post('templates/:id/run')
@@ -277,18 +293,11 @@ export class ScheduledReportingController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: RunReportTemplateDto,
   ) {
-    const { companyId, companyMembershipId } =
-      this.scheduledReportingService.assertCompanyActor(req.user);
-    return this.reportExecutionService.queueManualExecution(
-      companyId,
-      id,
-      companyMembershipId,
-      {
-        dateFrom: dto.date_from ?? null,
-        dateTo: dto.date_to ?? null,
-        outputFormat: dto.output_format ?? null,
-      },
-    );
+    return this.reportExecutionService.queueManualExecution(req.user, id, {
+      dateFrom: dto.date_from ?? null,
+      dateTo: dto.date_to ?? null,
+      outputFormat: dto.output_format ?? null,
+    });
   }
 
   @Get('schedules')
@@ -301,7 +310,11 @@ export class ScheduledReportingController {
     const { companyId } = this.scheduledReportingService.assertCompanyActor(
       req.user,
     );
-    return this.scheduledReportingService.findSchedules(companyId, query);
+    return this.scheduledReportingService.findSchedules(
+      companyId,
+      query,
+      req.user,
+    );
   }
 
   @Post('schedules')
@@ -331,7 +344,11 @@ export class ScheduledReportingController {
     const { companyId } = this.scheduledReportingService.assertCompanyActor(
       req.user,
     );
-    return this.scheduledReportingService.findOneSchedule(companyId, id);
+    return this.scheduledReportingService.findOneSchedule(
+      companyId,
+      id,
+      req.user,
+    );
   }
 
   @Patch('schedules/:id')
@@ -363,7 +380,11 @@ export class ScheduledReportingController {
     const { companyId } = this.scheduledReportingService.assertCompanyActor(
       req.user,
     );
-    return this.scheduledReportingService.removeSchedule(companyId, id);
+    return this.scheduledReportingService.removeSchedule(
+      companyId,
+      id,
+      req.user,
+    );
   }
 
   @Get('executions')
@@ -373,10 +394,7 @@ export class ScheduledReportingController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Query() query: QueryReportExecutionsDto,
   ) {
-    const { companyId } = this.scheduledReportingService.assertCompanyActor(
-      req.user,
-    );
-    return this.scheduledReportingService.findExecutions(companyId, query);
+    return this.scheduledReportingService.findExecutions(req.user, query);
   }
 
   @Get('executions/:id')
@@ -386,10 +404,7 @@ export class ScheduledReportingController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
   ) {
-    const { companyId } = this.scheduledReportingService.assertCompanyActor(
-      req.user,
-    );
-    return this.scheduledReportingService.findOneExecution(companyId, id);
+    return this.scheduledReportingService.findOneExecution(req.user, id);
   }
 
   @Post('executions/:id/retry')
@@ -400,13 +415,7 @@ export class ScheduledReportingController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
   ) {
-    const { companyId, companyMembershipId } =
-      this.scheduledReportingService.assertCompanyActor(req.user);
-    return this.reportExecutionService.retryExecution(
-      companyId,
-      id,
-      companyMembershipId,
-    );
+    return this.reportExecutionService.retryExecution(req.user, id);
   }
 
   @Get('executions/:id/download')
@@ -417,15 +426,13 @@ export class ScheduledReportingController {
     @Param('id', ParseIntPipe) id: number,
     @Res() res: Response,
   ) {
-    const { companyId } = this.scheduledReportingService.assertCompanyActor(
-      req.user,
-    );
     const file = await this.reportExecutionService.downloadExecutionFile(
-      companyId,
+      req.user,
       id,
     );
 
     res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="${file.filename}"`,

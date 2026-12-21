@@ -47,6 +47,7 @@ import {
   StructureLineApplicabilityEnum,
 } from '../../hr/payroll/payroll.enums';
 import { DEFAULT_PAYROLL_SETTINGS } from '../../hr/payroll/services/payroll-settings.service';
+import { loadPayrollHolidayLookup } from '../../hr/payroll/services/payroll-non-working-days';
 import { generateMonthlyPeriods } from '../../hr/payroll/services/payroll-period-generator';
 import {
   ACCOUNTING_MAPPING_SEEDS,
@@ -62,10 +63,7 @@ import { TemplateCompany, TemplateOptions } from './template-types';
 
 /** The calendar year a newly set-up company starts payroll in. */
 export function seedCalendarYear(today = new Date()) {
-  // From November, set up next year's calendar.
-  return today.getUTCMonth() >= 10
-    ? today.getUTCFullYear() + 1
-    : today.getUTCFullYear();
+  return today.getFullYear();
 }
 
 /**
@@ -124,6 +122,9 @@ export async function provisionPayroll(
         endDate: `${year}-12-31`,
         paymentDay: DEFAULT_PAYROLL_SETTINGS.paymentDay,
         cutoffDay: DEFAULT_PAYROLL_SETTINGS.cutoffDay,
+        inheritCompanyDays: true,
+        nonWorkingDayRule: 'PREVIOUS_WORKING_DAY',
+        monthRules: [],
         status: active
           ? PayrollCalendarStatusEnum.ACTIVE
           : PayrollCalendarStatusEnum.DRAFT,
@@ -137,11 +138,17 @@ export async function provisionPayroll(
         endDate: calendar.endDate,
         paymentDay: calendar.paymentDay,
         cutoffDay: calendar.cutoffDay,
+        nonWorkingDayRule: calendar.nonWorkingDayRule,
+        monthRules: calendar.monthRules,
+        // Holidays are provisioned before payroll (company-initialization).
+        isNonWorkingDay: await loadPayrollHolidayLookup(manager, companyId),
       }).map((period) =>
         periodRepository.create({
           ...period,
           companyId,
           calendarId: calendar.id,
+          nominalPaymentDay: calendar.paymentDay,
+          nominalCutoffDay: calendar.cutoffDay,
           status: PayrollPeriodStatusEnum.SCHEDULED,
         }),
       ),
@@ -217,13 +224,14 @@ export async function provisionPayroll(
     if (await componentRepository.existsBy({ companyId, code: seed.code }))
       continue;
     const earning = seed.category === SalaryComponentCategoryEnum.EARNING;
-    const statutory = earning && !seed.statutoryExemption;
+    const attendanceRefund = seed.code === 'ATTENDANCE_REFUND';
     await componentRepository.save(
       componentRepository.create({
         companyId,
         code: seed.code,
         name: seed.name,
         category: seed.category,
+        reportGroup: seed.reportGroup ?? null,
         calculationMethod: seed.calculationMethod,
         calculationBase: seed.calculationBase ?? null,
         defaultAmount: null,
@@ -232,14 +240,17 @@ export async function provisionPayroll(
         frequency: seed.frequency ?? SalaryComponentFrequencyEnum.MONTHLY,
         statutorySchemeCode: seed.statutorySchemeCode ?? null,
         includeInGross: earning,
-        includeInPaye: statutory,
-        includeInPension: statutory,
-        includeInSdl: statutory,
-        includeInWcf: statutory,
+        includeInPaye: earning && !attendanceRefund,
+        includeInPension: earning && !attendanceRefund,
+        includeInSdl: earning && !attendanceRefund,
+        includeInWcf: earning && !attendanceRefund,
+        includeInConsolidatedSalary: seed.code === 'BASIC',
         allowEmployeeOverride: seed.allowEmployeeOverride ?? false,
         prorate: seed.prorate ?? false,
         showOnPayslip: true,
-        statutoryTreatmentNote: seed.statutoryExemption ?? null,
+        statutoryTreatmentNote: attendanceRefund
+          ? 'Restores a payroll deduction previously taken after statutory calculation.'
+          : null,
         isSystem: seed.isSystem ?? false,
         status: PayrollRecordStatusEnum.ACTIVE,
         displayOrder: (index + 1) * 10,

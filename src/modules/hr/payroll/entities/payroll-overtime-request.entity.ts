@@ -30,6 +30,9 @@ export class PayrollOvertimeRequest {
   @Column({ name: 'employee_id' })
   employeeId: number;
 
+  @Column({ name: 'historical_period_id', type: 'integer', nullable: true })
+  historicalPeriodId: number | null;
+
   @Column({ name: 'manager_employee_id', type: 'int', nullable: true })
   managerEmployeeId: number | null;
 
@@ -38,6 +41,17 @@ export class PayrollOvertimeRequest {
 
   @Column({ name: 'requested_minutes', type: 'int' })
   requestedMinutes: number;
+
+  @Column({
+    name: 'pay_kind',
+    type: 'varchar',
+    length: 16,
+    default: 'ORDINARY',
+  })
+  payKind: 'ORDINARY' | 'CALL_OUT';
+
+  @Column({ name: 'approved_night_minutes', type: 'integer', nullable: true })
+  approvedNightMinutes: number | null;
 
   @Column({ type: 'text' })
   reason: string;

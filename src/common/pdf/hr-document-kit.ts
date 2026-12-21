@@ -19,17 +19,35 @@ export const HR_DOC_TOKENS = {
   text: '#333333',
   muted: '#666666',
   navy: '#1d385f',
+  navySoft: '#e8eef5',
+  labelBg: '#f0f3f7',
   border: '#c1cddd',
   white: '#FFFFFF',
 } as const;
 
-const CM = 72 / 2.54;
-/** A4 margins: 2 cm top/right/bottom, 2.5 cm binding edge on the left. */
+/**
+ * Company PDF standard: a 1 inch (25.4 mm) margin on every side of every
+ * page, for every PDF the system produces. Letterheads, running headers,
+ * body text and footers all stay inside this frame.
+ */
+export const PDF_PAGE_MARGIN = 72;
+/** pdfkit `margins` for a document that needs no header/footer bands. */
+export const PDF_STANDARD_MARGINS = {
+  top: PDF_PAGE_MARGIN,
+  bottom: PDF_PAGE_MARGIN,
+  left: PDF_PAGE_MARGIN,
+  right: PDF_PAGE_MARGIN,
+} as const;
+/** The HR documents' frame is the company standard. */
+export const HR_DOC_PAGE_INSET = PDF_PAGE_MARGIN;
+/** Height kept free above the bottom inset for the footer (rule + 2 lines). */
+export const HR_DOC_FOOTER_BAND = 34;
+/** pdfkit margins of the body text area inside the frame. */
 export const HR_DOC_A4_MARGINS = {
-  top: 2 * CM,
-  bottom: 2 * CM,
-  right: 2 * CM,
-  left: 2.5 * CM,
+  top: HR_DOC_PAGE_INSET,
+  bottom: HR_DOC_PAGE_INSET + HR_DOC_FOOTER_BAND,
+  right: HR_DOC_PAGE_INSET,
+  left: HR_DOC_PAGE_INSET,
 };
 
 /** Authorization facts 80% | QR 20%. */
@@ -38,8 +56,8 @@ export const HR_DOC_AUTH_INFO_SHARE = 0.8;
 export const HR_DOC_QR_MIN = 66;
 const QR_PAD = 6;
 const QR_CAPTION = 14;
-/** Footer band below the bottom margin edge. */
-const FOOTER_OFFSET = 10;
+/** Footer: rule, then two 10 pt lines ending on the bottom inset. */
+const FOOTER_TEXT_TOP = 18;
 
 export type HrDocBranding = {
   companyName: string;
@@ -50,6 +68,10 @@ export type HrDocBranding = {
   phone?: string | null;
   email?: string | null;
   website?: string | null;
+  /** Italic line under the company name (contracts). */
+  tagline?: string | null;
+  /** Legal identifiers, e.g. "Registration No. 123 · TIN 456" (contracts). */
+  identifiers?: string | null;
 };
 
 /** Reads letterhead fields from Company.metadata the same way the leave PDF does. */
@@ -85,16 +107,62 @@ export type HrDocHandle = {
   finished: Promise<Buffer>;
 };
 
+const logoCache = new Map<string, { at: number; data: Buffer | null }>();
+
+/**
+ * Reads a company logo through `read` (FilesService.readManagedFile) and
+ * keeps it for ten minutes; a failed read is cached as "no logo" so one bad
+ * path does not slow every document.
+ */
+export async function loadHrDocLogo(
+  url: string | null | undefined,
+  read: ((url: string) => Promise<Buffer | null>) | null | undefined,
+): Promise<Buffer | null> {
+  if (!url || !read) return null;
+  const hit = logoCache.get(url);
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.data;
+  let data: Buffer | null = null;
+  try {
+    data = await read(url);
+  } catch {
+    data = null;
+  }
+  if (logoCache.size > 200) logoCache.clear();
+  logoCache.set(url, { at: Date.now(), data });
+  return data;
+}
+
+/** "8 Dec 2026, 14:05" in the timezone (ISO fallback for a bad zone). */
+export function formatHrGeneratedAt(date: Date, timezone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: timezone,
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
 /** A4 document with the standard margins and buffered pages (for footers). */
 export function createHrA4Document(info: {
   title: string;
   author: string;
   subject: string;
+  /** Overrides, e.g. a deeper bottom margin for a contract initials band. */
+  margins?: Partial<typeof HR_DOC_A4_MARGINS>;
+  protection?: { userPassword: string; ownerPassword: string };
 }): HrDocHandle {
   const doc = new PDFDocument({
     size: 'A4',
-    margins: HR_DOC_A4_MARGINS,
+    margins: { ...HR_DOC_A4_MARGINS, ...info.margins },
     bufferPages: true,
+    ...(info.protection && { pdfVersion: '1.7ext3', ...info.protection }),
     info: { Title: info.title, Author: info.author, Subject: info.subject },
   });
   const chunks: Buffer[] = [];
@@ -136,7 +204,7 @@ export function drawHrLetterhead(
 ): void {
   const C = HR_DOC_TOKENS;
   const { left, width } = hrDocFrame(doc);
-  const top = 30;
+  const top = HR_DOC_PAGE_INSET;
   doc.rect(0, 0, doc.page.width, 6).fill(C.navy);
 
   let textX = left;
@@ -161,6 +229,12 @@ export function drawHrLetterhead(
       width: nameW,
       characterSpacing: 0.3,
     });
+  if (brand.tagline?.trim())
+    doc
+      .font('Helvetica-Oblique')
+      .fontSize(8)
+      .fillColor(C.text)
+      .text(brand.tagline.trim(), textX, doc.y + 1, { width: nameW });
   const location = [brand.branchName, brand.address]
     .filter((v) => v && v.trim())
     .join('  ·  ');
@@ -179,6 +253,12 @@ export function drawHrLetterhead(
       .fontSize(7.5)
       .fillColor(C.muted)
       .text(contact, textX, doc.y + 1, { width: nameW });
+  if (brand.identifiers?.trim())
+    doc
+      .font('Helvetica')
+      .fontSize(7.5)
+      .fillColor(C.muted)
+      .text(brand.identifiers.trim(), textX, doc.y + 1, { width: nameW });
   const leftBottom = Math.max(doc.y, logoBottom);
 
   const mx = left + width - metaW;
@@ -231,8 +311,9 @@ export function drawHrLetterhead(
 }
 
 /**
- * Footer on every buffered page: company name and reference on the left,
- * generated time and "Page i of N" on the right. Call after all content.
+ * Footer on every buffered page, inside the bottom of the 1 inch frame:
+ * company name and reference on the left, generated time and "Page i of N"
+ * on the right. Call after all content.
  */
 export function drawHrFooters(
   doc: PDFKit.PDFDocument,
@@ -241,6 +322,8 @@ export function drawHrFooters(
     referenceLabel: string;
     generatedLabel: string;
     extraPages?: number;
+    /** Right-hand page label; defaults to "Page i of N". */
+    pageLabel?: (page: number, total: number) => string;
   },
 ): void {
   const C = HR_DOC_TOKENS;
@@ -250,7 +333,9 @@ export function drawHrFooters(
     doc.switchToPage(i);
     const { left, width } = hrDocFrame(doc);
     const savedBottom = doc.page.margins.bottom;
-    const y = doc.page.height - savedBottom + FOOTER_OFFSET;
+    // Anchored to the page frame, not the body margin, so documents with a
+    // deeper body margin (contract initials) keep the same footer position.
+    const y = doc.page.height - HR_DOC_PAGE_INSET - FOOTER_TEXT_TOP;
     doc.page.margins.bottom = -doc.page.height;
     doc
       .moveTo(left, y - 5)
@@ -281,7 +366,9 @@ export function drawHrFooters(
         lineBreak: false,
       })
       .text(
-        `Page ${i - range.start + 1} of ${total}`,
+        opts.pageLabel
+          ? opts.pageLabel(i - range.start + 1, total)
+          : `Page ${i - range.start + 1} of ${total}`,
         left + width * 0.4,
         y + 10,
         {
@@ -292,6 +379,186 @@ export function drawHrFooters(
       );
     doc.page.margins.bottom = savedBottom;
   }
+}
+
+/** Grid and table geometry, the same as the leave application form. */
+export const HR_DOC_GRID = {
+  labelSize: 7.5,
+  valueSize: 8.5,
+  cellPad: 5,
+  rowMin: 18,
+  headingHeight: 16,
+  sectionGap: 8,
+  /** Label column share of the full width in a label/value grid. */
+  labelShare: 0.2,
+} as const;
+
+export const HR_DOC_NOT_RECORDED = 'Not recorded';
+
+/**
+ * Navy section band with the title in white capitals. Moves to the next page
+ * with `keepWith` points (its first row) when both do not fit here.
+ */
+export function drawHrSectionHeading(
+  doc: PDFKit.PDFDocument,
+  title: string,
+  keepWith: number,
+): void {
+  const C = HR_DOC_TOKENS;
+  const G = HR_DOC_GRID;
+  hrDocEnsureSpace(
+    doc,
+    G.headingHeight +
+      Math.min(keepWith, hrDocUsableHeight(doc) - G.headingHeight),
+  );
+  const { left, width } = hrDocFrame(doc);
+  const y = doc.y;
+  doc.rect(left, y, width, G.headingHeight).fill(C.navy);
+  doc
+    .font('Helvetica-Bold')
+    .fontSize(G.valueSize)
+    .fillColor(C.white)
+    .text(title.toUpperCase(), left + 7, y + 4.5, {
+      width: width - 14,
+      characterSpacing: 0.6,
+      lineBreak: false,
+    });
+  doc.x = left;
+  doc.y = y + G.headingHeight;
+}
+
+/** Thin border box in the document's border colour. */
+export function hrDocBox(
+  doc: PDFKit.PDFDocument,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  doc
+    .rect(x, y, w, h)
+    .lineWidth(0.5)
+    .strokeColor(HR_DOC_TOKENS.border)
+    .stroke();
+}
+
+/** Vertical rule in the border colour. */
+export function hrDocVline(
+  doc: PDFKit.PDFDocument,
+  x: number,
+  y: number,
+  h: number,
+): void {
+  doc
+    .moveTo(x, y)
+    .lineTo(x, y + h)
+    .lineWidth(0.5)
+    .strokeColor(HR_DOC_TOKENS.border)
+    .stroke();
+}
+
+export type HrGridCell = { label: string; value: string; strong?: boolean };
+export type HrGridRow = HrGridCell[];
+
+function hrGridRowHeight(
+  doc: PDFKit.PDFDocument,
+  row: HrGridRow,
+  width: number,
+): number {
+  const G = HR_DOC_GRID;
+  const labelW = width * G.labelShare;
+  const cellW = row.length === 1 ? width : width / 2;
+  return Math.max(
+    G.rowMin,
+    ...row.map((cell) => {
+      doc.font('Helvetica-Bold').fontSize(G.labelSize);
+      const lh = doc.heightOfString(cell.label, {
+        width: labelW - 2 * G.cellPad,
+      });
+      doc
+        .font(cell.strong ? 'Helvetica-Bold' : 'Helvetica')
+        .fontSize(cell.strong ? 9 : G.valueSize);
+      const vh = doc.heightOfString(cell.value || ' ', {
+        width: cellW - labelW - 2 * G.cellPad,
+      });
+      return Math.max(lh, vh) + 2 * G.cellPad;
+    }),
+  );
+}
+
+/**
+ * Bordered label/value grid (the leave form's "Employee Information"). Two
+ * cells per row use 20/30/20/30 columns; one cell spans the row with the
+ * same 20% label column. Rows never split across pages. `HR_DOC_NOT_RECORDED`
+ * values are set in muted italics.
+ */
+export function drawHrGrid(doc: PDFKit.PDFDocument, rows: HrGridRow[]): void {
+  const C = HR_DOC_TOKENS;
+  const G = HR_DOC_GRID;
+  const { left, width } = hrDocFrame(doc);
+  const labelW = width * G.labelShare;
+  const half = width / 2;
+  for (const row of rows) {
+    const h = hrGridRowHeight(doc, row, width);
+    hrDocEnsureSpace(doc, h);
+    const y = doc.y;
+    const cellW = row.length === 1 ? width : half;
+    row.forEach((cell, i) => {
+      const x = left + i * half;
+      doc.rect(x, y, labelW, h).fill(C.labelBg);
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(G.labelSize)
+        .fillColor(C.text)
+        .text(cell.label, x + G.cellPad, y + G.cellPad, {
+          width: labelW - 2 * G.cellPad,
+        });
+      const muted = cell.value === HR_DOC_NOT_RECORDED;
+      doc
+        .font(
+          cell.strong
+            ? 'Helvetica-Bold'
+            : muted
+              ? 'Helvetica-Oblique'
+              : 'Helvetica',
+        )
+        .fontSize(cell.strong ? 9 : G.valueSize)
+        .fillColor(muted ? C.muted : C.ink)
+        .text(cell.value, x + labelW + G.cellPad, y + G.cellPad, {
+          width: cellW - labelW - 2 * G.cellPad,
+        });
+      hrDocBox(doc, x, y, cellW, h);
+      hrDocVline(doc, x + labelW, y, h);
+    });
+    doc.x = left;
+    doc.y = y + h;
+  }
+  doc.y += G.sectionGap;
+}
+
+/** Section band followed by its grid, kept with the first row. */
+export function drawHrGridSection(
+  doc: PDFKit.PDFDocument,
+  title: string,
+  rows: HrGridRow[],
+): void {
+  const { width } = hrDocFrame(doc);
+  drawHrSectionHeading(
+    doc,
+    title,
+    rows.length ? hrGridRowHeight(doc, rows[0], width) : 0,
+  );
+  drawHrGrid(doc, rows);
+}
+
+/** Small muted italic note under a section. */
+export function drawHrNote(doc: PDFKit.PDFDocument, text: string): void {
+  const { left, width } = hrDocFrame(doc);
+  doc.font('Helvetica-Oblique').fontSize(7);
+  hrDocEnsureSpace(doc, doc.heightOfString(text, { width }) + 4);
+  doc.fillColor(HR_DOC_TOKENS.muted).text(text, left, doc.y, { width });
+  doc.x = left;
+  doc.y += HR_DOC_GRID.sectionGap;
 }
 
 /** Verification QR as PNG bytes, same settings as the leave PDF. */

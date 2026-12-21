@@ -487,8 +487,7 @@ export class ActivityPolicyService {
         (policy.positionId === null ||
           policy.positionId === employee.primary_position_id) &&
         (policy.gradeId === null || policy.gradeId === employee.grade_id) &&
-        (policy.employmentType === null ||
-          String(policy.employmentType) === String(employee.employment_type)),
+        matchesEmploymentPolicyType(policy.employmentType, employee),
     );
 
     if (activePolicies.length > 0) {
@@ -564,3 +563,4 @@ export class ActivityPolicyService {
     };
   }
 }
+import { matchesEmploymentPolicyType } from '../../shared/employment-classification';

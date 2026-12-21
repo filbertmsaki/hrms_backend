@@ -5,13 +5,6 @@ jest.mock('./attendance-recalculation.service', () => ({
 import { Repository } from 'typeorm';
 import { AttendanceProcessingCronService } from './attendance-processing-cron.service';
 import { HikvisionAttendanceLog } from '../../../hikvision/entities/hikvision-attendance-log.entity';
-import { AttendanceMobilePunch } from '../mobile-punches/entities/attendance-mobile-punch.entity';
-import { EmployeeTimetable } from '../timetable/employee-timetables/entities/employee-timetable.entity';
-import { ShiftAssignment } from '../shift/shift-assignments/entities/shift-assignment.entity';
-import { ShiftSchedule } from '../shift/shift-schedules/entities/shift-schedule.entity';
-import { Timetable } from '../timetable/timetables/entities/timetable.entity';
-import { AttendancePolicy } from '../policies/entities/attendance-policy.entity';
-import { AttendanceProcessingService } from './attendance-processing.service';
 import { AttendanceDailySummaryService } from './attendance-daily-summary.service';
 import { AttendanceEventIngestionService } from './attendance-event-ingestion.service';
 import { AttendanceRecalculationService } from './attendance-recalculation.service';
@@ -20,40 +13,18 @@ import { AttendanceCleanupSettingsService } from './attendance-cleanup-settings.
 import { AttendanceAuxiliaryCleanupService } from './attendance-auxiliary-cleanup.service';
 import { AttendanceCleanupMonitorService } from './attendance-cleanup-monitor.service';
 
-const createQueryBuilderMock = () => ({
-  select: jest.fn().mockReturnThis(),
-  where: jest.fn().mockReturnThis(),
-  andWhere: jest.fn().mockReturnThis(),
-  getRawMany: jest.fn(),
-});
-
 describe('AttendanceProcessingCronService', () => {
   let service: AttendanceProcessingCronService;
-  let pendingRawLogBuilder: ReturnType<typeof createQueryBuilderMock>;
-  let reconciliationRawLogBuilder: ReturnType<typeof createQueryBuilderMock>;
-  let timetableAssignmentBuilder: ReturnType<typeof createQueryBuilderMock>;
-  let shiftAssignmentBuilder: ReturnType<typeof createQueryBuilderMock>;
-  let shiftScheduleBuilder: ReturnType<typeof createQueryBuilderMock>;
-  let defaultTimetableBuilder: ReturnType<typeof createQueryBuilderMock>;
-  let rawLogRepository: { createQueryBuilder: jest.Mock };
-  let mobilePunchRepository: { find: jest.Mock; update: jest.Mock };
-  let employeeTimetableRepository: { createQueryBuilder: jest.Mock };
-  let shiftAssignmentRepository: { createQueryBuilder: jest.Mock };
-  let shiftScheduleRepository: { createQueryBuilder: jest.Mock };
-  let timetableRepository: { createQueryBuilder: jest.Mock };
-  let attendancePolicyRepository: { find: jest.Mock };
-  let processingService: {
-    processIncrementalDate: jest.Mock;
-    processRange: jest.Mock;
-  };
+  let rawLogRepository: { findOne: jest.Mock; find: jest.Mock };
+  let devicePull: { syncAttendance: jest.Mock };
   let dailySummaryService: {
-    rebuildSummariesForEmployeeDates: jest.Mock;
-    refreshExpiredArrivalGrace: jest.Mock;
+    reconcileScheduledSummaries: jest.Mock;
     deletePreviousDayUnmatchedLogs: jest.Mock;
   };
-  let eventIngestionService: { processPendingMobilePunches: jest.Mock };
+  let eventIngestionService: { drainPendingMobilePunches: jest.Mock };
   let recalculationService: {
     processPendingJobs: jest.Mock;
+    processDeviceLogs: jest.Mock;
     deletePreviousDaySuccessfulJobs: jest.Mock;
   };
   let advisoryLockService: { runWithLock: jest.Mock };
@@ -70,8 +41,6 @@ describe('AttendanceProcessingCronService', () => {
   };
   const originalEnv = {
     ATTENDANCE_PROCESSING_ENABLED: process.env.ATTENDANCE_PROCESSING_ENABLED,
-    ATTENDANCE_CALCULATION_WINDOW_MINUTES:
-      process.env.ATTENDANCE_CALCULATION_WINDOW_MINUTES,
   };
 
   beforeEach(() => {
@@ -79,57 +48,27 @@ describe('AttendanceProcessingCronService', () => {
     jest.setSystemTime(new Date(2026, 5, 22, 9, 5, 0));
 
     process.env.ATTENDANCE_PROCESSING_ENABLED = 'true';
-    process.env.ATTENDANCE_CALCULATION_WINDOW_MINUTES = '10';
-
-    pendingRawLogBuilder = createQueryBuilderMock();
-    reconciliationRawLogBuilder = createQueryBuilderMock();
-    timetableAssignmentBuilder = createQueryBuilderMock();
-    shiftAssignmentBuilder = createQueryBuilderMock();
-    shiftScheduleBuilder = createQueryBuilderMock();
-    defaultTimetableBuilder = createQueryBuilderMock();
 
     rawLogRepository = {
-      createQueryBuilder: jest
-        .fn()
-        .mockReturnValueOnce(pendingRawLogBuilder)
-        .mockReturnValueOnce(reconciliationRawLogBuilder),
-    };
-    mobilePunchRepository = {
-      find: jest.fn().mockResolvedValue([]),
-      update: jest.fn().mockResolvedValue(undefined),
-    };
-    employeeTimetableRepository = {
-      createQueryBuilder: jest.fn(() => timetableAssignmentBuilder),
-    };
-    shiftAssignmentRepository = {
-      createQueryBuilder: jest.fn(() => shiftAssignmentBuilder),
-    };
-    shiftScheduleRepository = {
-      createQueryBuilder: jest.fn(() => shiftScheduleBuilder),
-    };
-    timetableRepository = {
-      createQueryBuilder: jest.fn(() => defaultTimetableBuilder),
-    };
-    attendancePolicyRepository = {
+      findOne: jest.fn().mockResolvedValue(null),
       find: jest.fn(),
     };
-    processingService = {
-      processIncrementalDate: jest.fn().mockResolvedValue(undefined),
-      processRange: jest.fn().mockResolvedValue(undefined),
-    };
+    devicePull = { syncAttendance: jest.fn().mockResolvedValue(undefined) };
     dailySummaryService = {
-      rebuildSummariesForEmployeeDates: jest.fn().mockResolvedValue(undefined),
-      refreshExpiredArrivalGrace: jest.fn().mockResolvedValue(undefined),
+      reconcileScheduledSummaries: jest.fn().mockResolvedValue(undefined),
       deletePreviousDayUnmatchedLogs: jest.fn().mockResolvedValue(2),
     };
     eventIngestionService = {
-      processPendingMobilePunches: jest.fn().mockResolvedValue({
+      drainPendingMobilePunches: jest.fn().mockResolvedValue({
         selected: 0,
         processed: 0,
         failed: 0,
       }),
     };
     recalculationService = {
+      processDeviceLogs: jest
+        .fn()
+        .mockResolvedValue({ jobId: 7, status: 'SUCCESS' }),
       processPendingJobs: jest.fn().mockResolvedValue(undefined),
       deletePreviousDaySuccessfulJobs: jest.fn().mockResolvedValue(3),
     };
@@ -160,13 +99,6 @@ describe('AttendanceProcessingCronService', () => {
 
     service = new AttendanceProcessingCronService(
       rawLogRepository as unknown as Repository<HikvisionAttendanceLog>,
-      mobilePunchRepository as unknown as Repository<AttendanceMobilePunch>,
-      employeeTimetableRepository as unknown as Repository<EmployeeTimetable>,
-      shiftAssignmentRepository as unknown as Repository<ShiftAssignment>,
-      shiftScheduleRepository as unknown as Repository<ShiftSchedule>,
-      timetableRepository as unknown as Repository<Timetable>,
-      attendancePolicyRepository as unknown as Repository<AttendancePolicy>,
-      processingService as unknown as AttendanceProcessingService,
       dailySummaryService as unknown as AttendanceDailySummaryService,
       eventIngestionService as unknown as AttendanceEventIngestionService,
       recalculationService as unknown as AttendanceRecalculationService,
@@ -174,6 +106,8 @@ describe('AttendanceProcessingCronService', () => {
       cleanupSettings as unknown as AttendanceCleanupSettingsService,
       auxiliaryCleanup as unknown as AttendanceAuxiliaryCleanupService,
       cleanupMonitor as unknown as AttendanceCleanupMonitorService,
+      { applyDueEdits: jest.fn() } as never,
+      devicePull as never,
     );
   });
 
@@ -185,13 +119,6 @@ describe('AttendanceProcessingCronService', () => {
     } else {
       process.env.ATTENDANCE_PROCESSING_ENABLED =
         originalEnv.ATTENDANCE_PROCESSING_ENABLED;
-    }
-
-    if (originalEnv.ATTENDANCE_CALCULATION_WINDOW_MINUTES === undefined) {
-      delete process.env.ATTENDANCE_CALCULATION_WINDOW_MINUTES;
-    } else {
-      process.env.ATTENDANCE_CALCULATION_WINDOW_MINUTES =
-        originalEnv.ATTENDANCE_CALCULATION_WINDOW_MINUTES;
     }
   });
 
@@ -297,113 +224,66 @@ describe('AttendanceProcessingCronService', () => {
     ).not.toHaveBeenCalled();
   });
 
-  it('processes pending raw logs incrementally, refreshes approved mobile punches, and reconciles due companies', async () => {
-    pendingRawLogBuilder.getRawMany.mockResolvedValue([{ companyId: '1' }]);
-    reconciliationRawLogBuilder.getRawMany.mockResolvedValue([
-      { companyId: '1' },
-    ]);
-    timetableAssignmentBuilder.getRawMany.mockResolvedValue([
-      { companyId: '2' },
-    ]);
-    shiftAssignmentBuilder.getRawMany.mockResolvedValue([]);
-    shiftScheduleBuilder.getRawMany.mockResolvedValue([]);
-    defaultTimetableBuilder.getRawMany.mockResolvedValue([]);
-    attendancePolicyRepository.find.mockResolvedValue([
-      {
-        id: 11,
-        company_id: 1,
-        calculation_time: '09:00',
-        auto_calculate_attendance: true,
-        is_active: true,
-      },
+  it('recovers older device events in tenant batches before the no-punch pass', async () => {
+    rawLogRepository.findOne.mockResolvedValue({ id: 13 });
+    rawLogRepository.find.mockResolvedValue([
       {
         id: 12,
-        company_id: 2,
-        calculation_time: '09:30',
-        auto_calculate_attendance: true,
-        is_active: true,
+        companyId: 2,
+        eventTime: new Date('2026-06-20T22:00:00Z'),
+        sourceTimezone: 'Africa/Dar_es_Salaam',
+      },
+      {
+        id: 13,
+        companyId: 4,
+        eventTime: new Date('2026-06-22T01:00:00Z'),
+        sourceTimezone: 'America/New_York',
       },
     ]);
-
     await service.runIncrementalProcessing();
-
-    expect(dailySummaryService.refreshExpiredArrivalGrace).toHaveBeenCalledWith(
-      [1, 2],
+    expect(devicePull.syncAttendance).toHaveBeenCalledTimes(1);
+    expect(recalculationService.processDeviceLogs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        companyId: 2,
+        dateFrom: '2026-06-20',
+        dateTo: '2026-06-21',
+        rawLogIds: [12],
+      }),
     );
-
-    expect(processingService.processIncrementalDate).toHaveBeenCalledTimes(1);
-    expect(processingService.processIncrementalDate).toHaveBeenCalledWith(
-      1,
-      '2026-06-22',
+    expect(recalculationService.processDeviceLogs).toHaveBeenCalledWith(
+      expect.objectContaining({
+        companyId: 4,
+        dateFrom: '2026-06-20',
+        dateTo: '2026-06-21',
+        rawLogIds: [13],
+      }),
     );
     expect(
-      eventIngestionService.processPendingMobilePunches,
-    ).toHaveBeenCalledWith(200);
-    expect(processingService.processRange).toHaveBeenCalledTimes(1);
-    expect(processingService.processRange).toHaveBeenCalledWith(1, {
-      start_date: '2026-06-22',
-      end_date: '2026-06-22',
-      rebuild_summaries: true,
-    });
+      eventIngestionService.drainPendingMobilePunches,
+    ).toHaveBeenCalledTimes(1);
+    expect(recalculationService.processPendingJobs).toHaveBeenCalledWith(20);
+    expect(
+      dailySummaryService.reconcileScheduledSummaries,
+    ).toHaveBeenCalledTimes(1);
   });
 
-  it('falls back to scheduled reconciliation for companies without active attendance policies', async () => {
-    pendingRawLogBuilder.getRawMany.mockResolvedValue([]);
-    reconciliationRawLogBuilder.getRawMany.mockResolvedValue([]);
-    timetableAssignmentBuilder.getRawMany.mockResolvedValue([
-      { companyId: '2' },
-    ]);
-    shiftAssignmentBuilder.getRawMany.mockResolvedValue([]);
-    shiftScheduleBuilder.getRawMany.mockResolvedValue([]);
-    defaultTimetableBuilder.getRawMany.mockResolvedValue([]);
-    attendancePolicyRepository.find.mockResolvedValue([]);
-
-    await service.runIncrementalProcessing();
-
-    expect(processingService.processIncrementalDate).not.toHaveBeenCalled();
-    expect(processingService.processRange).toHaveBeenCalledTimes(1);
-    expect(processingService.processRange).toHaveBeenCalledWith(2, {
-      start_date: '2026-06-22',
-      end_date: '2026-06-22',
-      rebuild_summaries: true,
-    });
-  });
-
-  it('does not schedule policy-based reconciliation when the active policy disables it', async () => {
-    pendingRawLogBuilder.getRawMany.mockResolvedValue([]);
-    reconciliationRawLogBuilder.getRawMany.mockResolvedValue([]);
-    timetableAssignmentBuilder.getRawMany.mockResolvedValue([
-      { companyId: '2' },
-    ]);
-    shiftAssignmentBuilder.getRawMany.mockResolvedValue([]);
-    shiftScheduleBuilder.getRawMany.mockResolvedValue([]);
-    defaultTimetableBuilder.getRawMany.mockResolvedValue([]);
-    attendancePolicyRepository.find.mockResolvedValue([
-      {
-        id: 12,
-        company_id: 2,
-        calculation_time: '09:00',
-        auto_calculate_attendance: false,
-        is_active: true,
-      },
-    ]);
-    await service.runIncrementalProcessing();
-    expect(processingService.processRange).not.toHaveBeenCalled();
-    expect(dailySummaryService.refreshExpiredArrivalGrace).toHaveBeenCalledWith(
-      [],
+  it('still recalculates scheduled records after an ingestion error', async () => {
+    eventIngestionService.drainPendingMobilePunches.mockRejectedValue(
+      new Error('Mobile queue unavailable'),
     );
+    await service.runIncrementalProcessing();
+    expect(recalculationService.processPendingJobs).toHaveBeenCalledWith(20);
+    expect(
+      dailySummaryService.reconcileScheduledSummaries,
+    ).toHaveBeenCalledTimes(1);
   });
 
   it('skips incremental execution when the distributed lock is held elsewhere', async () => {
-    advisoryLockService.runWithLock.mockResolvedValue({
-      acquired: false,
-    });
-
+    advisoryLockService.runWithLock.mockResolvedValue({ acquired: false });
     await service.runIncrementalProcessing();
-
-    expect(processingService.processIncrementalDate).not.toHaveBeenCalled();
+    expect(rawLogRepository.findOne).not.toHaveBeenCalled();
     expect(
-      eventIngestionService.processPendingMobilePunches,
+      eventIngestionService.drainPendingMobilePunches,
     ).not.toHaveBeenCalled();
   });
 });

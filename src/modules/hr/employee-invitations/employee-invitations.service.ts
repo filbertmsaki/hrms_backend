@@ -115,6 +115,11 @@ export class EmployeeInvitationsService {
     }
 
     const rawToken = this.createToken();
+    const legacyClassification = legacyEmploymentClassification(
+      dto.employment_type,
+    );
+    const workingArrangement =
+      dto.working_arrangement ?? legacyClassification.working_arrangement;
     const invitation = this.invitationRepository.create({
       companyId,
       tokenHash: this.hashToken(rawToken),
@@ -126,7 +131,15 @@ export class EmployeeInvitationsService {
       primaryBranchId: dto.primary_branch_id,
       primaryDepartmentId: dto.primary_department_id,
       primaryPositionId: dto.primary_position_id,
-      employmentType: dto.employment_type,
+      employmentType:
+        dto.employment_type ??
+        (workingArrangement === WorkingArrangement.PART_TIME
+          ? EmploymentTypeEnum.PART_TIME
+          : EmploymentTypeEnum.FULL_TIME),
+      employeeCategory:
+        dto.employee_category ?? legacyClassification.employee_category,
+      workingArrangement,
+      proposedContractType: dto.proposed_contract_type ?? null,
       reportsTo: dto.reports_to ?? null,
       hireDate: dto.hire_date ?? null,
       onboardingWorkflowId: dto.onboarding_workflow_id ?? null,
@@ -288,7 +301,6 @@ export class EmployeeInvitationsService {
         return query.getCount();
       })(),
     ]);
-    const company = await this.companyRepository.findOneBy({ id: companyId });
     const headcount = mapping?.headcount ?? position.headcount;
     const available = headcount - filled - pendingInvitations;
     return {
@@ -299,7 +311,7 @@ export class EmployeeInvitationsService {
       available: Math.max(available, 0),
       // True when one more acceptance would exceed the approved headcount.
       will_overfill: available <= 0,
-      enforced: company?.metadata?.enforce_staffing_limit === true,
+      enforced: false,
     };
   }
 
@@ -695,6 +707,8 @@ export class EmployeeInvitationsService {
           primary_position_id: invitation.primaryPositionId,
           employment_status: EmploymentStatusEnum.ONBOARDING,
           employment_type: invitation.employmentType,
+          employee_category: invitation.employeeCategory,
+          working_arrangement: invitation.workingArrangement,
           reports_to: invitation.reportsTo ?? undefined,
           hire_date: invitation.hireDate ?? undefined,
           departments: [
@@ -724,7 +738,6 @@ export class EmployeeInvitationsService {
         },
         actor,
         manager,
-        { allowPositionOverfill: true },
       );
       const user = await this.findUserByEmail(
         manager.getRepository(User),
@@ -1323,6 +1336,9 @@ export class EmployeeInvitationsService {
       primary_department_id: invitation.primaryDepartmentId,
       primary_position_id: invitation.primaryPositionId,
       employment_type: invitation.employmentType,
+      employee_category: invitation.employeeCategory,
+      working_arrangement: invitation.workingArrangement,
+      proposed_contract_type: invitation.proposedContractType,
       reports_to: invitation.reportsTo,
       hire_date: invitation.hireDate,
       onboarding_workflow_id: invitation.onboardingWorkflowId,
@@ -1346,3 +1362,8 @@ export class EmployeeInvitationsService {
     };
   }
 }
+import { EmploymentTypeEnum } from '../employees/enums/employment-type.enum';
+import {
+  legacyEmploymentClassification,
+  WorkingArrangement,
+} from '../shared/employment-classification';

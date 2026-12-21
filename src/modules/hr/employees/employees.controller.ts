@@ -34,6 +34,7 @@ import {
 } from './dtos/update-my-employee-document.dto';
 import { CreateEmployeeAssetDto } from './dtos/create-employee-asset.dto';
 import { ChangeEmployeeAssignmentDto } from './dtos/change-employee-assignment.dto';
+import { payrollBusinessDate } from '../payroll/services/payroll-setup.helpers';
 import { CreateEmployeeAddressDto } from './dtos/create-employee-address.dto';
 import { CreateEmployeeAcademicQualificationDto } from './dtos/create-employee-academic-qualification.dto';
 import { CreateEmployeeBankAccountDto } from './dtos/create-employee-bank-account.dto';
@@ -51,9 +52,15 @@ import { UpdateEmployeeAddressDto } from './dtos/update-employee-address.dto';
 import { UpdateEmployeeAcademicQualificationDto } from './dtos/update-employee-academic-qualification.dto';
 import { UpdateEmployeeBankAccountDto } from './dtos/update-employee-bank-account.dto';
 import { UpdateEmployeeContactDto } from './dtos/update-employee-contact.dto';
-import { UpdateEmployeeDto } from './dtos/update-employee.dto';
+import {
+  UpdateEmployeeDto,
+  UpdateMyEmployeeDto,
+} from './dtos/update-employee.dto';
 import { UpdateEmployeeExperienceDto } from './dtos/update-employee-experience.dto';
-import { UpdateEmployeeIdentificationDto } from './dtos/update-employee-identification.dto';
+import {
+  UpdateEmployeeIdentificationDto,
+  VerifyEmployeeTaxIdentificationDto,
+} from './dtos/update-employee-identification.dto';
 import { UpdateEmployeeProfessionalQualificationDto } from './dtos/update-employee-professional-qualification.dto';
 import { UpdateEmployeeRelativeDto } from './dtos/update-employee-relative.dto';
 import { EmployeeImportConfirmDto } from './import/dto/employee-import-confirm.dto';
@@ -63,6 +70,10 @@ import { EmployeeAssignmentService } from './employee-assignment.service';
 import { EmployeeImportService } from './import/employee-import.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
 import { EmployeesService } from './employees.service';
+import {
+  EmploymentClassificationReportQuery,
+  EmploymentClassificationReportService,
+} from './employment-classification-report.service';
 import { createDownloadStream } from '../../files/file-download.util';
 import {
   ApiCreateOperation,
@@ -88,6 +99,7 @@ export class EmployeesController {
     private readonly employeeAssignmentService: EmployeeAssignmentService,
     private readonly employeeImportService: EmployeeImportService,
     private readonly permanentDeletionService: EmployeePermanentDeletionService,
+    private readonly classificationReport: EmploymentClassificationReportService,
   ) {}
 
   // ════════════════════════════════════════════
@@ -135,21 +147,55 @@ export class EmployeesController {
   async downloadImportTemplate(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Res() res: Response,
+    @Query('format') format?: string,
   ) {
+    const csv = format === 'csv';
     const result = await this.employeeImportService.downloadTemplate(
       req.user.companyId!,
       req.user,
+      csv,
     );
 
     res.setHeader(
       'Content-Type',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      csv
+        ? 'text/csv; charset=utf-8'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
     res.setHeader(
       'Content-Disposition',
       `attachment; filename=${result.fileName}`,
     );
     res.send(result.buffer);
+  }
+
+  @Get('classification/migration-exceptions')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:update')
+  @ApiOperationSummary(
+    'List unresolved employment classification migration exceptions',
+  )
+  classificationMigrationExceptions(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Query() query: EmployeeQueryDto,
+  ) {
+    return this.employeesService.classificationMigrationExceptions(
+      req.user,
+      query,
+    );
+  }
+
+  @Get('classification/summary')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employment_classification:reports')
+  @ApiOperationSummary(
+    'Get scoped employment classification counts as of a reporting date',
+  )
+  classificationSummary(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Query() query: EmploymentClassificationReportQuery,
+  ) {
+    return this.classificationReport.summarize(req.user, query);
   }
 
   @Post('import')
@@ -305,7 +351,7 @@ export class EmployeesController {
   updateMe(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @CurrentAuditContext() context: AuditRequestContext,
-    @Body() updateEmployeeDto: UpdateEmployeeDto,
+    @Body() updateEmployeeDto: UpdateMyEmployeeDto,
   ) {
     return this.employeesService.updateMyProfile(
       req.user.companyId!,
@@ -648,6 +694,20 @@ export class EmployeesController {
     );
   }
 
+  @Get('by-number/:employeeNumber')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:read')
+  findByNumber(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('employeeNumber') employeeNumber: string,
+  ) {
+    return this.employeesService.findByNumber(
+      req.user.companyId!,
+      employeeNumber,
+      req.user,
+    );
+  }
+
   @Get(':id')
   @UseGuards(PermissionsGuard)
   @Permissions('employees:read')
@@ -725,10 +785,10 @@ export class EmployeesController {
 
   @Patch(':id/assignment')
   @UseGuards(PermissionsGuard)
-  @Permissions('employee_assignments:update')
+  @Permissions('employee_assignments:correct-record')
   @ApiOperationSummary(
-    'Change employee assignment',
-    'Updates employee branch, department, position, manager, grade and cost centre using effective-dated history.',
+    'Correct an employee assignment record',
+    'Records an authorized correction to existing assignment history. Plan future changes through Employee Movements.',
   )
   @ApiAuthRequired()
   @ApiValidationErrorResponse()
@@ -740,6 +800,15 @@ export class EmployeesController {
     @CurrentAuditContext() context: AuditRequestContext,
     @Body() changeEmployeeAssignmentDto: ChangeEmployeeAssignmentDto,
   ) {
+    if (
+      !changeEmployeeAssignmentDto.reason?.trim() ||
+      changeEmployeeAssignmentDto.effective_date.slice(0, 10) >
+        payrollBusinessDate()
+    ) {
+      throw new BadRequestException(
+        'Provide an auditable correction reason. Use Employee Movements for a future assignment change.',
+      );
+    }
     return this.employeeAssignmentService.changeAssignment(
       req.user.companyId!,
       id,
@@ -1194,6 +1263,46 @@ export class EmployeesController {
     );
   }
 
+  @Get(':employeeId/identifications/:identificationId/download')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:read')
+  @ApiOperationSummary('Download the PDF copy of an employee identification')
+  async downloadIdentificationCopy(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Param('identificationId', ParseIntPipe) identificationId: number,
+    @CurrentAuditContext() context: AuditRequestContext,
+  ): Promise<StreamableFile> {
+    const file = await this.employeesService.downloadIdentificationCopy(
+      req.user.companyId!,
+      employeeId,
+      identificationId,
+      req.user,
+      context,
+    );
+    return createDownloadStream(file);
+  }
+
+  @Post(':employeeId/identifications/:identificationId/verify')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:update')
+  @ApiOperationSummary('Verify an employee tax identification number or permit')
+  @ApiAuthRequired()
+  verifyTaxIdentification(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Param('identificationId', ParseIntPipe) identificationId: number,
+    @Body() dto: VerifyEmployeeTaxIdentificationDto,
+  ) {
+    return this.employeesService.verifyTaxIdentification(
+      req.user.companyId!,
+      employeeId,
+      identificationId,
+      dto.expected_updated_at,
+      req.user,
+    );
+  }
+
   @Delete(':employeeId/identifications/:identificationId')
   @UseGuards(PermissionsGuard)
   @Permissions('employees:update')
@@ -1262,7 +1371,7 @@ export class EmployeesController {
   @Post(':employeeId/bank-accounts/:bankAccountId/verify')
   @UseGuards(PermissionsGuard)
   @Permissions('employees:update')
-  @ApiOperationSummary('Independently verify an employee bank account')
+  @ApiOperationSummary('Verify an employee bank account')
   @ApiAuthRequired()
   verifyBankAccount(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },

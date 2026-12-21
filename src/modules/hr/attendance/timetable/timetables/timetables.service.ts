@@ -8,6 +8,12 @@ import { Timetable } from './entities/timetable.entity';
 import { CreateTimetableDto } from './dtos/create-timetable.dto';
 import { UpdateTimetableDto } from './dtos/update-timetable.dto';
 import { TimetableQueryDto } from './dtos/timetable-query.dto';
+import { TimetableDay } from '../timetable-days/entities/timetable-day.entity';
+import { TimetableDayShiftOption } from '../timetable-days/entities/timetable-day-shift-option.entity';
+import { TimetableHolidayRule } from '../timetable-holiday-rules/entities/timetable-holiday-rule.entity';
+import { TimetableRotation } from '../timetable-rotations/entities/timetable-rotation.entity';
+import { TimetableRotationRule } from '../timetable-rotation-rules/entities/timetable-rotation-rule.entity';
+import { WorkforceConfigurationVersionsService } from '../../processing/workforce-configuration-versions.service';
 import {
   ensureCompanyOwnedEntity,
   ensureUniqueEntity,
@@ -22,6 +28,7 @@ export class TimetablesService {
     private readonly timetableRepository: Repository<Timetable>,
     @InjectRepository(Branch)
     private readonly branchRepository: Repository<Branch>,
+    private readonly configurationVersions: WorkforceConfigurationVersionsService,
   ) {}
 
   private async ensureBranch(
@@ -99,13 +106,13 @@ export class TimetablesService {
         timetableType: dto.timetable_type,
         timezone: normalizeTrimmedText(dto.timezone),
         isDefault: dto.is_default ?? false,
-        lateAfterMinutes: dto.late_after_minutes ?? 0,
-        halfDayAfterMinutes: dto.half_day_after_minutes ?? 0,
-        absentAfterMinutes: dto.absent_after_minutes ?? 0,
-        allowEarlyCheckin: dto.allow_early_checkin ?? true,
-        allowLateCheckout: dto.allow_late_checkout ?? true,
-        autoAbsentIfNoCheckin: dto.auto_absent_if_no_checkin ?? true,
-        maxOvertimeMinutes: dto.max_overtime_minutes ?? 0,
+        lateAfterMinutes: dto.late_after_minutes ?? null,
+        halfDayAfterMinutes: dto.half_day_after_minutes ?? null,
+        absentAfterMinutes: dto.absent_after_minutes ?? null,
+        allowEarlyCheckin: dto.allow_early_checkin ?? null,
+        allowLateCheckout: dto.allow_late_checkout ?? null,
+        autoAbsentIfNoCheckin: dto.auto_absent_if_no_checkin ?? null,
+        maxOvertimeMinutes: dto.max_overtime_minutes ?? null,
         status: dto.status,
         createdBy,
       }),
@@ -168,8 +175,110 @@ export class TimetablesService {
     return this.findOrFail(companyId, id);
   }
 
-  async update(companyId: number, id: number, dto: UpdateTimetableDto) {
+  async duplicate(
+    companyId: number,
+    id: number,
+    createdBy: number | null,
+    name: string,
+    code: string,
+  ) {
+    return this.timetableRepository.manager.transaction(async (manager) => {
+      const timetables = manager.getRepository(Timetable);
+      const source = await timetables.findOne({ where: { id, companyId } });
+      if (!source) throw new NotFoundException('Timetable not found');
+      const nextName = normalizeTrimmedText(name);
+      const nextCode = normalizeTrimmedText(code);
+      await ensureUniqueEntity(
+        timetables,
+        { companyId, name: nextName },
+        'Timetable name already exists for this company',
+      );
+      await ensureUniqueEntity(
+        timetables,
+        { companyId, code: nextCode },
+        'Timetable code already exists for this company',
+      );
+      const timetable = await timetables.save(
+        timetables.create({
+          ...source,
+          id: undefined,
+          name: nextName,
+          code: nextCode,
+          isDefault: false,
+          createdBy,
+          createdAt: undefined,
+          updatedAt: undefined,
+        }),
+      );
+      const days = manager.getRepository(TimetableDay);
+      const options = manager.getRepository(TimetableDayShiftOption);
+      for (const day of await days.findBy({ timetableId: id })) {
+        const newDay = await days.save(
+          days.create({
+            ...day,
+            id: undefined,
+            timetableId: timetable.id,
+            createdAt: undefined,
+          }),
+        );
+        const sourceOptions = await options.findBy({ timetableDayId: day.id });
+        await options.save(
+          sourceOptions.map((option) =>
+            options.create({
+              ...option,
+              id: undefined,
+              timetableDayId: newDay.id,
+              createdAt: undefined,
+              updatedAt: undefined,
+            }),
+          ),
+        );
+      }
+      const holidays = manager.getRepository(TimetableHolidayRule);
+      await holidays.save(
+        (await holidays.findBy({ timetableId: id })).map((rule) =>
+          holidays.create({
+            ...rule,
+            id: undefined,
+            timetableId: timetable.id,
+            createdAt: undefined,
+          }),
+        ),
+      );
+      const rotations = manager.getRepository(TimetableRotation);
+      const rules = manager.getRepository(TimetableRotationRule);
+      for (const rotation of await rotations.findBy({ timetableId: id })) {
+        const newRotation = await rotations.save(
+          rotations.create({
+            ...rotation,
+            id: undefined,
+            timetableId: timetable.id,
+            createdAt: undefined,
+          }),
+        );
+        await rules.save(
+          (await rules.findBy({ rotationId: rotation.id })).map((rule) =>
+            rules.create({
+              ...rule,
+              id: undefined,
+              rotationId: newRotation.id,
+              createdAt: undefined,
+            }),
+          ),
+        );
+      }
+      return timetable;
+    });
+  }
+
+  async update(
+    companyId: number,
+    id: number,
+    dto: UpdateTimetableDto,
+    actorId: number,
+  ) {
     const item = await this.findOrFail(companyId, id);
+    const before = { ...item };
 
     if (dto.branch_id !== undefined) {
       await this.ensureBranch(companyId, dto.branch_id);
@@ -221,6 +330,19 @@ export class TimetablesService {
       item.maxOvertimeMinutes = dto.max_overtime_minutes;
     if (dto.status !== undefined) item.status = dto.status;
 
+    if (dto.effective_on) {
+      const scheduled = await this.configurationVersions.scheduleEdit({
+        companyId,
+        actorId,
+        kind: 'WORK_SCHEDULE',
+        repository: this.timetableRepository,
+        before,
+        after: item,
+        effectiveOn: dto.effective_on,
+      });
+      if (scheduled) return { ...before, scheduled_change: scheduled };
+    }
+
     const saved = await this.timetableRepository.save(item);
     await this.setDefaultTimetable(companyId, saved.id, saved.isDefault);
     return this.findOrFail(companyId, saved.id);
@@ -229,6 +351,11 @@ export class TimetablesService {
   async remove(companyId: number, id: number): Promise<{ message: string }> {
     const item = await this.findOrFail(companyId, id);
     await this.timetableRepository.softRemove(item);
+    await this.configurationVersions.cancelAllScheduled(
+      companyId,
+      'WORK_SCHEDULE',
+      id,
+    );
     return { message: 'Timetable deleted successfully' };
   }
 }

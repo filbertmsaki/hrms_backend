@@ -59,6 +59,10 @@ describe('Permanent delete of onboarding employees (e2e, real Postgres)', () => 
         [id],
       );
       await dataSource.query(
+        'DELETE FROM employee_number_prefixes WHERE company_id = $1',
+        [id],
+      );
+      await dataSource.query(
         'DELETE FROM company_users WHERE company_id = $1',
         [id],
       );
@@ -95,9 +99,14 @@ describe('Permanent delete of onboarding employees (e2e, real Postgres)', () => 
       }),
     );
     companyIds.push(company.id);
+    const prefix = `PD${company.id}`;
     await dataSource.query(
-      `INSERT INTO employee_number_sequences (company_id, prefix, padding, next_number) VALUES ($1, 'PD', 4, 1)`,
-      [company.id],
+      'INSERT INTO employee_number_prefixes (company_id, prefix) VALUES ($1, $2)',
+      [company.id, prefix],
+    );
+    await dataSource.query(
+      'INSERT INTO employee_number_sequences (company_id, prefix) VALUES ($1, $2)',
+      [company.id, prefix],
     );
     return company.id;
   }

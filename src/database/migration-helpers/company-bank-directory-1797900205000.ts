@@ -1,7 +1,7 @@
 import type { EntityManager } from 'typeorm';
 
 // Snapshot of the original choices and logos offered in employee bank forms.
-const initialBanks = [
+export const initialBanks = [
   {
     name: 'Absa Bank Tanzania Limited',
     logo_url: 'https://absa.co.tz/favicon.ico',

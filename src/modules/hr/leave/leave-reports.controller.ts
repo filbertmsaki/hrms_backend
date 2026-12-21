@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Controller,
+  ForbiddenException,
   Get,
   Param,
   Query,
@@ -15,6 +16,10 @@ import { PermissionsAny } from '../../../common/decorators/permissions.decorator
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
+import { narrowActorToPermissions } from '../../../common/utils/access-grants.util';
+import { hasPermission } from '../../../common/utils/permission.util';
+import { LeaveService } from './leave.service';
+import { LeaveRequestQueryDto } from './dtos/leave-request-query.dto';
 import {
   LeaveReportService,
   LeaveReportType,
@@ -25,6 +30,13 @@ const TYPES: LeaveReportType[] = [
   'taken',
   'pending',
   'by-department',
+  'by-company',
+  'utilization',
+  'unpaid',
+  'approval-history',
+  'return-monitoring',
+  'adjustments',
+  'encashments',
 ];
 
 @ApiTags('Leave')
@@ -33,17 +45,45 @@ const TYPES: LeaveReportType[] = [
 @UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
 @PermissionsAny(
   'leave_reports:read',
+  'leave_reports:export',
   'leave_balances:list',
   'leave_balances:export',
   'leave_requests:approve',
 )
 export class LeaveReportsController {
-  constructor(private readonly reports: LeaveReportService) {}
+  constructor(
+    private readonly reports: LeaveReportService,
+    private readonly leave: LeaveService,
+  ) {}
+
+  @Get('request-register/:format')
+  async register(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Res() res: Response,
+    @Param('format') format: string,
+    @Query() query: LeaveRequestQueryDto,
+  ) {
+    if (!['xlsx', 'csv', 'pdf'].includes(format))
+      throw new BadRequestException('Choose xlsx, csv or pdf.');
+    if (!hasPermission(req.user.permissions, 'leave_reports:export'))
+      throw new ForbiddenException('Leave export permission is required.');
+    const data = await this.leave.buildLeaveRequestRegister(
+      req.user.companyId!,
+      query,
+      req.user,
+    );
+    await this.reports.send(
+      res,
+      data,
+      format as 'xlsx' | 'csv' | 'pdf',
+      'leave-request-register',
+    );
+  }
 
   @Get(':type')
   @ApiOperation({
     summary:
-      'Download a leave report (balances, taken, pending, by-department) as xlsx or csv; ?format=json previews it',
+      'Download a scoped leave report in Excel, CSV or PDF, or preview it as JSON',
   })
   async download(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
@@ -59,6 +99,38 @@ export class LeaveReportsController {
     if (!TYPES.includes(type as LeaveReportType)) {
       throw new BadRequestException(`Unknown report: ${type}`);
     }
+    if (
+      format !== 'xlsx' &&
+      format !== 'csv' &&
+      format !== 'pdf' &&
+      format !== 'json'
+    ) {
+      throw new BadRequestException('Choose xlsx, csv, pdf or json.');
+    }
+    const reportGrants =
+      format === 'json'
+        ? ['leave_reports:read', 'leave_reports:export']
+        : ['leave_reports:export'];
+    if (type === 'balances')
+      reportGrants.push(
+        ...(format === 'json'
+          ? ['leave_balances:list', 'leave_balances:export']
+          : ['leave_balances:export']),
+      );
+    if (
+      format === 'json' &&
+      ['pending', 'taken', 'by-department'].includes(type)
+    ) {
+      reportGrants.push('leave_requests:approve');
+    }
+    if (
+      !reportGrants.some((grant) => hasPermission(req.user.permissions, grant))
+    ) {
+      throw new ForbiddenException(
+        'The applicable leave report permission is required.',
+      );
+    }
+    const actor = narrowActorToPermissions(req.user, reportGrants);
     const toId = (value?: string) =>
       value && /^\d+$/.test(value) ? Number(value) : undefined;
     const report = await this.reports.build(
@@ -71,14 +143,11 @@ export class LeaveReportsController {
         department_id: toId(departmentId),
         leave_type_id: toId(leaveTypeId),
       },
-      req.user,
+      actor,
     );
     if (format === 'json') {
       res.status(200).json(report);
       return;
-    }
-    if (format !== 'xlsx' && format !== 'csv') {
-      throw new BadRequestException('format must be xlsx, csv or json');
     }
     const stamp = new Date().toISOString().slice(0, 10);
     await this.reports.send(res, report, format, `leave-${type}-${stamp}`);

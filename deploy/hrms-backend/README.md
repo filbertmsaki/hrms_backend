@@ -138,6 +138,11 @@ Initial server setup:
   `APP_HOST`, `APP_PORT`, `APP_URL`, and `APP_FRONTEND_URL` before running the
   preflight workflow. `APP_URL` and `APP_FRONTEND_URL` must be the public URLs
   for that environment; all email and SMS action links use them dynamically.
+- Set `APP_PUBLIC_STORAGE_PATH` to the absolute `shared/storage/public` directory
+  under that environment's backend base directory. Profile photos are read from
+  `profile-photos/company-<id>/` inside that directory. If an older release stored
+  photos in its own `uploads` directory, copy the existing files into shared
+  storage before switching the setting so the saved photo paths still resolve.
 - Configure GitHub Environments named `hrms-backend-uat` and
   `hrms-backend-production`, each with secrets `DEPLOY_HOST`,
   `DEPLOY_SSH_KEY`, and `DEPLOY_KNOWN_HOSTS`.

@@ -28,8 +28,7 @@ export function hasRoleAssignmentScope(
 
 /**
  * Validates an assignment's reach and dates. Branch/department ids must belong
- * to the company, and the actor may not hand out a reach they do not hold
- * themselves (same rule as delegating permissions).
+ * to the company, and the actor must be authorized to delegate the reach.
  */
 export async function normalizeRoleAssignmentScope(
   manager: EntityManager,

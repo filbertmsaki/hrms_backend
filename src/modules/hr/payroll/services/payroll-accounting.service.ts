@@ -1,13 +1,17 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
+import { hasPermission } from '../../../../common/utils/permission.util';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
+import { CompaniesService } from '../../../companies/companies.service';
 import { Role } from '../../../roles/entities/role.entity';
 import { HrAccessService } from '../../shared/hr-access.service';
 import {
@@ -24,14 +28,22 @@ import {
   PayrollApprovalWorkflow,
 } from '../entities/payroll-approval.entities';
 import { SalaryComponent } from '../entities/salary-component.entity';
+import { resolveEarningRules } from './payroll-earning-rules';
 import {
+  GlAccountTypeEnum,
+  PAYROLL_RUN_STAGES,
   PayrollApprovalWorkflowTypeEnum,
   PayrollApproverTypeEnum,
   PayrollPostingEventEnum,
   PayrollRecordStatusEnum,
 } from '../payroll.enums';
 import { PayrollAuditService } from './payroll-audit.service';
-import { assertExpectedVersion, cleanText } from './payroll-setup.helpers';
+import { lockPayrollLifecycle } from './payroll-change-window';
+import {
+  assertExpectedVersion,
+  cleanText,
+  payrollBusinessDate,
+} from './payroll-setup.helpers';
 
 @Injectable()
 export class PayrollAccountingService {
@@ -45,6 +57,7 @@ export class PayrollAccountingService {
     private readonly mappingRepository: Repository<PayrollAccountingMapping>,
     @InjectRepository(PayrollApprovalWorkflow)
     private readonly workflowRepository: Repository<PayrollApprovalWorkflow>,
+    private readonly companies: CompaniesService,
   ) {}
 
   /* ---------- GL accounts ---------- */
@@ -93,6 +106,16 @@ export class PayrollAccountingService {
     const account = await this.accountRepository.findOneBy({ id, companyId });
     if (!account) throw new NotFoundException('GL account not found.');
     assertExpectedVersion(account, dto.expected_version, 'The account');
+    if (dto.code !== account.code || dto.account_type !== account.accountType) {
+      const [posted] = await this.dataSource.query<{ present: number }[]>(
+        'SELECT 1 AS present FROM payroll_ledger_lines WHERE company_id=$1 AND account_id=$2 LIMIT 1',
+        [companyId, id],
+      );
+      if (posted)
+        throw new ConflictException(
+          'Keep the existing code and type for an account with posted payroll journals. Create a new account for a different code or type.',
+        );
+    }
     if (dto.code !== account.code) {
       if (await this.accountRepository.existsBy({ companyId, code: dto.code }))
         throw new ConflictException(`GL account ${dto.code} already exists.`);
@@ -136,7 +159,7 @@ export class PayrollAccountingService {
 
   async listMappings(actor: AuthenticatedUser) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
-    const [mappings, components] = await Promise.all([
+    const [mappings, catalog] = await Promise.all([
       this.mappingRepository.find({
         where: { companyId },
         relations: { component: true, debitAccount: true, creditAccount: true },
@@ -146,11 +169,25 @@ export class PayrollAccountingService {
         order: { category: 'ASC', displayOrder: 'ASC', code: 'ASC' },
       }),
     ]);
+    const date = payrollBusinessDate();
+    const components = await resolveEarningRules(
+      this.dataSource.manager,
+      catalog,
+      date,
+    );
+    const byId = new Map(
+      components.map((component) => [component.id, component]),
+    );
     const mapped = new Set(
       mappings.map((mapping) => mapping.componentId).filter(Boolean),
     );
     return {
-      mappings,
+      mappings: mappings.map((mapping) => ({
+        ...mapping,
+        component:
+          (mapping.componentId && byId.get(mapping.componentId)) ||
+          mapping.component,
+      })),
       unmapped_components: components
         .filter((component) => !mapped.has(component.id))
         .map((component) => ({
@@ -170,6 +207,13 @@ export class PayrollAccountingService {
   async saveMappings(actor: AuthenticatedUser, dto: SaveAccountingMappingsDto) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     return this.dataSource.transaction(async (manager) => {
+      if (
+        dto.mappings.some(
+          ({ posting_event }) =>
+            posting_event === PayrollPostingEventEnum.RECOVERY_RECEIPT,
+        )
+      )
+        await lockPayrollLifecycle(manager, companyId);
       const accounts = await manager
         .getRepository(PayrollGlAccount)
         .find({ where: { companyId } });
@@ -228,6 +272,16 @@ export class PayrollAccountingService {
           credit.status !== PayrollRecordStatusEnum.ACTIVE
         )
           throw new BadRequestException(`${key}: GL account is inactive.`);
+        if (
+          item.posting_event === PayrollPostingEventEnum.RECOVERY_RECEIPT &&
+          (![GlAccountTypeEnum.BANK, GlAccountTypeEnum.ASSET].includes(
+            debit.accountType,
+          ) ||
+            credit.accountType !== GlAccountTypeEnum.ASSET)
+        )
+          throw new BadRequestException(
+            'A direct recovery receipt requires a bank or cash asset debit and a receivable asset credit.',
+          );
         const existing = await repository.findOne({
           where: component
             ? { companyId, componentId: component.id }
@@ -319,17 +373,85 @@ export class PayrollAccountingService {
     dto: SaveApprovalWorkflowDto,
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const isRun = type === PayrollApprovalWorkflowTypeEnum.PAYROLL_RUN;
+    const adjustmentPermission =
+      type === PayrollApprovalWorkflowTypeEnum.ARREARS
+        ? 'payroll:arrears-approve'
+        : type === PayrollApprovalWorkflowTypeEnum.RECOVERY
+          ? 'payroll:deductions-approve'
+          : null;
+    if (
+      adjustmentPermission &&
+      !this.hrAccessService.hasCompanyScope(
+        narrowActorToPermissions(actor, ['payroll:config']),
+      )
+    )
+      throw new ForbiddenException(
+        'Company-wide payroll setup permission is required.',
+      );
+    if (isRun) {
+      if (
+        !hasPermission(actor.permissions, 'payroll:workflow-manage') ||
+        !this.hrAccessService.hasCompanyScope(
+          narrowActorToPermissions(actor, ['payroll:workflow-manage']),
+        )
+      )
+        throw new ForbiddenException(
+          'Payroll workflow management permission is required.',
+        );
+      const names = dto.levels.map(({ name }) => name.trim());
+      const validOrder = PAYROLL_RUN_STAGES.filter((name) =>
+        names.includes(name),
+      );
+      if (
+        names.length !== validOrder.length ||
+        names.some((name, index) => validOrder[index] !== name)
+      )
+        throw new BadRequestException(
+          'Assign at most one Review and one Approval stage, in that order.',
+        );
+      const users = dto.levels.flatMap((level) =>
+        level.company_user_id ? [level.company_user_id] : [],
+      );
+      if (new Set(users).size !== users.length)
+        throw new BadRequestException(
+          'Assign different people to review and approve payroll.',
+        );
+    } else if (dto.is_active && !dto.levels.length) {
+      throw new BadRequestException(
+        'An active approval workflow needs at least one level.',
+      );
+    }
     await this.dataSource.transaction(async (manager) => {
+      if (isRun || adjustmentPermission)
+        await lockPayrollLifecycle(manager, companyId);
       for (const [index, level] of dto.levels.entries()) {
         const label = `Level ${index + 1} (${level.name})`;
+        const permission =
+          adjustmentPermission ??
+          (level.name.trim() === 'Review'
+            ? 'payroll:runs-review'
+            : 'payroll:runs-approve');
         if (level.approver_type === PayrollApproverTypeEnum.ROLE) {
           if (!level.role_id || level.company_user_id)
             throw new BadRequestException(`${label}: choose a role.`);
-          const role = await manager.getRepository(Role).findOneBy({
-            id: level.role_id,
-            company_id: companyId,
+          const role = await manager.getRepository(Role).findOne({
+            where: { id: level.role_id, company_id: companyId },
+            ...((isRun || adjustmentPermission) && {
+              relations: { permissions: true },
+            }),
           });
           if (!role) throw new BadRequestException(`${label}: role not found.`);
+          if (
+            (isRun || adjustmentPermission) &&
+            !hasPermission(
+              role.permissions.map(({ name }) => name),
+              permission,
+            )
+          )
+            throw new BadRequestException(
+              `${label}: choose a role with ${permission}.`,
+            );
         } else {
           if (!level.company_user_id || level.role_id)
             throw new BadRequestException(`${label}: choose a user.`);
@@ -340,6 +462,20 @@ export class PayrollAccountingService {
           });
           if (!member)
             throw new BadRequestException(`${label}: user not found.`);
+          if (isRun || adjustmentPermission) {
+            const eligible =
+              await this.companies.listActiveMembershipsWithPermission(
+                companyId,
+                permission,
+                manager,
+              );
+            if (
+              !eligible.some(({ membershipId }) => membershipId === member.id)
+            )
+              throw new BadRequestException(
+                `${label}: choose a user with ${permission}.`,
+              );
+          }
         }
       }
       const repository = manager.getRepository(PayrollApprovalWorkflow);
@@ -362,7 +498,7 @@ export class PayrollAccountingService {
       const workflow =
         existing ?? repository.create({ companyId, workflowType: type });
       workflow.name = dto.name.trim();
-      workflow.isActive = dto.is_active;
+      workflow.isActive = isRun ? dto.levels.length > 0 : dto.is_active;
       workflow.updatedByCompanyUserId = actor.companyMembershipId ?? null;
       const saved = await repository.save(workflow);
       await levelRepository.delete({ workflowId: saved.id });
@@ -405,21 +541,53 @@ export class PayrollAccountingService {
   /** Company roles and active users that can be chosen as approvers. */
   async approverOptions(actor: AuthenticatedUser) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
-    const [roles, members] = await Promise.all([
+    const [
+      roles,
+      members,
+      reviewers,
+      approvers,
+      preparers,
+      enrollmentPreparers,
+    ] = await Promise.all([
       this.dataSource.getRepository(Role).find({
         where: { company_id: companyId },
+        relations: { permissions: true },
         order: { name: 'ASC' },
       }),
       this.dataSource.getRepository(CompanyUser).find({
         where: { company_id: companyId, status: 'active' },
         relations: { user: true },
       }),
+      this.companies.listActiveMembershipsWithPermission(
+        companyId,
+        'payroll:runs-review',
+      ),
+      this.companies.listActiveMembershipsWithPermission(
+        companyId,
+        'payroll:runs-approve',
+      ),
+      this.companies.listActiveMembershipsWithPermission(
+        companyId,
+        'payroll:runs-process',
+      ),
+      this.companies.listActiveMembershipsWithPermission(
+        companyId,
+        'payroll:profiles',
+      ),
     ]);
     return {
       roles: roles.map((role) => ({
         id: role.id,
         name: role.name,
         display_name: role.display_name ?? role.name,
+        can_review_run: hasPermission(
+          role.permissions.map(({ name }) => name),
+          'payroll:runs-review',
+        ),
+        can_approve_run: hasPermission(
+          role.permissions.map(({ name }) => name),
+          'payroll:runs-approve',
+        ),
       })),
       users: members
         .map((member) => ({
@@ -428,6 +596,18 @@ export class PayrollAccountingService {
             .filter(Boolean)
             .join(' '),
           email: member.user?.email ?? null,
+          can_review_run: reviewers.some(
+            ({ membershipId }) => membershipId === member.id,
+          ),
+          can_approve_run: approvers.some(
+            ({ membershipId }) => membershipId === member.id,
+          ),
+          can_prepare_run: preparers.some(
+            ({ membershipId }) => membershipId === member.id,
+          ),
+          can_prepare_enrollment: enrollmentPreparers.some(
+            ({ membershipId }) => membershipId === member.id,
+          ),
         }))
         .sort((a, b) => a.name.localeCompare(b.name)),
     };

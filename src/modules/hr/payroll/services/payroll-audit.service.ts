@@ -1,10 +1,26 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, Repository } from 'typeorm';
+import { EntityManager, In, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { getRequestAuditContext } from '../../../../common/request-context/request-context';
 import { HrAccessService } from '../../shared/hr-access.service';
 import { PayrollAuditLog } from '../entities/payroll-audit-log.entity';
+
+const SETUP_AUDIT_ENTITIES = [
+  'JOB_POSITION',
+  'PAYROLL_ACCOUNTING_MAPPING',
+  'PAYROLL_APPROVAL_WORKFLOW',
+  'PAYROLL_CALENDAR',
+  'PAYROLL_GL_ACCOUNT',
+  'PAYROLL_PERIOD',
+  'PAYROLL_POLICY',
+  'PAYROLL_SETTINGS',
+  'SALARY_COMPONENT',
+  'SALARY_GRADE',
+  'SALARY_STRUCTURE',
+  'STATUTORY_SCHEME',
+  'STATUTORY_SCHEME_VERSION',
+];
 
 @Injectable()
 export class PayrollAuditService {
@@ -51,10 +67,12 @@ export class PayrollAuditService {
     filter: { entityType?: string; entityId?: string; limit?: number },
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    if (filter.entityType && !SETUP_AUDIT_ENTITIES.includes(filter.entityType))
+      return [];
     return this.repository.find({
       where: {
         companyId,
-        ...(filter.entityType ? { entityType: filter.entityType } : {}),
+        entityType: filter.entityType ?? In(SETUP_AUDIT_ENTITIES),
         ...(filter.entityId ? { entityId: filter.entityId } : {}),
       },
       order: { createdAt: 'DESC', id: 'DESC' },

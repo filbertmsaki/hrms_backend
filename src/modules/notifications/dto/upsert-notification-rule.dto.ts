@@ -25,6 +25,11 @@ export class UpsertNotificationRuleDto {
   @IsOptional()
   @IsString()
   @MaxLength(80)
+  template_code?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
   related_module?: string | null;
 
   @IsOptional()
@@ -74,6 +79,11 @@ export class UpdateNotificationRuleDto {
   @IsString()
   @MaxLength(120)
   trigger_event?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  template_code?: string | null;
 
   @IsOptional()
   @IsString()

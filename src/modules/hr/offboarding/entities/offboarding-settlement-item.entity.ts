@@ -79,6 +79,9 @@ export class OffboardingSettlementItem {
   @Column({ type: 'int', nullable: true })
   verified_by_company_user_id: number | null;
 
+  @Column({ type: 'int', nullable: true })
+  prepared_by_company_user_id: number | null;
+
   @Column({ type: 'timestamptz', nullable: true })
   verified_at: Date | null;
 

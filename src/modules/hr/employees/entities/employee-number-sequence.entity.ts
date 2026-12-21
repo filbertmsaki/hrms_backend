@@ -19,14 +19,11 @@ export class EmployeeNumberSequence {
   @Column()
   company_id: number;
 
-  @Column({ type: 'varchar', length: 20 })
-  prefix: string;
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  prefix: string | null;
 
-  @Column({ type: 'smallint', default: 3 })
-  padding: number;
-
-  @Column({ type: 'integer', default: 1 })
-  next_number: number;
+  @Column({ type: 'bigint', default: 1 })
+  next_number: string;
 
   @Column({ type: 'int', nullable: true })
   updated_by_company_user_id: number | null;

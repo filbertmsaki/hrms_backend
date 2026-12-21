@@ -17,7 +17,10 @@ import {
   hasPermission,
 } from '../../common/utils/permission.util';
 import { CompanyUser } from '../companies/entities/company-user.entity';
-import { evaluateRoleConflicts } from '../companies/role-conflicts';
+import {
+  directPermissionForPolicy,
+  evaluateRoleConflicts,
+} from '../companies/role-conflicts';
 import { Employee } from '../hr/employees/entities/employee.entity';
 import { HrAccessService } from '../hr/shared/hr-access.service';
 import { PermissionScope } from '../permissions/enums/permission-scope.enum';
@@ -243,7 +246,17 @@ export class AccessReviewService {
           validFrom: assignment.valid_from,
           validTo: assignment.valid_to,
         }));
-      const conflicts = evaluateRoleConflicts(roles);
+      const direct = (membership.permission_assignments ?? [])
+        .filter(
+          ({ permission, valid_to }) =>
+            permission &&
+            permission.scope !== PermissionScope.PLATFORM &&
+            isAssignmentActive({ valid_to }),
+        )
+        .map((assignment) =>
+          directPermissionForPolicy(assignment.permission, assignment),
+        );
+      const conflicts = evaluateRoleConflicts([...roles, ...direct]);
       if (!conflicts.length) continue;
       rows.push({
         membership_id: membership.id,

@@ -1,8 +1,24 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Employee } from '../../employees/entities/employee.entity';
 import { ObjectLiteral, Repository, SelectQueryBuilder } from 'typeorm';
+import type { Timetable } from '../timetable/timetables/entities/timetable.entity';
 
 export const OPEN_ENDED_DATE_ONLY = '9999-12-31';
+
+export function selectDefaultEmployeeTimetable(
+  activeDefaults: readonly Timetable[],
+  branchId: number | null,
+): Timetable | null {
+  const defaults = [...activeDefaults].sort(
+    (left, right) => left.id - right.id,
+  );
+  return (
+    defaults.find((row) => branchId !== null && row.branchId === branchId) ??
+    defaults.find((row) => row.branchId === null) ??
+    defaults[0] ??
+    null
+  );
+}
 
 export function compareDateOnly(a: string, b: string): number {
   return a.localeCompare(b);
@@ -160,15 +176,15 @@ export function applyActiveAssignmentOverlapFilter<T extends ObjectLiteral>(
     ignoreId?: number;
   },
 ): SelectQueryBuilder<T> {
-  qb.where(`${alias}.company_id = :companyId`, { companyId: input.companyId })
-    .andWhere(`${alias}.employee_id = :employeeId`, {
+  qb.andWhere(`${alias}.companyId = :companyId`, { companyId: input.companyId })
+    .andWhere(`${alias}.employeeId = :employeeId`, {
       employeeId: input.employeeId,
     })
-    .andWhere(`${alias}.effective_from <= :candidateEnd`, {
+    .andWhere(`${alias}.effectiveFrom <= :candidateEnd`, {
       candidateEnd: input.effectiveTo ?? OPEN_ENDED_DATE_ONLY,
     })
     .andWhere(
-      `(${alias}.effective_to IS NULL OR ${alias}.effective_to >= :candidateStart)`,
+      `(${alias}.effectiveTo IS NULL OR ${alias}.effectiveTo >= :candidateStart)`,
       {
         candidateStart: input.effectiveFrom,
       },

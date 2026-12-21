@@ -1,3 +1,5 @@
+import { FAMILY_CONTACT_ROLE_GRANTS } from '../hr/employees/family-contact-permissions';
+
 export type CompanyRoleSeed = {
   name: string;
   displayName: string;
@@ -117,6 +119,7 @@ const COMPANY_USER_ADMIN_PERMISSIONS = [
   'company_users:read',
   'company_users:create',
   'company_users:update',
+  'company_users:manage-salary-approvers',
   'company_users:delete',
 ];
 
@@ -172,6 +175,7 @@ export const PAYROLL_READ_PERMISSIONS = [
 /** Payroll preparation. Never combined with PAYROLL_APPROVE_PERMISSIONS in one system role. */
 export const PAYROLL_PREPARE_PERMISSIONS = [
   ...PAYROLL_READ_PERMISSIONS,
+  'payroll:ob-prepare',
   'payroll:config',
   'payroll:inputs',
   'payroll:periods',
@@ -195,6 +199,8 @@ export const PAYROLL_PREPARE_PERMISSIONS = [
 
 /** Approval side of payroll and staff finance: held only by PAYROLL_APPROVER. */
 export const PAYROLL_APPROVE_PERMISSIONS = [
+  'payroll:ob-review',
+  'payroll:ob-approve',
   'payroll:final-settlements-approve',
   'payroll:inputs-approve',
   'payroll:runs-approve',
@@ -211,6 +217,23 @@ export const PAYROLL_APPROVE_PERMISSIONS = [
   'employee_finance:disbursements-approve',
   'employee_finance:repayments-approve',
   'employee_finance:settlements-approve',
+];
+
+export const HR_PAYROLL_WORKFLOW_PERMISSIONS = [
+  ...PAYROLL_READ_PERMISSIONS,
+  'payroll:config',
+  'payroll:inputs',
+  'payroll:periods',
+  'payroll:profiles',
+  'payroll:runs-process',
+  'payroll:workflow-manage',
+  'payroll:workflow-override',
+];
+
+export const PAYROLL_REVIEWER_PERMISSIONS = [
+  'payroll:periods-read',
+  'payroll:runs-read',
+  'payroll:runs-review',
 ];
 
 /**
@@ -329,13 +352,15 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'positions:delete',
       'positions:assign-department',
       // Employees (full lifecycle)
+      'external_workers:read',
+      'external_workers:manage',
+      'employment_classification:reports',
       'employees:read',
       'employees:create',
       'employees:update',
       'employees:delete',
       'employees:change-status',
       'employees:force-exit-status',
-      'employees:override-number',
       'employment_contracts:read',
       'employment_contracts:manage',
       'contract_signatories:manage',
@@ -520,6 +545,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'shift_schedules:read',
       'shift_schedules:create',
       'shift_schedules:update',
+      'rest_day_rotations:approve',
       'shift_schedules:delete',
       'shift_change_requests:update',
       'shift_change_requests:delete',
@@ -647,8 +673,13 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'offboarding_assets:waive',
       'offboarding_letters:read',
       'offboarding_requests:finalize',
+      'offboarding_settlements:read',
+      'offboarding_settlements:prepare',
+      'offboarding_retirement:policy',
       'offboarding_settlements:verify',
       'offboarding_settlements:waive',
+      'payroll:exit-settlement-read',
+      'payroll:exit-settlement-policy',
       // Dashboards & analytics
       'analytics:audit-read',
       'analytics:dashboards-hr',
@@ -673,6 +704,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       // confirmation and reversal belong to PAYROLL_APPROVER (segregation of
       // duties); the company admin is a break-glass owner, not an approver.
       'payroll:accounting',
+      'payroll:ob-prepare',
       'payroll:banking',
       'payroll:config',
       'payroll:config-read',
@@ -799,6 +831,8 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'employee_movements:read',
       'employee_movements:create',
       'employee_movements:submit',
+      'employee_movements:salary-primary-override',
+      'employee_movements:salary-approval-override',
       'employee_movements:cancel',
       'employee_movements:apply',
       'employee_movements:generate-letter',
@@ -816,8 +850,14 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'offboarding_access:read',
       'offboarding_access:retry',
       'offboarding_assets:verify',
+      'offboarding_settlements:read',
+      'offboarding_settlements:prepare',
+      'offboarding_retirement:policy',
       'offboarding_settlements:verify',
       'offboarding_letters:read',
+      'payroll:exit-settlement-read',
+      'payroll:exit-settlement-prepare',
+      'payroll:exit-settlement-policy',
       // KPI (permission-based)
       'kpi:administer',
       'kpi:manage',
@@ -851,18 +891,21 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'employee_finance:templates',
       // Payroll → Activation: validate/activate enrollments, open periods.
       'payroll:activate',
+      ...HR_PAYROLL_WORKFLOW_PERMISSIONS,
       // Org structure read
       ...ORG_STRUCTURE_READ_PERMISSIONS,
       // Users (read only — cannot delete/create system users)
       'users:read',
       'identity_audit:read',
       // Employees (full lifecycle including status change)
+      'external_workers:read',
+      'external_workers:manage',
+      'employment_classification:reports',
       'employees:update',
       'employees:create',
       'employees:delete',
       'employees:change-status',
       'employees:force-exit-status',
-      'employees:override-number',
       'employment_contracts:read',
       'employment_contracts:manage',
       'contract_signatories:manage',
@@ -1004,6 +1047,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'shift_schedules:read',
       'shift_schedules:create',
       'shift_schedules:update',
+      'rest_day_rotations:approve',
       'shift_schedules:delete',
       'shift_change_requests:update',
       'shift_change_requests:delete',
@@ -1309,6 +1353,15 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'company_dashboard:read',
       ...SELF_SERVICE_PERMISSIONS,
       ...PAYROLL_PREPARE_PERMISSIONS,
+      'payroll:runs-export',
+      'payroll:deductions-read',
+      'payroll:deductions-prepare',
+      'payroll:arrears-read',
+      'payroll:arrears-prepare',
+      'payroll:arrears-generate',
+      'payroll:exit-settlement-read',
+      'payroll:exit-settlement-prepare',
+      'payroll:exit-settlement-policy',
       'employee_salary:read',
       'employee_salary:assign',
       'leave_rollover:read',
@@ -1331,10 +1384,29 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       ...SELF_SERVICE_PERMISSIONS,
       ...PAYROLL_READ_PERMISSIONS,
       ...PAYROLL_APPROVE_PERMISSIONS,
+      'recruitment:finance-review',
+      'payroll:deductions-read',
+      'payroll:deductions-approve',
+      'payroll:deductions-adjust',
+      'payroll:arrears-read',
+      'payroll:arrears-approve',
+      'payroll:exit-settlement-read',
+      'payroll:exit-settlement-approve',
+      'payroll:exit-settlement-pay',
+      'payroll:exit-settlement-policy',
+      'payroll:runs-review',
       'employee_salary:read',
       // Validate and activate enrollments, open periods (also HR_ADMIN).
       'payroll:activate',
     ],
+  },
+
+  {
+    name: 'PAYROLL_REVIEWER',
+    displayName: 'Payroll Reviewer',
+    description: 'Reviews calculated payroll when assigned the review stage.',
+    defaultScope: 'company',
+    permissionNames: PAYROLL_REVIEWER_PERMISSIONS,
   },
 
   {
@@ -1577,10 +1649,84 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
   },
 ];
 
+const leaveGovernanceGrants: Record<string, string[]> = {
+  COMPANY_ADMIN: [
+    'leave_requests:read-draft',
+    'leave_requests:record-return',
+    'leave_requests:reassign',
+    'leave_reports:export',
+    'employee_assignments:correct-record',
+  ],
+  HR_MANAGER: [
+    'leave_requests:read-draft',
+    'leave_requests:read-clinical',
+    'leave_requests:record-return',
+    'leave_requests:reassign',
+    'leave_reports:export',
+    'employee_assignments:correct-record',
+  ],
+  LEAVE_ADMIN: [
+    'leave_requests:read-draft',
+    'leave_requests:record-return',
+    'leave_requests:reassign',
+    'leave_reports:export',
+  ],
+  EMPLOYEE: ['employee_movements:appeal-own'],
+};
+const performanceRecordGrants: Record<string, string[]> = {
+  COMPANY_ADMIN: ['kpi_evaluations:read-confidential', 'kpi_reports:export'],
+  HR_MANAGER: ['kpi_evaluations:read-confidential', 'kpi_reports:export'],
+  EMPLOYEE: ['kpi_reports:export-own'],
+};
+const engagementManagement = [
+  'engagement:configure',
+  'engagement:read',
+  'engagement:nominate',
+  'engagement:review',
+  'engagement:approve',
+  'engagement:publish',
+  'engagement:export',
+  'engagement:own',
+];
+const engagementRoleGrants: Record<string, string[]> = {
+  COMPANY_ADMIN: engagementManagement,
+  HR_MANAGER: engagementManagement,
+  MANAGER: ['engagement:read', 'engagement:nominate', 'engagement:own'],
+  EMPLOYEE: ['engagement:nominate', 'engagement:own'],
+  PAYROLL_APPROVER: ['engagement:finance', 'engagement:reward-export'],
+  PAYROLL_OFFICER: ['engagement:schedule'],
+};
+const trainingManagement = [
+  'training:configure',
+  'training:manage',
+  'training:approve',
+  'training:verify',
+  'training:read-feedback',
+  'training:certify',
+  'training:export',
+  'training:own',
+];
+const trainingRoleGrants: Record<string, string[]> = {
+  COMPANY_ADMIN: trainingManagement,
+  HR_MANAGER: trainingManagement,
+  MANAGER: ['training:own'],
+  EMPLOYEE: ['training:own'],
+  PAYROLL_APPROVER: ['training:budget'],
+};
+
 /** Role seeds with duplicate grants removed (shared bundles overlap). */
 export const COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = RAW_COMPANY_ROLE_SEEDS.map(
   (role) => ({
     ...role,
-    permissionNames: Array.from(new Set(role.permissionNames)),
+    permissionNames: Array.from(
+      new Set([
+        ...role.permissionNames,
+        ...(FAMILY_CONTACT_ROLE_GRANTS[role.name] ?? []),
+        ...(leaveGovernanceGrants[role.name] ?? []),
+        ...(performanceRecordGrants[role.name] ?? []),
+        ...(engagementRoleGrants[role.name] ?? []),
+        ...(trainingRoleGrants[role.name] ?? []),
+      ]),
+    ),
   }),
 );

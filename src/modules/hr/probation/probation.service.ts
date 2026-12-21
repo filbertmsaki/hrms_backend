@@ -445,9 +445,26 @@ export class ProbationService {
   // ---------------------------------------------------------------------
 
   private isProbationApplicable(employee: Employee): boolean {
-    return !PROBATION_EXCLUDED_EMPLOYMENT_TYPES.includes(
-      employee.employment_type,
+    return (
+      employee.probation_required !== false &&
+      !PROBATION_EXCLUDED_EMPLOYMENT_TYPES.includes(employee.employment_type)
     );
+  }
+
+  private getRegisteredProbationDates(
+    employee: Employee,
+  ): { start_date: string; end_date: string } | null {
+    if (
+      employee.probation_required === true &&
+      employee.probation_start_date &&
+      employee.probation_end_date
+    ) {
+      return {
+        start_date: employee.probation_start_date,
+        end_date: employee.probation_end_date,
+      };
+    }
+    return null;
   }
 
   /**
@@ -460,6 +477,9 @@ export class ProbationService {
     employee: Employee,
   ): Promise<{ start_date: string; end_date: string } | null> {
     if (!this.isProbationApplicable(employee)) return null;
+    const registeredDates = this.getRegisteredProbationDates(employee);
+    if (registeredDates) return registeredDates;
+
     const startDate = employee.hire_date ?? formatDateOnly(new Date());
     const policy = await this.policyResolver.resolve(
       companyId,
@@ -500,6 +520,8 @@ export class ProbationService {
       return current;
     }
 
+    if (employee.probation_required === false) return null;
+
     if (!this.isProbationApplicable(employee)) {
       await manager.getRepository(Employee).update(employee.id, {
         confirmation_status: EmployeeConfirmationStatusEnum.NOT_APPLICABLE,
@@ -510,7 +532,11 @@ export class ProbationService {
       return null;
     }
 
-    const startDate = employee.hire_date ?? formatDateOnly(new Date());
+    const registeredDates = this.getRegisteredProbationDates(employee);
+    const startDate =
+      registeredDates?.start_date ??
+      employee.hire_date ??
+      formatDateOnly(new Date());
 
     const policy = await this.policyResolver.resolve(
       companyId,
@@ -526,6 +552,7 @@ export class ProbationService {
       actor,
       manager,
       `Probation case created`,
+      registeredDates?.end_date,
     );
   }
 
@@ -537,13 +564,16 @@ export class ProbationService {
     actor: AuthenticatedUser,
     manager: EntityManager,
     auditDescription: string,
+    registeredEndDate?: string,
   ): Promise<ProbationCase> {
     const caseRepository = manager.getRepository(ProbationCase);
 
     const rules = policy
       ? this.buildPolicySnapshot(policy)
       : { ...this.policyDefaults(), default: true, criteria: [] };
-    const dueDate = addDaysToDateOnly(startDate, rules.probation_period_days);
+    const dueDate =
+      registeredEndDate ??
+      addDaysToDateOnly(startDate, rules.probation_period_days);
     this.assertWithinTotalProbationLimit(startDate, dueDate);
     const caseNo = await this.allocateCaseNo(companyId, manager);
 
@@ -2234,16 +2264,19 @@ export class ProbationService {
   private probationDurationDays(startDate: string, endDate: string): number {
     const start = Date.parse(`${startDate}T00:00:00Z`);
     const end = Date.parse(`${endDate}T00:00:00Z`);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+    if (
+      !Number.isFinite(start) ||
+      !Number.isFinite(end) ||
+      formatDateOnly(new Date(start)) !== startDate ||
+      formatDateOnly(new Date(end)) !== endDate ||
+      end < start
+    ) {
       throw new BadRequestException('Invalid probation date range.');
     }
     return Math.floor((end - start) / 86400000) + 1;
   }
 
-  private assertWithinTotalProbationLimit(
-    startDate: string,
-    endDate: string,
-  ): void {
+  assertWithinTotalProbationLimit(startDate: string, endDate: string): void {
     const maximumTotalDays =
       this.configService.get<number>('PROBATION_MAX_TOTAL_DAYS') ??
       DEFAULT_MAX_TOTAL_PROBATION_DAYS;

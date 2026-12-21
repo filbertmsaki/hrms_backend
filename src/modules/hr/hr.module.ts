@@ -6,6 +6,7 @@ import { CostCentersModule } from './cost-centers/cost-centers.module';
 import { DepartmentsModule } from './departments/departments.module';
 import { EmployeePositionsModule } from './employee-positions/employee-positions.module';
 import { EmployeesModule } from './employees/employees.module';
+import { ExternalWorkersModule } from './external-workers/external-workers.module';
 import { EmployeeGradesModule } from './grades/employee-grades.module';
 import { LeaveModule } from './leave/leave.module';
 import { OnboardingModule } from './onboarding/onboarding.module';
@@ -34,6 +35,9 @@ import { LettersModule } from './letters/letters.module';
 import { RecruitmentModule } from './recruitment/recruitment.module';
 import { ManagerRecommendationsModule } from './manager-recommendations/manager-recommendations.module';
 import { KpiModule } from './kpi/kpi.module';
+import { EngagementModule } from './engagement/engagement.module';
+import { TrainingModule } from './training/training.module';
+import { DevelopmentModule } from './development/development.module';
 
 @Module({
   imports: [
@@ -48,6 +52,7 @@ import { KpiModule } from './kpi/kpi.module';
     PositionsModule,
     DefaultAvatarsModule,
     EmployeesModule,
+    ExternalWorkersModule,
     EmploymentHistoryModule,
     EmploymentContractsModule,
     LettersModule,
@@ -72,6 +77,9 @@ import { KpiModule } from './kpi/kpi.module';
     HrNotificationModule,
     EmployeeStatusChangeModule,
     KpiModule,
+    EngagementModule,
+    TrainingModule,
+    DevelopmentModule,
   ],
 })
 export class HrModule {}

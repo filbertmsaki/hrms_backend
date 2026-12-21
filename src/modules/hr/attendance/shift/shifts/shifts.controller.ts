@@ -83,7 +83,7 @@ export class ShiftsController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateShiftDto,
   ) {
-    return this.shiftsService.update(req.user.companyId!, id, dto);
+    return this.shiftsService.update(req.user.companyId!, id, dto, req.user.id);
   }
 
   @Delete(':id')

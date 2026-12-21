@@ -146,8 +146,7 @@ async function bootstrap(): Promise<void> {
       // Swagger/Scalar rely on inline assets that do not work with Helmet's
       // default CSP without a dedicated nonce/hash policy.
       contentSecurityPolicy: enableApiDocs ? false : undefined,
-      // Public avatars and profile photos are consumed by the frontend on a
-      // separate origin, so keep those assets loadable.
+      // Default avatars are consumed by the frontend on a separate origin.
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     }),
   );
@@ -193,16 +192,6 @@ async function bootstrap(): Promise<void> {
     maxAge: appEnv === 'production' ? '1d' : 0,
   };
 
-  app.use(
-    '/uploads/profile-photos',
-    expressStatic(join(publicStorageRoot, 'profile-photos'), {
-      ...staticOptions,
-      setHeaders: (res) => {
-        res.setHeader('Cache-Control', 'private, no-store');
-        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-      },
-    }),
-  );
   app.use(
     '/uploads/default-avatars',
     expressStatic(join(publicStorageRoot, 'default-avatars'), staticOptions),

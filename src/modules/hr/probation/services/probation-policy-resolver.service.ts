@@ -74,7 +74,7 @@ export class ProbationPolicyResolverService {
       },
       {
         configured: policy.employmentType !== null,
-        matches: policy.employmentType === employee.employment_type,
+        matches: matchesEmploymentPolicyType(policy.employmentType, employee),
         weight: 1,
       },
     ];
@@ -92,3 +92,4 @@ export class ProbationPolicyResolverService {
     );
   }
 }
+import { matchesEmploymentPolicyType } from '../../shared/employment-classification';

@@ -27,6 +27,7 @@ import {
 } from '../../../../docs/swagger-decorators';
 import { AssignEmployeeDevicesDto } from '../dto/assign-employee-devices.dto';
 import { CaptureEmployeeDeviceFingerprintDto } from '../dto/capture-employee-device-fingerprint.dto';
+import { ChangeEmployeeDeviceVerifyModeDto } from '../dto/change-employee-device-verify-mode.dto';
 import { CreateEmployeeDeviceFingerprintFromRecordDto } from '../dto/create-employee-device-fingerprint-from-record.dto';
 import { CreateEmployeeDeviceCardDto } from '../dto/create-employee-device-card.dto';
 import { DeleteEmployeeDeviceFingerprintDto } from '../dto/delete-employee-device-fingerprint.dto';
@@ -103,6 +104,7 @@ export class EmployeeDeviceAssignmentsController {
       employeeId,
       deviceId,
       dto,
+      req.user.companyMembershipId ?? null,
     );
   }
 
@@ -637,6 +639,27 @@ export class EmployeeDeviceAssignmentsController {
       req.user.companyId!,
       employeeId,
       deviceId,
+    );
+  }
+
+  @Patch(':employeeId/devices/:deviceId/users/verify-mode')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employee_device_assignments:update')
+  @ApiActionOperation(
+    'Change Device User Verify Mode',
+    'Change only the verification mode of a linked reader user; door rights and other reader settings stay unchanged',
+  )
+  changeUserVerifyMode(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Param('deviceId', ParseIntPipe) deviceId: number,
+    @Body() dto: ChangeEmployeeDeviceVerifyModeDto,
+  ) {
+    return this.assignmentsService.changeUserVerifyMode(
+      req.user.companyId!,
+      employeeId,
+      deviceId,
+      dto.user_verify_mode,
     );
   }
 

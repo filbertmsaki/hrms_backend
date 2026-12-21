@@ -14,6 +14,7 @@ import { AttendanceDailySummary } from '../../attendance/processing/entities/att
 import { Branch } from '../../branches/entities/branch.entity';
 import { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { Employee } from '../../employees/entities/employee.entity';
+import { lockPayrollLifecycle } from '../../payroll/services/payroll-change-window';
 import { LeaveRequest } from '../entities/leave-request.entity';
 import { LeaveStatutoryCompanySettings } from '../entities/leave-statutory-company-settings.entity';
 import {
@@ -650,6 +651,7 @@ export class LeaveStatutoryService {
     actor: AuthenticatedUser,
   ) {
     await this.dataSource.transaction(async (manager) => {
+      if (dto.branches?.length) await lockPayrollLifecycle(manager, companyId);
       if (dto.default_jurisdiction_code !== undefined) {
         await manager.getRepository(LeaveStatutoryCompanySettings).save({
           company_id: companyId,
@@ -772,6 +774,22 @@ export class LeaveStatutoryService {
   }
 
   /** Statutory minimum annual leave for this employee and leave type. */
+  async annualLeaveTypeFor(
+    companyId: number,
+    employee: EmployeeLike,
+    asOf: string,
+    manager?: EntityManager,
+  ) {
+    const found = await this.ruleFor<AnnualLeaveStatutorySettings>(
+      companyId,
+      employee,
+      'annual_leave',
+      asOf,
+      manager,
+    );
+    return found?.rule.leave_type_id ?? null;
+  }
+
   async annualMinimum(
     companyId: number,
     employee: EmployeeLike,

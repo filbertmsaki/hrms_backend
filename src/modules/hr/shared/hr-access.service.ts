@@ -6,6 +6,8 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
+import { resolveActionEmployeeIds } from '../../../common/authorization/company-action-authorization';
+import { hasCombinedPermissionScope } from '../../../common/utils/access-grants.util';
 import { hasPermission } from '../../../common/utils/permission.util';
 import { CompanyUserBranchAccess } from '../branches/entities/company-user-branch-access.entity';
 import { Branch } from '../branches/entities/branch.entity';
@@ -19,6 +21,7 @@ export type AccessibleEmployeeSqlScope = {
   branchIds: number[];
   departmentIds: number[];
   managerEmployeeId: number | null;
+  employeeIds?: number[];
 };
 
 @Injectable()
@@ -130,6 +133,11 @@ export class HrAccessService {
     actor: AuthenticatedUser,
   ): Promise<number[] | null> {
     this.assertCompanyScopedActor(actor);
+    if (hasCombinedPermissionScope(actor)) {
+      return this.resolvePermissionScope(actor, (grant) =>
+        this.getAccessibleDepartmentIds(grant),
+      );
+    }
     if (this.hasCompanyScope(actor)) {
       return null;
     }
@@ -184,6 +192,11 @@ export class HrAccessService {
     actor: AuthenticatedUser,
   ): Promise<number[] | null> {
     this.assertCompanyScopedActor(actor);
+    if (hasCombinedPermissionScope(actor)) {
+      return this.resolvePermissionScope(actor, (grant) =>
+        this.getAccessibleBranchIds(grant),
+      );
+    }
     if (this.hasCompanyScope(actor)) {
       return null;
     }
@@ -257,6 +270,11 @@ export class HrAccessService {
     actor: AuthenticatedUser,
   ): Promise<number[] | null> {
     this.assertCompanyScopedActor(actor);
+    if (hasCombinedPermissionScope(actor)) {
+      return this.resolvePermissionScope(actor, (grant) =>
+        this.getAccessibleEmployeeIds(grant),
+      );
+    }
     if (this.hasCompanyScope(actor)) {
       return null;
     }
@@ -326,6 +344,17 @@ export class HrAccessService {
     actor: AuthenticatedUser,
   ): Promise<AccessibleEmployeeSqlScope> {
     this.assertCompanyScopedActor(actor);
+    if (hasCombinedPermissionScope(actor)) {
+      const employeeIds = await this.getAccessibleEmployeeIds(actor);
+      return {
+        companyWide: employeeIds === null,
+        actorEmployeeId: null,
+        branchIds: [],
+        departmentIds: [],
+        managerEmployeeId: null,
+        employeeIds: employeeIds ?? undefined,
+      };
+    }
     if (this.hasCompanyScope(actor)) {
       return {
         companyWide: true,
@@ -360,6 +389,24 @@ export class HrAccessService {
     };
   }
 
+  private resolvePermissionScope(
+    actor: AuthenticatedUser,
+    idsForGrant: (actor: AuthenticatedUser) => Promise<number[] | null>,
+  ) {
+    if (!actor.companyId || !actor.companyMembershipId) {
+      throw new ForbiddenException('Active company membership is required');
+    }
+    return resolveActionEmployeeIds(
+      actor,
+      {
+        companyId: actor.companyId,
+        membershipId: actor.companyMembershipId,
+        requirements: actor.permissionScopeGroups ?? [],
+      },
+      idsForGrant,
+    );
+  }
+
   async assertCanAccessDepartment(
     actor: AuthenticatedUser,
     departmentId: number | null | undefined,
@@ -378,6 +425,25 @@ export class HrAccessService {
     });
     if (!department) {
       throw new NotFoundException('Department not found');
+    }
+
+    if (hasCombinedPermissionScope(actor)) {
+      const visible = await this.resolvePermissionScope(
+        actor,
+        async (grant) => {
+          const ids = await this.getAccessibleDepartmentIds(grant);
+          if (ids === null || ids.includes(departmentId)) return [departmentId];
+          const branches = await this.getAccessibleBranchIds(grant);
+          return department.branch_id &&
+            branches?.includes(department.branch_id)
+            ? [departmentId]
+            : [];
+        },
+      );
+      if (visible === null || visible.includes(departmentId)) return;
+      throw new ForbiddenException(
+        'You do not have access to the requested department',
+      );
     }
 
     if (this.hasCompanyScope(actor)) {

@@ -29,6 +29,7 @@ export class SmsGlobalSetting {
     shortcode: string;
     channel: string;
     passwordCiphertext: string | null;
+    tariff?: { currency: string; per_segment: string } | null;
   } | null;
 
   @Column({ name: 'updated_by_company_user_id', type: 'int', nullable: true })

@@ -29,6 +29,7 @@ function createService() {
         {
           id: 1,
           accessGroupId: 10,
+          deviceId: 2,
           doorId: 3,
           doorNo: 1,
           scheduleTemplateId: 4,
@@ -37,8 +38,18 @@ function createService() {
         {
           id: 2,
           accessGroupId: 11,
+          deviceId: null,
           doorId: 3,
           doorNo: 1,
+          scheduleTemplateId: 4,
+          hikvisionTemplateNo: '1',
+        },
+        {
+          id: 3,
+          accessGroupId: 11,
+          deviceId: null,
+          doorId: 6,
+          doorNo: 2,
           scheduleTemplateId: 4,
           hikvisionTemplateNo: '1',
         },
@@ -55,11 +66,10 @@ function createService() {
         .mockResolvedValue({ id: 9, employeeNo: '99', syncStatus: 'SYNCED' }),
     },
     accessDoorRepository: {
-      find: jest
-        .fn()
-        .mockResolvedValue([
-          { id: 3, deviceId: 2, doorNo: 1, doorName: 'Entry', isActive: true },
-        ]),
+      find: jest.fn().mockResolvedValue([
+        { id: 3, deviceId: 2, doorNo: 1, doorName: 'Entry', isActive: true },
+        { id: 6, deviceId: 20, doorNo: 2, doorName: 'Store', isActive: true },
+      ]),
     },
     accessScheduleTemplateRepository: {
       find: jest.fn().mockResolvedValue([
@@ -98,6 +108,7 @@ describe('effective access preview', () => {
     const preview = await service.previewEffectiveAccess(7, 1, 2);
     expect(preview.ready).toBe(true);
     expect(preview.device_state).toBe('NOT_VERIFIED');
+    expect(preview.desired_rights).toHaveLength(1);
     expect(preview.desired_rights[0].groups).toEqual([
       { id: 10, name: 'Staff' },
       { id: 11, name: 'Managers' },
@@ -134,6 +145,7 @@ describe('effective access preview', () => {
       {
         id: 2,
         accessGroupId: 11,
+        deviceId: null,
         doorId: 3,
         doorNo: 1,
         scheduleTemplateId: 4,

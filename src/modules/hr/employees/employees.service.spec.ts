@@ -3,6 +3,7 @@ import type { AuthenticatedUser } from '../../../common/interfaces/authenticated
 import { EmploymentStatusEnum } from './enums/employment-status.enum';
 import { ContactTypeEnum } from './enums/contact-type.enum';
 import { ConflictException } from '@nestjs/common';
+import type { EntityManager } from 'typeorm';
 import { EmployeesService } from './employees.service';
 
 const actor: AuthenticatedUser = {
@@ -26,6 +27,56 @@ const context: AuditRequestContext = {
   userAgent: 'jest',
   requestId: 'req-1',
 };
+
+describe('EmployeesService.findOne contract proposal', () => {
+  it.each([
+    ['FIXED_TERM', null, 'FIXED_TERM'],
+    [null, null, 'SPECIFIC_TASK'],
+    ['FIXED_TERM', 'PERMANENT', null],
+  ])(
+    'resolves the proposal with recorded type %s and active type %s',
+    async (recorded, active, expected) => {
+      const contractQuery = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
+        getOne: jest
+          .fn()
+          .mockResolvedValue(active ? { id: 56, contractType: active } : null),
+      };
+      const service = {
+        findEmployeeByIdOrFail: jest
+          .fn()
+          .mockResolvedValue({ id: 15, proposed_contract_type: recorded }),
+        hrAccessService: { assertCanAccessEmployee: jest.fn() },
+        dataSource: {
+          getRepository: jest.fn().mockReturnValue({
+            createQueryBuilder: jest.fn().mockReturnValue(contractQuery),
+          }),
+          query: jest
+            .fn()
+            .mockResolvedValue([{ proposed_contract_type: 'SPECIFIC_TASK' }]),
+        },
+        familyContacts: { canAccess: jest.fn().mockResolvedValue(false) },
+        mapEmployee: jest.fn().mockResolvedValue({ id: 15 }),
+      };
+
+      const profile = await EmployeesService.prototype.findOne.call(
+        service,
+        12,
+        15,
+        actor,
+      );
+
+      expect(profile.proposed_contract_type).toBe(expected);
+      expect(profile.active_contract?.contract_type ?? null).toBe(active);
+      expect(service.dataSource.query).toHaveBeenCalledTimes(
+        recorded || active ? 0 : 1,
+      );
+    },
+  );
+});
 
 describe('EmployeesService.remove', () => {
   it('archives active employees instead of hard deleting them', async () => {
@@ -302,6 +353,9 @@ describe('EmployeesService attendance activation readiness', () => {
 
 describe('EmployeesService employee account verification', () => {
   it('creates an invited employee account with email verification pending', async () => {
+    const manager = {
+      query: jest.fn().mockResolvedValue([]),
+    } as unknown as EntityManager;
     const userRepository = {
       findOne: jest.fn().mockResolvedValue(null),
       create: jest.fn((value) => value),
@@ -332,23 +386,28 @@ describe('EmployeesService employee account verification', () => {
 
     const result = await EmployeesService.prototype[
       'resolveCompanyMembershipForEmployeeCreation'
-    ].call(service, 12, {
-      first_name: 'Amina',
-      last_name: 'Moshi',
-      gender: 'female',
-      contacts: [
-        {
-          contact_type: ContactTypeEnum.WORK,
-          email: 'amina@example.com',
-          is_primary: true,
-        },
-        {
-          contact_type: ContactTypeEnum.MOBILE,
-          phone_number: '+255712345678',
-          is_primary: true,
-        },
-      ],
-    });
+    ].call(
+      service,
+      12,
+      {
+        first_name: 'Amina',
+        last_name: 'Moshi',
+        gender: 'female',
+        contacts: [
+          {
+            contact_type: ContactTypeEnum.WORK,
+            email: 'amina@example.com',
+            is_primary: true,
+          },
+          {
+            contact_type: ContactTypeEnum.MOBILE,
+            phone_number: '+255712345678',
+            is_primary: true,
+          },
+        ],
+      },
+      manager,
+    );
 
     expect(userRepository.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -358,6 +417,7 @@ describe('EmployeesService employee account verification', () => {
       }),
     );
     expect(result).toBe(membership);
+    expect(service.usersService.generateUserNo).toHaveBeenCalledWith(manager);
   });
 });
 
@@ -422,6 +482,9 @@ describe('EmployeesService registration role reach and dates', () => {
   });
 
   it('forwards roleScopes to addUserToCompany', async () => {
+    const manager = {
+      query: jest.fn().mockResolvedValue([]),
+    } as unknown as EntityManager;
     const membership = {
       id: 88,
       company_id: 12,
@@ -470,7 +533,7 @@ describe('EmployeesService registration role reach and dates', () => {
           },
         ],
       },
-      undefined,
+      manager,
       { roleIds: [7], roleScopes, actor },
     );
 
@@ -478,7 +541,7 @@ describe('EmployeesService registration role reach and dates', () => {
       77,
       12,
       { roleIds: [7], roleScopes, actor },
-      undefined,
+      manager,
     );
   });
 });
@@ -593,6 +656,83 @@ describe('EmployeesService.downloadDocument', () => {
       fileName: 'doc.pdf',
       mimeType: 'application/pdf',
     });
+  });
+});
+
+describe('EmployeesService.verifyBankAccount', () => {
+  function setup() {
+    const manager = { query: jest.fn() };
+    const employee = { id: 15, company_user_id: 51 };
+    const account = {
+      id: 4,
+      employee_id: employee.id,
+      created_by_company_user_id: actor.companyMembershipId,
+      verification_status: 'PENDING',
+    };
+    const repository = {
+      findOne: jest.fn().mockResolvedValue(account),
+      save: jest.fn(async (value: unknown) => value),
+    };
+    const service = {
+      dataSource: {
+        transaction: (work: (transaction: typeof manager) => unknown) =>
+          work(manager),
+      },
+      findEmployeeByIdOrFail: jest.fn().mockResolvedValue(employee),
+      hrAccessService: { assertCanAccessEmployee: jest.fn() },
+      getEmployeeBankAccountRepository: jest.fn().mockReturnValue(repository),
+      isArchivedBankAccount:
+        EmployeesService.prototype['isArchivedBankAccount'],
+      bankAuditSnapshot: EmployeesService.prototype['bankAuditSnapshot'],
+      maskAuditNumber: EmployeesService.prototype['maskAuditNumber'],
+      mapBankAccount: EmployeesService.prototype['mapBankAccount'],
+      securityEventsService: { log: jest.fn() },
+    };
+    const verify = (reviewer: AuthenticatedUser) =>
+      EmployeesService.prototype.verifyBankAccount.call(
+        service,
+        actor.companyId,
+        employee.id,
+        account.id,
+        reviewer,
+      );
+    return { verify, repository, service, manager };
+  }
+
+  it.each(['HR_ADMIN', 'HR_OFFICER', 'HR_MANAGER'])(
+    'lets %s verify a bank account they created and records the verifier',
+    async (role) => {
+      const { verify, repository, service, manager } = setup();
+
+      await expect(verify({ ...actor, roles: [role] })).resolves.toMatchObject({
+        verification_status: 'VERIFIED',
+        verified_by_company_user_id: actor.companyMembershipId,
+      });
+      expect(repository.save).toHaveBeenCalledWith(
+        expect.objectContaining({ verified_at: expect.any(Date) }),
+      );
+      expect(service.securityEventsService.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          resourceType: 'employee_bank_account',
+          oldValues: expect.objectContaining({
+            verification_status: 'PENDING',
+          }),
+          newValues: expect.objectContaining({
+            verification_status: 'VERIFIED',
+          }),
+        }),
+        manager,
+      );
+    },
+  );
+
+  it('requires a different verifier when the creator lacks an HR role', async () => {
+    const { verify, repository } = setup();
+
+    await expect(
+      verify({ ...actor, roles: ['COMPANY_ADMIN'] }),
+    ).rejects.toThrow('A different user must verify the bank account');
+    expect(repository.save).not.toHaveBeenCalled();
   });
 });
 
@@ -851,52 +991,21 @@ describe('EmployeesService.removeAddress', () => {
 });
 
 describe('EmployeesService.removeRelative', () => {
-  it('archives employee relatives instead of deleting them', async () => {
-    const employee = { id: 15 };
-    const relative = {
-      id: 6,
-      employee_id: employee.id,
-      relationship: 'Spouse',
-      is_primary: true,
-      is_emergency_contact: true,
-    };
-
-    const repository = {
-      findOne: jest.fn().mockResolvedValue(relative),
-      save: jest.fn().mockImplementation(async (value) => value),
-      remove: jest.fn(),
-    };
-
+  it('routes legacy relative removal through contact validation and archiving', async () => {
+    const mutate = jest.fn().mockResolvedValue({ status: 'APPLIED' });
     const service = {
-      findEmployeeByIdOrFail: jest.fn().mockResolvedValue(employee),
-      hrAccessService: {
-        assertCanAccessEmployee: jest.fn().mockResolvedValue(undefined),
-      },
-      getEmployeeRelativeRepository: jest.fn().mockReturnValue(repository),
-      isArchivedRelative: EmployeesService.prototype['isArchivedRelative'],
-      buildArchivedFieldValue:
-        EmployeesService.prototype['buildArchivedFieldValue'],
-      normalizeOptionalString:
-        EmployeesService.prototype['normalizeOptionalString'],
+      familyContacts: { mutate },
     };
 
     const result = await EmployeesService.prototype.removeRelative.call(
       service,
       actor.companyId,
-      employee.id,
-      relative.id,
+      15,
+      6,
       actor,
     );
 
-    expect(repository.save).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: relative.id,
-        relationship: expect.stringContaining('[ARCHIVED_RELATIVE]'),
-        is_primary: false,
-        is_emergency_contact: false,
-      }),
-    );
-    expect(repository.remove).not.toHaveBeenCalled();
+    expect(mutate).toHaveBeenCalledWith(actor, 15, { action: 'DELETE', id: 6 });
     expect(result).toEqual({
       message: 'Employee relative archived successfully',
     });
@@ -927,6 +1036,7 @@ describe('EmployeesService.removeIdentification', () => {
       hrAccessService: {
         assertCanAccessEmployee: jest.fn().mockResolvedValue(undefined),
       },
+      dataSource: { transaction: (work: () => unknown) => work() },
       getEmployeeIdentificationRepository: jest
         .fn()
         .mockReturnValue(repository),

@@ -103,9 +103,9 @@ export class WebPushService {
     return { registered: false };
   }
 
-  async sendToNotification(notification: AppNotification): Promise<void> {
+  async sendToNotification(notification: AppNotification): Promise<number> {
     const config = this.getConfig();
-    if (!config.enabled || !config.publicKey) return;
+    if (!config.enabled || !config.publicKey) return 0;
     const privateKey = this.config
       .getOrThrow<string>('WEB_PUSH_VAPID_PRIVATE_KEY')
       .trim();
@@ -118,7 +118,7 @@ export class WebPushService {
       },
       take: 100,
     });
-    if (!subscriptions.length) return;
+    if (!subscriptions.length) return 0;
 
     const payload = JSON.stringify({
       id: notification.id,
@@ -126,7 +126,7 @@ export class WebPushService {
       body: notification.message,
       actionUrl: notification.action_url,
     });
-    await Promise.all(
+    const outcomes = await Promise.all(
       subscriptions.map(async (subscription) => {
         try {
           await webPush.sendNotification(
@@ -146,6 +146,7 @@ export class WebPushService {
               timeout: 10_000,
             },
           );
+          return true;
         } catch (error) {
           const statusCode = (error as { statusCode?: number }).statusCode;
           if (statusCode === 404 || statusCode === 410) {
@@ -157,9 +158,11 @@ export class WebPushService {
               `Browser push delivery failed (status ${statusCode ?? 'unknown'}).`,
             );
           }
+          return false;
         }
       }),
     );
+    return outcomes.filter(Boolean).length;
   }
 
   private actorScope(actor: AuthenticatedUser) {

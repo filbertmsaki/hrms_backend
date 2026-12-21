@@ -564,6 +564,7 @@ export class ManagerSelfServiceService {
           EmploymentStatusEnum.RESIGNED,
           EmploymentStatusEnum.TERMINATED,
           EmploymentStatusEnum.RETIRED,
+          EmploymentStatusEnum.CONTRACT_EXPIRED,
           EmploymentStatusEnum.DECEASED,
           EmploymentStatusEnum.EXITED,
           EmploymentStatusEnum.INACTIVE,

@@ -5,7 +5,11 @@
 
 export enum PayrollFrequencyEnum {
   MONTHLY = 'MONTHLY',
+  WEEKLY = 'WEEKLY',
+  FORTNIGHTLY = 'FORTNIGHTLY',
 }
+
+export const PAYROLL_JURISDICTIONS = ['TZ_MAINLAND', 'TZ_ZANZIBAR'];
 
 export enum PayrollProrationMethodEnum {
   /** Actual calendar days in the period. */
@@ -26,9 +30,27 @@ export enum PayrollPaymentMethodEnum {
 export enum NegativeNetSalaryPolicyEnum {
   /** Payroll cannot be finalized while any employee has a negative net. */
   BLOCK_PAYROLL = 'BLOCK_PAYROLL',
+  /** Calculate a draft for review, and block approval and publication. */
+  REVIEW = 'REVIEW',
   /** Hold the shortfall and recover it in the next period. */
   CARRY_FORWARD = 'CARRY_FORWARD',
 }
+
+export const PAYROLL_CARRY_FORWARD_SOURCES = [
+  'STAFF_FINANCE',
+  'APPROVED_RECOVERIES',
+] as const;
+export type PayrollCarryForwardSource =
+  (typeof PAYROLL_CARRY_FORWARD_SOURCES)[number];
+export type PayrollCarryForwardRules = {
+  priority: PayrollCarryForwardSource[];
+  protected_net: string;
+};
+
+export const DEFAULT_PAYROLL_CARRY_FORWARD_RULES: PayrollCarryForwardRules = {
+  priority: ['STAFF_FINANCE'],
+  protected_net: '0.00',
+};
 
 export enum PayrollSettingsStatusEnum {
   DRAFT = 'DRAFT',
@@ -82,6 +104,7 @@ export enum StatutoryCalculationBaseEnum {
   SDL_BASE = 'SDL_BASE',
   /** Earnings flagged for WCF. */
   WCF_BASE = 'WCF_BASE',
+  CONSOLIDATED_SALARY = 'CONSOLIDATED_SALARY',
 }
 
 export enum StatutoryVersionStatusEnum {
@@ -124,6 +147,7 @@ export enum SalaryComponentCalculationEnum {
   DAILY_RATE = 'DAILY_RATE',
   /** Entered per period (bonus, commission). */
   VARIABLE = 'VARIABLE',
+  FORMULA = 'FORMULA',
   /** Computed by the engine (arrears). */
   CALCULATED = 'CALCULATED',
   /** From a statutory scheme (PAYE, NSSF, SDL…). */
@@ -169,17 +193,25 @@ export enum GlAccountTypeEnum {
   LIABILITY = 'LIABILITY',
   ASSET = 'ASSET',
   BANK = 'BANK',
+  EQUITY = 'EQUITY',
 }
 
 /** Postings that are not a salary component. */
 export enum PayrollPostingEventEnum {
   COMPONENT = 'COMPONENT',
   NET_SALARY_PAYMENT = 'NET_SALARY_PAYMENT',
+  RECOVERY_RECEIPT = 'RECOVERY_RECEIPT',
 }
 
 export enum PayrollApprovalWorkflowTypeEnum {
   EMPLOYEE_ENROLLMENT = 'EMPLOYEE_ENROLLMENT',
+  PAYROLL_RUN = 'PAYROLL_RUN',
+  ARREARS = 'ARREARS',
+  RECOVERY = 'RECOVERY',
 }
+
+export const PAYROLL_RUN_STAGES = ['Review', 'Approval'] as const;
+export type PayrollRunStage = (typeof PAYROLL_RUN_STAGES)[number];
 
 export enum PayrollApproverTypeEnum {
   ROLE = 'ROLE',
@@ -210,6 +242,7 @@ export enum EmployeePayrollEnrollmentStatusEnum {
 
 export enum EnrollmentApprovalDecisionEnum {
   APPROVED = 'APPROVED',
+  OVERRIDDEN = 'OVERRIDDEN',
   REJECTED = 'REJECTED',
   RETURNED = 'RETURNED',
   /** Recorded when no active workflow/levels exist and submit approves directly. */

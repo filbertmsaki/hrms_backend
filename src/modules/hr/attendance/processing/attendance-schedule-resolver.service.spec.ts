@@ -1,3 +1,4 @@
+import { WorkforceOverridesService } from './workforce-overrides.service';
 import { Repository } from 'typeorm';
 import { AttendanceScheduleResolverService } from './attendance-schedule-resolver.service';
 import { AttendanceHoliday } from '../holidays/entities/holiday.entity';
@@ -6,7 +7,6 @@ import { AttendanceDevice } from '../../../access-control/attendance-devices/ent
 import { ShiftAssignment } from '../shift/shift-assignments/entities/shift-assignment.entity';
 import { ShiftRotationGroup } from '../shift/shift-rotation-groups/entities/shift-rotation-group.entity';
 import { ShiftRotationRule } from '../shift/shift-rotation-rules/entities/shift-rotation-rule.entity';
-import { ShiftSchedule } from '../shift/shift-schedules/entities/shift-schedule.entity';
 import { Shift } from '../shift/shifts/entities/shift.entity';
 import { Timetable } from '../timetable/timetables/entities/timetable.entity';
 import {
@@ -17,7 +17,6 @@ import { AttendanceCompanyConfigService } from '../shared/attendance-company-con
 import { AttendanceHolidayPolicyModeEnum } from '../policies/enums/attendance-holiday-policy-mode.enum';
 import { AttendanceRoundingModeEnum } from '../policies/enums/attendance-rounding-mode.enum';
 import { ShiftAssignmentStatusEnum } from '../shift/shift-assignments/enums/shift-assignment-status.enum';
-import { EmployeeWorkSchedule } from '../schedules/entities/employee-work-schedule.entity';
 
 type MockRepo = Record<string, jest.Mock>;
 
@@ -29,6 +28,7 @@ const createRepositoryMock = (): MockRepo => ({
 
 const createQueryBuilderMock = () => ({
   innerJoin: jest.fn().mockReturnThis(),
+  leftJoinAndSelect: jest.fn().mockReturnThis(),
   where: jest.fn().mockReturnThis(),
   andWhere: jest.fn().mockReturnThis(),
   orderBy: jest.fn().mockReturnThis(),
@@ -61,11 +61,10 @@ const buildTimetableDefinition = (
 
 describe('AttendanceScheduleResolverService', () => {
   let service: AttendanceScheduleResolverService;
+  let overrides: { listForRange: jest.Mock };
   let employeeRepository: MockRepo;
   let deviceRepository: MockRepo;
   let holidayRepository: MockRepo;
-  let shiftScheduleRepository: MockRepo;
-  let employeeWorkScheduleRepository: MockRepo;
   let shiftAssignmentRepository: MockRepo;
   let shiftRotationGroupRepository: MockRepo;
   let shiftRotationRuleRepository: MockRepo;
@@ -79,15 +78,12 @@ describe('AttendanceScheduleResolverService', () => {
   };
   let employeeBuilder: ReturnType<typeof createQueryBuilderMock>;
   let holidayBuilder: ReturnType<typeof createQueryBuilderMock>;
-  let shiftScheduleBuilder: ReturnType<typeof createQueryBuilderMock>;
   let shiftAssignmentBuilder: ReturnType<typeof createQueryBuilderMock>;
 
   beforeEach(() => {
     employeeRepository = createRepositoryMock();
     deviceRepository = createRepositoryMock();
     holidayRepository = createRepositoryMock();
-    shiftScheduleRepository = createRepositoryMock();
-    employeeWorkScheduleRepository = createRepositoryMock();
     shiftAssignmentRepository = createRepositoryMock();
     shiftRotationGroupRepository = createRepositoryMock();
     shiftRotationRuleRepository = createRepositoryMock();
@@ -121,14 +117,10 @@ describe('AttendanceScheduleResolverService', () => {
 
     employeeBuilder = createQueryBuilderMock();
     holidayBuilder = createQueryBuilderMock();
-    shiftScheduleBuilder = createQueryBuilderMock();
     shiftAssignmentBuilder = createQueryBuilderMock();
 
     employeeRepository.createQueryBuilder.mockReturnValue(employeeBuilder);
     holidayRepository.createQueryBuilder.mockReturnValue(holidayBuilder);
-    shiftScheduleRepository.createQueryBuilder.mockReturnValue(
-      shiftScheduleBuilder,
-    );
     shiftAssignmentRepository.createQueryBuilder.mockReturnValue(
       shiftAssignmentBuilder,
     );
@@ -138,8 +130,6 @@ describe('AttendanceScheduleResolverService', () => {
       primary_branch_id: 2,
     });
     holidayBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleBuilder.getOne.mockResolvedValue(null);
-    shiftScheduleBuilder.getMany.mockResolvedValue([]);
     shiftAssignmentBuilder.getOne.mockResolvedValue({
       id: 7,
       shiftId: 1,
@@ -148,15 +138,13 @@ describe('AttendanceScheduleResolverService', () => {
       status: ShiftAssignmentStatusEnum.ACTIVE,
     });
     shiftAssignmentBuilder.getMany.mockResolvedValue([]);
-    employeeWorkScheduleRepository.find.mockResolvedValue([]);
     deviceRepository.findOne.mockResolvedValue(null);
 
+    overrides = { listForRange: jest.fn().mockResolvedValue([]) };
     service = new AttendanceScheduleResolverService(
       employeeRepository as unknown as Repository<Employee>,
       deviceRepository as unknown as Repository<AttendanceDevice>,
       holidayRepository as unknown as Repository<AttendanceHoliday>,
-      shiftScheduleRepository as unknown as Repository<ShiftSchedule>,
-      employeeWorkScheduleRepository as unknown as Repository<EmployeeWorkSchedule>,
       shiftAssignmentRepository as unknown as Repository<ShiftAssignment>,
       shiftRotationGroupRepository as unknown as Repository<ShiftRotationGroup>,
       shiftRotationRuleRepository as unknown as Repository<ShiftRotationRule>,
@@ -164,6 +152,7 @@ describe('AttendanceScheduleResolverService', () => {
       shiftRepository as unknown as Repository<Shift>,
       timetableScheduleGenerationService as unknown as TimetableScheduleGenerationService,
       attendanceCompanyConfigService as unknown as AttendanceCompanyConfigService,
+      overrides as unknown as WorkforceOverridesService,
     );
   });
 
@@ -191,15 +180,18 @@ describe('AttendanceScheduleResolverService', () => {
   });
 
   it('uses a published employee schedule before a direct shift assignment', async () => {
-    employeeWorkScheduleRepository.findOne.mockResolvedValue({
-      companyId: 1,
-      employeeId: 1,
-      scheduleDate: '2026-08-09',
-      shiftId: 42,
-      timetableId: 8,
-      isOffDay: false,
-      status: 'PUBLISHED',
-    });
+    overrides.listForRange.mockResolvedValue([
+      {
+        id: '3',
+        origin: 'PUBLISHED_EMPLOYEE_SCHEDULE',
+        effective_from: '2026-08-09',
+        effective_to: '2026-08-09',
+        shift_id: 42,
+        work_schedule_id: 8,
+        is_off_day: false,
+        holiday_id: null,
+      },
+    ]);
 
     const resolved = await service.resolveForDate(1, 1, '2026-08-09');
 
@@ -243,12 +235,14 @@ describe('AttendanceScheduleResolverService', () => {
 
   it('loads schedule sources once for a range and keeps shift schedule precedence', async () => {
     const dates = ['2026-08-09', '2026-08-10'];
-    shiftScheduleBuilder.getMany.mockResolvedValue([
+    overrides.listForRange.mockResolvedValue([
       {
-        effectiveFrom: '2026-08-01',
-        effectiveTo: null,
-        isOffDay: true,
-        holidayId: 5,
+        id: '4',
+        origin: 'SHIFT_SCHEDULE',
+        effective_from: '2026-08-01',
+        effective_to: null,
+        is_off_day: true,
+        holiday_id: 5,
       },
     ]);
     holidayRepository.findOne.mockResolvedValue({
@@ -261,11 +255,14 @@ describe('AttendanceScheduleResolverService', () => {
     expect(resolved).toHaveLength(2);
     expect(resolved.every((row) => row.source === 'SHIFT_SCHEDULE')).toBe(true);
     expect(resolved.every((row) => row.isOffDay)).toBe(true);
-    expect(shiftScheduleBuilder.getMany).toHaveBeenCalledTimes(1);
+    expect(overrides.listForRange).toHaveBeenCalledWith(
+      1,
+      1,
+      dates[0],
+      dates[1],
+    );
     expect(shiftAssignmentBuilder.getMany).toHaveBeenCalledTimes(1);
-    expect(employeeWorkScheduleRepository.find).toHaveBeenCalledTimes(1);
     expect(shiftAssignmentBuilder.getOne).not.toHaveBeenCalled();
-    expect(employeeWorkScheduleRepository.findOne).not.toHaveBeenCalled();
   });
 
   it('keeps shift assignment priority on working days', async () => {

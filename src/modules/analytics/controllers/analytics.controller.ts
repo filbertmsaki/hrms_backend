@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   Post,
   Put,
@@ -14,9 +15,17 @@ import {
 import { AuthGuard } from '@nestjs/passport';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Request as ExpressRequest, Response } from 'express';
-import { Permissions } from '../../../common/decorators/permissions.decorator';
+import {
+  Permissions,
+  PermissionsAny,
+} from '../../../common/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../common/guards/tenant.guard';
+import {
+  AuthorizeCompanyAction,
+  PAYROLL_RUN_EXPORT,
+  RequireCompanyWidePermissions,
+} from '../../../common/authorization/company-action-policy';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import {
   AnalyticsCustomReportDto,
@@ -27,7 +36,11 @@ import {
   AnalyticsRefreshDto,
   QuerySavedAnalyticsReportsDto,
   SaveAnalyticsReportDto,
+  StatutoryReportHistoryQueryDto,
   StatutoryReportRunDto,
+  StatutoryFilingExportDto,
+  StatutoryFilingReceiptDto,
+  StatutoryFundRegistrationDto,
   UpdateSavedAnalyticsReportDto,
 } from '../dto/analytics.dto';
 import {
@@ -44,6 +57,7 @@ import {
   AnalyticsSourceRegistryService,
   AnalyticsStatutoryReportService,
 } from '../services/analytics-core.services';
+import { StatutoryFilingExportService } from '../services/statutory-filing-export.service';
 
 type AuthedRequest = ExpressRequest & { user: AuthenticatedUser };
 
@@ -65,6 +79,7 @@ export class AnalyticsController {
     private readonly exportService: AnalyticsExportService,
     private readonly reconciliationService: AnalyticsReconciliationService,
     private readonly statutoryReportService: AnalyticsStatutoryReportService,
+    private readonly statutoryFilingExports: StatutoryFilingExportService,
   ) {}
 
   @Get('sources')
@@ -159,8 +174,8 @@ export class AnalyticsController {
 
   @Get('reports/operational')
   @Permissions('analytics:reports')
-  operationalReports() {
-    return this.operationalReportService.listDefinitions();
+  operationalReports(@Req() req: AuthedRequest) {
+    return this.operationalReportService.listDefinitions(req.user);
   }
 
   @Get('reports/operational/:code')
@@ -174,7 +189,7 @@ export class AnalyticsController {
   }
 
   @Get('reports/operational/:code/export')
-  @Permissions('analytics:reports')
+  @AuthorizeCompanyAction('analytics.operational-report.export')
   async exportOperationalReport(
     @Req() req: AuthedRequest,
     @Param('code') code: string,
@@ -187,6 +202,7 @@ export class AnalyticsController {
       query,
     );
     res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="${file.filename.replace(/"/g, '')}"`,
@@ -250,6 +266,7 @@ export class AnalyticsController {
   ) {
     const file = await this.exportService.download(req.user, id);
     res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="${file.filename.replace(/"/g, '')}"`,
@@ -264,6 +281,77 @@ export class AnalyticsController {
     @Body() dto: StatutoryReportRunDto,
   ) {
     return this.statutoryReportService.run(req.user, dto);
+  }
+
+  @Get('statutory-reports')
+  @Permissions('analytics:statutory-reports')
+  @Header('Cache-Control', 'private, no-store')
+  statutoryReportHistory(
+    @Req() req: AuthedRequest,
+    @Query() query: StatutoryReportHistoryQueryDto,
+  ) {
+    return this.statutoryReportService.history(req.user, query.before_id);
+  }
+
+  @Get('statutory-reports/filing-setup')
+  @PermissionsAny('payroll:config', PAYROLL_RUN_EXPORT)
+  @RequireCompanyWidePermissions()
+  statutoryFilingSetup(@Req() req: AuthedRequest) {
+    return this.statutoryFilingExports.setup(req.user);
+  }
+
+  @Put('statutory-reports/filing-setup')
+  @Permissions('payroll:config')
+  saveStatutoryFilingSetup(
+    @Req() req: AuthedRequest,
+    @Body() dto: StatutoryFundRegistrationDto,
+  ) {
+    return this.statutoryFilingExports.saveRegistration(req.user, dto);
+  }
+
+  @Get('statutory-reports/:id/export')
+  @Permissions('analytics:statutory-reports')
+  async downloadStatutoryFiling(
+    @Req() req: AuthedRequest,
+    @Param('id') id: string,
+    @Query() dto: StatutoryFilingExportDto,
+    @Res() res: Response,
+  ) {
+    const file = await this.statutoryFilingExports.download(req.user, id, dto);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${file.filename}"`,
+    );
+    res.send(file.buffer);
+  }
+
+  @Get('statutory-reports/:id')
+  @Permissions('analytics:statutory-reports')
+  @Header('Cache-Control', 'private, no-store')
+  openStatutoryReport(@Req() req: AuthedRequest, @Param('id') id: string) {
+    return this.statutoryReportService.open(req.user, id);
+  }
+
+  @Get('statutory-reports/:id/receipts')
+  @Permissions('analytics:statutory-reports')
+  @Header('Cache-Control', 'private, no-store')
+  statutoryFilingReceipts(@Req() req: AuthedRequest, @Param('id') id: string) {
+    return this.statutoryFilingExports.receipts(req.user, id);
+  }
+
+  @Post('statutory-reports/:id/receipts')
+  @Permissions('analytics:statutory-reports', 'payroll:payments-confirm')
+  recordStatutoryFilingReceipt(
+    @Req() req: AuthedRequest,
+    @Param('id') id: string,
+    @Body() dto: StatutoryFilingReceiptDto,
+  ) {
+    return this.statutoryFilingExports.recordReceipt(req.user, id, dto);
   }
 
   @Post('reconciliation/run')

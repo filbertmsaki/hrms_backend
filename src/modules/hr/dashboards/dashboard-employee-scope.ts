@@ -22,6 +22,10 @@ export function buildDashboardEmployeeSubquery(
   const params: Record<string, unknown> = { scopeCompanyId: companyId };
   const access: string[] = [];
   if (!scope.companyWide) {
+    if (scope.employeeIds?.length) {
+      access.push('employee_scope.id = ANY(:scopeEmployeeIds)');
+      params.scopeEmployeeIds = scope.employeeIds;
+    }
     if (scope.actorEmployeeId !== null) {
       access.push('employee_scope.id = :scopeActorEmployeeId');
       params.scopeActorEmployeeId = scope.actorEmployeeId;

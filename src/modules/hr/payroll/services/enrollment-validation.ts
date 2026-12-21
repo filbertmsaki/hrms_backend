@@ -1,4 +1,5 @@
 import type { SalaryComponentOverride } from '../../employee-movements/entities/employee-compensation-version.entity';
+import { employeePayrollSourceHref } from '../../employees/employee-payroll-source';
 import type {
   EnrollmentValidationCheck,
   EnrollmentValidationSummary,
@@ -13,6 +14,7 @@ import {
   StatutorySchemeTypeEnum,
 } from '../payroll.enums';
 import { PayrollMoney } from './payroll-money.util';
+import type { PayrollPeriodCalculation } from './payroll-proration';
 import {
   buildSalaryBreakdown,
   StructureLineWithComponent,
@@ -44,6 +46,9 @@ export type EnrollmentValidationPreview = {
     code: string;
     name: string;
     category: 'EARNING' | 'DEDUCTION' | 'EMPLOYER_CONTRIBUTION';
+    nonCash?: true;
+    hiddenOnPayslip?: true;
+    earningRuleId?: number;
     amount: string;
   }[];
   statutory: {
@@ -62,6 +67,7 @@ export type EnrollmentValidation = {
   warningCount: number;
   checks: ValidationCheck[];
   preview: EnrollmentValidationPreview | null;
+  statutoryDetails?: import('./statutory-calculator').StatutoryLine[];
 };
 
 /** Compensation statuses that count as an approved salary. */
@@ -76,6 +82,19 @@ export type EnrollmentSchemeInput = StatutorySchemeInput & {
 
 /** Everything validation reads, loaded by the activation service. */
 export type EnrollmentValidationInput = {
+  historicalArrearsComponents?: readonly string[];
+  payeReliefs?: StatutoryEmployeeContext['payeReliefs'];
+  payeJurisdiction?: string;
+  authorizedPreTaxDeductions?: string;
+  statutoryPayCycle?: import('./statutory-calculator').StatutoryPayCycleContext;
+  studentLoanLimits?: StatutoryEmployeeContext['studentLoanLimits'];
+  enrollmentStartDate?: string;
+  periodComponents?: Parameters<
+    typeof buildSalaryBreakdown
+  >[0]['periodComponents'];
+  periodCalculation?: PayrollPeriodCalculation;
+  /** Set only when validating an intersecting regular payroll window. */
+  earnedPayrollWindow?: boolean;
   enrollmentId: number;
   effectiveFrom: string;
   /** Defaults to now. */
@@ -86,10 +105,15 @@ export type EnrollmentValidationInput = {
   };
   employee: {
     id: number;
+    employeeNumber: string;
     employmentStatus: string;
     hireDate: string | null;
+    exitDate?: string | null;
     employmentType?: string | null;
   };
+  hasVerifiedTaxId: boolean;
+  requirePayeCoverage?: boolean;
+  pensionJurisdiction?: string;
   calendar: {
     id: number;
     name: string;
@@ -100,8 +124,8 @@ export type EnrollmentValidationInput = {
     payrollNumber: string | null;
     /** Another profile of the company uses the same payroll number. */
     payrollNumberDuplicated: boolean;
-    taxpayerIdentificationNumber: string | null;
     taxResidencyCode: string | null;
+    employmentTaxCategory?: string | null;
     payrollHold: boolean;
     payrollHoldReason: string | null;
   } | null;
@@ -135,12 +159,18 @@ export type EnrollmentValidationInput = {
   memberships: {
     schemeCode: string;
     membershipNumber: string | null;
+    verifiedAt?: Date | null;
+    verificationReference?: string | null;
     effectiveFrom: string;
     effectiveTo: string | null;
   }[];
   employerSector: 'PUBLIC' | 'PRIVATE' | null;
   employerHeadcount: number | null;
   negativeNetSalaryPolicy: string | null;
+  earningRounding?: {
+    precision: number;
+    mode: import('./payroll-period-settings').PayrollRoundingMode;
+  };
   /** Authorized period inputs layered over the recurring structure preview. */
   additionalLines?: EnrollmentValidationPreview['lines'];
 };
@@ -167,12 +197,9 @@ function openMemberships(input: EnrollmentValidationInput) {
 export function enrollmentStatutoryContext(
   input: EnrollmentValidationInput,
 ): StatutoryEmployeeContext {
+  const memberships = openMemberships(input);
   const codes = [
-    ...new Set(
-      openMemberships(input).map((item) =>
-        item.schemeCode.trim().toUpperCase(),
-      ),
-    ),
+    ...new Set(memberships.map((item) => item.schemeCode.trim().toUpperCase())),
   ];
   const loanSchemes = new Set(
     input.statutorySchemes
@@ -187,13 +214,32 @@ export function enrollmentStatutoryContext(
   loanSchemes.add('HESLB');
   return {
     memberships: codes,
+    pensionJurisdiction: input.pensionJurisdiction,
+    pensionMembershipDate: input.effectiveFrom,
+    pensionMemberships: input.pensionJurisdiction
+      ? memberships.map((item) => ({
+          schemeCode: item.schemeCode,
+          membershipNumber: item.membershipNumber,
+          verifiedAt: item.verifiedAt ?? null,
+          verificationReference: item.verificationReference ?? null,
+        }))
+      : undefined,
     loanBeneficiary: codes.some((code) => loanSchemes.has(code)),
+    authorizedPreTaxDeductions: input.authorizedPreTaxDeductions,
+    loanSchemeCodes: codes.filter((code) => loanSchemes.has(code)),
+    studentLoanLimits: input.studentLoanLimits,
     employmentType: input.employee.employmentType
       ? input.employee.employmentType.toUpperCase()
       : null,
     taxResidencyCode: input.profile?.taxResidencyCode ?? null,
+    employmentTaxCategory: input.profile?.employmentTaxCategory ?? null,
+    requirePayeCoverage: input.requirePayeCoverage,
+    payeJurisdiction: input.payeJurisdiction,
     employerHeadcount: input.employerHeadcount,
     employerSector: input.employerSector,
+    payCycle: input.statutoryPayCycle,
+    historicalArrearsComponents: input.historicalArrearsComponents,
+    payeReliefs: input.payeReliefs,
   };
 }
 
@@ -204,15 +250,31 @@ export function enrollmentStatutoryContext(
 export function enrollmentSalaryBreakdown(input: EnrollmentValidationInput) {
   if (!input.structure?.lines.length || !input.compensation) return null;
   try {
+    const grossBasic =
+      input.periodCalculation?.basicSalary ?? input.compensation.baseSalary;
+    const basicSalary =
+      input.earningRounding &&
+      input.periodCalculation &&
+      !input.periodCalculation.monthlyAmountForDates &&
+      !input.periodCalculation.fullMonth
+        ? PayrollMoney.round(
+            grossBasic,
+            input.earningRounding.precision,
+            input.earningRounding.mode,
+          )
+        : grossBasic;
     return {
-      basic_salary: PayrollMoney.add(input.compensation.baseSalary),
+      basic_salary: PayrollMoney.add(basicSalary),
       as_of: input.effectiveFrom,
       ...buildSalaryBreakdown({
         lines: input.structure.lines,
-        baseSalary: input.compensation.baseSalary,
+        baseSalary: basicSalary,
         overrides: input.compensation.overrides,
         statutorySchemes: input.statutorySchemes,
         statutoryContext: enrollmentStatutoryContext(input),
+        periodComponents: input.periodComponents,
+        periodCalculation: input.periodCalculation,
+        earningRounding: input.earningRounding,
       }),
     };
   } catch {
@@ -241,6 +303,11 @@ function previewOf(
       name: line.component_name,
       category: category(line.category),
       amount: line.amount,
+      ...(line.non_cash ? { nonCash: true } : {}),
+      ...(!line.show_on_payslip ? { hiddenOnPayslip: true } : {}),
+      ...(line.earning_rule_id == null
+        ? {}
+        : { earningRuleId: line.earning_rule_id }),
     })),
     statutory: breakdown.statutory_lines.map((line) => ({
       schemeCode: line.scheme_code,
@@ -292,8 +359,31 @@ export function validateEnrollment(
 
   // EMPLOYEE_STATUS
   const status = (input.employee.employmentStatus ?? '').toLowerCase();
+  const earnedBeforeExit =
+    (input.earnedPayrollWindow || Boolean(input.periodCalculation)) &&
+    Boolean(
+      input.employee.exitDate &&
+      date <= input.employee.exitDate &&
+      (!input.employee.hireDate || date >= input.employee.hireDate) &&
+      [
+        'resigned',
+        'terminated',
+        'retired',
+        'deceased',
+        'contract_expired',
+        'exited',
+        'inactive',
+      ].includes(status),
+    );
   if (status === 'active') {
     add('EMPLOYEE_STATUS', 'ERROR', true, 'The employee is active.');
+  } else if (earnedBeforeExit) {
+    add(
+      'EMPLOYEE_STATUS',
+      'ERROR',
+      true,
+      'The employee has earned pay through the end of employment.',
+    );
   } else if (WARNING_EMPLOYMENT_STATUSES.includes(status)) {
     add(
       'EMPLOYEE_STATUS',
@@ -320,9 +410,14 @@ export function validateEnrollment(
   // EFFECTIVE_DATE
   const dateProblems: string[] = [];
   let dateFix = toEnrollment;
-  if (input.employee.hireDate && date < input.employee.hireDate)
+  const enrollmentStart = input.enrollmentStartDate ?? date;
+  if (
+    input.employee.hireDate &&
+    enrollmentStart < input.employee.hireDate &&
+    !input.periodCalculation
+  )
     dateProblems.push(
-      `The enrollment starts on ${date}, before the hire date ${input.employee.hireDate}.`,
+      `The enrollment starts on ${enrollmentStart}, before the hire date ${input.employee.hireDate}.`,
     );
   if (!input.calendar) {
     dateProblems.push('The enrollment has no payroll calendar.');
@@ -371,24 +466,25 @@ export function validateEnrollment(
   );
 
   // TIN
-  const paye = input.statutorySchemes.filter(
+  const paye = input.statutorySchemes.some(
     (scheme) =>
       scheme.schemeType === StatutorySchemeTypeEnum.INCOME_TAX &&
-      !statutorySkipReason(scheme, context),
+      // A missing tax profile is reported separately. Keep the TIN action
+      // visible while the employee's applicable rule is still unknown.
+      (!context.taxResidencyCode || !statutorySkipReason(scheme, context)),
   );
-  const tin = input.profile?.taxpayerIdentificationNumber?.trim() || null;
   add(
     'TIN',
     'ERROR',
-    !paye.length || Boolean(tin),
-    !paye.length
+    !paye || input.hasVerifiedTaxId,
+    !paye
       ? 'No income tax scheme applies, so a TIN is not required.'
-      : tin
-        ? 'A TIN is on file.'
-        : `A TIN is required because ${paye.map((scheme) => scheme.schemeCode).join(', ')} applies.`,
+      : input.hasVerifiedTaxId
+        ? 'A verified TIN is on file in the employee profile.'
+        : `Add or verify an employee tax ID in Employee Management that is valid on ${date}.`,
     {
-      hint: "Enter the employee's taxpayer identification number.",
-      href: toEnrollment,
+      hint: 'Open the employee’s Identifications section.',
+      href: `/dashboard/employees/profile/${encodeURIComponent(input.employee.employeeNumber)}?missing=identifications`,
     },
   );
 
@@ -534,7 +630,10 @@ export function validateEnrollment(
   const open = openMemberships(input);
   const required = input.statutorySchemes.filter(
     (scheme) =>
-      scheme.membershipNumberRequired && !statutorySkipReason(scheme, context),
+      scheme.membershipNumberRequired &&
+      (!context.pensionMemberships ||
+        scheme.schemeType !== StatutorySchemeTypeEnum.PENSION) &&
+      !statutorySkipReason(scheme, context),
   );
   const missing = required.filter(
     (scheme) =>
@@ -552,7 +651,7 @@ export function validateEnrollment(
     'ERROR',
     !missing.length,
     missing.length
-      ? `Membership number missing for ${missing.map((scheme) => scheme.schemeCode).join(', ')}.`
+      ? `No membership number for ${missing.map((scheme) => scheme.schemeCode).join(', ')} is effective on ${date}.`
       : required.length
         ? `Membership numbers on file for ${required.map((scheme) => scheme.schemeCode).join(', ')}.`
         : 'No applicable scheme requires a membership number.',
@@ -561,11 +660,25 @@ export function validateEnrollment(
           hint: 'Set the employer sector so public- and private-sector schemes can be told apart, or add the membership numbers.',
           href: setupHref('general'),
         }
-      : { hint: 'Add the membership numbers.', href: toEnrollment },
+      : {
+          hint: 'Review the membership numbers and effective dates in Employee Profile → Statutory Memberships.',
+          href: employeePayrollSourceHref(
+            input.employee.employeeNumber,
+            'statutory-memberships',
+          ),
+        },
   );
 
   // NET_PAY
   const breakdown = enrollmentSalaryBreakdown(input);
+  if (breakdown?.statutory_problems.length)
+    add(
+      'STATUTORY_PAY_CYCLE',
+      'ERROR',
+      false,
+      breakdown.statutory_problems.join(' '),
+      { href: setupHref('statutory') },
+    );
   const preview = previewOf(breakdown);
   if (preview && input.additionalLines?.length) {
     const deductions = input.additionalLines.filter(
@@ -629,6 +742,7 @@ export function validateEnrollment(
     ).length,
     checks,
     preview,
+    statutoryDetails: breakdown?.statutory_lines,
   };
 }
 

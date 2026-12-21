@@ -3,6 +3,7 @@ import ExcelJS from 'exceljs';
 import { AttendanceReportPreflightService } from '../../../hr/attendance/processing/reports/attendance-report-preflight.service';
 import { AttendanceReportSnapshotService } from '../../../hr/attendance/processing/reports/attendance-report-snapshot.service';
 import { AttendanceDaySnapshot } from '../../../hr/attendance/processing/reports/attendance-report-snapshot.types';
+import { attendanceSnapshotPdf } from './attendance-snapshot-pdf';
 import {
   escapeCsvCell,
   formatAttendanceTime,
@@ -58,6 +59,17 @@ export class MorningAttendanceReportRunner implements ReportRunner {
         filename,
         mimeType: 'text/csv',
         buffer: this.buildCsvBuffer(snapshot),
+        recordCount: snapshot.rows.length,
+      };
+    }
+    if (outputFormat === ReportOutputFormatEnum.PDF) {
+      return {
+        filename,
+        mimeType: 'application/pdf',
+        buffer: await attendanceSnapshotPdf(
+          snapshot,
+          'Morning Attendance Report',
+        ),
         recordCount: snapshot.rows.length,
       };
     }

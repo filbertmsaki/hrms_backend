@@ -11,6 +11,8 @@ import {
   UpdateDateColumn,
   VersionColumn,
 } from 'typeorm';
+import { encryptedColumnTransformer } from '../../../../common/crypto/field-encryption';
+import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import { EmployeeBankAccount } from '../../employees/entities/employee-bank-account.entity';
 import { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
@@ -20,6 +22,7 @@ import {
 } from '../payroll.enums';
 import { PayrollCalendar } from './payroll-calendar.entities';
 import type { ApprovalLevelInput } from '../services/enrollment-approval';
+import type { PayrollContractWarning } from '../services/payroll-contract-warning';
 
 /** Result of the phase 3 validation, stored on the enrollment. */
 export type EnrollmentValidationCheck = {
@@ -27,6 +30,8 @@ export type EnrollmentValidationCheck = {
   severity: 'ERROR' | 'WARNING';
   passed: boolean;
   message: string;
+  fixHref?: string;
+  contractWarning?: PayrollContractWarning;
 };
 
 export type EnrollmentValidationSummary = {
@@ -97,6 +102,9 @@ export class EmployeePayrollEnrollment {
   @Column({ name: 'cost_center', type: 'varchar', length: 60, nullable: true })
   costCenter: string | null;
 
+  @Column({ name: 'cost_center_override', default: false })
+  costCenterOverride: boolean;
+
   @Column({ name: 'effective_from', type: 'date' })
   effectiveFrom: string;
 
@@ -134,6 +142,20 @@ export class EmployeePayrollEnrollment {
 
   @Column({ name: 'approval_levels', type: 'jsonb', nullable: true })
   approvalLevels: (ApprovalLevelInput & { approverLabel: string })[] | null;
+
+  @Column({
+    name: 'uat_own_approval_company_user_id',
+    type: 'int',
+    nullable: true,
+  })
+  uatOwnApprovalCompanyUserId: number | null;
+
+  @ManyToOne(() => CompanyUser, { onDelete: 'SET NULL' })
+  @JoinColumn({
+    name: 'uat_own_approval_company_user_id',
+    foreignKeyConstraintName: 'FK_enrollment_uat_own_approval_company_user',
+  })
+  uatOwnApprover: CompanyUser | null;
 
   @Column({ name: 'approved_at', type: 'timestamptz', nullable: true })
   approvedAt: Date | null;
@@ -310,11 +332,35 @@ export class EmployeeStatutoryMembership {
 
   @Column({
     name: 'membership_number',
-    type: 'varchar',
-    length: 100,
+    type: 'text',
     nullable: true,
+    transformer: encryptedColumnTransformer(
+      'employee_statutory_memberships.membership_number',
+    ),
   })
   membershipNumber: string | null;
+
+  @Column({
+    name: 'verification_reference',
+    type: 'varchar',
+    length: 160,
+    nullable: true,
+  })
+  verificationReference: string | null;
+
+  @Column({ name: 'verified_at', type: 'timestamptz', nullable: true })
+  verifiedAt: Date | null;
+
+  @Column({ name: 'verified_by_company_user_id', type: 'int', nullable: true })
+  verifiedByCompanyUserId: number | null;
+
+  @Column({
+    name: 'exception_reference',
+    type: 'varchar',
+    length: 160,
+    nullable: true,
+  })
+  exceptionReference: string | null;
 
   @Column({ name: 'effective_from', type: 'date' })
   effectiveFrom: string;

@@ -1,4 +1,5 @@
-import { departmentSeatUsage } from '../shared/department-staffing';
+import { writeWorkforceAssignment } from '../attendance/shared/write-workforce-assignment';
+import { selectDefaultEmployeeTimetable } from '../attendance/shared/attendance-domain.utils';
 import {
   BadRequestException,
   ConflictException,
@@ -10,21 +11,32 @@ import {
   UnprocessableEntityException,
   Optional,
 } from '@nestjs/common';
-import { ContractExitService } from '../contracts/contract-exit.service';
+import {
+  ContractExitService,
+  todayInTanzania,
+} from '../contracts/contract-exit.service';
+import { EmploymentContract } from '../contracts/entities/employment-contract.entity';
+import { activeContractPredicate } from '../contracts/contract-lifecycle';
+import { EmployeeEmploymentEvent } from '../employment-history/entities/employee-employment-event.entity';
+import { EmploymentEventTypeEnum } from '../employment-history/enums/employment-event-type.enum';
+import {
+  classifyNationality,
+  classifyProbation,
+  legacyEmploymentClassification,
+} from '../shared/employment-classification';
 import { recordEmployeeReconciliation } from '../../access-control/service/record-employee-reconciliation';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Raw, Repository } from 'typeorm';
 import { Timetable } from '../attendance/timetable/timetables/entities/timetable.entity';
 import { TimetableStatusEnum } from '../attendance/timetable/timetables/enums/timetable-status.enum';
-import { EmployeeTimetable } from '../attendance/timetable/employee-timetables/entities/employee-timetable.entity';
-import { EmployeeTimetableStatusEnum } from '../attendance/timetable/employee-timetables/enums/employee-timetable-status.enum';
 import { SortDirection } from '../../../common/dto/pagination.dto';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { resolveAuditContext } from '../../../common/request-context/request-context';
 import type { AuditRequestContext } from '../../../common/interfaces/audit-request-context.interface';
 import { hashPassword } from '../../../common/utils/hash.util';
-import { hasPermission } from '../../../common/utils/permission.util';
 import { normalizeTanzaniaOrUgandaPhone } from '../../../common/utils/tanzania-phone.util';
+import { taxIdentificationDigits } from '../../../common/utils/tax-identification.util';
+import { lockPayrollLifecycle } from '../payroll/services/payroll-change-window';
 import { CompaniesService } from '../../companies/companies.service';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
 import type { RoleAssignmentScopeDto } from '../../companies/dtos/assign-company-user-role.dto';
@@ -59,8 +71,24 @@ import { Position } from '../positions/entities/position.entity';
 import { EmployeeGrade } from '../grades/entities/employee-grade.entity';
 import { HrAccessService } from '../shared/hr-access.service';
 import { PositionAvailabilityService } from '../shared/position-availability.service';
-import { buildPaginationMeta, formatDateOnly } from '../shared/hr.utils';
+import {
+  buildPaginationMeta,
+  formatDateOnly,
+  hasHrRole,
+} from '../shared/hr.utils';
 import { AddEmployeeDocumentDto } from './dtos/add-employee-document.dto';
+import {
+  IDENTIFICATION_COPY_PATH_PREFIX,
+  identificationCopyDirectory,
+  isIdentificationCopyPath,
+} from './identification-copy';
+import { FamilyContactsService } from './family-contacts.service';
+import { FAMILY_CONTACT_PERMISSIONS } from './family-contact-permissions';
+import {
+  FAMILY_DOCUMENT_TYPE,
+  familyContactRequirements,
+  isActiveFamilyContact,
+} from './family-contact-rules';
 import {
   ReplaceMyEmployeeDocumentDto,
   UpdateMyEmployeeDocumentDto,
@@ -102,6 +130,8 @@ import { UpdateEmployeeProfessionalQualificationDto } from './dtos/update-employ
 import { UpdateEmployeeRelativeDto } from './dtos/update-employee-relative.dto';
 import { ContactTypeEnum } from './enums/contact-type.enum';
 import { EmployeeConfirmationStatusEnum } from './enums/employee-confirmation-status.enum';
+import { formatEmployeeLegalName } from './employee-name.util';
+import { ProbationService } from '../probation/probation.service';
 import { EmployeePositionAssignmentTypeEnum } from './enums/employee-position-assignment-type.enum';
 import { EmployeePositionStatusEnum } from './enums/employee-position-status.enum';
 import { EmploymentStatusEnum } from './enums/employment-status.enum';
@@ -110,7 +140,6 @@ import { IdentificationTypeEnum } from './enums/identification-type.enum';
 import { EmployeeAddress } from './entities/employee-address.entity';
 import { EmployeeBankAccount } from './entities/employee-bank-account.entity';
 import { CompanyBank } from './entities/company-bank.entity';
-import { EmployeePayrollProfile } from '../payroll/entities/employee-payroll-profile.entity';
 import { EmployeeContact } from './entities/employee-contact.entity';
 import { EmployeeDepartment } from './entities/employee-department.entity';
 import { EmployeeDocument } from './entities/employee-document.entity';
@@ -130,6 +159,7 @@ import { ProfileImageSourceEnum } from './enums/profile-image-source.enum';
 import { EmployeeAssignmentService } from './employee-assignment.service';
 import { EmployeeLifecycleService } from './employee-lifecycle.service';
 import { EmployeeNumberService } from './employee-number.service';
+import { employeeNumberMatches } from './employee-number-lookup';
 import { looksMasked } from '../../../common/crypto/field-encryption';
 
 type EmployeeMutationDto = CreateEmployeeDto | UpdateEmployeeDto;
@@ -140,7 +170,6 @@ const EMPTY_AUDIT_CONTEXT: AuditRequestContext = {
 };
 const ARCHIVED_CONTACT_NOTE_PREFIX = '[ARCHIVED_CONTACT]';
 const ARCHIVED_ADDRESS_PREFIX = '[ARCHIVED_ADDRESS]';
-const ARCHIVED_RELATIVE_PREFIX = '[ARCHIVED_RELATIVE]';
 const ARCHIVED_IDENTIFICATION_PREFIX = '[ARCHIVED_IDENTIFICATION]';
 const ARCHIVED_DOCUMENT_NOTE_PREFIX = '[ARCHIVED_DOCUMENT]';
 const ARCHIVED_BANK_ACCOUNT_STATUS = 'ARCHIVED';
@@ -152,6 +181,7 @@ const HISTORICAL_EMPLOYMENT_STATUSES = new Set<EmploymentStatusEnum>([
   EmploymentStatusEnum.RESIGNED,
   EmploymentStatusEnum.TERMINATED,
   EmploymentStatusEnum.RETIRED,
+  EmploymentStatusEnum.CONTRACT_EXPIRED,
   EmploymentStatusEnum.DECEASED,
   EmploymentStatusEnum.EXITED,
 ]);
@@ -180,8 +210,6 @@ export class EmployeesService {
     private readonly employeeContactRepository: Repository<EmployeeContact>,
     @InjectRepository(EmployeeAddress)
     private readonly employeeAddressRepository: Repository<EmployeeAddress>,
-    @InjectRepository(EmployeeRelative)
-    private readonly employeeRelativeRepository: Repository<EmployeeRelative>,
     @InjectRepository(EmployeeIdentification)
     private readonly employeeIdentificationRepository: Repository<EmployeeIdentification>,
     @InjectRepository(EmployeeBankAccount)
@@ -218,6 +246,8 @@ export class EmployeesService {
     private readonly employeeAssignmentService: EmployeeAssignmentService,
     private readonly employeeLifecycleService: EmployeeLifecycleService,
     private readonly identitySyncService: IdentitySyncService,
+    private readonly familyContacts: FamilyContactsService,
+    private readonly probationService: ProbationService,
     @Optional()
     private readonly contractExitService?: ContractExitService,
   ) {}
@@ -458,15 +488,6 @@ export class EmployeesService {
   ): Repository<EmployeeAddress> {
     return (
       manager?.getRepository(EmployeeAddress) ?? this.employeeAddressRepository
-    );
-  }
-
-  private getEmployeeRelativeRepository(
-    manager?: EntityManager,
-  ): Repository<EmployeeRelative> {
-    return (
-      manager?.getRepository(EmployeeRelative) ??
-      this.employeeRelativeRepository
     );
   }
 
@@ -859,7 +880,7 @@ export class EmployeesService {
     };
   }
 
-  private mapRelative(relative: EmployeeRelative) {
+  private mapRelative(relative: EmployeeRelative, includeAddress: boolean) {
     return {
       id: relative.id,
       employee_id: relative.employee_id,
@@ -867,7 +888,7 @@ export class EmployeesService {
       relationship: relative.relationship,
       phone: relative.phone,
       email: relative.email,
-      address: relative.address,
+      address: includeAddress ? relative.address : null,
       occupation: relative.occupation,
       is_emergency_contact: relative.is_emergency_contact,
       is_primary: relative.is_primary,
@@ -876,7 +897,15 @@ export class EmployeesService {
     };
   }
 
-  private mapIdentification(identification: EmployeeIdentification) {
+  private mapIdentification(
+    identification: EmployeeIdentification,
+    companyId: number,
+  ) {
+    const hasPdfCopy = isIdentificationCopyPath(
+      identification.document_url,
+      companyId,
+      identification.employee_id,
+    );
     return {
       id: identification.id,
       employee_id: identification.employee_id,
@@ -885,7 +914,8 @@ export class EmployeesService {
       issued_country: identification.issued_country,
       issue_date: identification.issue_date,
       issuing_authority: identification.issuing_authority,
-      document_url: identification.document_url,
+      document_url: hasPdfCopy ? null : identification.document_url,
+      has_pdf_copy: hasPdfCopy,
       expiry_date: identification.expiry_date,
       is_primary: identification.is_primary,
       is_verified: identification.is_verified,
@@ -931,10 +961,6 @@ export class EmployeesService {
 
   private isArchivedAddress(address: EmployeeAddress): boolean {
     return address.address_line_1?.startsWith(ARCHIVED_ADDRESS_PREFIX) ?? false;
-  }
-
-  private isArchivedRelative(relative: EmployeeRelative): boolean {
-    return relative.relationship?.startsWith(ARCHIVED_RELATIVE_PREFIX) ?? false;
   }
 
   private isArchivedIdentification(
@@ -1104,7 +1130,14 @@ export class EmployeesService {
     };
   }
 
-  private async mapEmployee(employee: Employee, includeDocuments = false) {
+  private async mapEmployee(
+    employee: Employee,
+    includeDocuments = false,
+    includeFamilyContacts = false,
+  ) {
+    const contactPolicy = includeFamilyContacts
+      ? await this.familyContacts.policy(employee.company_id)
+      : null;
     const companyId = employee.company_id;
     const resolvedAvatar =
       await this.defaultAvatarsService.resolveEmployeeProfileAvatar(
@@ -1148,7 +1181,12 @@ export class EmployeesService {
       cost_center_id: employee.cost_center_id,
       employment_status: employee.employment_status,
       employment_type: employee.employment_type,
+      employee_category: employee.employee_category,
+      working_arrangement: employee.working_arrangement,
+      nationality_classification: classifyNationality(employee.nationality),
+      probation_status: classifyProbation(employee.confirmation_status),
       hire_date: employee.hire_date,
+      probation_required: employee.probation_required,
       probation_start_date: employee.probation_start_date,
       probation_end_date: employee.probation_end_date,
       confirmation_due_date: employee.confirmation_due_date,
@@ -1216,16 +1254,30 @@ export class EmployeesService {
           (address) => !this.isArchivedAddress(address),
         ),
       ).map((address) => this.mapAddress(address)),
-      relatives: this.sortPrimaryFirst(
-        employee.relatives?.filter(
-          (relative) => !this.isArchivedRelative(relative),
-        ),
-      ).map((relative) => this.mapRelative(relative)),
+      relatives: contactPolicy
+        ? this.sortPrimaryFirst(
+            employee.relatives?.filter(isActiveFamilyContact),
+          ).map((relative) =>
+            this.mapRelative(relative, contactPolicy.allow_address),
+          )
+        : [],
+      family_contact_requirements: contactPolicy
+        ? {
+            ...familyContactRequirements(
+              employee.relatives ?? [],
+              contactPolicy,
+            ),
+            include_in_profile_completion:
+              contactPolicy.include_in_profile_completion,
+          }
+        : undefined,
       identifications: this.sortPrimaryFirst(
         employee.identifications?.filter(
           (identification) => !this.isArchivedIdentification(identification),
         ),
-      ).map((identification) => this.mapIdentification(identification)),
+      ).map((identification) =>
+        this.mapIdentification(identification, employee.company_id),
+      ),
       bank_accounts: this.sortPrimaryFirst(
         employee.bank_accounts.filter(
           (bankAccount) => !this.isArchivedBankAccount(bankAccount),
@@ -1263,7 +1315,12 @@ export class EmployeesService {
       company_user: this.mapMembership(employee.company_user),
       documents: includeDocuments
         ? (employee.documents
-            ?.filter((document) => !this.isArchivedDocument(document))
+            ?.filter(
+              (document) =>
+                !this.isArchivedDocument(document) &&
+                (includeFamilyContacts ||
+                  document.type !== FAMILY_DOCUMENT_TYPE),
+            )
             .map((document) => this.mapDocument(document)) ?? [])
         : undefined,
     };
@@ -1418,7 +1475,7 @@ export class EmployeesService {
   private async resolveCompanyMembershipForEmployeeCreation(
     companyId: number,
     createEmployeeDto: CreateEmployeeDto,
-    manager?: EntityManager,
+    manager: EntityManager,
     roleAssignment?: {
       roleIds: number[];
       roleScopes?: Record<number, RoleAssignmentScopeDto>;
@@ -1444,15 +1501,13 @@ export class EmployeesService {
     // Serialise concurrent registrations for the same email/phone until this
     // transaction commits, so the second one finds and reuses the new user
     // instead of failing on the unique constraint.
-    if (manager) {
-      for (const lockKey of [
-        `user-email:${email.trim().toLowerCase()}`,
-        `user-phone:${phone}`,
-      ].sort()) {
-        await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-          lockKey,
-        ]);
-      }
+    for (const lockKey of [
+      `user-email:${email.trim().toLowerCase()}`,
+      `user-phone:${phone}`,
+    ].sort()) {
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        lockKey,
+      ]);
     }
 
     // Emails are matched case-insensitively: not every path that creates
@@ -1565,70 +1620,6 @@ export class EmployeesService {
     }
 
     return employee;
-  }
-
-  private async generateNextEmployeeNo(
-    companyId: number,
-    manager?: EntityManager,
-  ): Promise<string> {
-    const repository = this.getEmployeeRepository(manager);
-    const databaseType = this.dataSource.options.type;
-    const numericPatternCondition =
-      databaseType === 'postgres'
-        ? "employee.employee_no ~ '^[0-9]+$'"
-        : "employee.employee_no REGEXP '^[0-9]+$'";
-    const numericCastExpression =
-      databaseType === 'postgres'
-        ? 'MAX(CAST(employee.employee_no AS INTEGER))'
-        : 'MAX(CAST(employee.employee_no AS UNSIGNED))';
-
-    const result = await repository
-      .createQueryBuilder('employee')
-      .innerJoin('employee.company_user', 'membership')
-      .where('membership.company_id = :companyId', { companyId })
-      .andWhere(numericPatternCondition)
-      .select(numericCastExpression, 'max')
-      .getRawOne<{ max: number | null }>();
-
-    const nextSeq = result?.max ? result.max + 1 : 1;
-
-    return String(nextSeq).padStart(6, '0');
-  }
-
-  private async assertUniqueEmployeeNumber(
-    companyId: number,
-    employeeNo: string,
-    excludeEmployeeId?: number,
-    manager?: EntityManager,
-  ): Promise<void> {
-    const repository = this.getEmployeeRepository(manager);
-    const qb = repository
-      .createQueryBuilder('employee')
-      .innerJoin('employee.company_user', 'membership')
-      .where('membership.company_id = :companyId', { companyId })
-      .andWhere('employee.employee_no = :employeeNo', { employeeNo });
-
-    if (excludeEmployeeId) {
-      qb.andWhere('employee.id != :employeeId', {
-        employeeId: excludeEmployeeId,
-      });
-    }
-
-    const existing = await qb.getOne();
-    if (existing) {
-      throw new ConflictException(
-        `Employee number "${employeeNo}" already exists in this company`,
-      );
-    }
-  }
-
-  private normalizeOptionalEmployeeNumber(value: string | null | undefined) {
-    if (typeof value !== 'string') {
-      return undefined;
-    }
-
-    const normalized = value.trim();
-    return normalized.length > 0 ? normalized : undefined;
   }
 
   private normalizeDepartmentInputs(
@@ -2235,6 +2226,8 @@ export class EmployeesService {
       marital_status: employee.marital_status ?? null,
       nationality: employee.nationality ?? null,
       employment_type: employee.employment_type ?? null,
+      employee_category: employee.employee_category ?? null,
+      working_arrangement: employee.working_arrangement ?? null,
       hire_date: employee.hire_date ?? null,
       notes: employee.notes ?? null,
       metadata: employee.metadata ?? null,
@@ -2319,22 +2312,6 @@ export class EmployeesService {
       throw new ConflictException(
         'This identifier belongs to another employee in the company',
       );
-    if (type === IdentificationTypeEnum.TAX_ID) {
-      const payrollDuplicate = await (manager ?? this.dataSource.manager)
-        .getRepository(EmployeePayrollProfile)
-        .createQueryBuilder('profile')
-        .where('profile.companyId = :companyId', { companyId })
-        .andWhere('profile.employeeId <> :employeeId', { employeeId })
-        .andWhere(
-          "regexp_replace(profile.taxpayerIdentificationNumber, '[^0-9]', '', 'g') = :number",
-          { number },
-        )
-        .getOne();
-      if (payrollDuplicate)
-        throw new ConflictException(
-          'This TIN belongs to another employee in the company',
-        );
-    }
   }
 
   private buildEmployeeEntityPayload(
@@ -2347,7 +2324,6 @@ export class EmployeesService {
     const payload: Partial<Employee> = {};
 
     const directFields: Array<keyof Employee> = [
-      'employee_no',
       'first_name',
       'middle_name',
       'last_name',
@@ -2361,7 +2337,10 @@ export class EmployeesService {
       'default_avatar_id',
       'employment_status',
       'employment_type',
+      'employee_category',
+      'working_arrangement',
       'hire_date',
+      'probation_required',
       'probation_start_date',
       'probation_end_date',
       'confirmation_due_date',
@@ -2690,35 +2669,6 @@ export class EmployeesService {
     );
   }
 
-  private async saveEmployeeRelatives(
-    employeeId: number,
-    relatives: EmployeeRelativeInputDto[],
-    manager?: EntityManager,
-  ): Promise<void> {
-    const repository = this.getEmployeeRelativeRepository(manager);
-    await repository.delete({ employee_id: employeeId });
-
-    if (!relatives.length) {
-      return;
-    }
-
-    await repository.save(
-      relatives.map((relative) =>
-        repository.create({
-          employee_id: employeeId,
-          full_name: relative.full_name,
-          relationship: relative.relationship,
-          phone: relative.phone ?? null,
-          email: relative.email ?? null,
-          address: relative.address ?? null,
-          occupation: relative.occupation ?? null,
-          is_emergency_contact: relative.is_emergency_contact ?? false,
-          is_primary: relative.is_primary ?? false,
-        }),
-      ),
-    );
-  }
-
   private async saveEmployeeIdentifications(
     companyId: number,
     employeeId: number,
@@ -3002,11 +2952,34 @@ export class EmployeesService {
     actor: AuthenticatedUser,
     manager?: EntityManager,
   ): Promise<Employee> {
+    const previousClassification = {
+      employee_category: employee.employee_category ?? null,
+      working_arrangement: employee.working_arrangement ?? null,
+    };
+    const existingEmployee = Boolean(employee.id);
+    const currentDate = todayInTanzania();
+    const classificationDate =
+      (dto as UpdateEmployeeDto).classification_effective_date ?? currentDate;
+    if (classificationDate < currentDate)
+      throw new BadRequestException(
+        'Use today or a future effective date for this change.',
+      );
+    const futureClassification = classificationDate > currentDate;
+    if (
+      existingEmployee &&
+      ((dto.employee_category !== undefined &&
+        dto.employee_category !== previousClassification.employee_category) ||
+        (dto.working_arrangement !== undefined &&
+          dto.working_arrangement !==
+            previousClassification.working_arrangement)) &&
+      !dto.classification_change_reason?.trim()
+    )
+      throw new BadRequestException(
+        'Enter a reason for changing the employment classification.',
+      );
     const lifecycleFields = dto as Partial<
       Pick<Employee, 'employment_status' | 'exit_date' | 'exit_reason'>
     >;
-    const numberedFields = dto as { employee_no?: string | null };
-
     const normalizedStatus = this.normalizeStatusFields({
       employment_status: lifecycleFields.employment_status,
       exit_date: lifecycleFields.exit_date,
@@ -3113,26 +3086,9 @@ export class EmployeesService {
           )
         : null;
 
-    const normalizedEmployeeNo = this.normalizeOptionalEmployeeNumber(
-      numberedFields.employee_no,
-    );
-
-    if ('employee_no' in dto && normalizedEmployeeNo) {
-      await this.assertUniqueEmployeeNumber(
-        companyId,
-        normalizedEmployeeNo,
-        employee.id || undefined,
-        manager,
-      );
-    }
-
     const payload = this.buildEmployeeEntityPayload(
       {
         ...dto,
-        employee_no:
-          'employee_no' in dto
-            ? normalizedEmployeeNo
-            : numberedFields.employee_no,
         ...normalizedStatus,
       },
       branch,
@@ -3140,7 +3096,30 @@ export class EmployeesService {
       primaryPosition,
       managerEmployee,
     );
+    const legacyType =
+      'employment_type' in dto ? dto.employment_type : undefined;
+    if (!existingEmployee && legacyType) {
+      const legacy = legacyEmploymentClassification(legacyType);
+      if (dto.employee_category === undefined)
+        payload.employee_category = legacy.employee_category;
+      if (dto.working_arrangement === undefined)
+        payload.working_arrangement = legacy.working_arrangement;
+    }
 
+    const proposedClassification = {
+      employee_category:
+        payload.employee_category === undefined
+          ? previousClassification.employee_category
+          : payload.employee_category,
+      working_arrangement:
+        payload.working_arrangement === undefined
+          ? previousClassification.working_arrangement
+          : payload.working_arrangement,
+    };
+    if (futureClassification) {
+      delete payload.employee_category;
+      delete payload.working_arrangement;
+    }
     Object.assign(employee, payload);
     employee.company_id = companyId;
     if ('grade_id' in dto) {
@@ -3215,6 +3194,39 @@ export class EmployeesService {
         : undefined;
 
     const saved = await this.getEmployeeRepository(manager).save(employee);
+    const newClassification = proposedClassification;
+    if (
+      newClassification.employee_category !==
+        previousClassification.employee_category ||
+      newClassification.working_arrangement !==
+        previousClassification.working_arrangement
+    ) {
+      const events = (manager ?? this.dataSource.manager).getRepository(
+        EmployeeEmploymentEvent,
+      );
+      await events.save(
+        events.create({
+          company_id: companyId,
+          employee_id: saved.id,
+          event_type: futureClassification
+            ? EmploymentEventTypeEnum.CLASSIFICATION_SCHEDULED
+            : EmploymentEventTypeEnum.CLASSIFICATION_CHANGED,
+          effective_date: existingEmployee
+            ? classificationDate
+            : (saved.hire_date ?? classificationDate),
+          title: existingEmployee
+            ? futureClassification
+              ? 'Employment classification scheduled'
+              : 'Employment classification changed'
+            : 'Employment classification recorded',
+          description: dto.classification_change_reason?.trim() || null,
+          source_module: 'employees',
+          old_values: previousClassification,
+          new_values: newClassification,
+          created_by_company_user_id: actor.companyMembershipId ?? null,
+        }),
+      );
+    }
 
     if ('departments' in dto || 'primary_department_id' in dto) {
       await this.saveDepartmentAssignments(saved.id, assignments, manager);
@@ -3239,7 +3251,13 @@ export class EmployeesService {
     }
 
     if (normalizedRelatives !== undefined) {
-      await this.saveEmployeeRelatives(saved.id, normalizedRelatives, manager);
+      await this.familyContacts.upsertLegacyCollection(
+        actor,
+        companyId,
+        saved.id,
+        normalizedRelatives,
+        manager,
+      );
     }
 
     if (normalizedIdentifications !== undefined) {
@@ -3323,6 +3341,46 @@ export class EmployeesService {
     actor: AuthenticatedUser,
     context: AuditRequestContext = EMPTY_AUDIT_CONTEXT,
   ) {
+    if (
+      createEmployeeDto.employment_status ===
+      EmploymentStatusEnum.CONTRACT_EXPIRED
+    )
+      throw new BadRequestException(
+        'Record a contract expiry through approved offboarding.',
+      );
+    if (createEmployeeDto.employment_type === EmploymentTypeEnum.PROBATION) {
+      throw new BadRequestException(
+        'Select an employment type and set probation separately.',
+      );
+    }
+
+    createEmployeeDto = {
+      ...createEmployeeDto,
+      preferred_name: formatEmployeeLegalName(createEmployeeDto),
+    };
+
+    if (createEmployeeDto.probation_required === true) {
+      const { probation_start_date: start, probation_end_date: end } =
+        createEmployeeDto;
+      if (!start || !end) {
+        throw new BadRequestException(
+          'Probation requires a start and end date.',
+        );
+      }
+      this.probationService.assertWithinTotalProbationLimit(start, end);
+      createEmployeeDto.confirmation_due_date = end;
+      createEmployeeDto.confirmation_date = undefined;
+      createEmployeeDto.confirmation_status =
+        EmployeeConfirmationStatusEnum.PROBATION;
+    } else if (createEmployeeDto.probation_required === false) {
+      createEmployeeDto.probation_start_date = undefined;
+      createEmployeeDto.probation_end_date = undefined;
+      createEmployeeDto.confirmation_due_date = undefined;
+      createEmployeeDto.confirmation_date = undefined;
+      createEmployeeDto.confirmation_status =
+        EmployeeConfirmationStatusEnum.NOT_APPLICABLE;
+    }
+
     const creation = await this.dataSource.transaction(async (manager) => {
       // Roles HR ticked are normally applied by onboarding. When the employee
       // is registered without onboarding (e.g. straight to active), grant
@@ -3439,7 +3497,6 @@ export class EmployeesService {
     createEmployeeDto: CreateEmployeeDto,
     actor: AuthenticatedUser,
     manager: EntityManager,
-    options: { allowPositionOverfill?: boolean } = {},
   ) {
     const membership = await this.resolveCompanyMembershipForEmployeeCreation(
       companyId,
@@ -3453,7 +3510,6 @@ export class EmployeesService {
       actor,
       EMPTY_AUDIT_CONTEXT,
       manager,
-      options,
     );
   }
 
@@ -3533,43 +3589,32 @@ export class EmployeesService {
         isDefault: true,
         status: TimetableStatusEnum.ACTIVE,
       },
-      order: { id: 'ASC' },
     });
-    const timetable =
-      defaults.find(
-        (row) =>
-          employee.primary_branch_id !== null &&
-          row.branchId === employee.primary_branch_id,
-      ) ??
-      defaults.find((row) => row.branchId === null) ??
-      defaults[0];
+    const timetable = selectDefaultEmployeeTimetable(
+      defaults,
+      employee.primary_branch_id,
+    );
     if (!timetable) {
-      return 'No default timetable is set up, so no shift was assigned. Assign a timetable from attendance.';
+      return 'No default work schedule is set up, so no shift was assigned. Assign one in Attendance → Schedules → Assignments.';
     }
 
-    const repository = em.getRepository(EmployeeTimetable);
-    const existing = await repository.findOne({
-      where: {
+    const assign = (transaction: EntityManager) =>
+      writeWorkforceAssignment(
+        transaction,
         companyId,
-        employeeId: employee.id,
-        status: EmployeeTimetableStatusEnum.ACTIVE,
-      },
-    });
-    if (existing) return null;
-
-    const effectiveFrom =
-      employee.hire_date ?? new Date().toISOString().slice(0, 10);
-    await repository.save(
-      repository.create({
-        companyId,
-        employeeId: employee.id,
-        timetableId: timetable.id,
-        effectiveFrom,
-        effectiveTo: null,
-        status: EmployeeTimetableStatusEnum.ACTIVE,
-        assignedBy: actor.companyMembershipId ?? null,
-      }),
-    );
+        actor.companyMembershipId ?? null,
+        {
+          scope_type: 'EMPLOYEE',
+          scope_id: employee.id,
+          timetable_id: timetable.id,
+          effective_from:
+            employee.hire_date ?? new Date().toISOString().slice(0, 10),
+          reason: 'Default work schedule assigned during employee creation',
+        },
+        'default',
+      );
+    if (manager) await assign(manager);
+    else await this.dataSource.transaction(assign);
     return null;
   }
 
@@ -3580,7 +3625,6 @@ export class EmployeesService {
     actor: AuthenticatedUser,
     context: AuditRequestContext,
     manager: EntityManager,
-    options: { allowPositionOverfill?: boolean } = {},
   ): Promise<{
     employeeId: number;
     onboardingRequestId: number | null;
@@ -3607,56 +3651,10 @@ export class EmployeesService {
       });
     }
 
-    const positionId =
-      createEmployeeDto.primary_position_id ?? createEmployeeDto.position_id;
-    if (positionId) {
-      const position = await this.getPositionRepository(manager)
-        .createQueryBuilder('position')
-        .setLock('pessimistic_write')
-        .where(
-          'position.id = :positionId AND position.company_id = :companyId',
-          { positionId, companyId },
-        )
-        .getOne();
-      if (!position) throw new BadRequestException('Position is not available');
-      const departmentId =
-        createEmployeeDto.primary_department_id ??
-        createEmployeeDto.departments?.find((d) => d.is_primary)
-          ?.department_id ??
-        createEmployeeDto.departments?.[0]?.department_id;
-      const usage = await departmentSeatUsage(
-        manager,
-        companyId,
-        position,
-        departmentId,
-      );
-      if (usage.filled >= usage.headcount && !options.allowPositionOverfill)
-        throw new ConflictException('Position headcount is full');
-    }
-
-    const requestedEmployeeNo = this.normalizeOptionalEmployeeNumber(
-      createEmployeeDto.employee_no,
+    const employeeNo = await this.employeeNumberService.allocateNext(
+      companyId,
+      manager,
     );
-    let employeeNo: string;
-
-    if (requestedEmployeeNo) {
-      if (!hasPermission(actor.permissions, 'employees:override-number')) {
-        throw new ForbiddenException(
-          'Manual employee numbers require the employees:override-number permission',
-        );
-      }
-
-      employeeNo = await this.employeeNumberService.reserveImportedNumber(
-        companyId,
-        requestedEmployeeNo,
-        manager,
-      );
-    } else {
-      employeeNo = await this.employeeNumberService.allocateNext(
-        companyId,
-        manager,
-      );
-    }
 
     const employee = this.getEmployeeRepository(manager).create({
       company_id: companyId,
@@ -3677,6 +3675,18 @@ export class EmployeesService {
       actor,
       manager,
     );
+
+    if (
+      savedEmployee.employment_status === EmploymentStatusEnum.ACTIVE &&
+      savedEmployee.probation_required === true
+    ) {
+      await this.probationService.ensureCaseForEmployee(
+        companyId,
+        savedEmployee,
+        actor,
+        manager,
+      );
+    }
 
     await this.initializeCurrentYearLeaveBalances(
       companyId,
@@ -3789,7 +3799,7 @@ export class EmployeesService {
       employeeMembership.id,
     );
 
-    const mapped = await this.mapEmployee(employee, true);
+    const mapped = await this.mapEmployee(employee, true, true);
     // Self view: point document links at the self-service download route,
     // not the HR route (which needs employees:read).
     return {
@@ -3926,6 +3936,18 @@ export class EmployeesService {
     }
   }
 
+  private async assertFamilyDocumentUnused(document: EmployeeDocument) {
+    if (
+      await this.dataSource.getRepository(EmployeeRelative).existsBy({
+        employee_id: document.employee_id,
+        supporting_document_id: document.id,
+      })
+    )
+      throw new ConflictException(
+        'This document is linked to a family contact. Update the contact before removing or replacing the document.',
+      );
+  }
+
   async listMyDocuments(
     companyId: number,
     userId: number,
@@ -3984,6 +4006,14 @@ export class EmployeesService {
       documentId,
     );
     this.assertUploadedByMe(document, actor);
+    if (dto.type !== undefined && dto.type !== document.type) {
+      if (dto.type === FAMILY_DOCUMENT_TYPE)
+        throw new BadRequestException(
+          'Upload supporting documents from Family & Contacts.',
+        );
+      if (document.type === FAMILY_DOCUMENT_TYPE)
+        await this.assertFamilyDocumentUnused(document);
+    }
     if (dto.type !== undefined)
       document.type = this.normalizeOptionalString(dto.type);
     if (dto.title !== undefined)
@@ -4023,6 +4053,8 @@ export class EmployeesService {
       documentId,
     );
     this.assertUploadedByMe(previous, actor);
+    if (previous.type === FAMILY_DOCUMENT_TYPE)
+      await this.assertFamilyDocumentUnused(previous);
     const saved = await this.addMyDocument(
       companyId,
       userId,
@@ -4064,6 +4096,8 @@ export class EmployeesService {
       documentId,
     );
     this.assertUploadedByMe(document, actor);
+    if (document.type === FAMILY_DOCUMENT_TYPE)
+      await this.assertFamilyDocumentUnused(document);
     document.notes = this.buildArchiveAuditNote(
       ARCHIVED_DOCUMENT_NOTE_PREFIX,
       actor,
@@ -4135,7 +4169,11 @@ export class EmployeesService {
       // (me/profile-records); this direct path is onboarding-only.
       true,
     );
-    return this.addRelative(companyId, employeeId, dto, actor);
+    const result = await this.familyContacts.mutate(actor, undefined, {
+      action: 'CREATE',
+      data: dto,
+    });
+    return result.contact ?? { employee_id: employeeId, status: result.status };
   }
 
   async addMyIdentification(
@@ -4309,6 +4347,8 @@ export class EmployeesService {
       sortOrder = SortDirection.DESC,
       search,
       employment_status,
+      employee_category,
+      working_arrangement,
       branch_id,
       department_id,
       primary_position_id,
@@ -4353,6 +4393,8 @@ export class EmployeesService {
       .addSelect('manager.last_name', 'managerLastName')
       .addSelect('employee.employment_status', 'employmentStatus')
       .addSelect('employee.employment_type', 'employmentType')
+      .addSelect('employee.employee_category', 'employeeCategory')
+      .addSelect('employee.working_arrangement', 'workingArrangement')
       .addSelect('employee.hire_date', 'hireDate')
       .where('employee.company_id = :companyId', { companyId });
 
@@ -4361,6 +4403,14 @@ export class EmployeesService {
         employmentStatus: employment_status,
       });
     }
+    if (employee_category)
+      qb.andWhere('employee.employee_category = :employeeCategory', {
+        employeeCategory: employee_category,
+      });
+    if (working_arrangement)
+      qb.andWhere('employee.working_arrangement = :workingArrangement', {
+        workingArrangement: working_arrangement,
+      });
 
     if (typeof branch_id === 'number') {
       qb.andWhere(
@@ -4462,11 +4512,15 @@ export class EmployeesService {
       ? sortBy
       : 'created_at';
     const direction = sortOrder === SortDirection.ASC ? 'ASC' : 'DESC';
+    const sortExpression =
+      safeSortBy === 'employee_no'
+        ? "substring(employee.employee_no FROM '[0-9]+$')::numeric"
+        : `employee.${safeSortBy}`;
     const skip = (page - 1) * limit;
 
     const total = await qb.clone().getCount();
     const rows = await qb
-      .orderBy(`employee.${safeSortBy}`, direction)
+      .orderBy(sortExpression, direction)
       .addOrderBy('employee.id', 'DESC')
       .offset(skip)
       .limit(limit)
@@ -4504,6 +4558,19 @@ export class EmployeesService {
     };
   }
 
+  async findByNumber(
+    companyId: number,
+    employeeNumber: string,
+    actor: AuthenticatedUser,
+  ) {
+    const [employee] = await this.dataSource.query<{ id: number }[]>(
+      `SELECT e.id FROM employees e WHERE e.company_id=$1 AND ${employeeNumberMatches('e', '$2')}`,
+      [companyId, employeeNumber.trim()],
+    );
+    if (!employee) throw new NotFoundException('Employee not found');
+    return this.findOne(companyId, employee.id, actor);
+  }
+
   async findOne(
     companyId: number,
     employeeId: number,
@@ -4511,7 +4578,117 @@ export class EmployeesService {
   ) {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-    return this.mapEmployee(employee, true);
+    const contract = await this.dataSource
+      .getRepository(EmploymentContract)
+      .createQueryBuilder('contract')
+      .where(
+        'contract.company_id = :companyId AND contract.employee_id = :employeeId',
+        { companyId, employeeId },
+      )
+      .andWhere(activeContractPredicate('contract', ':today'), {
+        today: todayInTanzania(),
+      })
+      .orderBy('contract.start_date', 'DESC')
+      .addOrderBy('contract.version', 'DESC')
+      .getOne();
+    const [proposal] =
+      !contract && !employee.proposed_contract_type
+        ? await this.dataSource.query<{ proposed_contract_type: string }[]>(
+            `
+            SELECT proposed_contract_type FROM employee_invitations
+            WHERE company_id = $1 AND accepted_employee_id = $2
+              AND proposed_contract_type IS NOT NULL
+            ORDER BY accepted_at DESC NULLS LAST, id DESC LIMIT 1
+          `,
+            [companyId, employeeId],
+          )
+        : [];
+    const profile = await this.mapEmployee(
+      employee,
+      true,
+      await this.familyContacts.canAccess(
+        actor,
+        employee,
+        FAMILY_CONTACT_PERMISSIONS.read,
+      ),
+    );
+    return {
+      ...profile,
+      proposed_contract_type: contract
+        ? null
+        : (employee.proposed_contract_type ??
+          proposal?.proposed_contract_type ??
+          null),
+      active_contract: contract
+        ? {
+            id: contract.id,
+            contract_type: contract.contractType,
+            start_date: contract.startDate,
+            end_date: contract.endDate,
+            fixed_term_reason: contract.particulars?.fixed_term_reason ?? null,
+          }
+        : null,
+    };
+  }
+
+  async classificationMigrationExceptions(
+    actor: AuthenticatedUser,
+    query: EmployeeQueryDto,
+  ) {
+    const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const scope = await this.hrAccessService.getAccessibleEmployeeIds(actor);
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    if (scope?.length === 0) return { data: [], total: 0, page, limit };
+    const records = await this.dataSource.query<
+      Array<{
+        employee_id: number;
+        contract_id: number | null;
+        employee_number: string;
+        source_value: string;
+        code: string;
+        count: string;
+      }>
+    >(
+      `
+      SELECT exception.employee_id, exception.contract_id, employee.employee_no AS employee_number,
+        exception.source_value, exception.code, count(*) OVER () AS count
+      FROM employment_classification_migration_exceptions exception
+      JOIN employees employee ON employee.company_id = exception.company_id AND employee.id = exception.employee_id
+      WHERE exception.company_id = $1 AND ($2::integer[] IS NULL OR employee.id = ANY($2::integer[]))
+        AND ($3::integer IS NULL OR employee.primary_branch_id = $3)
+        AND ($4::integer IS NULL OR employee.primary_department_id = $4)
+      ORDER BY exception.employee_id, exception.contract_id NULLS FIRST, exception.code LIMIT $5 OFFSET $6
+    `,
+      [
+        companyId,
+        scope,
+        query.branch_id ?? null,
+        query.department_id ?? null,
+        limit,
+        (page - 1) * limit,
+      ],
+    );
+    return {
+      data: records.map(
+        ({
+          employee_id,
+          contract_id,
+          employee_number,
+          source_value,
+          code,
+        }) => ({
+          employee_id,
+          contract_id,
+          employee_number,
+          source_value,
+          code,
+        }),
+      ),
+      total: Number(records[0]?.count ?? 0),
+      page,
+      limit,
+    };
   }
 
   async update(
@@ -4530,8 +4707,17 @@ export class EmployeesService {
 
     const updatedEmployeeId = await this.dataSource.transaction(
       async (manager) => {
+        if (
+          updateEmployeeDto.employee_category !== undefined ||
+          updateEmployeeDto.working_arrangement !== undefined
+        ) {
+          await this.getEmployeeRepository(manager).findOneOrFail({
+            where: { id: employeeId, company_id: companyId },
+            lock: { mode: 'pessimistic_write' },
+          });
+        }
         const employee = await this.getEmployeeRepository(manager).findOne({
-          where: { id: employeeId },
+          where: { id: employeeId, company_id: companyId },
           relations: {
             primary_branch: true,
             primary_department: {
@@ -4772,6 +4958,7 @@ export class EmployeesService {
         EmploymentStatusEnum.RESIGNED,
         EmploymentStatusEnum.TERMINATED,
         EmploymentStatusEnum.RETIRED,
+        EmploymentStatusEnum.CONTRACT_EXPIRED,
         EmploymentStatusEnum.DECEASED,
         EmploymentStatusEnum.EXITED,
       ].includes(employee.employment_status)
@@ -4870,6 +5057,33 @@ export class EmployeesService {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
+    if (addEmployeeDocumentDto.type?.trim() === FAMILY_DOCUMENT_TYPE) {
+      const policy = await this.familyContacts.policy(companyId);
+      if (!policy.documents_required_for.length)
+        throw new BadRequestException(
+          'Family contact document collection is disabled by company policy.',
+        );
+      const own = actor.companyMembershipId === employee.company_user_id;
+      if (
+        own
+          ? !policy.allow_self_service
+          : !(await this.familyContacts.canAccess(
+              actor,
+              employee,
+              FAMILY_CONTACT_PERMISSIONS.update,
+            )) &&
+            !(await this.familyContacts.canAccess(
+              actor,
+              employee,
+              FAMILY_CONTACT_PERMISSIONS.create,
+            ))
+      ) {
+        throw new ForbiddenException(
+          'You do not have permission to upload family contact documents.',
+        );
+      }
+    }
+
     const retentionUntil = addEmployeeDocumentDto.retention_until
       ? new Date(addEmployeeDocumentDto.retention_until)
       : null;
@@ -4963,6 +5177,16 @@ export class EmployeesService {
     if (!document) {
       throw new NotFoundException('Employee document not found');
     }
+    if (
+      document.type === FAMILY_DOCUMENT_TYPE &&
+      !(await this.familyContacts.canAccess(
+        actor,
+        employee,
+        FAMILY_CONTACT_PERMISSIONS.read,
+      ))
+    ) {
+      throw new NotFoundException('Employee document not found');
+    }
 
     if (this.isArchivedDocument(document)) {
       throw new NotFoundException('Employee document has been archived');
@@ -5033,6 +5257,18 @@ export class EmployeesService {
     if (!document) {
       throw new NotFoundException('Employee document not found');
     }
+    if (
+      document.type === FAMILY_DOCUMENT_TYPE &&
+      !(await this.familyContacts.canAccess(
+        actor,
+        employee,
+        FAMILY_CONTACT_PERMISSIONS.remove,
+      ))
+    ) {
+      throw new NotFoundException('Employee document not found');
+    }
+    if (document.type === FAMILY_DOCUMENT_TYPE)
+      await this.assertFamilyDocumentUnused(document);
 
     if (this.isArchivedDocument(document)) {
       return {
@@ -5103,6 +5339,8 @@ export class EmployeesService {
       throw new NotFoundException('Employee contact has been archived');
     }
 
+    const previousPhone = contact.phone_number;
+    const previousEmail = contact.email;
     if (dto.contact_type !== undefined) contact.contact_type = dto.contact_type;
     if (dto.phone_number !== undefined)
       contact.phone_number = this.normalizeOptionalString(dto.phone_number);
@@ -5110,7 +5348,14 @@ export class EmployeesService {
       contact.email =
         this.normalizeOptionalString(dto.email)?.toLowerCase() ?? null;
     if (dto.is_primary !== undefined) contact.is_primary = dto.is_primary;
-    if (dto.is_verified !== undefined) contact.is_verified = dto.is_verified;
+    if (dto.is_verified !== undefined) {
+      contact.is_verified = dto.is_verified;
+    } else if (
+      contact.phone_number !== previousPhone ||
+      contact.email !== previousEmail
+    ) {
+      contact.is_verified = false;
+    }
     if (dto.notes !== undefined)
       contact.notes = this.normalizeOptionalString(dto.notes);
 
@@ -5359,25 +5604,14 @@ export class EmployeesService {
     dto: CreateEmployeeRelativeDto,
     actor: AuthenticatedUser,
   ) {
-    const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
-    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-
-    const repository = this.getEmployeeRelativeRepository();
-    const relative = await repository.save(
-      repository.create({
-        employee_id: employee.id,
-        full_name: dto.full_name.trim(),
-        relationship: dto.relationship.trim(),
-        phone: this.normalizeOptionalString(dto.phone),
-        email: this.normalizeOptionalString(dto.email)?.toLowerCase() ?? null,
-        address: this.normalizeOptionalString(dto.address),
-        occupation: this.normalizeOptionalString(dto.occupation),
-        is_emergency_contact: dto.is_emergency_contact ?? false,
-        is_primary: dto.is_primary ?? false,
-      }),
-    );
-
-    return this.mapRelative(relative);
+    if (companyId !== actor.companyId)
+      throw new ForbiddenException('Company context does not match.');
+    return (
+      await this.familyContacts.mutate(actor, employeeId, {
+        action: 'CREATE',
+        data: dto,
+      })
+    ).contact;
   }
 
   async updateRelative(
@@ -5387,40 +5621,15 @@ export class EmployeesService {
     dto: UpdateEmployeeRelativeDto,
     actor: AuthenticatedUser,
   ) {
-    const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
-    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-
-    const repository = this.getEmployeeRelativeRepository();
-    const relative = await repository.findOne({
-      where: { id: relativeId, employee_id: employee.id },
-    });
-
-    if (!relative) {
-      throw new NotFoundException('Employee relative not found');
-    }
-
-    if (this.isArchivedRelative(relative)) {
-      throw new NotFoundException('Employee relative has been archived');
-    }
-
-    if (dto.full_name !== undefined) relative.full_name = dto.full_name.trim();
-    if (dto.relationship !== undefined)
-      relative.relationship = dto.relationship.trim();
-    if (dto.phone !== undefined)
-      relative.phone = this.normalizeOptionalString(dto.phone);
-    if (dto.email !== undefined)
-      relative.email =
-        this.normalizeOptionalString(dto.email)?.toLowerCase() ?? null;
-    if (dto.address !== undefined)
-      relative.address = this.normalizeOptionalString(dto.address);
-    if (dto.occupation !== undefined)
-      relative.occupation = this.normalizeOptionalString(dto.occupation);
-    if (dto.is_emergency_contact !== undefined)
-      relative.is_emergency_contact = dto.is_emergency_contact;
-    if (dto.is_primary !== undefined) relative.is_primary = dto.is_primary;
-
-    const saved = await repository.save(relative);
-    return this.mapRelative(saved);
+    if (companyId !== actor.companyId)
+      throw new ForbiddenException('Company context does not match.');
+    return (
+      await this.familyContacts.mutate(actor, employeeId, {
+        action: 'UPDATE',
+        id: relativeId,
+        data: dto,
+      })
+    ).contact;
   }
 
   async removeRelative(
@@ -5429,40 +5638,96 @@ export class EmployeesService {
     relativeId: number,
     actor: AuthenticatedUser,
   ): Promise<{ message: string }> {
-    const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
-    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-
-    const repository = this.getEmployeeRelativeRepository();
-    const relative = await repository.findOne({
-      where: { id: relativeId, employee_id: employee.id },
+    if (companyId !== actor.companyId)
+      throw new ForbiddenException('Company context does not match.');
+    await this.familyContacts.mutate(actor, employeeId, {
+      action: 'DELETE',
+      id: relativeId,
     });
-
-    if (!relative) {
-      throw new NotFoundException('Employee relative not found');
-    }
-
-    if (this.isArchivedRelative(relative)) {
-      return {
-        message:
-          'Employee relative retained in historical records. Hard delete is disabled.',
-      };
-    }
-
-    relative.relationship = this.buildArchivedFieldValue(
-      ARCHIVED_RELATIVE_PREFIX,
-      relative.relationship,
-      100,
-    );
-    relative.is_primary = false;
-    relative.is_emergency_contact = false;
-
-    await repository.save(relative);
     return { message: 'Employee relative archived successfully' };
   }
 
   // ──────────────────────────────────────────────
   //  IDENTIFICATION MANAGEMENT
   // ──────────────────────────────────────────────
+
+  private identificationDocumentUrl(url: string | undefined) {
+    const normalized = this.normalizeOptionalString(url);
+    if (normalized?.startsWith(IDENTIFICATION_COPY_PATH_PREFIX)) {
+      throw new BadRequestException('Upload the identification PDF as a file.');
+    }
+    return normalized;
+  }
+
+  private async saveIdentificationCopy(
+    companyId: number,
+    employeeId: number,
+    pdf: Base64FileDto,
+  ) {
+    const file = await this.filesService.savePrivateBase64File(pdf, {
+      directorySegments: identificationCopyDirectory(companyId, employeeId),
+      fileNamePrefix: 'id-copy',
+      allowedMimeTypes: ['application/pdf'],
+      maxFileSizeBytes: HR_PRIVATE_DOCUMENT_MAX_BYTES,
+      validateFileSignature: true,
+    });
+    return file.publicPath;
+  }
+
+  private async removeIdentificationCopy(path: string) {
+    try {
+      await this.filesService.removeManagedFile(path);
+    } catch {
+      this.logger.warn('Could not clean up an identification PDF.');
+    }
+  }
+
+  async downloadIdentificationCopy(
+    companyId: number,
+    employeeId: number,
+    identificationId: number,
+    actor: AuthenticatedUser,
+    context: AuditRequestContext,
+  ) {
+    const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
+    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+    const identification =
+      await this.getEmployeeIdentificationRepository().findOneBy({
+        id: identificationId,
+        employee_id: employee.id,
+      });
+    if (
+      !identification ||
+      this.isArchivedIdentification(identification) ||
+      !isIdentificationCopyPath(
+        identification.document_url,
+        companyId,
+        employee.id,
+      )
+    ) {
+      throw new NotFoundException('Identification PDF not found.');
+    }
+    const buffer = await this.filesService.readManagedFile(
+      identification.document_url,
+    );
+    if (!buffer) throw new NotFoundException('Identification PDF not found.');
+
+    await this.securityEventsService.logBestEffort({
+      eventType: SecurityEventType.EMPLOYEE_DOCUMENT_DOWNLOADED,
+      outcome: SecurityEventOutcome.SUCCESS,
+      actor,
+      companyId,
+      targetCompanyUserId: employee.company_user_id,
+      resourceType: 'employee_identification',
+      resourceId: identification.id,
+      context,
+    });
+    return {
+      buffer,
+      fileName: `identification-${identification.id}.pdf`,
+      mimeType: 'application/pdf',
+    };
+  }
 
   async addIdentification(
     companyId: number,
@@ -5480,23 +5745,34 @@ export class EmployeesService {
       dto.identification_number,
     );
 
+    const uploadedCopy = dto.file
+      ? await this.saveIdentificationCopy(companyId, employeeId, dto.file)
+      : undefined;
     const repository = this.getEmployeeIdentificationRepository();
-    const identification = await repository.save(
-      repository.create({
-        employee_id: employee.id,
-        identification_type: dto.identification_type,
-        identification_number: dto.identification_number.trim(),
-        issued_country: this.normalizeOptionalString(dto.issued_country),
-        issue_date: dto.issue_date ?? null,
-        issuing_authority: this.normalizeOptionalString(dto.issuing_authority),
-        document_url: this.normalizeOptionalString(dto.document_url),
-        expiry_date: dto.expiry_date ?? null,
-        is_primary: dto.is_primary ?? false,
-        is_verified: false,
-        verified_at: null,
-        verified_by_company_user_id: null,
-      }),
-    );
+    const identification = await repository
+      .save(
+        repository.create({
+          employee_id: employee.id,
+          identification_type: dto.identification_type,
+          identification_number: dto.identification_number.trim(),
+          issued_country: this.normalizeOptionalString(dto.issued_country),
+          issue_date: dto.issue_date ?? null,
+          issuing_authority: this.normalizeOptionalString(
+            dto.issuing_authority,
+          ),
+          document_url:
+            uploadedCopy ?? this.identificationDocumentUrl(dto.document_url),
+          expiry_date: dto.expiry_date ?? null,
+          is_primary: dto.is_primary ?? false,
+          is_verified: false,
+          verified_at: null,
+          verified_by_company_user_id: null,
+        }),
+      )
+      .catch(async (error: unknown) => {
+        if (uploadedCopy) await this.removeIdentificationCopy(uploadedCopy);
+        throw error;
+      });
 
     await this.securityEventsService.log({
       eventType: SecurityEventType.EMPLOYEE_UPDATED,
@@ -5512,10 +5788,11 @@ export class EmployeesService {
         number_masked: this.maskAuditNumber(
           identification.identification_number,
         ),
+        has_pdf_copy: !!uploadedCopy,
       },
       context: resolveAuditContext(),
     });
-    return this.mapIdentification(identification);
+    return this.mapIdentification(identification, companyId);
   }
 
   async updateIdentification(
@@ -5528,70 +5805,222 @@ export class EmployeesService {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
-    const repository = this.getEmployeeIdentificationRepository();
-    const identification = await repository.findOne({
-      where: { id: identificationId, employee_id: employee.id },
+    const uploadedCopy = dto.file
+      ? await this.saveIdentificationCopy(companyId, employeeId, dto.file)
+      : undefined;
+    const transaction = this.dataSource.transaction(async (manager) => {
+      if (uploadedCopy || dto.document_url !== undefined) {
+        // Take the employee lock before the ID lock, as permanent deletion
+        // takes it before collecting the employee's files.
+        await manager.getRepository(Employee).findOneOrFail({
+          where: { id: employeeId, company_id: companyId },
+          lock: { mode: 'pessimistic_read' },
+        });
+      }
+      const repository = this.getEmployeeIdentificationRepository(manager);
+      const identification = await repository.findOne({
+        where: { id: identificationId, employee_id: employee.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!identification) {
+        throw new NotFoundException('Employee identification not found');
+      }
+
+      if (this.isArchivedIdentification(identification)) {
+        throw new NotFoundException(
+          'Employee identification has been archived',
+        );
+      }
+
+      const beforeIdentification = {
+        type: identification.identification_type,
+        number_masked: this.maskAuditNumber(
+          identification.identification_number,
+        ),
+        is_verified: identification.is_verified,
+      };
+      const verificationFields = [
+        'identification_type',
+        'identification_number',
+        'issued_country',
+        'issue_date',
+        'issuing_authority',
+        'document_url',
+        'expiry_date',
+      ] as const;
+      const beforeVerificationFields = verificationFields.map(
+        (field) => identification[field],
+      );
+      const previousDocumentUrl = identification.document_url;
+      await this.assertIdentifierAvailable(
+        companyId,
+        employee.id,
+        dto.identification_type ?? identification.identification_type,
+        dto.identification_number ?? identification.identification_number,
+        manager,
+      );
+
+      if (dto.identification_type !== undefined)
+        identification.identification_type = dto.identification_type;
+      if (dto.identification_number !== undefined)
+        identification.identification_number = dto.identification_number.trim();
+      if (dto.issued_country !== undefined)
+        identification.issued_country = this.normalizeOptionalString(
+          dto.issued_country,
+        );
+      if (dto.issue_date !== undefined)
+        identification.issue_date = dto.issue_date;
+      if (dto.issuing_authority !== undefined)
+        identification.issuing_authority = this.normalizeOptionalString(
+          dto.issuing_authority,
+        );
+      if (uploadedCopy) identification.document_url = uploadedCopy;
+      else if (dto.document_url !== undefined)
+        identification.document_url = this.identificationDocumentUrl(
+          dto.document_url,
+        );
+      if (dto.expiry_date !== undefined)
+        identification.expiry_date = dto.expiry_date ?? null;
+      if (dto.is_primary !== undefined)
+        identification.is_primary = dto.is_primary;
+      if (
+        identification.is_verified &&
+        verificationFields.some(
+          (field, index) =>
+            identification[field] !== beforeVerificationFields[index],
+        )
+      ) {
+        identification.is_verified = false;
+        identification.verified_at = null;
+        identification.verified_by_company_user_id = null;
+      }
+
+      const saved = await repository.save(identification);
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.EMPLOYEE_UPDATED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetCompanyUserId: employee.company_user_id,
+          resourceType: 'employee_identification',
+          resourceId: saved.id,
+          oldValues: beforeIdentification,
+          newValues: {
+            type: saved.identification_type,
+            number_masked: this.maskAuditNumber(saved.identification_number),
+            is_verified: saved.is_verified,
+            has_pdf_copy: isIdentificationCopyPath(
+              saved.document_url,
+              companyId,
+              employeeId,
+            ),
+          },
+          context: resolveAuditContext(),
+        },
+        manager,
+      );
+      return { saved, previousDocumentUrl };
     });
-
-    if (!identification) {
-      throw new NotFoundException('Employee identification not found');
-    }
-
-    if (this.isArchivedIdentification(identification)) {
-      throw new NotFoundException('Employee identification has been archived');
-    }
-
-    const beforeIdentification = {
-      type: identification.identification_type,
-      number_masked: this.maskAuditNumber(identification.identification_number),
-    };
-    await this.assertIdentifierAvailable(
-      companyId,
-      employee.id,
-      dto.identification_type ?? identification.identification_type,
-      dto.identification_number ?? identification.identification_number,
-    );
-
-    if (dto.identification_type !== undefined)
-      identification.identification_type = dto.identification_type;
-    if (dto.identification_number !== undefined)
-      identification.identification_number = dto.identification_number.trim();
-    if (dto.issued_country !== undefined)
-      identification.issued_country = this.normalizeOptionalString(
-        dto.issued_country,
-      );
-    if (dto.issue_date !== undefined)
-      identification.issue_date = dto.issue_date;
-    if (dto.issuing_authority !== undefined)
-      identification.issuing_authority = this.normalizeOptionalString(
-        dto.issuing_authority,
-      );
-    if (dto.document_url !== undefined)
-      identification.document_url = this.normalizeOptionalString(
-        dto.document_url,
-      );
-    if (dto.expiry_date !== undefined)
-      identification.expiry_date = dto.expiry_date ?? null;
-    if (dto.is_primary !== undefined)
-      identification.is_primary = dto.is_primary;
-
-    const saved = await repository.save(identification);
-    await this.securityEventsService.log({
-      eventType: SecurityEventType.EMPLOYEE_UPDATED,
-      outcome: SecurityEventOutcome.SUCCESS,
-      actor,
-      companyId,
-      targetCompanyUserId: employee.company_user_id,
-      resourceType: 'employee_identification',
-      resourceId: saved.id,
-      oldValues: beforeIdentification,
-      newValues: {
-        type: saved.identification_type,
-        number_masked: this.maskAuditNumber(saved.identification_number),
+    const { saved, previousDocumentUrl } = await transaction.catch(
+      async (error: unknown) => {
+        if (uploadedCopy) await this.removeIdentificationCopy(uploadedCopy);
+        throw error;
       },
-      context: resolveAuditContext(),
+    );
+    if (
+      previousDocumentUrl !== saved.document_url &&
+      isIdentificationCopyPath(previousDocumentUrl, companyId, employeeId)
+    ) {
+      await this.removeIdentificationCopy(previousDocumentUrl);
+    }
+    return this.mapIdentification(saved, companyId);
+  }
+
+  async verifyTaxIdentification(
+    companyId: number,
+    employeeId: number,
+    identificationId: number,
+    expectedUpdatedAt: string,
+    actor: AuthenticatedUser,
+  ) {
+    const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
+    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+
+    return this.dataSource.transaction(async (manager) => {
+      const repository = this.getEmployeeIdentificationRepository(manager);
+      const identification = await repository.findOne({
+        where: { id: identificationId, employee_id: employee.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!identification || this.isArchivedIdentification(identification)) {
+        throw new NotFoundException('Employee identification not found');
+      }
+      const permitTypes = new Set([
+        IdentificationTypeEnum.WORK_PERMIT,
+        IdentificationTypeEnum.WORK_PERMIT_EXEMPTION,
+        IdentificationTypeEnum.RESIDENCE_PERMIT,
+      ]);
+      const isPermit = permitTypes.has(identification.identification_type);
+      if (
+        !isPermit &&
+        identification.identification_type !== IdentificationTypeEnum.TAX_ID
+      )
+        throw new BadRequestException(
+          'Select an employee tax ID or permit to verify.',
+        );
+      if (
+        identification.updated_at.getTime() !== Date.parse(expectedUpdatedAt)
+      ) {
+        throw new ConflictException(
+          'The identification changed. Refresh the employee profile and review it again.',
+        );
+      }
+      if (
+        !isPermit &&
+        !taxIdentificationDigits(identification.identification_number)
+      ) {
+        throw new BadRequestException('TIN must contain 9 digits.');
+      }
+      if (
+        isPermit &&
+        (!identification.document_url ||
+          !identification.issue_date ||
+          (identification.identification_type !==
+            IdentificationTypeEnum.WORK_PERMIT_EXEMPTION &&
+            !identification.expiry_date) ||
+          (identification.expiry_date &&
+            identification.expiry_date < identification.issue_date))
+      )
+        throw new BadRequestException(
+          'Attach the permit or exemption and record its valid issue and expiry dates before verification.',
+        );
+      if (identification.is_verified)
+        return this.mapIdentification(identification, companyId);
+
+      identification.is_verified = true;
+      identification.verified_at = new Date();
+      identification.verified_by_company_user_id =
+        actor.companyMembershipId ?? null;
+      const saved = await repository.save(identification);
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.EMPLOYEE_UPDATED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetCompanyUserId: employee.company_user_id,
+          resourceType: 'employee_identification',
+          resourceId: saved.id,
+          oldValues: { is_verified: false },
+          newValues: { is_verified: true },
+          context: resolveAuditContext(),
+        },
+        manager,
+      );
+      return this.mapIdentification(saved, companyId);
     });
-    return this.mapIdentification(saved);
   }
 
   async removeIdentification(
@@ -5603,35 +6032,38 @@ export class EmployeesService {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
-    const repository = this.getEmployeeIdentificationRepository();
-    const identification = await repository.findOne({
-      where: { id: identificationId, employee_id: employee.id },
+    return this.dataSource.transaction(async (manager) => {
+      const repository = this.getEmployeeIdentificationRepository(manager);
+      const identification = await repository.findOne({
+        where: { id: identificationId, employee_id: employee.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!identification) {
+        throw new NotFoundException('Employee identification not found');
+      }
+
+      if (this.isArchivedIdentification(identification)) {
+        return {
+          message:
+            'Employee identification retained in historical records. Hard delete is disabled.',
+        };
+      }
+
+      identification.identification_number = this.buildArchivedUniqueFieldValue(
+        ARCHIVED_IDENTIFICATION_PREFIX,
+        String(identification.id),
+        identification.identification_number,
+        120,
+      );
+      identification.is_primary = false;
+      identification.is_verified = false;
+      identification.verified_at = null;
+      identification.verified_by_company_user_id = null;
+
+      await repository.save(identification);
+      return { message: 'Employee identification archived successfully' };
     });
-
-    if (!identification) {
-      throw new NotFoundException('Employee identification not found');
-    }
-
-    if (this.isArchivedIdentification(identification)) {
-      return {
-        message:
-          'Employee identification retained in historical records. Hard delete is disabled.',
-      };
-    }
-
-    identification.identification_number = this.buildArchivedUniqueFieldValue(
-      ARCHIVED_IDENTIFICATION_PREFIX,
-      String(identification.id),
-      identification.identification_number,
-      120,
-    );
-    identification.is_primary = false;
-    identification.is_verified = false;
-    identification.verified_at = null;
-    identification.verified_by_company_user_id = null;
-
-    await repository.save(identification);
-    return { message: 'Employee identification archived successfully' };
   }
 
   // ──────────────────────────────────────────────
@@ -5702,82 +6134,159 @@ export class EmployeesService {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
-    const repository = this.getEmployeeBankAccountRepository();
-    const bankAccount = await repository.findOne({
-      where: { id: bankAccountId, employee_id: employee.id },
+    return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const repository = this.getEmployeeBankAccountRepository(manager);
+      const bankAccount = await repository.findOne({
+        where: { id: bankAccountId, employee_id: employee.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!bankAccount) {
+        throw new NotFoundException('Employee bank account not found');
+      }
+
+      if (this.isArchivedBankAccount(bankAccount)) {
+        throw new NotFoundException('Employee bank account has been archived');
+      }
+
+      const beforeBankAccount = this.bankAuditSnapshot(bankAccount);
+      const routingDetails = (account: EmployeeBankAccount) => [
+        account.bank_name,
+        account.account_name,
+        account.account_number,
+        account.branch_name,
+        account.bank_code,
+        account.bank_branch_code,
+        account.account_currency,
+        account.account_type,
+        account.swift_code,
+        account.mobile_money_provider,
+      ];
+      const previousRouting = routingDetails(bankAccount);
+
+      if (dto.bank_name !== undefined)
+        bankAccount.bank_name = this.normalizeOptionalString(dto.bank_name);
+      if (dto.account_name !== undefined)
+        bankAccount.account_name = this.normalizeOptionalString(
+          dto.account_name,
+        );
+      if (
+        dto.account_number !== undefined &&
+        // The API returns masked numbers; a masked value sent back unchanged
+        // must not overwrite the real account number.
+        !looksMasked(dto.account_number) &&
+        dto.account_number.trim() !== bankAccount.account_number
+      ) {
+        bankAccount.account_number = dto.account_number.trim();
+      }
+      if (dto.branch_name !== undefined)
+        bankAccount.branch_name = this.normalizeOptionalString(dto.branch_name);
+      if (dto.bank_code !== undefined)
+        bankAccount.bank_code =
+          this.normalizeOptionalString(dto.bank_code)?.toUpperCase() ?? null;
+      if (dto.bank_branch_code !== undefined)
+        bankAccount.bank_branch_code = this.normalizeOptionalString(
+          dto.bank_branch_code,
+        );
+      if (dto.account_currency !== undefined)
+        bankAccount.account_currency =
+          this.normalizeOptionalString(dto.account_currency)?.toUpperCase() ??
+          'TZS';
+      if (dto.account_type !== undefined)
+        bankAccount.account_type = this.normalizeOptionalString(
+          dto.account_type,
+        );
+      if (dto.swift_code !== undefined)
+        bankAccount.swift_code = this.normalizeOptionalString(dto.swift_code);
+      if (dto.mobile_money_provider !== undefined)
+        bankAccount.mobile_money_provider = this.normalizeOptionalString(
+          dto.mobile_money_provider,
+        );
+      if (dto.effective_from !== undefined)
+        bankAccount.effective_from = this.normalizeOptionalString(
+          dto.effective_from,
+        );
+      if (dto.effective_to !== undefined)
+        bankAccount.effective_to = this.normalizeOptionalString(
+          dto.effective_to,
+        );
+      if (dto.is_primary !== undefined) bankAccount.is_primary = dto.is_primary;
+
+      if (
+        bankAccount.effective_from &&
+        bankAccount.effective_to &&
+        bankAccount.effective_to < bankAccount.effective_from
+      )
+        throw new BadRequestException(
+          'The bank account end date must be on or after its start date.',
+        );
+      if (
+        routingDetails(bankAccount).some(
+          (value, index) => value !== previousRouting[index],
+        )
+      ) {
+        bankAccount.verification_status = 'PENDING';
+        bankAccount.verified_at = null;
+        bankAccount.verified_by_company_user_id = null;
+        bankAccount.created_by_company_user_id =
+          actor.companyMembershipId ?? null;
+      }
+      if (
+        bankAccount.is_primary &&
+        (dto.is_primary ||
+          dto.account_currency !== undefined ||
+          dto.effective_from !== undefined ||
+          dto.effective_to !== undefined)
+      ) {
+        const otherAccounts = await repository.find({
+          where: {
+            employee_id: employee.id,
+            is_primary: true,
+            account_currency: bankAccount.account_currency,
+          },
+          select: [
+            'id',
+            'effective_from',
+            'effective_to',
+            'verification_status',
+          ],
+        });
+        if (
+          otherAccounts.some(
+            (other) =>
+              other.id !== bankAccount.id &&
+              other.verification_status !== ARCHIVED_BANK_ACCOUNT_STATUS &&
+              (!bankAccount.effective_to ||
+                !other.effective_from ||
+                other.effective_from <= bankAccount.effective_to) &&
+              (!other.effective_to ||
+                !bankAccount.effective_from ||
+                bankAccount.effective_from <= other.effective_to),
+          )
+        )
+          throw new ConflictException(
+            'End or clear the other preferred bank account for this currency before changing the preference.',
+          );
+      }
+      const saved = await repository.save(bankAccount);
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.EMPLOYEE_UPDATED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetCompanyUserId: employee.company_user_id,
+          resourceType: 'employee_bank_account',
+          resourceId: saved.id,
+          oldValues: beforeBankAccount,
+          newValues: this.bankAuditSnapshot(saved),
+          context: resolveAuditContext(),
+        },
+        manager,
+      );
+      return this.mapBankAccount(saved);
     });
-
-    if (!bankAccount) {
-      throw new NotFoundException('Employee bank account not found');
-    }
-
-    if (this.isArchivedBankAccount(bankAccount)) {
-      throw new NotFoundException('Employee bank account has been archived');
-    }
-
-    const beforeBankAccount = this.bankAuditSnapshot(bankAccount);
-
-    if (dto.bank_name !== undefined)
-      bankAccount.bank_name = this.normalizeOptionalString(dto.bank_name);
-    if (dto.account_name !== undefined)
-      bankAccount.account_name = this.normalizeOptionalString(dto.account_name);
-    if (
-      dto.account_number !== undefined &&
-      // The API returns masked numbers; a masked value sent back unchanged
-      // must not overwrite the real account number.
-      !looksMasked(dto.account_number) &&
-      dto.account_number.trim() !== bankAccount.account_number
-    ) {
-      bankAccount.account_number = dto.account_number.trim();
-      bankAccount.verification_status = 'PENDING';
-      bankAccount.verified_at = null;
-      bankAccount.verified_by_company_user_id = null;
-      bankAccount.created_by_company_user_id =
-        actor.companyMembershipId ?? null;
-    }
-    if (dto.branch_name !== undefined)
-      bankAccount.branch_name = this.normalizeOptionalString(dto.branch_name);
-    if (dto.bank_code !== undefined)
-      bankAccount.bank_code =
-        this.normalizeOptionalString(dto.bank_code)?.toUpperCase() ?? null;
-    if (dto.bank_branch_code !== undefined)
-      bankAccount.bank_branch_code = this.normalizeOptionalString(
-        dto.bank_branch_code,
-      );
-    if (dto.account_currency !== undefined)
-      bankAccount.account_currency =
-        this.normalizeOptionalString(dto.account_currency)?.toUpperCase() ??
-        'TZS';
-    if (dto.account_type !== undefined)
-      bankAccount.account_type = this.normalizeOptionalString(dto.account_type);
-    if (dto.swift_code !== undefined)
-      bankAccount.swift_code = this.normalizeOptionalString(dto.swift_code);
-    if (dto.mobile_money_provider !== undefined)
-      bankAccount.mobile_money_provider = this.normalizeOptionalString(
-        dto.mobile_money_provider,
-      );
-    if (dto.effective_from !== undefined)
-      bankAccount.effective_from = this.normalizeOptionalString(
-        dto.effective_from,
-      );
-    if (dto.effective_to !== undefined)
-      bankAccount.effective_to = this.normalizeOptionalString(dto.effective_to);
-    if (dto.is_primary !== undefined) bankAccount.is_primary = dto.is_primary;
-
-    const saved = await repository.save(bankAccount);
-    await this.securityEventsService.log({
-      eventType: SecurityEventType.EMPLOYEE_UPDATED,
-      outcome: SecurityEventOutcome.SUCCESS,
-      actor,
-      companyId,
-      targetCompanyUserId: employee.company_user_id,
-      resourceType: 'employee_bank_account',
-      resourceId: saved.id,
-      oldValues: beforeBankAccount,
-      newValues: this.bankAuditSnapshot(saved),
-      context: resolveAuditContext(),
-    });
-    return this.mapBankAccount(saved);
   }
 
   async verifyBankAccount(
@@ -5788,39 +6297,51 @@ export class EmployeesService {
   ) {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-    const repository = this.getEmployeeBankAccountRepository();
-    const account = await repository.findOne({
-      where: { id: bankAccountId, employee_id: employee.id },
-    });
-    if (!account || this.isArchivedBankAccount(account)) {
-      throw new NotFoundException('Employee bank account not found');
-    }
-    if (account.created_by_company_user_id === actor.companyMembershipId) {
-      throw new ForbiddenException(
-        'A different user must verify the bank account',
+    return this.dataSource.transaction(async (manager) => {
+      await lockPayrollLifecycle(manager, companyId);
+      const repository = this.getEmployeeBankAccountRepository(manager);
+      const account = await repository.findOne({
+        where: { id: bankAccountId, employee_id: employee.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!account || this.isArchivedBankAccount(account)) {
+        throw new NotFoundException('Employee bank account not found');
+      }
+      if (
+        account.created_by_company_user_id === actor.companyMembershipId &&
+        !hasHrRole(actor)
+      ) {
+        throw new ForbiddenException(
+          'A different user must verify the bank account',
+        );
+      }
+      if (account.verification_status !== 'PENDING') {
+        throw new ConflictException(
+          'Only pending bank accounts can be verified',
+        );
+      }
+      const beforeBankAccount = this.bankAuditSnapshot(account);
+      account.verification_status = 'VERIFIED';
+      account.verified_at = new Date();
+      account.verified_by_company_user_id = actor.companyMembershipId ?? null;
+      const saved = await repository.save(account);
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.EMPLOYEE_UPDATED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetCompanyUserId: employee.company_user_id,
+          resourceType: 'employee_bank_account',
+          resourceId: saved.id,
+          oldValues: beforeBankAccount,
+          newValues: this.bankAuditSnapshot(saved),
+          context: resolveAuditContext(),
+        },
+        manager,
       );
-    }
-    if (account.verification_status !== 'PENDING') {
-      throw new ConflictException('Only pending bank accounts can be verified');
-    }
-    const beforeBankAccount = this.bankAuditSnapshot(account);
-    account.verification_status = 'VERIFIED';
-    account.verified_at = new Date();
-    account.verified_by_company_user_id = actor.companyMembershipId ?? null;
-    const saved = await repository.save(account);
-    await this.securityEventsService.log({
-      eventType: SecurityEventType.EMPLOYEE_UPDATED,
-      outcome: SecurityEventOutcome.SUCCESS,
-      actor,
-      companyId,
-      targetCompanyUserId: employee.company_user_id,
-      resourceType: 'employee_bank_account',
-      resourceId: saved.id,
-      oldValues: beforeBankAccount,
-      newValues: this.bankAuditSnapshot(saved),
-      context: resolveAuditContext(),
+      return this.mapBankAccount(saved);
     });
-    return this.mapBankAccount(saved);
   }
 
   async removeBankAccount(

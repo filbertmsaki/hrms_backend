@@ -385,6 +385,10 @@ export class CreateDailyActivityEntryDto {
   kpi_assignment_id?: number | null;
 
   @IsOptional()
+  @IsObject()
+  kpi_measurement?: Record<string, number> | null;
+
+  @IsOptional()
   @IsString()
   @MaxLength(150)
   project_reference?: string;

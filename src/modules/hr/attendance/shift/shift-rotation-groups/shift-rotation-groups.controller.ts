@@ -6,7 +6,6 @@ import {
   Param,
   ParseIntPipe,
   Patch,
-  Post,
   Query,
   Req,
   UseGuards,
@@ -19,14 +18,12 @@ import { PermissionsGuard } from '../../../../../common/guards/permissions.guard
 import { TenantGuard } from '../../../../../common/guards/tenant.guard';
 import { AuthenticatedUser } from '../../../../../common/interfaces/authenticated-user.interface';
 import {
-  ApiCreateOperation,
   ApiDeleteOperation,
   ApiGetOneOperation,
   ApiListOperation,
   ApiUpdateOperation,
 } from '../../../../../docs/swagger-decorators';
 import { ShiftRotationGroupsService } from './shift-rotation-groups.service';
-import { CreateShiftRotationGroupDto } from './dtos/create-shift-rotation-group.dto';
 import { UpdateShiftRotationGroupDto } from './dtos/update-shift-rotation-group.dto';
 import { ShiftRotationGroupQueryDto } from './dtos/shift-rotation-group-query.dto';
 
@@ -39,17 +36,7 @@ export class ShiftRotationGroupsController {
     private readonly shiftRotationGroupsService: ShiftRotationGroupsService,
   ) {}
 
-  @Post()
-  @UseGuards(PermissionsGuard)
-  @Permissions('shift_rotation_groups:create')
-  @ApiCreateOperation('Shift Rotation Group', 'Create shift rotation group')
-  create(
-    @Req() req: ExpressRequest & { user: AuthenticatedUser },
-    @Body() dto: CreateShiftRotationGroupDto,
-  ) {
-    return this.shiftRotationGroupsService.create(req.user.companyId!, dto);
-  }
-
+  // New rotations are set up as the cycle of a Rotational work schedule.
   @Get()
   @UseGuards(PermissionsGuard)
   @Permissions('shift_rotation_groups:read')

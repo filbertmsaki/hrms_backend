@@ -1,6 +1,9 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsEnum,
   IsInt,
@@ -8,10 +11,25 @@ import {
   IsOptional,
   IsString,
   MaxLength,
+  Max,
   Min,
+  ValidateIf,
+  ValidateNested,
 } from 'class-validator';
 import { ShiftStatusEnum } from '../enums/shift-status.enum';
 import { ShiftTypeEnum } from '../enums/shift-type.enum';
+
+class ShiftWorkingIntervalDto {
+  @IsInt()
+  @Min(0)
+  @Max(2878)
+  startMinute: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(2879)
+  endMinute: number;
+}
 
 export class CreateShiftDto {
   @Type(() => Number)
@@ -41,14 +59,26 @@ export class CreateShiftDto {
   @IsEnum(ShiftTypeEnum)
   shift_type: ShiftTypeEnum;
 
+  @ApiPropertyOptional({ type: [ShiftWorkingIntervalDto], nullable: true })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(12)
+  @ValidateNested({ each: true })
+  @Type(() => ShiftWorkingIntervalDto)
+  working_intervals?: ShiftWorkingIntervalDto[] | null;
+
+  @ValidateIf((dto: CreateShiftDto) => !dto.working_intervals)
   @IsString()
   @MaxLength(8)
   start_time: string;
 
+  @ValidateIf((dto: CreateShiftDto) => !dto.working_intervals)
   @IsString()
   @MaxLength(8)
   end_time: string;
 
+  @ValidateIf((dto: CreateShiftDto) => !dto.working_intervals)
   @Type(() => Number)
   @IsInt()
   @Min(0)
@@ -64,11 +94,43 @@ export class CreateShiftDto {
   @Min(0)
   half_day_minutes: number;
 
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(720)
+  check_in_before_minutes?: number | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(720)
+  check_in_after_minutes?: number | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(720)
+  check_out_before_minutes?: number | null;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(720)
+  check_out_after_minutes?: number | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Leave empty to use the attendance policy.',
+  })
   @Type(() => Number)
   @IsInt()
   @Min(0)
   @IsOptional()
-  grace_in_minutes?: number;
+  grace_in_minutes?: number | null;
 
   @Type(() => Number)
   @IsInt()
@@ -76,23 +138,35 @@ export class CreateShiftDto {
   @IsOptional()
   grace_out_minutes?: number;
 
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Leave empty to use the attendance policy.',
+  })
   @Type(() => Number)
   @IsInt()
   @Min(0)
   @IsOptional()
-  late_after_minutes?: number;
+  late_after_minutes?: number | null;
 
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Leave empty to use the attendance policy.',
+  })
   @Type(() => Number)
   @IsInt()
   @Min(0)
   @IsOptional()
-  half_day_after_minutes?: number;
+  half_day_after_minutes?: number | null;
 
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Leave empty to use the attendance policy.',
+  })
   @Type(() => Number)
   @IsInt()
   @Min(0)
   @IsOptional()
-  absent_after_minutes?: number;
+  absent_after_minutes?: number | null;
 
   @Type(() => Number)
   @IsInt()
@@ -112,23 +186,34 @@ export class CreateShiftDto {
   @IsOptional()
   crosses_midnight?: boolean;
 
-  @ApiPropertyOptional({ default: false })
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Leave empty to use the attendance policy.',
+  })
   @Type(() => Boolean)
   @IsBoolean()
   @IsOptional()
-  allow_overtime?: boolean;
+  allow_overtime?: boolean | null;
 
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Leave empty to use the attendance policy.',
+  })
   @Type(() => Number)
   @IsInt()
   @Min(0)
   @IsOptional()
-  max_overtime_minutes?: number;
+  max_overtime_minutes?: number | null;
 
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Leave empty to use the attendance policy.',
+  })
   @Type(() => Number)
   @IsInt()
   @Min(0)
   @IsOptional()
-  overtime_start_after_minutes?: number;
+  overtime_start_after_minutes?: number | null;
 
   @ApiPropertyOptional({ default: 1 })
   @Type(() => Number)
@@ -169,17 +254,23 @@ export class CreateShiftDto {
   @IsOptional()
   requires_checkout?: boolean;
 
-  @ApiPropertyOptional({ default: true })
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Leave empty to use the attendance policy.',
+  })
   @Type(() => Boolean)
   @IsBoolean()
   @IsOptional()
-  allow_early_checkin?: boolean;
+  allow_early_checkin?: boolean | null;
 
-  @ApiPropertyOptional({ default: true })
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Leave empty to use the attendance policy.',
+  })
   @Type(() => Boolean)
   @IsBoolean()
   @IsOptional()
-  allow_late_checkout?: boolean;
+  allow_late_checkout?: boolean | null;
 
   @ApiPropertyOptional({ default: false })
   @Type(() => Boolean)
@@ -187,11 +278,14 @@ export class CreateShiftDto {
   @IsOptional()
   allow_multiple_checkin?: boolean;
 
-  @ApiPropertyOptional({ default: true })
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Leave empty to use the attendance policy.',
+  })
   @Type(() => Boolean)
   @IsBoolean()
   @IsOptional()
-  auto_mark_absent?: boolean;
+  auto_mark_absent?: boolean | null;
 
   @ApiPropertyOptional({ default: true })
   @Type(() => Boolean)

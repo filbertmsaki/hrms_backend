@@ -13,6 +13,15 @@ const ledger = KPI_RELEASE_MIGRATIONS.map(([timestamp, name]) => ({
 }));
 
 describe('KPI UAT read-only migration preflight', () => {
+  it('allows a fresh public schema only when all reviewed migrations are discoverable', () => {
+    expect(assessKpiUatMigrationState({ discovered, schemaEmpty: true })).toBe(
+      'fresh',
+    );
+    expect(() =>
+      assessKpiUatMigrationState({ discovered: [], schemaEmpty: true }),
+    ).toThrow('normal TypeORM discovery');
+  });
+
   it('allows a reviewed first upgrade only when release objects are absent', () => {
     expect(
       assessKpiUatMigrationState({

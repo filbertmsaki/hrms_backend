@@ -8,6 +8,7 @@ import {
   ManyToOne,
   OneToMany,
   PrimaryGeneratedColumn,
+  Unique,
   UpdateDateColumn,
 } from 'typeorm';
 import { Company } from '../../../../../companies/entities/company.entity';
@@ -21,6 +22,7 @@ import { TimetableRotation } from '../../timetable-rotations/entities/timetable-
 import { TimetableHolidayRule } from '../../timetable-holiday-rules/entities/timetable-holiday-rule.entity';
 
 @Entity('timetables')
+@Unique('timetable_company_identity', ['companyId', 'id'])
 @Index('IDX_timetables_company_id', ['companyId'])
 @Index('IDX_timetables_branch_id', ['branchId'])
 @Index('IDX_timetables_status', ['status'])
@@ -59,26 +61,31 @@ export class Timetable {
   @Column({ name: 'is_default', type: 'boolean', default: false })
   isDefault: boolean;
 
-  @Column({ name: 'late_after_minutes', type: 'int', default: 0 })
-  lateAfterMinutes: number;
+  // Empty attendance rules use the attendance policy; a value overrides it.
+  @Column({ name: 'late_after_minutes', type: 'int', nullable: true })
+  lateAfterMinutes: number | null;
 
-  @Column({ name: 'half_day_after_minutes', type: 'int', default: 0 })
-  halfDayAfterMinutes: number;
+  @Column({ name: 'half_day_after_minutes', type: 'int', nullable: true })
+  halfDayAfterMinutes: number | null;
 
-  @Column({ name: 'absent_after_minutes', type: 'int', default: 0 })
-  absentAfterMinutes: number;
+  @Column({ name: 'absent_after_minutes', type: 'int', nullable: true })
+  absentAfterMinutes: number | null;
 
-  @Column({ name: 'allow_early_checkin', type: 'boolean', default: true })
-  allowEarlyCheckin: boolean;
+  @Column({ name: 'allow_early_checkin', type: 'boolean', nullable: true })
+  allowEarlyCheckin: boolean | null;
 
-  @Column({ name: 'allow_late_checkout', type: 'boolean', default: true })
-  allowLateCheckout: boolean;
+  @Column({ name: 'allow_late_checkout', type: 'boolean', nullable: true })
+  allowLateCheckout: boolean | null;
 
-  @Column({ name: 'auto_absent_if_no_checkin', type: 'boolean', default: true })
-  autoAbsentIfNoCheckin: boolean;
+  @Column({
+    name: 'auto_absent_if_no_checkin',
+    type: 'boolean',
+    nullable: true,
+  })
+  autoAbsentIfNoCheckin: boolean | null;
 
-  @Column({ name: 'max_overtime_minutes', type: 'int', default: 0 })
-  maxOvertimeMinutes: number;
+  @Column({ name: 'max_overtime_minutes', type: 'int', nullable: true })
+  maxOvertimeMinutes: number | null;
 
   @Column({
     name: 'status',

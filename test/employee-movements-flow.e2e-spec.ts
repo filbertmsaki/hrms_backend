@@ -250,6 +250,54 @@ describe('Employee movement endpoints (e2e)', () => {
     );
   });
 
+  it('requires the salary override permission on the HR approval endpoint', async () => {
+    currentUser.permissions = ['employee_movements:approve'];
+    await request(app.getHttpServer() as App)
+      .post('/employee-movements/88/approve-salary-primary-override')
+      .send({ comments: 'Reviewed by HR.' })
+      .expect(403);
+    expect(movementsService.approve).not.toHaveBeenCalled();
+
+    currentUser.permissions = ['employee_movements:salary-primary-override'];
+    await request(app.getHttpServer() as App)
+      .post('/employee-movements/88/approve-salary-primary-override')
+      .send({ comments: 'Reviewed by HR.' })
+      .expect(201);
+    expect(movementsService.approve).toHaveBeenCalledWith(
+      expect.objectContaining({ companyId: 10, companyMembershipId: 44 }),
+      88,
+      expect.objectContaining({ comments: 'Reviewed by HR.' }),
+      'HR_OVERRIDE',
+    );
+
+    await request(app.getHttpServer() as App)
+      .post('/employee-movements/88/approve')
+      .send({})
+      .expect(403);
+    expect(movementsService.approve).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires the full override grant to approve all remaining salary steps', async () => {
+    currentUser.permissions = ['employee_movements:salary-primary-override'];
+    await request(app.getHttpServer() as App)
+      .post('/employee-movements/88/approve-salary-override')
+      .send({})
+      .expect(403);
+    expect(movementsService.approve).not.toHaveBeenCalled();
+
+    currentUser.permissions = ['employee_movements:salary-approval-override'];
+    await request(app.getHttpServer() as App)
+      .post('/employee-movements/88/approve-salary-override')
+      .send({ comments: 'Approved by HR.' })
+      .expect(201);
+    expect(movementsService.approve).toHaveBeenCalledWith(
+      expect.objectContaining({ companyId: 10, companyMembershipId: 44 }),
+      88,
+      expect.objectContaining({ comments: 'Approved by HR.' }),
+      'HR_FINAL_OVERRIDE',
+    );
+  });
+
   it('routes approval, application, letters, and operation retry actions', async () => {
     currentUser = {
       ...currentUser,

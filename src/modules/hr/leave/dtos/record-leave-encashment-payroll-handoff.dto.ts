@@ -1,6 +1,7 @@
 import { Transform, TransformFnParams } from 'class-transformer';
 import {
   IsDateString,
+  IsInt,
   IsNotEmpty,
   IsNumber,
   IsOptional,
@@ -15,6 +16,10 @@ function trimReference(value: unknown): unknown {
 }
 
 export class RecordLeaveEncashmentPayrollHandoffDto {
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  payroll_period_id?: number;
   /** Optional; defaults to LEAVE-ENCASHMENT-<encashment id>. */
   @Transform(({ value }: TransformFnParams) => trimReference(value))
   @IsOptional()
@@ -24,10 +29,10 @@ export class RecordLeaveEncashmentPayrollHandoffDto {
 
   /** Free text naming the payroll period HR hands the amount to. */
   @Transform(({ value }: TransformFnParams) => trimReference(value))
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
   @MaxLength(30)
-  payroll_period_code: string;
+  payroll_period_code?: string;
 
   /** Defaults to the currency of the calculated amount. */
   @Transform(({ value }: TransformFnParams) => trimReference(value))

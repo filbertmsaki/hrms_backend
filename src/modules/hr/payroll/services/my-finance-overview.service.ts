@@ -12,14 +12,19 @@ import {
 } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { EmployeePayrollEnrollment } from '../entities/employee-payroll-enrollment.entities';
 import type { FinanceSalaryLine } from '../entities/published-payslip.entity';
-import { SalaryComponent } from '../entities/salary-component.entity';
 import { EmployeePayrollEnrollmentStatusEnum } from '../payroll.enums';
 import { EnrollmentReadinessService } from './enrollment-readiness.service';
 import { PayrollMoney } from './payroll-money.util';
 import { payrollBusinessDate } from './payroll-setup.helpers';
-import { PublishedPayslipService } from './published-payslip.service';
+import { earningsRounding, payrollYear } from './payroll-period-settings';
+import { PayrollSettings } from '../entities/payroll-settings.entity';
+import {
+  employeePayslipLines,
+  PublishedPayslipService,
+} from './published-payslip.service';
 import { buildSalaryBreakdown } from './salary-breakdown';
 import { SalaryStructureResolver } from './salary-structures.service';
+import { getYtd, openingBalanceV2 } from '../opening-balances/payroll-ytd';
 
 const approvedStatuses = [
   EmployeeCompensationVersionStatusEnum.ACTIVE,
@@ -63,9 +68,11 @@ function payrollLine(
   label: string,
   amount: string,
   kind: string,
+  nonCash?: true,
 ): FinanceSalaryLine {
-  const category =
-    kind === 'EMPLOYER_CONTRIBUTION'
+  const category = nonCash
+    ? 'NON_CASH_BENEFIT'
+    : kind === 'EMPLOYER_CONTRIBUTION'
       ? 'EMPLOYER_CONTRIBUTION'
       : (estimateCategories[code] ??
         (kind === 'EARNING' ? 'OTHER_EARNING' : 'OTHER_DEDUCTION'));
@@ -113,11 +120,32 @@ export class MyFinanceOverviewService {
     companyId: number,
     employeeId: number,
     requestedYear?: number | string,
+    basis: 'calendar' | 'financial' = 'calendar',
   ) {
     const today = payrollBusinessDate();
-    const year = Number(requestedYear ?? today.slice(0, 4));
-    const [statements, compensation] = await Promise.all([
-      this.payslips.historyForEmployee(companyId, employeeId, year),
+    const settings =
+      basis === 'financial'
+        ? await this.dataSource
+            .getRepository(PayrollSettings)
+            .findOneBy({ companyId })
+        : null;
+    const month = settings?.financialYearStartMonth ?? 1;
+    const year =
+      requestedYear === undefined
+        ? payrollYear(today, month).year
+        : Number(requestedYear);
+    const window = payrollYear(
+      `${year}-${String(month).padStart(2, '0')}-01`,
+      month,
+    );
+    const enabled = await openingBalanceV2(this.dataSource, companyId);
+    const [statements, compensation, opening, totals] = await Promise.all([
+      this.payslips.employeeHistory(
+        companyId,
+        employeeId,
+        window.from,
+        window.to,
+      ),
       this.dataSource
         .getRepository(EmployeeCompensationVersion)
         .createQueryBuilder('compensation')
@@ -135,16 +163,55 @@ export class MyFinanceOverviewService {
           approvedStatuses,
         })
         .andWhere('compensation.effectiveFrom BETWEEN :first AND :last', {
-          first: `${year}-01-01`,
-          last: `${year}-12-31` < today ? `${year}-12-31` : today,
+          first: window.from,
+          last: window.to < today ? window.to : today,
         })
         .orderBy('compensation.effectiveFrom', 'DESC')
         .addOrderBy('compensation.id', 'DESC')
         .getMany(),
+      enabled
+        ? []
+        : this.dataSource.query<
+            {
+              currency: string;
+              entries: number;
+              gross: string;
+              net: string;
+              deductions: string;
+              employerContributions: string;
+            }[]
+          >(
+            `
+        SELECT currency,COUNT(*)::int AS entries,SUM(gross)::text AS gross,
+          SUM(net)::text AS net,SUM(deductions)::text AS deductions,
+          SUM(employer_contributions)::text AS "employerContributions"
+        FROM ob_reported_payroll_totals
+        WHERE (company_id,employee_id)=($1,$2) AND posted AND source_on BETWEEN $3 AND $4
+        GROUP BY currency ORDER BY currency`,
+            [
+              companyId,
+              employeeId,
+              window.from,
+              window.to < today ? window.to : today,
+            ],
+          ),
+      enabled
+        ? getYtd(
+            this.dataSource,
+            companyId,
+            employeeId,
+            year,
+            window.to < today ? window.to : today,
+            { from: window.from },
+          )
+        : undefined,
     ]);
     return {
       year,
       statements,
+      ...(opening.length > 0 && { opening }),
+      ...(totals && { totals }),
+      ...(basis === 'financial' && { from: window.from, to: window.to }),
       adjustments: compensation.map((row) => ({
         effectiveFrom: row.effectiveFrom,
         basicSalary: row.baseSalary,
@@ -213,14 +280,6 @@ export class MyFinanceOverviewService {
       );
       if (validation.ready && validation.firstPeriod && validation.preview) {
         const { preview } = validation;
-        const hidden = preview.lines.length
-          ? await manager.getRepository(SalaryComponent).findBy({
-              companyId,
-              code: In(preview.lines.map((line) => line.code)),
-              showOnPayslip: false,
-            })
-          : [];
-        const hiddenCodes = new Set(hidden.map((row) => row.code));
         return {
           ...estimate,
           grossSalary: preview.grossPay,
@@ -231,11 +290,18 @@ export class MyFinanceOverviewService {
               .filter((line) => line.category === 'EMPLOYER_CONTRIBUTION')
               .map((line) => line.amount),
           ),
-          lines: preview.lines
-            .filter((line) => !hiddenCodes.has(line.code))
-            .map((line) =>
-              payrollLine(line.code, line.name, line.amount, line.category),
-            ),
+          lines: employeePayslipLines(
+            preview.lines.map((line) => ({
+              ...payrollLine(
+                line.code,
+                line.name,
+                line.amount,
+                line.category,
+                line.nonCash,
+              ),
+              hiddenOnPayslip: line.hiddenOnPayslip,
+            })),
+          ),
         };
       }
     }
@@ -253,22 +319,27 @@ export class MyFinanceOverviewService {
       lines: resolved.lines,
       baseSalary: compensation.baseSalary,
       overrides: compensation.componentOverrides,
+      earningRounding: earningsRounding(
+        await manager.getRepository(PayrollSettings).findOneBy({ companyId }),
+      ),
       statutorySchemes: [],
       statutoryContext: { memberships: [], loanBeneficiary: false },
     });
     return {
       ...estimate,
       grossSalary: breakdown.earnings.length ? breakdown.gross_pay : null,
-      lines: breakdown.earnings
-        .filter((line) => line.show_on_payslip)
-        .map((line) =>
-          payrollLine(
+      lines: employeePayslipLines(
+        breakdown.earnings.map((line) => ({
+          ...payrollLine(
             line.component_code,
             line.component_name,
             line.amount,
             line.category,
+            line.non_cash,
           ),
-        ),
+          ...(!line.show_on_payslip ? { hiddenOnPayslip: true as const } : {}),
+        })),
+      ),
     };
   }
 }

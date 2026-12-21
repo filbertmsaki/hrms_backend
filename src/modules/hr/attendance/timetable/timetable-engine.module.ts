@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { HrSharedModule } from '../../shared/hr-shared.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Branch } from '../../branches/entities/branch.entity';
 import { Employee } from '../../employees/entities/employee.entity';
@@ -30,9 +31,11 @@ import { TimetableHolidayRulesService } from './timetable-holiday-rules/timetabl
 import { AttendanceAssignmentDomainService } from '../shared/attendance-assignment-domain.service';
 import { AttendanceScheduleAuditLog } from '../schedules/entities/attendance-schedule-audit-log.entity';
 import { AttendanceScheduleAuditService } from '../schedules/attendance-schedule-audit.service';
+import { WorkforceConfigurationVersionsService } from '../processing/workforce-configuration-versions.service';
 
 @Module({
   imports: [
+    HrSharedModule,
     TypeOrmModule.forFeature([
       Branch,
       Employee,
@@ -60,6 +63,7 @@ import { AttendanceScheduleAuditService } from '../schedules/attendance-schedule
     TimetableHolidayRulesController,
   ],
   providers: [
+    WorkforceConfigurationVersionsService,
     TimetablesService,
     TimetableDaysService,
     TimetableDayShiftOptionsService,

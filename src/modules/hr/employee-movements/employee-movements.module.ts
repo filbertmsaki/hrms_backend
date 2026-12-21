@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Employee } from '../employees/entities/employee.entity';
+import { EmployeesModule } from '../employees/employees.module';
 import { EmployeeBranchAssignment } from '../employees/entities/employee-branch-assignment.entity';
 import { EmployeeDepartmentAssignmentHistory } from '../employees/entities/employee-department-assignment-history.entity';
 import { EmployeeDepartment } from '../employees/entities/employee-department.entity';
@@ -14,7 +15,11 @@ import { Position } from '../positions/entities/position.entity';
 import { EmployeeGrade } from '../grades/entities/employee-grade.entity';
 import { CostCenter } from '../cost-centers/entities/cost-center.entity';
 import { HrSharedModule } from '../shared/hr-shared.module';
+import { HrDocumentsModule } from '../documents/hr-documents.module';
+import { PayrollModule } from '../payroll/payroll.module';
+import { LeaveModule } from '../leave/leave.module';
 import { FilesModule } from '../../files/files.module';
+import { CompaniesModule } from '../../companies/companies.module';
 import { EmploymentHistoryModule } from '../employment-history/employment-history.module';
 import { MovementPolicy } from './entities/movement-policy.entity';
 import { ActionInboxModule } from '../action-inbox/action-inbox.module';
@@ -27,9 +32,12 @@ import { EmployeeCompensationVersion } from './entities/employee-compensation-ve
 import { EmployeeMovementOperation } from './entities/employee-movement-operation.entity';
 import { ProbationCase } from '../probation/entities/probation-case.entity';
 import { EmployeeMovementsController } from './employee-movements.controller';
+import { IntercompanyEmploymentController } from './intercompany-employment.controller';
+import { IntercompanyEmploymentService } from './intercompany-employment.service';
 import { EmployeeMovementsService } from './employee-movements.service';
 import { EmployeeMovementLetterService } from './services/employee-movement-letter.service';
 import { EmployeeMovementSchedulerService } from './services/employee-movement-scheduler.service';
+import { SalaryProgressionScheduleService } from './services/salary-progression-schedule.service';
 
 @Module({
   imports: [
@@ -57,15 +65,22 @@ import { EmployeeMovementSchedulerService } from './services/employee-movement-s
       CostCenter,
     ]),
     HrSharedModule,
+    HrDocumentsModule,
+    PayrollModule,
+    LeaveModule,
     EmploymentHistoryModule,
     FilesModule,
+    CompaniesModule,
+    EmployeesModule,
     ActionInboxModule,
   ],
-  controllers: [EmployeeMovementsController],
+  controllers: [EmployeeMovementsController, IntercompanyEmploymentController],
   providers: [
     EmployeeMovementsService,
+    IntercompanyEmploymentService,
     EmployeeMovementLetterService,
     EmployeeMovementSchedulerService,
+    SalaryProgressionScheduleService,
     PostgresAdvisoryLockService,
   ],
   exports: [EmployeeMovementsService, TypeOrmModule],

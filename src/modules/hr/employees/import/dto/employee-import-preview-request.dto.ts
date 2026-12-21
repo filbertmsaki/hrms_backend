@@ -9,18 +9,12 @@ import {
 } from 'class-validator';
 import { EmployeeImportActivationModeEnum } from '../enums/employee-import-activation-mode.enum';
 import { EmployeeImportModeEnum } from '../enums/employee-import-mode.enum';
-import { EmployeeImportNumberModeEnum } from '../enums/employee-import-number-mode.enum';
 
 export class EmployeeImportPreviewRequestDto {
   @ApiPropertyOptional({ enum: EmployeeImportModeEnum })
   @IsEnum(EmployeeImportModeEnum)
   @IsOptional()
   import_mode?: EmployeeImportModeEnum;
-
-  @ApiPropertyOptional({ enum: EmployeeImportNumberModeEnum })
-  @IsEnum(EmployeeImportNumberModeEnum)
-  @IsOptional()
-  employee_number_mode?: EmployeeImportNumberModeEnum;
 
   @ApiPropertyOptional({ enum: EmployeeImportActivationModeEnum })
   @IsEnum(EmployeeImportActivationModeEnum)

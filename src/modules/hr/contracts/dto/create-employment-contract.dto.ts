@@ -17,12 +17,13 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { OmitType, PartialType } from '@nestjs/mapped-types';
+import { IntersectionType, OmitType, PartialType } from '@nestjs/mapped-types';
 import { Type } from 'class-transformer';
 import {
   EmploymentContractStatus,
   EmploymentContractType,
 } from '../entities/employment-contract.entity';
+import { FixedTermReason } from '../fixed-term-reason';
 
 export class ContractSectionDto {
   @IsString()
@@ -75,12 +76,32 @@ export class ContractRefsDto {
  * department, manager, salary) are pre-filled server-side; fields here only
  * override or add contract-specific terms. Completeness is enforced at send.
  */
-export class CreateEmploymentContractDto {
+export class ContractClassificationDto {
+  @IsOptional()
+  @IsEnum(FixedTermReason)
+  fixed_term_reason?: FixedTermReason | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2500)
+  fixed_term_details?: string | null;
+
+  @IsOptional()
+  @IsDateString({ strict: true })
+  fixed_term_basis_end_date?: string | null;
+
   @IsOptional()
   @IsString()
   @MaxLength(10000)
-  task_description?: string;
+  task_description?: string | null;
 
+  @IsOptional()
+  @IsString()
+  @MaxLength(10000)
+  task_completion_conditions?: string | null;
+}
+
+class ContractDraftDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
@@ -105,7 +126,7 @@ export class CreateEmploymentContractDto {
   @Type(() => Number)
   @IsInt()
   @Min(0)
-  @Max(24)
+  @Max(12)
   probation_months?: number;
 
   @IsOptional()
@@ -232,6 +253,11 @@ export class CreateEmploymentContractDto {
   @IsBoolean()
   part_time?: boolean;
 }
+
+export class CreateEmploymentContractDto extends IntersectionType(
+  ContractDraftDto,
+  ContractClassificationDto,
+) {}
 
 export class UpdateEmploymentContractDto extends PartialType(
   OmitType(CreateEmploymentContractDto, [

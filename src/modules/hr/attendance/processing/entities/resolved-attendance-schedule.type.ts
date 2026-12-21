@@ -1,5 +1,20 @@
 import { AttendanceHolidayPolicyModeEnum } from '../../policies/enums/attendance-holiday-policy-mode.enum';
 import { AttendanceRoundingModeEnum } from '../../policies/enums/attendance-rounding-mode.enum';
+import { AttendanceInterval } from '../../shift/shifts/shift-working-intervals';
+
+export type WorkingShiftSession = AttendanceInterval & {
+  shiftId: number | null;
+  shiftVersionId?: string;
+  workingIntervals: AttendanceInterval[];
+  expectedMinutes: number;
+  unpaidBreakMinutes?: number;
+  night: boolean;
+  punchWindows?: ResolvedAttendanceSchedule['punchWindows'];
+};
+
+export type WorkforceAvailability = AttendanceInterval & {
+  kind: 'ON_CALL' | 'STANDBY';
+};
 
 export type ResolvedAttendanceSchedule = {
   employeeId: number;
@@ -9,6 +24,21 @@ export type ResolvedAttendanceSchedule = {
   shiftId: number | null;
   timetableId: number | null;
   branchId: number | null;
+  policyId?: number;
+  policyVersionId?: string;
+  shiftVersionId?: string;
+  workScheduleVersionId?: string;
+  overrideId?: string;
+  unpaidBreakMinutes?: number;
+  workingIntervals?: AttendanceInterval[];
+  shiftSessions?: WorkingShiftSession[];
+  availability?: WorkforceAvailability[];
+  isNightShift?: boolean;
+  worksOnRestDay?: boolean;
+  remarks?: string | null;
+  effectiveFrom?: string;
+  effectiveTo?: string | null;
+  holidayName?: string | null;
   isOffDay: boolean;
   isHoliday: boolean;
   allowRemoteAttendance: boolean;
@@ -17,9 +47,23 @@ export type ResolvedAttendanceSchedule = {
   holidayId: number | null;
   scheduleStartAt: Date | null;
   scheduleEndAt: Date | null;
+  expectedWorkMinutes?: number;
+  flexibleStartFrom?: Date;
+  flexibleStartTo?: Date;
+  punchWindows?: {
+    inBefore?: number | null;
+    inAfter?: number | null;
+    outBefore?: number | null;
+    outAfter?: number | null;
+  };
   lateAfterMinutes: number;
   halfDayAfterMinutes: number;
+  halfDayWorkMinutes?: number;
+  fullDayWorkMinutes?: number;
   absentAfterMinutes: number;
+  noShowGraceMinutes?: number;
+  missingCheckoutGraceMinutes?: number | null;
+  autoCalculateAttendance?: boolean;
   graceInMinutes: number;
   graceOutMinutes: number;
   earlyLeaveAfterMinutes: number;

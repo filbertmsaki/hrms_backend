@@ -1,6 +1,6 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsInt, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, MaxLength, Min } from 'class-validator';
 
 export class EmployeeDeviceAssignmentMatchQueryDto {
   @ApiProperty({ example: 12, description: 'Attendance device ID' })
@@ -14,4 +14,13 @@ export class EmployeeDeviceAssignmentMatchQueryDto {
   @IsInt()
   @Min(1)
   employeeId: number;
+
+  @ApiPropertyOptional({
+    example: '00000072',
+    description: 'Exact device user number',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  deviceEmployeeNo?: string;
 }

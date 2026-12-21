@@ -8,9 +8,25 @@ import { Company } from '../src/modules/companies/entities/company.entity';
 import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
 import { User } from '../src/modules/users/entities/user.entity';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
+import { EmployeeRelative } from '../src/modules/hr/employees/entities/employee-relative.entity';
 import { EmployeeBankAccount } from '../src/modules/hr/employees/entities/employee-bank-account.entity';
+import { EmployeeTaxDetails } from '../src/modules/hr/employees/entities/employee-tax-details.entity';
+import { EmployeeIdentification } from '../src/modules/hr/employees/entities/employee-identification.entity';
+import { IdentificationTypeEnum } from '../src/modules/hr/employees/enums/identification-type.enum';
 import { Position } from '../src/modules/hr/positions/entities/position.entity';
 import { EmployeePayrollProfile } from '../src/modules/hr/payroll/entities/employee-payroll-profile.entity';
+import { EmployeeStatutoryMembership } from '../src/modules/hr/payroll/entities/employee-payroll-enrollment.entities';
+import {
+  StatutoryScheme,
+  StatutorySchemeVersion,
+} from '../src/modules/hr/payroll/entities/statutory.entities';
+import {
+  StatutoryApplicabilityEnum,
+  StatutoryCalculationBaseEnum,
+  StatutoryCalculationMethodEnum,
+  StatutorySchemeTypeEnum,
+  StatutoryVersionStatusEnum,
+} from '../src/modules/hr/payroll/payroll.enums';
 import {
   EmployeeCompensationVersion,
   EmployeeCompensationVersionStatusEnum,
@@ -107,6 +123,17 @@ describe('Onboarding readiness and activation (real PostgreSQL)', () => {
       primary_position_id: position.id,
       reports_to: manager.id,
     });
+    await source.getRepository(EmployeeRelative).save({
+      employee_id: employee.id,
+      full_name: 'Onboarding Contact',
+      relationship: 'sister',
+      phone: '+255762650393',
+      is_relative: true,
+      is_next_of_kin: true,
+      is_primary_next_of_kin: true,
+      is_emergency_contact: true,
+      emergency_priority: 1,
+    });
     actor = {
       id: userId,
       email: user.email,
@@ -142,17 +169,23 @@ describe('Onboarding readiness and activation (real PostgreSQL)', () => {
       account_number: 'TEST-ACCOUNT',
       verification_status: 'PENDING',
     });
+    await source.getRepository(EmployeeIdentification).save({
+      employee_id: employee.id,
+      identification_type: IdentificationTypeEnum.TAX_ID,
+      identification_number: '123456789',
+      is_verified: true,
+    });
     await source.getRepository(EmployeePayrollProfile).save({
       companyId,
       employeeId: employee.id,
-      payrollNumber: 'TEST-PAYROLL',
       effectiveFrom: '2026-01-01',
-      taxpayerIdentificationNumber: '123456789',
-      socialSecuritySchemeCode: 'NSSF',
-      socialSecurityNumber: 'TEST-PENSION',
-      healthInsuranceSchemeCode: 'NHIF',
-      healthInsuranceNumber: 'TEST-HEALTH',
-      primaryBankAccountId: bank.id,
+    });
+    await source.getRepository(EmployeeTaxDetails).save({
+      companyId,
+      employeeId: employee.id,
+      effectiveFrom: '2026-01-01',
+      taxResidencyCode: 'RESIDENT',
+      employmentTaxCategory: 'PRIMARY_EMPLOYMENT',
     });
     await source.getRepository(EmployeeCompensationVersion).save({
       companyId,
@@ -168,7 +201,7 @@ describe('Onboarding readiness and activation (real PostgreSQL)', () => {
       companyId,
       employeeId: employee.id,
       version: 1,
-      contractType: EmploymentContractType.UNSPECIFIED,
+      contractType: EmploymentContractType.PERMANENT,
       startDate: '2026-01-01',
       particulars: {},
       status: EmploymentContractStatus.ISSUED,
@@ -341,6 +374,36 @@ describe('Onboarding readiness and activation (real PostgreSQL)', () => {
   });
 
   it('keeps completed checklists blocked until bank, salary and contract prerequisites pass', async () => {
+    const effectiveFrom = employee.hire_date!;
+    const scheme = await source.getRepository(StatutoryScheme).save({
+      companyId,
+      code: 'NSSF',
+      name: 'Fixture pension',
+      schemeType: StatutorySchemeTypeEnum.PENSION,
+      jurisdictionCode: 'TZ_MAINLAND',
+      isActive: true,
+    });
+    await source.getRepository(StatutorySchemeVersion).save({
+      companyId,
+      schemeId: scheme.id,
+      versionNumber: 1,
+      effectiveFrom,
+      status: StatutoryVersionStatusEnum.APPROVED,
+      calculationMethod: StatutoryCalculationMethodEnum.PERCENTAGE,
+      calculationBase: StatutoryCalculationBaseEnum.PENSIONABLE,
+      applicability: StatutoryApplicabilityEnum.ENROLLED_MEMBERS,
+      membershipNumberRequired: true,
+    });
+    const membershipRepository = source.getRepository(
+      EmployeeStatutoryMembership,
+    );
+    const membership = await membershipRepository.save({
+      companyId,
+      employeeId: employee.id,
+      schemeCode: scheme.code,
+      effectiveFrom,
+      membershipNumber: 'FIXTURE-PENSION-ONLY',
+    });
     const readiness = await service.getActivationReadiness(
       companyId,
       onboarding.id,
@@ -354,6 +417,7 @@ describe('Onboarding readiness and activation (real PostgreSQL)', () => {
     ).toEqual(
       expect.arrayContaining([
         'bank account',
+        'pension enrollment',
         'independently approved starting salary',
         'signed employment contract',
       ]),
@@ -369,6 +433,14 @@ describe('Onboarding readiness and activation (real PostgreSQL)', () => {
       ).employment_status,
     ).toBe('onboarding');
     await makeReady();
+    expect(
+      (await service.getActivationReadiness(companyId, onboarding.id, actor))
+        .ready_to_activate,
+    ).toBe(false);
+    await membershipRepository.update(membership.id, {
+      verificationReference: 'Verified in employee profile',
+      verifiedAt: new Date(),
+    });
     expect(
       (await service.getActivationReadiness(companyId, onboarding.id, actor))
         .ready_to_activate,
@@ -401,6 +473,31 @@ describe('Onboarding readiness and activation (real PostgreSQL)', () => {
       ).employment_status,
     ).toBe('active');
     expect((await service.getOverview(companyId, 0, actor)).data).toEqual([]);
+  });
+
+  it('blocks final activation when family contact requirements are incomplete', async () => {
+    await makeReady();
+    await source
+      .getRepository(EmployeeRelative)
+      .update({ employee_id: employee.id }, { archived_at: new Date() });
+    const readiness = await service.getActivationReadiness(
+      companyId,
+      onboarding.id,
+      actor,
+    );
+    expect(readiness.ready_to_activate).toBe(false);
+    expect(readiness.requirements).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: 'Family & Contacts — next of kin',
+          status: 'blocked',
+        }),
+        expect.objectContaining({
+          label: 'Family & Contacts — emergency contacts',
+          status: 'blocked',
+        }),
+      ]),
+    );
   });
 
   it('rolls back employee/request changes if a transactional activation step fails, then allows retry', async () => {

@@ -22,7 +22,9 @@ import { AttendanceRecalculationJob } from '../attendance/processing/entities/at
 import { AttendanceProcessingJobStatusEnum } from '../attendance/processing/enums/attendance-processing-job-status.enum';
 import { Department } from '../departments/entities/department.entity';
 import { Employee } from '../employees/entities/employee.entity';
+import { FamilyContactsService } from '../employees/family-contacts.service';
 import { SelfServiceRequestTransitionedEvent } from '../notifications/events/self-service.events';
+import { hasHrRole } from '../shared/hr.utils';
 import { AttendanceCorrectionRequest } from './entities/attendance-correction-request.entity';
 import { EmployeeProfileUpdateRequest } from './entities/employee-profile-update-request.entity';
 import {
@@ -71,6 +73,17 @@ const REQUEST_LABELS: Record<SelfServiceRequestKind, string> = {
   profile_update: 'Profile update request',
 };
 
+function canReviewOwnRequest(
+  actor: AuthenticatedUser,
+  kind: SelfServiceRequestKind,
+): boolean {
+  return (
+    kind === 'profile_update' &&
+    isHrSelfServiceReviewer(actor) &&
+    hasHrRole(actor)
+  );
+}
+
 const DECISION_ACTIONS: Record<ReviewDecision, SelfServiceApprovalAction> = {
   approve: 'approved',
   reject: 'rejected',
@@ -94,6 +107,7 @@ export class EmployeeSelfServiceApprovalService {
     @InjectRepository(Employee)
     private readonly employeeRepository: Repository<Employee>,
     private readonly attendanceDailySummaryService: AttendanceDailySummaryService,
+    private readonly familyContacts: FamilyContactsService,
     @Optional()
     @InjectRepository(AttendanceCorrectionDocument)
     private readonly correctionDocumentRepository: Repository<AttendanceCorrectionDocument> = {
@@ -267,6 +281,25 @@ export class EmployeeSelfServiceApprovalService {
           dto,
           decision,
           async (reviewerCompanyUserId) => {
+            const [frozen] = await manager.query<{ found: boolean }[]>(
+              `
+              SELECT EXISTS (SELECT 1 FROM attendance_payroll_inputs i
+                JOIN attendance_periods a ON a.id=i.attendance_period_id AND a.company_id=$1
+                JOIN payroll_periods p ON p.id=i.payroll_period_id AND p.company_id=$1
+                WHERE i.employee_id=$2 AND i.attendance_date=$3 AND a.status='LOCKED'
+                  AND p.status IN ('LOCKED','CLOSED')) AS found`,
+              [companyId, request.employeeId, request.attendanceDate],
+            );
+            if (frozen?.found) {
+              request.metadata = {
+                ...request.metadata,
+                payroll_review_required: true,
+              };
+              return {
+                applied_to_summary_id: null,
+                payroll_review_required: true,
+              };
+            }
             const summary =
               await this.attendanceDailySummaryService.upsertAdjustment(
                 companyId,
@@ -459,6 +492,12 @@ export class EmployeeSelfServiceApprovalService {
                 employee,
                 request.requestedChanges,
               );
+              await this.familyContacts.applyLegacyEmergencyFields(
+                manager,
+                actor,
+                employee.id,
+                request.requestedChanges,
+              );
               await manager.getRepository(Employee).save(employee);
               return { applied_to_employee_id: employee.id };
             },
@@ -645,7 +684,10 @@ export class EmployeeSelfServiceApprovalService {
     kind: SelfServiceRequestKind,
     manager?: EntityManager,
   ) {
-    if (actor.employeeId === requestEmployeeId) {
+    if (
+      actor.employeeId === requestEmployeeId &&
+      !canReviewOwnRequest(actor, kind)
+    ) {
       throw new ForbiddenException(
         `You cannot review your own ${REQUEST_LABELS[kind].toLowerCase()}.`,
       );
@@ -769,6 +811,7 @@ export class EmployeeSelfServiceApprovalService {
         : Promise.resolve(null),
     ]);
     const isHr = isHrSelfServiceReviewer(actor);
+    const canReviewOwn = canReviewOwnRequest(actor, kind);
 
     return (request: ReviewableRequest) => {
       const pending = (
@@ -776,7 +819,7 @@ export class EmployeeSelfServiceApprovalService {
       ).includes(request.status);
       const ownRequest = actor.employeeId === request.employeeId;
       const reviewStage: ReviewStage | null =
-        !pending || ownRequest
+        !pending || (ownRequest && !canReviewOwn)
           ? null
           : isHr
             ? 'hr'
@@ -855,8 +898,6 @@ export class EmployeeSelfServiceApprovalService {
       'last_name',
       'phone_number',
       'personal_email',
-      'emergency_contact_name',
-      'emergency_contact_phone',
       'address',
       'city',
       'region',

@@ -24,6 +24,7 @@ export interface CompanyTemplateOverrides {
   attendance?: {
     policyName?: string;
     timetableDescription?: string;
+    officeScheduleOnly?: boolean;
   };
   payroll?: {
     /** Seeds the payroll settings' employer sector (active mode only). */

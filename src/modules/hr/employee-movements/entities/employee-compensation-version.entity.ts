@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -14,6 +15,7 @@ import { EmployeeMovement } from './employee-movement.entity';
 
 export enum EmployeeCompensationVersionStatusEnum {
   PENDING_APPROVAL = 'PENDING_APPROVAL',
+  REJECTED = 'REJECTED',
   SCHEDULED = 'SCHEDULED',
   ACTIVE = 'ACTIVE',
   SUPERSEDED = 'SUPERSEDED',
@@ -39,6 +41,10 @@ export type SalaryComponentOverride = {
   'companyId',
   'salaryStructureCode',
 ])
+@Check(
+  'CHK_uat_starting_salary_approval_exception',
+  'NOT "uat_own_salary_approval_exception" OR ("status" = \'PENDING_APPROVAL\' AND "movement_id" IS NULL AND "assigned_approver_company_user_id" IS NOT NULL)',
+)
 export class EmployeeCompensationVersion {
   @PrimaryGeneratedColumn()
   id: number;
@@ -66,12 +72,27 @@ export class EmployeeCompensationVersion {
   })
   salaryStructureCode: string | null;
 
+  @Column({ name: 'salary_step_number', type: 'int', nullable: true })
+  salaryStepNumber: number | null;
+
+  @Column({ name: 'salary_step_grade_id', type: 'int', nullable: true })
+  salaryStepGradeId: number | null;
+
+  @Column({ name: 'salary_step_since', type: 'date', nullable: true })
+  salaryStepSince: string | null;
+
   /**
    * Employee-specific adjustments to the lines of the assigned salary
    * structure, keyed by payroll component code.
    */
   @Column({ name: 'component_overrides', type: 'jsonb', nullable: true })
   componentOverrides: Record<string, SalaryComponentOverride> | null;
+
+  @Column({ name: 'salary_snapshot', type: 'jsonb', nullable: true })
+  salarySnapshot: {
+    structure: { id: number; code: string; version: number; name: string };
+    breakdown: Record<string, unknown>;
+  } | null;
 
   @Column({
     name: 'pay_frequency',
@@ -114,6 +135,9 @@ export class EmployeeCompensationVersion {
     nullable: true,
   })
   assignedApproverCompanyUserId: number | null;
+
+  @Column({ name: 'uat_own_salary_approval_exception', default: false })
+  uatOwnSalaryApprovalException: boolean;
 
   @Column({ name: 'created_by_company_user_id', type: 'int', nullable: true })
   createdByCompanyUserId: number | null;

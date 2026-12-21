@@ -1,8 +1,11 @@
 import ExcelJS from 'exceljs';
 import { buildStatusDimensionLabels } from '../../hr/attendance/processing/enums/attendance-status-dimensions.enum';
 import { Logger } from '@nestjs/common';
-import { DataSource, Not, Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { Company } from '../../companies/entities/company.entity';
+import { CompanyUser } from '../../companies/entities/company-user.entity';
+import { ReportAccessService } from './report-access.service';
+import { REGISTERED_REPORT_DEFINITIONS } from './report-registry.service';
 import { AttendanceDailySummary } from '../../hr/attendance/processing/entities/attendance-daily-summary.entity';
 import { AttendanceReportRow } from '../../hr/attendance/processing/reports/attendance-report.types';
 import {
@@ -45,6 +48,7 @@ import {
 
 export interface SetupDailyAttendanceReportInput {
   companyId: number;
+  ownerMembershipId: number;
   recipientEmail: string;
   smtpHost: string;
   smtpPort: number;
@@ -156,9 +160,54 @@ export class DailyAttendanceReportRunner {
       input.scheduleName ?? 'Daily Attendance Report Schedule';
     const executionTime = input.executionTime ?? '08:00:00';
     const fallbackToLatestAvailable = input.fallbackToLatestAvailable ?? true;
+    const reportCode = 'ATTENDANCE_SUMMARY';
+    const access = new ReportAccessService(
+      this.reportDefinitionRepository,
+      this.dataSource.getRepository(CompanyUser),
+      {
+        require: (code) => {
+          const definition = REGISTERED_REPORT_DEFINITIONS.find(
+            (entry) => entry.reportCode === code,
+          );
+          if (!definition)
+            throw new Error('The report definition is not registered.');
+          return definition;
+        },
+      },
+    );
+    for (const operation of [
+      'run',
+      'create',
+      'update',
+      'manage_smtp',
+    ] as const) {
+      await access.requireMember(
+        input.companyId,
+        input.ownerMembershipId,
+        reportCode,
+        operation,
+      );
+    }
+    const safety = resolveMailRecipientSafetyConfigFromEnv(process.env);
+    const recipients = [
+      input.recipientEmail,
+      ...(safety.overrideEnabled
+        ? [...safety.testTo, ...safety.testCc, ...safety.testBcc]
+        : []),
+    ];
+    const eligible = await access.eligibleRecipientAddresses(
+      input.companyId,
+      recipients,
+      reportCode,
+    );
+    if (recipients.some((email) => !eligible.has(email.toLowerCase()))) {
+      throw new Error(
+        'Every attendance report recipient must have current company download access.',
+      );
+    }
 
     const company = await this.companyRepository.findOne({
-      where: { id: input.companyId, status: Not('deleted') },
+      where: { id: input.companyId, status: 'active' },
     });
 
     if (!company) {
@@ -167,7 +216,7 @@ export class DailyAttendanceReportRunner {
 
     const reportDefinition = await this.reportDefinitionRepository.findOne({
       where: {
-        reportCode: 'ATTENDANCE_SUMMARY',
+        reportCode,
         isActive: true,
       },
     });
@@ -190,6 +239,7 @@ export class DailyAttendanceReportRunner {
 
     const template = await this.upsertTemplate({
       companyId: company.id,
+      ownerMembershipId: input.ownerMembershipId,
       templateName,
       reportDefinitionId: reportDefinition.id,
       smtpConfigurationId: smtpConfiguration.id,
@@ -211,6 +261,7 @@ export class DailyAttendanceReportRunner {
 
     const schedule = await this.upsertSchedule({
       companyId: company.id,
+      ownerMembershipId: input.ownerMembershipId,
       templateId: template.id,
       scheduleName,
       executionTime,
@@ -232,6 +283,7 @@ export class DailyAttendanceReportRunner {
         scheduleId: schedule.id,
         reportDefinitionId: reportDefinition.id,
         smtpConfigurationId: smtpConfiguration.id,
+        triggeredByCompanyUserId: input.ownerMembershipId,
         source: ReportExecutionSourceEnum.MANUAL,
         status: ReportExecutionStatusEnum.GENERATING,
         emailDeliveryStatus: ReportEmailDeliveryStatusEnum.PENDING,
@@ -528,6 +580,7 @@ export class DailyAttendanceReportRunner {
 
   private async upsertTemplate(input: {
     companyId: number;
+    ownerMembershipId: number;
     templateName: string;
     reportDefinitionId: number;
     smtpConfigurationId: number;
@@ -543,6 +596,8 @@ export class DailyAttendanceReportRunner {
 
     const entity = existing ?? this.reportTemplateRepository.create();
     entity.companyId = input.companyId;
+    entity.createdByCompanyUserId ??= input.ownerMembershipId;
+    entity.updatedByCompanyUserId = input.ownerMembershipId;
     entity.reportDefinitionId = input.reportDefinitionId;
     entity.smtpConfigurationId = input.smtpConfigurationId;
     entity.name = input.templateName;
@@ -597,6 +652,7 @@ export class DailyAttendanceReportRunner {
 
   private async upsertSchedule(input: {
     companyId: number;
+    ownerMembershipId: number;
     templateId: number;
     scheduleName: string;
     executionTime: string;
@@ -611,6 +667,8 @@ export class DailyAttendanceReportRunner {
 
     const entity = existing ?? this.reportScheduleRepository.create();
     entity.companyId = input.companyId;
+    entity.createdByCompanyUserId ??= input.ownerMembershipId;
+    entity.updatedByCompanyUserId = input.ownerMembershipId;
     entity.templateId = input.templateId;
     entity.name = input.scheduleName;
     entity.scheduleType = ReportScheduleTypeEnum.DAILY;

@@ -242,7 +242,7 @@ type TimetableDaySeed = {
   overtimeAllowed: boolean;
 };
 
-export const DEFAULT_TIMETABLE_NAME = 'Standard Office Timetable';
+export const DEFAULT_TIMETABLE_NAME = 'Standard Office Work Schedule';
 
 export const DEFAULT_TIMETABLE_CODE = 'STD-OFFICE';
 
@@ -421,10 +421,15 @@ export async function provisionShifts(
   const shiftRepo = manager.getRepository(Shift);
   const breakRepo = manager.getRepository(ShiftBreak);
   const draft = options.mode === 'draft';
+  const shiftSeeds = options.overrides?.attendance?.officeScheduleOnly
+    ? SHIFT_SEEDS.filter(
+        ({ code }) => code === 'SHIFT-DAY' || code === 'SHIFT-SAT',
+      )
+    : SHIFT_SEEDS;
 
   let createdShiftCount = 0;
   let createdBreakCount = 0;
-  for (const seed of SHIFT_SEEDS) {
+  for (const seed of shiftSeeds) {
     let shift = await shiftRepo.findOne({
       where: { companyId: company.id, code: seed.code },
     });
@@ -433,7 +438,11 @@ export async function provisionShifts(
         shiftRepo.create({
           companyId: company.id,
           code: seed.code,
-          name: seed.name,
+          name: options.overrides?.attendance?.officeScheduleOnly
+            ? seed.code === 'SHIFT-DAY'
+              ? 'Full Day'
+              : 'Saturday Half Day'
+            : seed.name,
           description: seed.description,
           shiftType: seed.shiftType,
           startTime: seed.startTime,
@@ -480,7 +489,7 @@ export async function provisionShifts(
   }
   options.log(
     'Shifts',
-    `Created ${createdShiftCount} new shifts (${SHIFT_SEEDS.length - createdShiftCount} already existed, left unchanged) and ${createdBreakCount} new breaks for company "${company.name}"`,
+    `Created ${createdShiftCount} shifts and ${createdBreakCount} breaks for company "${company.name}"`,
   );
 }
 
@@ -585,9 +594,20 @@ export async function provisionAttendancePolicy(
     where: { company_id: company.id, is_active: true },
   });
   const active = options.mode === 'active' && !hasActive;
+  const officeRules: Partial<AttendancePolicy> = options.overrides?.attendance
+    ?.officeScheduleOnly
+    ? {
+        overtime_start_after_minutes: 0,
+        max_overtime_minutes_per_day: 0,
+        max_overtime_minutes_per_month: 0,
+        max_missing_punch_allowed: 0,
+        ignore_missing_checkout_if_hours_valid: false,
+      }
+    : {};
   await repo.save(
     repo.create({
       ...ATTENDANCE_POLICY_VALUES,
+      ...officeRules,
       name,
       company_id: company.id,
       is_active: active,
