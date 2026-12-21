@@ -9,7 +9,9 @@ export function selectDefaultEmployeeTimetable(
   activeDefaults: readonly Timetable[],
   branchId: number | null,
 ): Timetable | null {
-  const defaults = [...activeDefaults].sort((left, right) => left.id - right.id);
+  const defaults = [...activeDefaults].sort(
+    (left, right) => left.id - right.id,
+  );
   return (
     defaults.find((row) => branchId !== null && row.branchId === branchId) ??
     defaults.find((row) => row.branchId === null) ??
