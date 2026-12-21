@@ -575,7 +575,7 @@ describe('EmployeeImportService', () => {
       batchId: 'IMPORT-20260812-CONFIRM',
       importMode: EmployeeImportModeEnum.CREATE_ONLY,
       status: EmployeeImportBatchStatusEnum.PREVIEW_READY,
-      schemaVersion: '3.0',
+      schemaVersion: '4.0',
       rows: [storedRow],
       metadata: {},
       validationSummary: {},
@@ -724,7 +724,7 @@ describe('EmployeeImportService', () => {
       batchId: 'IMPORT-20260812-SYNC',
       importMode: EmployeeImportModeEnum.CREATE_ONLY,
       status: EmployeeImportBatchStatusEnum.PREVIEW_READY,
-      schemaVersion: '3.0',
+      schemaVersion: '4.0',
       rows: [storedRow],
       metadata: {},
       validationSummary: {},
@@ -865,7 +865,7 @@ describe('EmployeeImportService', () => {
     expect(result.status).toBe(EmployeeImportBatchStatusEnum.COMPLETED);
   });
 
-  it('fails confirm once when employee number configuration is missing for create rows', async () => {
+  it('rejects confirmation of a new employee with no workbook number', async () => {
     const batchRepository = createRepositoryMock();
     const rowRepository = createRepositoryMock();
     const outboxRepository = createRepositoryMock();
@@ -915,7 +915,7 @@ describe('EmployeeImportService', () => {
       batchId: 'IMPORT-20260812-NO-PREFIX',
       importMode: EmployeeImportModeEnum.CREATE_ONLY,
       status: EmployeeImportBatchStatusEnum.PREVIEW_READY,
-      schemaVersion: '3.0',
+      schemaVersion: '4.0',
       rows: [storedRow],
       metadata: {},
       validationSummary: {},
@@ -988,7 +988,7 @@ describe('EmployeeImportService', () => {
     await expect(
       service.confirmImport(10, { preview_token: 'preview-token' }, actor),
     ).rejects.toThrow(
-      'Set the Employee Number Prefix in company setup before confirming an import that creates employees.',
+      'Invalid or duplicate rows were detected in the preview.',
     );
     expect(outboxRepository.save).not.toHaveBeenCalled();
   });
@@ -1220,6 +1220,7 @@ describe('EmployeeImportService', () => {
       getOne: jest.fn(() => Promise.resolve(storedBatch)),
     };
     const txManager = {
+      query: jest.fn().mockResolvedValue([]),
       getRepository: jest.fn((entity: unknown) => {
         if (entity === Employee) {
           return txEmployeeRepository;
@@ -1263,7 +1264,7 @@ describe('EmployeeImportService', () => {
         first_name: 'Jane',
         middle_name: '',
         last_name: 'Doe',
-        employee_number: '',
+        employee_number: '000038',
         email: 'jane.old-template@example.com',
         gender: 'female',
         employment_date: '2026-07-28',
@@ -1288,7 +1289,7 @@ describe('EmployeeImportService', () => {
       batchId: 'IMPORT-20260812-OLD-TEMPLATE',
       previewToken: 'preview-token',
       status: EmployeeImportBatchStatusEnum.QUEUED,
-      schemaVersion: '3.0',
+      schemaVersion: '4.0',
       importMode: EmployeeImportModeEnum.CREATE_ONLY,
       metadata: {
         process_valid_rows_only: true,
@@ -1399,6 +1400,7 @@ describe('EmployeeImportService', () => {
       }),
       expect.objectContaining({ id: actor.id, email: actor.email }),
       txManager,
+      '000038',
     );
     expect(storedRow.status).toBe(EmployeeImportRowStatusEnum.IMPORTED);
     expect(storedRow.createdEmployeeId).toBe(38);
@@ -1445,6 +1447,7 @@ describe('EmployeeImportService', () => {
       getOne: jest.fn(() => Promise.resolve(storedBatch)),
     };
     const txManager = {
+      query: jest.fn().mockResolvedValue([]),
       getRepository: jest.fn((entity: unknown) => {
         if (entity === Employee) {
           return txEmployeeRepository;
@@ -1484,7 +1487,7 @@ describe('EmployeeImportService', () => {
     const storedRow = {
       rowNumber: 2,
       rawData: {
-        ...(edit ? { employee_number: '297' } : JOB_VALUES),
+        ...(edit ? {} : { ...JOB_VALUES, employee_number: '000037' }),
         first_name: 'Ahlam',
         last_name: 'Salim',
         email: 'ahlam.import@example.com',
@@ -1510,7 +1513,7 @@ describe('EmployeeImportService', () => {
       batchId: 'IMPORT-20260727-BLANK-EMP-NO',
       previewToken: 'preview-token',
       status: EmployeeImportBatchStatusEnum.QUEUED,
-      schemaVersion: '3.0',
+      schemaVersion: '4.0',
       importMode: edit
         ? EmployeeImportModeEnum.UPDATE_EXISTING
         : EmployeeImportModeEnum.CREATE_ONLY,
@@ -1648,6 +1651,7 @@ describe('EmployeeImportService', () => {
         }),
         expect.objectContaining({ id: actor.id, email: actor.email }),
         txManager,
+        '000037',
       );
     }
     expect(storedRow.status).toBe(

@@ -3519,6 +3519,7 @@ export class EmployeesService {
     createEmployeeDto: CreateEmployeeDto,
     actor: AuthenticatedUser,
     manager?: EntityManager,
+    importNumber?: string,
   ): Promise<{ employeeId: number; onboardingRequestId: number | null }> {
     if (manager) {
       const membership = await this.findMembershipByCompanyUserId(
@@ -3542,6 +3543,7 @@ export class EmployeesService {
           requestId: null,
         },
         manager,
+        importNumber,
       );
     }
 
@@ -3567,6 +3569,7 @@ export class EmployeesService {
           requestId: null,
         },
         txManager,
+        importNumber,
       );
     });
   }
@@ -3625,6 +3628,7 @@ export class EmployeesService {
     actor: AuthenticatedUser,
     context: AuditRequestContext,
     manager: EntityManager,
+    importNumber?: string,
   ): Promise<{
     employeeId: number;
     onboardingRequestId: number | null;
@@ -3654,6 +3658,7 @@ export class EmployeesService {
     const employeeNo = await this.employeeNumberService.allocateNext(
       companyId,
       manager,
+      importNumber,
     );
 
     const employee = this.getEmployeeRepository(manager).create({
@@ -4563,12 +4568,16 @@ export class EmployeesService {
     employeeNumber: string,
     actor: AuthenticatedUser,
   ) {
-    const [employee] = await this.dataSource.query<{ id: number }[]>(
-      `SELECT e.id FROM employees e WHERE e.company_id=$1 AND ${employeeNumberMatches('e', '$2')}`,
+    const matches = await this.dataSource.query<{ id: number }[]>(
+      `SELECT e.id FROM employees e WHERE e.company_id=$1 AND ${employeeNumberMatches('e', '$2')} LIMIT 2`,
       [companyId, employeeNumber.trim()],
     );
-    if (!employee) throw new NotFoundException('Employee not found');
-    return this.findOne(companyId, employee.id, actor);
+    if (matches.length > 1)
+      throw new ConflictException(
+        'Employee number identifies more than one historical record.',
+      );
+    if (!matches.length) throw new NotFoundException('Employee not found');
+    return this.findOne(companyId, matches[0].id, actor);
   }
 
   async findOne(

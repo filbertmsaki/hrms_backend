@@ -114,7 +114,7 @@ function templateRow(overrides: Record<string, unknown> = {}): unknown[] {
     Nationality: 'Tanzanian',
     Email: 'jane.doe@example.com',
     'Phone Number': '+255712345678',
-    'Employee Number': '',
+    'Employee Number': 'EMP-0017',
     'Hire Date': '01/03/2021',
     'Probation End Date': '',
     Branch: 'HQ',
@@ -447,6 +447,7 @@ describe('EmployeeImportService (v3 template regressions)', () => {
           'branch_code',
           'Department (Required)',
           'positions',
+          'staff_number',
         ],
         [
           [
@@ -458,6 +459,7 @@ describe('EmployeeImportService (v3 template regressions)', () => {
             'HQ',
             'HR',
             'HRO',
+            'EMP-0017',
           ],
         ],
       );
@@ -933,7 +935,7 @@ describe('EmployeeImportService (v3 template regressions)', () => {
       EmployeeImportModeEnum.UPDATE_EXISTING,
       EmployeeImportModeEnum.CREATE_OR_UPDATE,
     ])(
-      'accepts an older workbook number for an email match in %s',
+      'plans the exact workbook number for an email match in %s',
       async (mode) => {
         const workbook = await buildWorkbook(TEMPLATE_HEADERS, [
           templateRow({
@@ -943,7 +945,16 @@ describe('EmployeeImportService (v3 template regressions)', () => {
         ]);
 
         await preview(workbook, {
-          references: { employees: [existingEmployee] },
+          references: {
+            employees: [existingEmployee],
+            users: [
+              {
+                id: 41,
+                email: existingEmployee.email,
+                user_no: 'USER-2026-00100',
+              },
+            ],
+          },
           dto: { import_mode: mode },
         });
 
@@ -953,18 +964,22 @@ describe('EmployeeImportService (v3 template regressions)', () => {
           matchedEmployeeId: 38,
           normalizedData: { employee_number: '297' },
           errors: [],
-          warnings: [
-            expect.stringContaining('will keep HRMS Employee Number AICL-0001'),
-          ],
+          numberChange: {
+            previousEmployeeNumber: 'AICL-0001',
+            previousUserNumber: 'USER-2026-00100',
+            employeeNumber: '297',
+          },
         });
       },
     );
 
-    it('rejects a workbook number assigned to a different employee', () => {
-      const row = validateRow(
-        validRow({ employee_number: '297' }),
-        { import_mode: EmployeeImportModeEnum.CREATE_OR_UPDATE },
-        {
+    it('rejects a workbook number retained by a different employee', async () => {
+      const workbook = await buildWorkbook(TEMPLATE_HEADERS, [
+        templateRow({ 'Employee Number': '297' }),
+      ]);
+      const result = await preview(workbook, {
+        dto: { import_mode: EmployeeImportModeEnum.CREATE_OR_UPDATE },
+        references: {
           employees: [
             existingEmployee,
             {
@@ -975,12 +990,66 @@ describe('EmployeeImportService (v3 template regressions)', () => {
             },
           ],
         },
-      );
+      });
 
-      expect(row.previewStatus).toBe('INVALID_RECORD');
-      expect(row.errors).toContainEqual(
-        expect.stringContaining('matches different existing employees'),
+      expect(result.rows[0]).toMatchObject({
+        status: 'INVALID_RECORD',
+        errors: [
+          expect.stringContaining('belongs to another employee or user'),
+        ],
+      });
+    });
+
+    it('reports missing or duplicate numbers for new employees', async () => {
+      const workbook = await buildWorkbook(TEMPLATE_HEADERS, [
+        templateRow({ 'Employee Number': '' }),
+        templateRow({
+          'Employee Number': 'miX/0002',
+          Email: 'two@example.com',
+        }),
+        templateRow({
+          'Employee Number': 'MIX/0002',
+          Email: 'three@example.com',
+        }),
+      ]);
+      const result = await preview(workbook);
+      expect(result.rows.map((row) => row.status)).toEqual([
+        'INVALID_RECORD',
+        'DUPLICATE_IN_FILE',
+        'DUPLICATE_IN_FILE',
+      ]);
+      expect(result.rows[0].errors).toContain(
+        'Employee Number is required for a new employee.',
       );
+    });
+
+    it('retains leading zero formatting and rejects a shared-account change', async () => {
+      const workbook = await buildWorkbook(
+        TEMPLATE_HEADERS,
+        [templateRow({ 'Employee Number': 297 })],
+        (sheet) => {
+          sheet.getCell('I2').numFmt = '000000';
+        },
+      );
+      const result = await preview(workbook, {
+        dto: { import_mode: EmployeeImportModeEnum.UPDATE_EXISTING },
+        references: {
+          employees: [existingEmployee],
+          sharedUserIds: [41],
+          users: [
+            {
+              id: 41,
+              email: existingEmployee.email,
+              user_no: 'USER-2026-00100',
+            },
+          ],
+        },
+      });
+      expect(result.rows[0]).toMatchObject({
+        employeeNumber: '000297',
+        status: 'INVALID_RECORD',
+        errors: [expect.stringContaining('belongs to another company')],
+      });
     });
 
     it('flags two rows that match one employee through different identifiers', async () => {

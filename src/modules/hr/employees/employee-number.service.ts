@@ -14,6 +14,7 @@ import { ConfigureEmployeeNumberDto } from './dtos/configure-employee-number.dto
 import { EmployeeNumberSequence } from './entities/employee-number-sequence.entity';
 
 export const EMPLOYEE_NUMBER_PREFIX = /^[A-Za-z0-9]{2,20}$/;
+const MAX_EMPLOYEE_NUMBER_COUNTER = 9223372036854775807n;
 
 function formatEmployeeNumber(prefix: string, nextNumber: string) {
   return `${prefix}-${nextNumber.padStart(4, '0')}`;
@@ -106,25 +107,93 @@ export class EmployeeNumberService {
   async allocateNext(
     companyId: number,
     manager: EntityManager,
+    importedNumber?: string,
   ): Promise<string> {
-    const [allocated] = await manager.query<
-      { prefix: string; number: string }[]
-    >(
-      `WITH allocated AS (
-         UPDATE employee_number_sequences
-         SET next_number=next_number+1, updated_at=now()
-         WHERE company_id=$1 AND prefix IS NOT NULL
-         RETURNING prefix, (next_number-1)::text AS number
-       ) SELECT prefix, number FROM allocated`,
-      [companyId],
-    );
-    if (!allocated) {
+    if (importedNumber !== undefined) {
+      await advanceImportedEmployeeNumbers(manager, companyId, [
+        importedNumber,
+      ]);
+      if (
+        await this.isNumberOccupied(companyId, importedNumber, manager, false)
+      ) {
+        throw new ConflictException(
+          'The workbook employee number is already assigned.',
+        );
+      }
+      return importedNumber;
+    }
+    const repository = manager.getRepository(EmployeeNumberSequence);
+    // This lock covers the availability checks and the employee insert in the caller's transaction.
+    const settings = await repository.findOne({
+      where: { company_id: companyId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!settings?.prefix) {
       throw new BadRequestException(
         'Set the Employee Number Prefix in company setup before registering employees.',
       );
     }
-    return formatEmployeeNumber(allocated.prefix, allocated.number);
+
+    const [{ highest }] = await manager.query<{ highest: string }[]>(
+      `SELECT COALESCE(MAX(ordinal), 0)::text AS highest
+       FROM (
+         SELECT substring(btrim(employee_no) FROM '[0-9]+$')::numeric AS ordinal
+         FROM employees WHERE company_id=$1
+       ) numbers WHERE ordinal < $2::numeric`,
+      [companyId, String(MAX_EMPLOYEE_NUMBER_COUNTER)],
+    );
+    let ordinal = BigInt(settings.next_number);
+    if (BigInt(highest) >= ordinal) ordinal = BigInt(highest) + 1n;
+    while (ordinal < MAX_EMPLOYEE_NUMBER_COUNTER) {
+      const candidate = formatEmployeeNumber(settings.prefix, String(ordinal));
+      if (!(await this.isNumberOccupied(companyId, candidate, manager))) {
+        settings.next_number = String(ordinal + 1n);
+        await repository.save(settings);
+        return candidate;
+      }
+      ordinal += 1n;
+    }
+    throw new ConflictException(
+      'The company employee number sequence is exhausted.',
+    );
   }
+
+  private async isNumberOccupied(
+    companyId: number,
+    employeeNumber: string,
+    manager: EntityManager,
+    includeHistory = true,
+  ): Promise<boolean> {
+    const [{ occupied }] = await manager.query<{ occupied: boolean }[]>(
+      `SELECT EXISTS (
+         SELECT 1 FROM employees WHERE company_id=$1 AND upper(btrim(employee_no))=upper($2)
+         UNION ALL
+         SELECT 1 FROM employee_number_history WHERE $3 AND company_id=$1 AND upper(btrim(previous_number))=upper($2)
+       ) AS occupied`,
+      [companyId, employeeNumber, includeHistory],
+    );
+    return occupied;
+  }
+}
+
+export async function advanceImportedEmployeeNumbers(
+  manager: EntityManager,
+  companyId: number,
+  employeeNumbers: string[],
+): Promise<void> {
+  let nextNumber = 1n;
+  for (const number of employeeNumbers) {
+    const suffix = BigInt(number.match(/\d+$/)?.[0] ?? 0);
+    if (suffix >= nextNumber && suffix < MAX_EMPLOYEE_NUMBER_COUNTER) {
+      nextNumber = suffix + 1n;
+    }
+  }
+  await manager.query(
+    `INSERT INTO employee_number_sequences (company_id, next_number) VALUES ($1, $2)
+     ON CONFLICT (company_id) DO UPDATE
+     SET next_number=greatest(employee_number_sequences.next_number, excluded.next_number), updated_at=now()`,
+    [companyId, String(nextNumber)],
+  );
 }
 
 export async function claimEmployeeNumberPrefix(
