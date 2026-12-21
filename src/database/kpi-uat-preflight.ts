@@ -48,18 +48,21 @@ export const KPI_RELEASE_TRIGGERS = [
 ] as const;
 
 type LedgerRow = { name: string; timestamp: string };
-type PreflightMetadata = {
-  discovered: string[];
-  ledger: LedgerRow[];
-  tables: string[];
-  triggers: string[];
-  baseTables: string[];
-};
+type PreflightMetadata = { discovered: string[] } & (
+  | { schemaEmpty: true }
+  | {
+      schemaEmpty?: false;
+      ledger: LedgerRow[];
+      tables: string[];
+      triggers: string[];
+      baseTables: string[];
+    }
+);
 
 /** Read-only metadata assessment. Never repairs a ledger or schema automatically. */
 export function assessKpiUatMigrationState(
   metadata: PreflightMetadata,
-): 'pending' | 'applied' {
+): 'fresh' | 'pending' | 'applied' {
   const expectedNames = KPI_RELEASE_MIGRATIONS.map(([, name]) => name);
   const discovered = new Set(metadata.discovered);
   if (expectedNames.some((name) => !discovered.has(name))) {
@@ -67,6 +70,7 @@ export function assessKpiUatMigrationState(
       'Reviewed KPI migrations are not all present in normal TypeORM discovery',
     );
   }
+  if (metadata.schemaEmpty) return 'fresh';
   if (
     ['companies', 'employees', 'company_users'].some(
       (name) => !metadata.baseTables.includes(name),
@@ -144,7 +148,25 @@ async function main(): Promise<void> {
   const q = db.createQueryRunner();
   try {
     await q.startTransaction();
-    await q.query('SET TRANSACTION READ ONLY');
+    await q.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+    const discovered = db.migrations.map(
+      (migration) => migration.name ?? migration.constructor.name,
+    );
+    const [schema] = await readRows<{ empty: boolean }>(
+      q,
+      `SELECT NOT EXISTS (
+         SELECT 1 FROM pg_depend
+         WHERE refclassid = 'pg_namespace'::regclass AND refobjid = n.oid
+       ) AS empty
+       FROM pg_namespace n WHERE n.nspname = 'public'`,
+      [],
+    );
+    if (!schema) throw new Error('Required public schema is missing');
+    if (schema.empty) {
+      assessKpiUatMigrationState({ discovered, schemaEmpty: true });
+      console.log('KPI metadata preflight passed; the public schema is empty.');
+      return;
+    }
     const ledger = await readRows<LedgerRow>(
       q,
       `SELECT name, timestamp::text AS timestamp FROM public.migrations
@@ -174,9 +196,6 @@ async function main(): Promise<void> {
        JOIN pg_namespace n ON n.oid = c.relnamespace
        WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgname = ANY($1)`,
       [KPI_RELEASE_TRIGGERS],
-    );
-    const discovered = db.migrations.map(
-      (migration) => migration.name ?? migration.constructor.name,
     );
     const status = assessKpiUatMigrationState({
       discovered,
