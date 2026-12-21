@@ -1404,7 +1404,11 @@ describe('EmployeeImportService', () => {
     expect(storedRow.createdEmployeeId).toBe(38);
   });
 
-  it.each([false, true])('saves import fields (update: %s)', async (edit) => {
+  it.each(['create', 'update', 'rematch'])('import %s', async (mode) => {
+    const edit = mode !== 'create';
+    const matchChanged = mode === 'rematch';
+    const annualDays = -2.5;
+    const sickDays = edit ? -3.25 : 0;
     const batchRepository = (
       service as unknown as {
         batchRepository: MockRepo;
@@ -1480,10 +1484,14 @@ describe('EmployeeImportService', () => {
     const storedRow = {
       rowNumber: 2,
       rawData: {
+        ...(edit ? { employee_number: '297' } : JOB_VALUES),
         first_name: 'Ahlam',
         last_name: 'Salim',
         email: 'ahlam.import@example.com',
         gender: 'female',
+        contract_type: 'Fixed Term',
+        annual_leave_balance: annualDays,
+        sick_leave_balance: sickDays,
       },
       errors: [],
       warnings: [],
@@ -1492,7 +1500,7 @@ describe('EmployeeImportService', () => {
       employeeName: 'Ahlam Salim',
       employeeNumber: null,
       deviceEmployeeNumber: null,
-      matchedEmployeeId: null,
+      matchedEmployeeId: edit ? 37 : null,
       status: EmployeeImportRowStatusEnum.QUEUED,
     } as EmployeeImportRow;
 
@@ -1509,7 +1517,10 @@ describe('EmployeeImportService', () => {
       metadata: {
         process_valid_rows_only: true,
         activation_mode: 'MIGRATE_AS_ACTIVE',
-        requested_by: { ...actor },
+        requested_by: {
+          ...actor,
+          permissions: [...actor.permissions, 'leave_balances:import'],
+        },
       },
       rows: [storedRow],
     } as EmployeeImportBatch;
@@ -1520,29 +1531,27 @@ describe('EmployeeImportService', () => {
     rowRepository.find.mockResolvedValue([storedRow]);
 
     jest.spyOn(service as any, 'loadReferenceData').mockResolvedValue({
-      branches: [],
-      departments: [],
-      positions: [],
+      ...JOB_REFERENCES,
+      departmentPositionMappings: [],
       shifts: [],
       timetables: [],
-      devices: [],
       roles: [],
-      employees: [],
+      employees: edit
+        ? [
+            {
+              id: matchChanged ? 38 : 37,
+              employee_no: '000037',
+              email: 'ahlam.import@example.com',
+              user_id: 41,
+              employment_status: EmploymentStatusEnum.ACTIVE,
+            },
+          ]
+        : [],
       companyUsers: [],
       users: [],
-      identifications: [],
-      deviceAssignments: [],
-      credentials: [],
+      annualLeaveType: { name: 'Annual Leave' },
+      sickLeaveType: { name: 'Sick Leave' },
     });
-    jest
-      .spyOn(service as any, 'applyActorBranchValidation')
-      .mockResolvedValue(undefined);
-    jest
-      .spyOn(service as any, 'applyBatchDuplicateValidation')
-      .mockImplementation(() => undefined);
-    jest
-      .spyOn(service as any, 'applyManagerValidation')
-      .mockImplementation(() => undefined);
     jest
       .spyOn(service as any, 'ensureMembershipForImportRow')
       .mockResolvedValue({
@@ -1554,8 +1563,6 @@ describe('EmployeeImportService', () => {
     jest
       .spyOn(service as any, 'applyManagerAssignments')
       .mockResolvedValue(undefined);
-    const annualDays = -2.5;
-    const sickDays = edit ? -3.25 : 0;
     const appliedAnnualBalance = {
       days: annualDays,
       leave_year: '2026',
@@ -1570,45 +1577,6 @@ describe('EmployeeImportService', () => {
       .spyOn(service as any, 'applyLeaveOpeningBalance')
       .mockResolvedValueOnce(appliedAnnualBalance)
       .mockResolvedValue(appliedSickBalance);
-    jest
-      .spyOn(service as any, 'validatePreviewRow')
-      .mockImplementation(
-        (_: number, rowNumber: number, values: Record<string, unknown>) => ({
-          rowNumber,
-          rawData: values,
-          normalizedData: {
-            first_name: 'Ahlam',
-            last_name: 'Salim',
-            email: 'ahlam.import@example.com',
-            gender: 'female',
-            employee_number: null,
-            contract_type: 'FIXED_TERM',
-            annual_leave_balance: annualDays,
-            sick_leave_balance: sickDays,
-            employee_status: EmploymentStatusEnum.ACTIVE,
-          },
-          errors: [],
-          warnings: [],
-          importAction: edit ? 'UPDATE' : 'CREATE',
-          matchedEmployeeId: edit ? 37 : null,
-          existingEmployee: edit ? { userId: 41 } : null,
-          employeeNumber: null,
-          deviceEmployeeNumber: null,
-          employeeName: 'Ahlam Salim',
-          userAccount: {
-            action: edit ? 'REUSE_EXISTING_LINKED_USER' : 'CREATE_NEW_USER',
-            loginIdentifier: 'ahlam.import@example.com',
-            role: 'Employee',
-            status: 'VALID',
-            userStatus: 'active',
-            existingUserId: null,
-            message: 'A new active system user will be created.',
-            passwordChangeRequiredOnFirstLogin: false,
-            limitation: null,
-          },
-        }),
-      );
-
     const jobData: EmployeeImportJobData = {
       companyId: 10,
       databaseBatchId: 501,
@@ -1618,6 +1586,16 @@ describe('EmployeeImportService', () => {
     };
 
     await service.processQueuedBatch(jobData, 'worker-1');
+
+    if (matchChanged) {
+      expect(storedRow.status).toBe(EmployeeImportRowStatusEnum.FAILED);
+      expect(storedRow.errors).toContainEqual(
+        expect.stringContaining('employee match changed after confirmation'),
+      );
+      expect(employeesService.update).not.toHaveBeenCalled();
+      expect(employeesService.createForCompanyUser).not.toHaveBeenCalled();
+      return;
+    }
 
     expect(txEmployeeRepository.update).toHaveBeenCalledWith(
       { id: 37, company_id: 10 },
@@ -1648,6 +1626,13 @@ describe('EmployeeImportService', () => {
       sick_leave_balance: appliedSickBalance,
     });
     if (edit) {
+      expect(employeesService.update).toHaveBeenCalledWith(
+        10,
+        37,
+        { first_name: 'Ahlam', last_name: 'Salim', gender: 'female' },
+        expect.objectContaining({ id: actor.id }),
+        expect.any(Object),
+      );
       expect(assertCanAccessEmployee).toHaveBeenCalledWith(
         expect.objectContaining({ id: actor.id }),
         expect.objectContaining({ id: 37 }),

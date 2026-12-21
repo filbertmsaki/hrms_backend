@@ -388,7 +388,7 @@ const EMPLOYEE_IMPORT_COLUMNS: readonly ImportColumnSpec[] = [
     header: 'Employee Number',
     required: false,
     format:
-      'Text, up to 50 characters. Kept only when "keep employee numbers from the file" is chosen; also used to match existing employees and managers.',
+      'Text, up to 50 characters. Used to match existing employees and reference managers. HRMS assigns numbers to new employees.',
     example: 'ALC-0142',
     width: 17,
     section: 'Job details',
@@ -858,7 +858,7 @@ export class EmployeeImportService {
       ],
       [
         'Existing employees',
-        'In update mode, rows are matched by Employee Number or Email. Blank cells never clear existing values.',
+        'In update mode, rows are matched by Employee Number or Email. A matching email lets you update a row with an older number in the file. HRMS keeps the assigned number. Blank cells keep their existing values.',
       ],
       [
         'After the import',
@@ -1596,12 +1596,16 @@ export class EmployeeImportService {
       await this.rowRepository.save(storedRow);
 
       try {
-        const leaveBalanceIssue = (previewRow.issues ?? []).find(
-          ({ field }) =>
-            field === 'annual_leave_balance' || field === 'sick_leave_balance',
-        );
-        if (leaveBalanceIssue) {
-          throw new BadRequestException(leaveBalanceIssue.message);
+        if (previewRow.previewStatus !== 'READY_FOR_IMPORT') {
+          throw new BadRequestException(
+            previewRow.errors.join(' ') ||
+              this.describeNonReadyPreviewRow(previewRow),
+          );
+        }
+        if (previewRow.matchedEmployeeId !== storedRow.matchedEmployeeId) {
+          throw new ConflictException(
+            'The employee match changed after confirmation. Upload the file again and review the updated match.',
+          );
         }
 
         const result = await this.dataSource.transaction(async (manager) => {
@@ -1746,8 +1750,7 @@ export class EmployeeImportService {
           );
           storedRow.employeeNumber = employeeNumber;
         }
-        // Managers are referenced by the number in the file, which differs
-        // from the saved number when numbers are generated.
+        // Manager references can use the workbook number for new and existing staff.
         const sourceNumber = this.optionalString(
           previewRow.normalizedData?.employee_number,
         );
@@ -2402,19 +2405,15 @@ export class EmployeeImportService {
           'Exclude this row, or choose an import mode that updates existing employees.',
           'existing',
         );
-      }
-      if (
+      } else if (
         employeeNumber &&
         matchedEmployee.employee.employeeNumber &&
-        matchedEmployee.employee.employeeNumber !== employeeNumber
+        matchedEmployee.matchedBy.includes('email') &&
+        matchedEmployee.employee.employeeNumber.toLowerCase() !==
+          employeeNumber.toLowerCase()
       ) {
-        this.addIssue(
-          row,
-          'employee_number',
-          employeeNumber,
-          `Employee Number cannot be changed for an existing employee (current number: ${matchedEmployee.employee.employeeNumber}).`,
-          undefined,
-          'existing',
+        warnings.push(
+          `Matched by email. The employee will keep HRMS Employee Number ${matchedEmployee.employee.employeeNumber}.`,
         );
       }
       if (
@@ -3451,6 +3450,11 @@ export class EmployeeImportService {
 
   private applyBatchDuplicateValidation(rows: PreviewRow[]): void {
     this.addDuplicateErrors(rows, 'employeeNumber', 'employee_number');
+    this.addDuplicateErrors(
+      rows,
+      (row) => row.existingEmployee?.employeeNumber ?? null,
+      'existing employee',
+    );
     this.addDuplicateErrors(
       rows,
       (row) => this.optionalString(row.normalizedData?.email),

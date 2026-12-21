@@ -917,6 +917,93 @@ describe('EmployeeImportService (v3 template regressions)', () => {
     });
   });
 
+  describe('existing employee numbers', () => {
+    const existingEmployee = {
+      id: 38,
+      employee_no: 'AICL-0001',
+      company_user_id: 18,
+      user_id: 41,
+      first_name: 'Jane',
+      last_name: 'Doe',
+      email: 'jane.doe@example.com',
+      employment_status: EmploymentStatusEnum.ACTIVE,
+    };
+
+    it.each([
+      EmployeeImportModeEnum.UPDATE_EXISTING,
+      EmployeeImportModeEnum.CREATE_OR_UPDATE,
+    ])(
+      'accepts an older workbook number for an email match in %s',
+      async (mode) => {
+        const workbook = await buildWorkbook(TEMPLATE_HEADERS, [
+          templateRow({
+            'Employee Number': 297,
+            Email: 'Jane.Doe@example.com',
+          }),
+        ]);
+
+        await preview(workbook, {
+          references: { employees: [existingEmployee] },
+          dto: { import_mode: mode },
+        });
+
+        expect(previewRows[0]).toMatchObject({
+          previewStatus: 'READY_FOR_IMPORT',
+          importAction: 'UPDATE',
+          matchedEmployeeId: 38,
+          normalizedData: { employee_number: '297' },
+          errors: [],
+          warnings: [
+            expect.stringContaining('will keep HRMS Employee Number AICL-0001'),
+          ],
+        });
+      },
+    );
+
+    it('rejects a workbook number assigned to a different employee', () => {
+      const row = validateRow(
+        validRow({ employee_number: '297' }),
+        { import_mode: EmployeeImportModeEnum.CREATE_OR_UPDATE },
+        {
+          employees: [
+            existingEmployee,
+            {
+              ...existingEmployee,
+              id: 39,
+              employee_no: '297',
+              email: 'other@example.com',
+            },
+          ],
+        },
+      );
+
+      expect(row.previewStatus).toBe('INVALID_RECORD');
+      expect(row.errors).toContainEqual(
+        expect.stringContaining('matches different existing employees'),
+      );
+    });
+
+    it('flags two rows that match one employee through different identifiers', async () => {
+      const workbook = await buildWorkbook(TEMPLATE_HEADERS, [
+        templateRow({ 'Employee Number': '297' }),
+        templateRow({ 'Employee Number': 'AICL-0001', Email: '' }),
+      ]);
+
+      await preview(workbook, {
+        references: { employees: [existingEmployee] },
+        dto: { import_mode: EmployeeImportModeEnum.UPDATE_EXISTING },
+      });
+
+      expect(previewRows).toHaveLength(2);
+      for (const row of previewRows) {
+        expect(row).toMatchObject({
+          matchedEmployeeId: 38,
+          previewStatus: 'DUPLICATE_IN_FILE',
+        });
+      }
+    });
+  });
+
   describe('sick leave balance', () => {
     const migrate = {
       activation_mode: EmployeeImportActivationModeEnum.MIGRATE_AS_ACTIVE,
