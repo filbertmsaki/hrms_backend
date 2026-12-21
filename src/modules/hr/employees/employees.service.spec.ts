@@ -28,6 +28,56 @@ const context: AuditRequestContext = {
   requestId: 'req-1',
 };
 
+describe('EmployeesService.findOne contract proposal', () => {
+  it.each([
+    ['FIXED_TERM', null, 'FIXED_TERM'],
+    [null, null, 'SPECIFIC_TASK'],
+    ['FIXED_TERM', 'PERMANENT', null],
+  ])(
+    'resolves the proposal with recorded type %s and active type %s',
+    async (recorded, active, expected) => {
+      const contractQuery = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
+        getOne: jest
+          .fn()
+          .mockResolvedValue(active ? { id: 56, contractType: active } : null),
+      };
+      const service = {
+        findEmployeeByIdOrFail: jest
+          .fn()
+          .mockResolvedValue({ id: 15, proposed_contract_type: recorded }),
+        hrAccessService: { assertCanAccessEmployee: jest.fn() },
+        dataSource: {
+          getRepository: jest.fn().mockReturnValue({
+            createQueryBuilder: jest.fn().mockReturnValue(contractQuery),
+          }),
+          query: jest
+            .fn()
+            .mockResolvedValue([{ proposed_contract_type: 'SPECIFIC_TASK' }]),
+        },
+        familyContacts: { canAccess: jest.fn().mockResolvedValue(false) },
+        mapEmployee: jest.fn().mockResolvedValue({ id: 15 }),
+      };
+
+      const profile = await EmployeesService.prototype.findOne.call(
+        service,
+        12,
+        15,
+        actor,
+      );
+
+      expect(profile.proposed_contract_type).toBe(expected);
+      expect(profile.active_contract?.contract_type ?? null).toBe(active);
+      expect(service.dataSource.query).toHaveBeenCalledTimes(
+        recorded || active ? 0 : 1,
+      );
+    },
+  );
+});
+
 describe('EmployeesService.remove', () => {
   it('archives active employees instead of hard deleting them', async () => {
     const employee = {

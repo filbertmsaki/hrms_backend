@@ -1436,7 +1436,7 @@ describe('EmployeeImportService', () => {
     expect(storedRow.createdEmployeeId).toBe(38);
   });
 
-  it('uses the next standard employee number when import employee_number is blank', async () => {
+  it.each([false, true])('saves contract type (update: %s)', async (edit) => {
     const batchRepository = (
       service as unknown as {
         batchRepository: MockRepo;
@@ -1457,9 +1457,13 @@ describe('EmployeeImportService', () => {
     const txEmployeeRepository = {
       findOneOrFail: jest.fn().mockResolvedValue({
         id: 37,
+        company_id: 10,
         employee_no: '000037',
       }),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
+    const assertCanAccessEmployee = jest.fn().mockResolvedValue(undefined);
+    Object.assign(service, { hrAccessService: { assertCanAccessEmployee } });
     const batchQueryBuilder: Record<string, jest.Mock> = {
       leftJoinAndSelect: jest.fn(() => batchQueryBuilder),
       where: jest.fn(() => batchQueryBuilder),
@@ -1531,7 +1535,9 @@ describe('EmployeeImportService', () => {
       previewToken: 'preview-token',
       status: EmployeeImportBatchStatusEnum.QUEUED,
       schemaVersion: '3.0',
-      importMode: EmployeeImportModeEnum.CREATE_ONLY,
+      importMode: edit
+        ? EmployeeImportModeEnum.UPDATE_EXISTING
+        : EmployeeImportModeEnum.CREATE_ONLY,
       metadata: {
         process_valid_rows_only: true,
         activation_mode: 'MIGRATE_AS_ACTIVE',
@@ -1595,17 +1601,19 @@ describe('EmployeeImportService', () => {
             email: 'ahlam.import@example.com',
             gender: 'female',
             employee_number: null,
+            contract_type: 'FIXED_TERM',
             employee_status: EmploymentStatusEnum.ACTIVE,
           },
           errors: [],
           warnings: [],
-          importAction: 'CREATE',
-          matchedEmployeeId: null,
+          importAction: edit ? 'UPDATE' : 'CREATE',
+          matchedEmployeeId: edit ? 37 : null,
+          existingEmployee: edit ? { userId: 41 } : null,
           employeeNumber: null,
           deviceEmployeeNumber: null,
           employeeName: 'Ahlam Salim',
           userAccount: {
-            action: 'CREATE_NEW_USER',
+            action: edit ? 'REUSE_EXISTING_LINKED_USER' : 'CREATE_NEW_USER',
             loginIdentifier: 'ahlam.import@example.com',
             role: 'Employee',
             status: 'VALID',
@@ -1628,23 +1636,37 @@ describe('EmployeeImportService', () => {
 
     await service.processQueuedBatch(jobData, 'worker-1');
 
-    expect(employeesService.createForCompanyUser).toHaveBeenCalledWith(
-      10,
-      18,
-      expect.objectContaining({
-        employment_status: EmploymentStatusEnum.ACTIVE,
-        onboarding: {
-          auto_start: false,
-        },
-      }),
-      expect.objectContaining({ id: actor.id, email: actor.email }),
-      txManager,
+    expect(txEmployeeRepository.update).toHaveBeenCalledWith(
+      { id: 37, company_id: 10 },
+      { proposed_contract_type: 'FIXED_TERM' },
     );
-    expect(storedRow.status).toBe(EmployeeImportRowStatusEnum.IMPORTED);
+    if (edit) {
+      expect(assertCanAccessEmployee).toHaveBeenCalledWith(
+        expect.objectContaining({ id: actor.id }),
+        expect.objectContaining({ id: 37 }),
+      );
+      expect(employeesService.createForCompanyUser).not.toHaveBeenCalled();
+    } else {
+      expect(employeesService.createForCompanyUser).toHaveBeenCalledWith(
+        10,
+        18,
+        expect.objectContaining({
+          employment_status: EmploymentStatusEnum.ACTIVE,
+          onboarding: { auto_start: false },
+        }),
+        expect.objectContaining({ id: actor.id, email: actor.email }),
+        txManager,
+      );
+    }
+    expect(storedRow.status).toBe(
+      edit
+        ? EmployeeImportRowStatusEnum.UPDATED
+        : EmployeeImportRowStatusEnum.IMPORTED,
+    );
     expect(storedRow.createdEmployeeId).toBe(37);
-    expect(storedRow.createdUserId).toBe(41);
+    expect(storedRow.createdUserId).toBe(edit ? null : 41);
     expect(storedRow.employeeNumber).toBe('000037');
-    expect(storedBatch.createdEmployees).toBe(1);
+    expect(storedBatch.createdEmployees).toBe(edit ? 0 : 1);
     expect(storedBatch.failedRows).toBe(0);
   });
 

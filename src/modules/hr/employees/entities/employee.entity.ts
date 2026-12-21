@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -17,6 +18,7 @@ import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { Branch } from '../../branches/entities/branch.entity';
 import { CostCenter } from '../../cost-centers/entities/cost-center.entity';
 import { Department } from '../../departments/entities/department.entity';
+import { EmploymentContractType } from '../../contracts/entities/employment-contract.entity';
 import { EmployeeGrade } from '../../grades/entities/employee-grade.entity';
 import { EmployeeConfirmationStatusEnum } from '../enums/employee-confirmation-status.enum';
 import { Position } from '../../positions/entities/position.entity';
@@ -46,6 +48,10 @@ import {
 // properties with explicit @Column({ name: 'snake_case' }) mappings. Both patterns
 // work correctly with TypeORM. New entities should follow the camelCase pattern.
 @Entity('employees')
+@Check(
+  'CHK_employee_proposed_contract_type',
+  `"proposed_contract_type" IN ('PERMANENT', 'FIXED_TERM', 'SPECIFIC_TASK')`,
+)
 @Index('IDX_employee_company', ['company_id'])
 @Index('workforce_employee_company_identity', ['company_id', 'id'], {
   unique: true,
@@ -151,6 +157,9 @@ export class Employee {
 
   @Column({ type: 'varchar', length: 16, nullable: true })
   working_arrangement: WorkingArrangement | null;
+
+  @Column({ type: 'varchar', length: 30, nullable: true })
+  proposed_contract_type: EmploymentContractType | null;
 
   @Column({ type: 'date', nullable: true })
   hire_date: string | null;

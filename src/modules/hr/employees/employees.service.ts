@@ -4626,17 +4626,18 @@ export class EmployeesService {
       .orderBy('contract.start_date', 'DESC')
       .addOrderBy('contract.version', 'DESC')
       .getOne();
-    const [proposal] = !contract
-      ? await this.dataSource.query<{ proposed_contract_type: string }[]>(
-          `
-          SELECT proposed_contract_type FROM employee_invitations
-          WHERE company_id = $1 AND accepted_employee_id = $2
-            AND proposed_contract_type IS NOT NULL
-          ORDER BY accepted_at DESC NULLS LAST, id DESC LIMIT 1
-        `,
-          [companyId, employeeId],
-        )
-      : [];
+    const [proposal] =
+      !contract && !employee.proposed_contract_type
+        ? await this.dataSource.query<{ proposed_contract_type: string }[]>(
+            `
+            SELECT proposed_contract_type FROM employee_invitations
+            WHERE company_id = $1 AND accepted_employee_id = $2
+              AND proposed_contract_type IS NOT NULL
+            ORDER BY accepted_at DESC NULLS LAST, id DESC LIMIT 1
+          `,
+            [companyId, employeeId],
+          )
+        : [];
     const profile = await this.mapEmployee(
       employee,
       true,
@@ -4648,7 +4649,11 @@ export class EmployeesService {
     );
     return {
       ...profile,
-      proposed_contract_type: proposal?.proposed_contract_type ?? null,
+      proposed_contract_type: contract
+        ? null
+        : (employee.proposed_contract_type ??
+          proposal?.proposed_contract_type ??
+          null),
       active_contract: contract
         ? {
             id: contract.id,

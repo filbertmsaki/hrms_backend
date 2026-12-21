@@ -1,6 +1,6 @@
 # Employee import template v3 (2026-12-18)
 
-Status: **approved and implemented** (template schema version `3.0`). Not yet committed or deployed.
+Template schema version `3.0`.
 
 Scope: the employee import loads every employee with their core data. Payroll details (TIN, NSSF, bank) come
 through the **payroll import**, which is a separate feature.
@@ -27,7 +27,7 @@ Code:
 
 ---
 
-## 2. The template (18 columns)
+## 2. The template (19 columns)
 
 Headers are Title Case. Matching ignores case, spaces, underscores, punctuation and a trailing `*`, `(Required)` or
 `(Optional)`. The old snake_case headers (`first_name`, `employment_date`, `branch_code`, …) and a few common names
@@ -53,9 +53,12 @@ Headers are Title Case. Matching ignores case, spaces, underscores, punctuation 
 | 14 | Position | **Required** (new employees) | Code from the Positions sheet; must belong to the Department | ACC-OFF | `employees.primary_position_id` |
 | 15 | Employee Category | Optional | List (Regular, Temporary, Casual, …) | Regular | `employees.employee_category` |
 | 16 | Working Arrangement | Optional | Full Time / Part Time | Full Time | `employees.working_arrangement` |
-| 17 | Manager Employee Number | Optional | Employee Number of the line manager: an existing employee or another row in the file | ALC-0007 | `reports_to`, through an assignment change |
+| 17 | Contract Type | Optional | Permanent, Fixed Term, or Specific Task | Fixed Term | `employees.proposed_contract_type` |
+| 18 | Manager Employee Number | Optional | Employee Number of the line manager: an existing employee or another row in the file | ALC-0007 | `reports_to`, through an assignment change |
 | **Leave details** ||||||
-| 18 | Annual Leave Balance | Optional | Days available today, 0–365, max 2 decimals; Active migration only | 12.5 | leave ledger, see §4 |
+| 19 | Annual Leave Balance | Optional | Days available today, 0–365, max 2 decimals; Active migration only | 12.5 | leave ledger, see §4 |
+
+An imported Contract Type appears under **Proposed contract type** on the employee profile and preselects the type when HR starts a new contract. Actual contract records are created through **Employees › Contracts**. Leaving the column blank preserves any previously recorded type.
 
 The xlsx template also has an **Instructions** sheet (each column, its rule and an example, plus general rules), the
 reference sheets **Branches**, **Departments** and **Positions**, and a **Lists** sheet behind the drop-downs. Required
@@ -71,7 +74,7 @@ where to enter the data instead. The rest of the file imports normally.
 |---|---|---|
 | nationality_classification | — | Calculated from Nationality |
 | employment_status | "Employees are" option in step 2 | The column could only repeat the option |
-| contract_type, contract_start_date, contract_end_date, fixed_term_contract_reason, fixed_term_details, fixed_term_basis_end_date, task_description, task_completion_conditions | Employees › Contracts | Contracts need pay, clauses and signatures |
+| contract_start_date, contract_end_date, fixed_term_contract_reason, fixed_term_details, fixed_term_basis_end_date, task_description, task_completion_conditions | Employees › Contracts | Contracts need pay, clauses and signatures |
 | work_permit_*, residence_permit_* | Employee profile | Need a document upload and verification |
 | probation_status, probation_start_date, confirmation_date | Probation End Date column, then Employees › Probation | Replaced by one column (D3) |
 | access_device_codes, device_employee_number, card_number | Access Control › Access Groups | Bulk assignment exists there |
@@ -174,8 +177,8 @@ header, and the device summary under each name is replaced by the annual leave d
 
 ## 9. Migration and backward compatibility
 
-- **Database:** one enum value, `EMPLOYEE_IMPORT`, on `leave_balance_adjustments_source_enum` (migration
-  `1799000240000`). Its down migration relabels those rows to `MANUAL`. The import tables are unchanged.
+- **Database:** migration `1799000240000` adds `EMPLOYEE_IMPORT` to `leave_balance_adjustments_source_enum`.
+  Migration `1799000270000` adds the optional proposed contract type to employees. The import tables are unchanged.
 - **Old files keep working.** Old headers are aliases, and old columns that are gone produce a warning, not an
   error.
 - **Previews made before the deploy** have `schema_version` other than `3.0`. Confirming them is refused ("Upload
@@ -183,7 +186,7 @@ header, and the device summary under each name is replaced by the annual leave d
 - **Behaviour changes to tell HR:**
   1. Hire Date, Branch, Department and Position are required for new employees.
   2. Dates are read as DD/MM/YYYY: `03/04/2025` is 3 April.
-  3. Contracts, permits, devices, schedules, IDs and probation status in a file are no longer applied (see §3).
+  3. Contract Type can be imported as a proposal. Contract terms, permits, devices, schedules, IDs and probation status are handled separately (see §3).
   4. Employees without an email can be imported, but cannot sign in until HR adds the email.
   5. In update mode, blank cells never clear an existing value.
 - **Hikvision import sync:** no longer scheduled by this import, because device columns are gone. The outbox

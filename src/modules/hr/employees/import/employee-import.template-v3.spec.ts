@@ -50,6 +50,7 @@ const TEMPLATE_HEADERS = [
   'Position',
   'Employee Category',
   'Working Arrangement',
+  'Contract Type',
   'Manager Employee Number',
   'Annual Leave Balance',
 ];
@@ -118,6 +119,7 @@ function templateRow(overrides: Record<string, unknown> = {}): unknown[] {
     Position: 'HRO',
     'Employee Category': '',
     'Working Arrangement': '',
+    'Contract Type': '',
     'Manager Employee Number': '',
     'Annual Leave Balance': '',
     ...overrides,
@@ -331,7 +333,18 @@ describe('EmployeeImportService (v3 template regressions)', () => {
       );
       expect(workbook.getWorksheet('Access Devices')).toBeUndefined();
       expect(workbook.getWorksheet('Instructions')).toBeDefined();
-      expect(workbook.getWorksheet('Lists')).toBeDefined();
+      const contractTypeColumn = TEMPLATE_HEADERS.indexOf('Contract Type') + 1;
+      expect(
+        sheet.getRow(2).getCell(contractTypeColumn).dataValidation,
+      ).toEqual(
+        expect.objectContaining({ type: 'list', formulae: ['=ContractTypes'] }),
+      );
+      const lists = workbook.getWorksheet('Lists')!;
+      expect([2, 3, 4].map((row) => lists.getCell(row, 4).text)).toEqual([
+        'Permanent',
+        'Fixed Term',
+        'Specific Task',
+      ]);
     }, 30000);
 
     it('formats code and number columns as Text so leading zeros survive', async () => {
@@ -434,8 +447,8 @@ describe('EmployeeImportService (v3 template regressions)', () => {
 
     it('ignores unknown and retired columns with a warning instead of rejecting the file', async () => {
       const buffer = await buildWorkbook(
-        [...TEMPLATE_HEADERS, 'Favourite Colour', 'TIN', 'Contract Type'],
-        [[...templateRow(), 'Blue', '123-456-789', 'PERMANENT']],
+        [...TEMPLATE_HEADERS, 'Favourite Colour', 'TIN', 'Contract End Date'],
+        [[...templateRow(), 'Blue', '123-456-789', '30/06/2027']],
       );
 
       const result = await preview(buffer);
@@ -445,9 +458,9 @@ describe('EmployeeImportService (v3 template regressions)', () => {
       );
       expect(result.fileWarnings).toEqual(
         expect.arrayContaining([
-          expect.stringContaining('"Favourite Colour" (column S)'),
+          expect.stringContaining('"Favourite Colour" (column T)'),
           expect.stringMatching(/"TIN".*payroll import/i),
-          expect.stringMatching(/"Contract Type".*Contracts/),
+          expect.stringMatching(/"Contract End Date".*Contracts/),
         ]),
       );
     });
@@ -609,6 +622,25 @@ describe('EmployeeImportService (v3 template regressions)', () => {
   });
 
   describe('row validation messages', () => {
+    it('normalizes contract types and reports invalid selections', () => {
+      const valid = validateRow(validRow({ contract_type: 'Fixed-term' }));
+      expect(valid.normalizedData.contract_type).toBe('FIXED_TERM');
+      expect(valid.errors).toEqual([]);
+
+      const invalid = validateRow(validRow({ contract_type: 'Full Time' }));
+      expect(invalid.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            field: 'contract_type',
+            column: 'Contract Type',
+            message: expect.stringContaining(
+              'Permanent, Fixed Term, Specific Task',
+            ),
+          }),
+        ]),
+      );
+    });
+
     it('uses the template header and plain wording in each issue', () => {
       const row = validateRow(
         validRow({

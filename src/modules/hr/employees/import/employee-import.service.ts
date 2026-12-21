@@ -13,6 +13,7 @@ import { Readable } from 'node:stream';
 import ExcelJS from 'exceljs';
 import { DataSource, EntityManager, ILike, IsNull, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { EmploymentContractType } from '../../contracts/entities/employment-contract.entity';
 import {
   EmployeeCategory,
   WorkingArrangement,
@@ -199,7 +200,7 @@ type ReferenceData = {
 const EMPLOYEE_SHEET = 'Employees';
 const INSTRUCTIONS_SHEET = 'Instructions';
 const LISTS_SHEET = 'Lists';
-/** 3.0: human-readable headers, 18 columns (2026-12-18). */
+/** 3.0: human-readable headers; optional columns remain backward compatible. */
 const EMPLOYEE_IMPORT_SCHEMA_VERSION = '3.0';
 const SUPPORTED_MIME_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -259,6 +260,7 @@ const IMPORT_COLUMNS = [
   'position_code',
   'employee_category',
   'working_arrangement',
+  'contract_type',
   'manager_employee_number',
   'annual_leave_balance',
 ] as const;
@@ -271,7 +273,8 @@ type TemplateList =
   | 'DepartmentCodes'
   | 'PositionCodes'
   | 'EmployeeCategories'
-  | 'WorkingArrangements';
+  | 'WorkingArrangements'
+  | 'ContractTypes';
 
 type ImportColumnSpec = {
   key: ImportColumn;
@@ -460,6 +463,18 @@ const EMPLOYEE_IMPORT_COLUMNS: readonly ImportColumnSpec[] = [
     list: 'WorkingArrangements',
   },
   {
+    key: 'contract_type',
+    header: 'Contract Type',
+    required: false,
+    format:
+      'Permanent, Fixed Term or Specific Task. Saved on the employee profile for future contract creation.',
+    example: 'Fixed Term',
+    width: 19,
+    section: 'Job details',
+    list: 'ContractTypes',
+    aliases: ['proposed_contract_type'],
+  },
+  {
     key: 'manager_employee_number',
     header: 'Manager Employee Number',
     required: false,
@@ -532,7 +547,6 @@ const RETIRED_COLUMNS: Record<string, string> = {
   employment_status:
     'Status comes from the import option (Onboarding or Active).',
   employment_type: 'Use Employee Category and Working Arrangement.',
-  contract_type: CONTRACTS_LATER,
   contract_start_date: CONTRACTS_LATER,
   contract_end_date: CONTRACTS_LATER,
   fixed_term_contract_reason: CONTRACTS_LATER,
@@ -864,6 +878,7 @@ export class EmployeeImportService {
       'Working Arrangement': Object.values(WorkingArrangement).map((value) =>
         readableCode(value),
       ),
+      'Contract Type': Object.values(EmploymentContractType).map(readableCode),
     };
     const listsSheet = workbook.addWorksheet(LISTS_SHEET);
     listsSheet.addRow(Object.keys(lists));
@@ -907,6 +922,13 @@ export class EmployeeImportService {
         sheetColumn: 3,
         name: 'WorkingArrangements',
         rows: lists['Working Arrangement'].length,
+      },
+      {
+        column: 'contract_type',
+        sheet: LISTS_SHEET,
+        sheetColumn: 4,
+        name: 'ContractTypes',
+        rows: lists['Contract Type'].length,
       },
       {
         column: 'branch_code',
@@ -1607,8 +1629,9 @@ export class EmployeeImportService {
             employeeId = creation.employeeId;
           }
 
-          const employee = await manager.getRepository(Employee).findOneOrFail({
-            where: { id: employeeId },
+          const employeeRepository = manager.getRepository(Employee);
+          const employee = await employeeRepository.findOneOrFail({
+            where: { id: employeeId, company_id: jobData.companyId },
           });
 
           const primaryBranchId = this.toNumber(normalizedData.branch_id);
@@ -1641,6 +1664,25 @@ export class EmployeeImportService {
                   manager,
                 )
               : null;
+
+          const proposedContractType = Object.values(
+            EmploymentContractType,
+          ).find((value) => value === normalizedData.contract_type);
+          if (proposedContractType) {
+            if (importAction === 'UPDATE') {
+              await this.hrAccessService.assertCanAccessEmployee(
+                actor,
+                employee,
+              );
+            }
+            const update = await employeeRepository.update(
+              { id: employeeId, company_id: jobData.companyId },
+              { proposed_contract_type: proposedContractType },
+            );
+            if (update.affected !== 1) {
+              throw new NotFoundException('Employee not found');
+            }
+          }
 
           return {
             employee,
@@ -2190,6 +2232,7 @@ export class EmployeeImportService {
     for (const [field, options] of [
       ['employee_category', Object.values(EmployeeCategory)],
       ['working_arrangement', Object.values(WorkingArrangement)],
+      ['contract_type', Object.values(EmploymentContractType)],
     ] as const) {
       const text = this.optionalString(values[field]);
       const code = text
