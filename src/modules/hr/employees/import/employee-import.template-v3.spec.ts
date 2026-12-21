@@ -1023,6 +1023,32 @@ describe('EmployeeImportService (v3 template regressions)', () => {
       );
     });
 
+    it('blocks a legacy email shared by two user accounts', async () => {
+      const workbook = await buildWorkbook(TEMPLATE_HEADERS, [templateRow()]);
+      const account = {
+        email: 'jane.doe@example.com',
+        status: 'active',
+        user_type: 'COMPANY_USER',
+      };
+      const result = await preview(workbook, {
+        references: {
+          users: [
+            { ...account, id: 41, user_no: 'USER-0001' },
+            {
+              ...account,
+              email: 'Jane.Doe@example.com',
+              id: 42,
+              user_no: 'USER-0002',
+            },
+          ],
+        },
+      });
+      expect(result.rows[0]).toMatchObject({
+        status: 'INVALID_RECORD',
+        errors: ['The workbook email matches more than one user account.'],
+      });
+    });
+
     it('retains leading zero formatting and rejects a shared-account change', async () => {
       const workbook = await buildWorkbook(
         TEMPLATE_HEADERS,

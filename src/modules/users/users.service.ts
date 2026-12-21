@@ -11,7 +11,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'crypto';
-import { EntityManager, In, MoreThan, Raw, Repository } from 'typeorm';
+import { EntityManager, In, MoreThan, Repository } from 'typeorm';
 
 import { PaginationDto, SortDirection } from '../../common/dto/pagination.dto';
 import { comparePasswords, hashPassword } from '../../common/utils/hash.util';
@@ -460,19 +460,26 @@ export class UsersService {
     if (input.employeeNumber !== undefined)
       await lockUserNumberAllocation(manager);
     const realEmail = input.email?.trim().toLowerCase() || null;
-    let user = realEmail
+    const matchingAccounts =
+      realEmail && input.employeeNumber !== undefined
+        ? await manager.query<{ id: number }[]>(
+            `SELECT id FROM users WHERE lower(btrim(email))=$1 ORDER BY id LIMIT 2 FOR UPDATE`,
+            [realEmail],
+          )
+        : null;
+    if (matchingAccounts && matchingAccounts.length > 1) {
+      throw new ConflictException(
+        'The workbook email matches more than one user account.',
+      );
+    }
+    const accountWhere = matchingAccounts
+      ? matchingAccounts[0]
+      : realEmail
+        ? { email: realEmail }
+        : null;
+    let user = accountWhere
       ? await repository.findOne({
-          where: {
-            email:
-              input.employeeNumber === undefined
-                ? realEmail
-                : Raw((alias) => `lower(btrim(${alias})) = :importEmail`, {
-                    importEmail: realEmail,
-                  }),
-          },
-          ...(input.employeeNumber !== undefined
-            ? { lock: { mode: 'pessimistic_write' as const } }
-            : {}),
+          where: accountWhere,
           select: [
             'id',
             'email',

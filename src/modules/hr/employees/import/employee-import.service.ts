@@ -3565,20 +3565,27 @@ export class EmployeeImportService {
     rows: PreviewRow[],
     references: ReferenceData,
   ): void {
-    const usersByEmail = new Map(
-      references.users.map((user) => [user.email?.trim().toLowerCase(), user]),
-    );
-    const usersByNumber = new Map(
-      references.users
-        .filter((user) => user.user_no)
-        .map((user) => [user.user_no.trim().toUpperCase(), user.id]),
-    );
-    const employeesByNumber = new Map(
-      references.employees.map((employee) => [
-        employee.employee_no.trim().toUpperCase(),
+    const usersByEmail = new Map<string, User[]>();
+    const usersByNumber = new Map<string, number[]>();
+    for (const user of references.users) {
+      const email = user.email?.trim().toLowerCase();
+      if (email)
+        usersByEmail.set(email, [...(usersByEmail.get(email) ?? []), user]);
+      const number = user.user_no?.trim().toUpperCase();
+      if (number)
+        usersByNumber.set(number, [
+          ...(usersByNumber.get(number) ?? []),
+          user.id,
+        ]);
+    }
+    const employeesByNumber = new Map<string, number[]>();
+    for (const employee of references.employees) {
+      const number = employee.employee_no.trim().toUpperCase();
+      employeesByNumber.set(number, [
+        ...(employeesByNumber.get(number) ?? []),
         employee.id,
-      ]),
-    );
+      ]);
+    }
     const sharedUsers = new Set(references.sharedUserIds ?? []);
     const candidates = rows.flatMap((row) => {
       if (row.errors.length) return [];
@@ -3597,7 +3604,17 @@ export class EmployeeImportService {
       const email = this.optionalString(
         row.normalizedData?.email,
       )?.toLowerCase();
-      const user = email ? usersByEmail.get(email) : undefined;
+      const matchedUsers = email ? (usersByEmail.get(email) ?? []) : [];
+      if (matchedUsers.length > 1) {
+        this.addIssue(
+          row,
+          'email',
+          email,
+          'The workbook email matches more than one user account.',
+        );
+        return [];
+      }
+      const [user] = matchedUsers;
       const userId = employee?.userId ?? user?.id ?? null;
       const previousUserNumber = employee?.userNumber ?? user?.user_no ?? null;
       if (
@@ -3640,17 +3657,20 @@ export class EmployeeImportService {
           .map(({ userId, number }) => [userId, number]),
       );
       const valid = remaining.filter(({ row, employeeId, userId, number }) => {
-        const owner = employeesByNumber.get(number);
-        const accountOwner = usersByNumber.get(number);
+        const employeeOwners = employeesByNumber.get(number) ?? [];
+        const accountOwners = usersByNumber.get(number) ?? [];
         if (
-          (owner !== undefined &&
-            owner !== employeeId &&
-            (!movingEmployees.has(owner) ||
-              movingEmployees.get(owner) === number)) ||
-          (accountOwner !== undefined &&
-            accountOwner !== userId &&
-            (!movingUsers.has(accountOwner) ||
-              movingUsers.get(accountOwner) === number))
+          employeeOwners.some(
+            (owner) =>
+              owner !== employeeId &&
+              (!movingEmployees.has(owner) ||
+                movingEmployees.get(owner) === number),
+          ) ||
+          accountOwners.some(
+            (owner) =>
+              owner !== userId &&
+              (!movingUsers.has(owner) || movingUsers.get(owner) === number),
+          )
         ) {
           this.addIssue(
             row,
