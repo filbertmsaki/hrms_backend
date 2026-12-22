@@ -474,6 +474,7 @@ export class CompaniesService {
 
   private mapMembershipSummary(membership: CompanyUser): CompanySummary {
     const modules = this.buildCompanyModules(membership.company.metadata);
+    const { roles, permissions, grants } = companyMembershipAccess(membership);
 
     return {
       companyId: membership.company_id,
@@ -484,7 +485,9 @@ export class CompaniesService {
       employeeNo: membership.employee?.employee_no ?? null,
       isDefault: membership.is_default,
       modules,
-      ...companyMembershipAccess(membership),
+      roles,
+      permissions,
+      grants,
       systemRoles: this.activeRoleAssignments(membership)
         .filter(({ role }) => role.is_system_generated)
         .map(({ role }) => role.name),
@@ -1219,10 +1222,11 @@ export class CompaniesService {
     dto: EditCompanyUserRolesDto,
     actor: AuthenticatedUser,
     context?: AuditRequestContext,
+    manager?: EntityManager,
   ) {
-    return this.companyUserRepository.manager.transaction((manager) =>
-      this.applyRoleChanges(manager, companyId, userId, dto, actor, context),
-    );
+    const edit = (transaction: EntityManager) =>
+      this.applyRoleChanges(transaction, companyId, userId, dto, actor, context);
+    return manager ? edit(manager) : this.companyUserRepository.manager.transaction(edit);
   }
 
   private async applyRoleChanges(
@@ -1322,7 +1326,34 @@ export class CompaniesService {
       })),
       removed,
     );
-    if (dto.preview) return { conflicts };
+    const permissions = await manager.find(CompanyUserPermission, {
+      where: { company_user_id: membership.id },
+      relations: { permission: true },
+    });
+    const before = companyMembershipAccess({
+      ...membership,
+      role_assignments: current,
+      permission_assignments: permissions,
+    });
+    const after = companyMembershipAccess({
+      ...membership,
+      role_assignments: [
+        ...current.filter((item) => !changes.has(item.role_id) && !removed.has(item.role_id)),
+        ...proposed.map(({ role, assignment, window }) =>
+          repository.create({ ...assignment, ...window, role, role_id: role.id }),
+        ),
+      ],
+      permission_assignments: permissions,
+    });
+    const difference = (left: string[], right: string[]) => left
+      .filter((name) => !name.startsWith(DATA_SCOPE_PREFIX) && !right.includes(name))
+      .sort();
+    const result = {
+      conflicts,
+      gained: difference(after.permissions, before.permissions),
+      lost: difference(before.permissions, after.permissions),
+    };
+    if (dto.preview) return result;
 
     const administrators = await workingCompanyAdministratorIds(
       manager,
@@ -1393,7 +1424,7 @@ export class CompaniesService {
       companyId,
       administrators,
     );
-    return { conflicts };
+    return result;
   }
 
   async revokeRole(

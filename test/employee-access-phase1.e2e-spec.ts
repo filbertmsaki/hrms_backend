@@ -8,6 +8,7 @@ import { Company } from '../src/modules/companies/entities/company.entity';
 import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
 import { CompanyUserRole } from '../src/modules/companies/entities/company-user-role.entity';
 import { EmployeesService } from '../src/modules/hr/employees/employees.service';
+import { EmployeeAccountAccessService } from '../src/modules/hr/employees/employee-account-access.service';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { EmployeePermanentDeletionService } from '../src/modules/hr/employees/employee-permanent-deletion.service';
 import { EmploymentStatusEnum } from '../src/modules/hr/employees/enums/employment-status.enum';
@@ -162,6 +163,29 @@ describe('Employee access safeguards (PostgreSQL)', () => {
     await expect(
       companies.revokeRole(company.id, first.user_id, adminRole.id, actor),
     ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('previews effective reach and rejects a stale role edit or a changed employee link', async () => {
+    const access = app.get(EmployeeAccountAccessService);
+    await assign(first);
+    actor.grants![0].permissions.push('employees:read');
+    const summary = await access.summary(actor, employee.id);
+    const proposal = {
+      membership_id: second.id,
+      revision: summary!.revision,
+      assignments: [],
+      remove_role_ids: [adminRole.id],
+    };
+    const preview = await access.editRoles(actor, employee.id, { ...proposal, preview: true });
+    expect(preview.lost).toContain('company_users:update');
+    expect((await access.summary(actor, employee.id))?.roles).toHaveLength(1);
+    await access.editRoles(actor, employee.id, proposal);
+    await expect(access.editRoles(actor, employee.id, proposal)).rejects.toMatchObject({ status: 409 });
+    const refresh = await access.summary(actor, employee.id);
+    await db.getRepository(Employee).update(employee.id, { company_user_id: first.id });
+    await expect(access.editRoles(actor, employee.id, {
+      ...proposal, revision: refresh!.revision,
+    })).rejects.toMatchObject({ status: 409 });
   });
 
   it('keeps the last administrator active and retains their role', async () => {

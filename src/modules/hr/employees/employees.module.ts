@@ -31,6 +31,7 @@ import { EmployeeImportBatch } from './import/entities/employee-import-batch.ent
 import { EmployeeImportOutboxEvent } from './import/entities/employee-import-outbox-event.entity';
 import { EmployeeImportRow } from './import/entities/employee-import-row.entity';
 import { EmployeeAssignmentService } from './employee-assignment.service';
+import { EmployeeAccountAccessService } from './employee-account-access.service';
 import { EmployeeLifecycleService } from './employee-lifecycle.service';
 import { EmployeeNumberController } from './employee-number.controller';
 import { EmployeeNumberService } from './employee-number.service';
@@ -142,6 +143,7 @@ import { ConditionalBullModule } from '../../../infrastructure/queues/conditiona
   ],
   providers: [
     EmployeesService,
+    EmployeeAccountAccessService,
     EmploymentClassificationCronService,
     EmploymentClassificationReportService,
     EmployeeProfileRecordsService,

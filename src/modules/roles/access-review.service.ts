@@ -5,17 +5,15 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { companyPermissionDecision } from '../../common/authorization/company-action-authorization';
+import { companyMembershipAccess } from '../companies/company-membership-access';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import {
-  buildAccessGrant,
   DATA_SCOPE_PREFIX,
   isAssignmentActive,
   widestScope,
 } from '../../common/utils/access-grants.util';
-import {
-  effectivePermissions,
-  hasPermission,
-} from '../../common/utils/permission.util';
+import { hasPermission } from '../../common/utils/permission.util';
 import { CompanyUser } from '../companies/entities/company-user.entity';
 import {
   directPermissionForPolicy,
@@ -80,7 +78,11 @@ export class AccessReviewService {
     employee_id: number | null;
     rows: WhoCanRow[];
   }> {
-    const companyId = this.hrAccess.ensureActorCompanyId(actor);
+    const { companyId } = companyPermissionDecision(
+      actor,
+      [['access_review:read']],
+      'company',
+    );
     const employee = employeeId
       ? await this.employees.findOne({
           where: { id: employeeId, company_id: companyId },
@@ -102,35 +104,27 @@ export class AccessReviewService {
         employee_id: membership.employee?.id ?? null,
         employee_no: membership.employee?.employee_no ?? null,
       };
-      const assignments = (membership.role_assignments ?? []).filter(
-        (assignment) =>
-          assignment.role?.company_id === companyId &&
-          isAssignmentActive(assignment),
-      );
-      const legacyScopes: string[] = [];
-
-      for (const assignment of assignments) {
-        const names = (assignment.role.permissions ?? [])
-          .filter((p) => p && p.scope !== PermissionScope.PLATFORM)
-          .map((p) => p.name);
-        const grant = buildAccessGrant({
-          roleName: assignment.role.name,
-          permissions: names,
-          scopeType: assignment.scope_type ?? null,
-          scopeIds: assignment.scope_ids ?? null,
-          defaultScope: assignment.role.default_scope_type ?? null,
-        });
-        legacyScopes.push(...grant.scopes);
+      const { permissions, sources } = companyMembershipAccess(membership);
+      if (!hasPermission(permissions, permission)) continue;
+      for (const source of sources) {
+        const {
+          grant,
+          role_display_name,
+          scope_ids,
+          valid_from,
+          valid_to,
+          via,
+        } = source;
         if (!hasPermission(grant.permissions, permission)) continue;
         rows.push({
           ...base,
-          via: 'role',
-          role: assignment.role.name,
-          role_display_name: assignment.role.display_name,
+          via,
+          role: grant.role,
+          role_display_name,
           scope_type: widestScope([grant]),
-          scope_ids: assignment.scope_ids ?? null,
-          valid_from: assignment.valid_from ?? null,
-          valid_to: assignment.valid_to ?? null,
+          scope_ids,
+          valid_from,
+          valid_to,
           ...(employee
             ? {
                 reaches_employee: await this.reaches(
@@ -139,43 +133,6 @@ export class AccessReviewService {
                   grant.scopes,
                   grant.branchIds,
                   grant.departmentIds,
-                  employee,
-                ),
-              }
-            : {}),
-        });
-      }
-
-      const direct = effectivePermissions(
-        (membership.permission_assignments ?? [])
-          .filter(
-            (a) =>
-              a.permission && a.permission.scope !== PermissionScope.PLATFORM,
-          )
-          .map((a) => a.permission.name),
-      );
-      if (hasPermission(direct, permission)) {
-        // Direct grants ride on the reach of the member's roles.
-        const scopes = Array.from(new Set(legacyScopes)) as Array<
-          'self' | 'team' | 'department' | 'branch' | 'company'
-        >;
-        rows.push({
-          ...base,
-          via: 'direct',
-          role: null,
-          role_display_name: null,
-          scope_type: widestScope([{ scopes }]),
-          scope_ids: null,
-          valid_from: null,
-          valid_to: null,
-          ...(employee
-            ? {
-                reaches_employee: await this.reaches(
-                  membership,
-                  direct,
-                  scopes,
-                  null,
-                  null,
                   employee,
                 ),
               }
@@ -223,7 +180,11 @@ export class AccessReviewService {
   }
 
   async conflicts(actor: AuthenticatedUser) {
-    const companyId = this.hrAccess.ensureActorCompanyId(actor);
+    const { companyId } = companyPermissionDecision(
+      actor,
+      [['access_review:read']],
+      'company',
+    );
     const rows: Array<{
       membership_id: number;
       name: string;

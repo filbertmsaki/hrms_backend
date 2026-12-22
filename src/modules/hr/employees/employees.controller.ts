@@ -67,6 +67,7 @@ import { EmployeeImportConfirmDto } from './import/dto/employee-import-confirm.d
 import { EmployeeImportHistoryQueryDto } from './import/dto/employee-import-history-query.dto';
 import { EmployeeImportPreviewRequestDto } from './import/dto/employee-import-preview-request.dto';
 import { EmployeeAssignmentService } from './employee-assignment.service';
+import { EditEmployeeAccountRolesDto, EmployeeAccountAccessService } from './employee-account-access.service';
 import { EmployeeImportService } from './import/employee-import.service';
 import { EmployeeImportSignInSheetService } from './import/employee-import-sign-in-sheet.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
@@ -97,6 +98,7 @@ import {
 export class EmployeesController {
   constructor(
     private readonly employeesService: EmployeesService,
+    private readonly employeeAccountAccess: EmployeeAccountAccessService,
     private readonly employeeAssignmentService: EmployeeAssignmentService,
     private readonly employeeImportService: EmployeeImportService,
     private readonly employeeImportSignInSheetService: EmployeeImportSignInSheetService,
@@ -814,6 +816,28 @@ export class EmployeesController {
       approval_required: false,
       applied_immediately: true,
     };
+  }
+
+  @Get(':id/account-access')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:read', 'company_users:read')
+  async getAccountAccess(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return { account: await this.employeeAccountAccess.summary(req.user, id) };
+  }
+
+  @Patch(':id/account-access/roles')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:read', 'company_users:read', 'company_users:update')
+  editAccountRoles(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: EditEmployeeAccountRolesDto,
+    @CurrentAuditContext() context: AuditRequestContext,
+  ) {
+    return this.employeeAccountAccess.editRoles(req.user, id, dto, context);
   }
 
   @Patch(':id')

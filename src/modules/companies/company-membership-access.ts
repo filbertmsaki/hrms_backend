@@ -11,6 +11,16 @@ import { PermissionScope } from '../permissions/enums/permission-scope.enum';
 import { COMPANY_ROLE_SEEDS } from '../roles/company-role-catalog';
 import type { CompanyUser } from './entities/company-user.entity';
 
+export type MembershipPermissionSource = {
+  via: 'role' | 'direct';
+  role_id: number | null;
+  role_display_name: string | null;
+  scope_ids: number[] | null;
+  valid_from: string | null;
+  valid_to: string | null;
+  grant: AccessGrant;
+};
+
 export function activeCompanyRoleAssignments(
   membership: CompanyUser,
   today = todayIsoDate(),
@@ -42,20 +52,15 @@ export function companyMembershipAccess(
     (assignment) =>
       assignment.permission &&
       assignment.permission.scope !== PermissionScope.PLATFORM &&
-      isAssignmentActive(assignment, today),
+      isAssignmentActive(assignment, today) &&
+      (!employeePermissions ||
+        employeePermissions.has(assignment.permission.name) ||
+        (isRoleAssignmentScope(assignment.scope_type) &&
+          !assignment.permission.name.startsWith(DATA_SCOPE_PREFIX))),
   );
-  const permissions = new Set(
-    direct
-      .filter(
-        ({ permission, scope_type }) =>
-          !employeePermissions ||
-          employeePermissions.has(permission.name) ||
-          (isRoleAssignmentScope(scope_type) &&
-            !permission.name.startsWith(DATA_SCOPE_PREFIX)),
-      )
-      .map(({ permission }) => permission.name),
-  );
+  const permissions = new Set(direct.map(({ permission }) => permission.name));
   const grants: AccessGrant[] = [];
+  const sources: MembershipPermissionSource[] = [];
   for (const assignment of assignments) {
     const rolePermissions = (assignment.role.permissions ?? [])
       .filter(
@@ -72,30 +77,46 @@ export function companyMembershipAccess(
     const reach = assignment.scope_type ?? assignment.role.default_scope_type;
     if (reach && (!employeePermissions || reach === employeeSeed?.defaultScope))
       permissions.add(DATA_SCOPE_PREFIX + reach);
-    grants.push(
-      buildAccessGrant({
-        roleName: assignment.role.name,
-        permissions: rolePermissions,
-        scopeType: assignment.scope_type,
-        scopeIds: assignment.scope_ids,
-        defaultScope: assignment.role.default_scope_type,
-      }),
-    );
+    const grant = buildAccessGrant({
+      roleName: assignment.role.name,
+      permissions: rolePermissions,
+      scopeType: assignment.scope_type,
+      scopeIds: assignment.scope_ids,
+      defaultScope: assignment.role.default_scope_type,
+    });
+    grants.push(grant);
+    sources.push({
+      via: 'role',
+      role_id: assignment.role_id,
+      role_display_name: assignment.role.display_name,
+      scope_ids: assignment.scope_ids ?? null,
+      valid_from: assignment.valid_from ?? null,
+      valid_to: assignment.valid_to ?? null,
+      grant,
+    });
   }
   for (const assignment of direct) {
-    if (!isRoleAssignmentScope(assignment.scope_type)) continue;
-    grants.push(
-      buildAccessGrant({
-        roleName: null,
-        permissions: [assignment.permission.name],
-        scopeType: assignment.scope_type,
-        scopeIds: assignment.scope_ids,
-      }),
-    );
+    const grant = buildAccessGrant({
+      roleName: null,
+      permissions: [assignment.permission.name],
+      scopeType: assignment.scope_type,
+      scopeIds: assignment.scope_ids,
+    });
+    if (isRoleAssignmentScope(assignment.scope_type)) grants.push(grant);
+    sources.push({
+      via: 'direct',
+      role_id: null,
+      role_display_name: null,
+      scope_ids: assignment.scope_ids ?? null,
+      valid_from: assignment.valid_from ?? null,
+      valid_to: assignment.valid_to ?? null,
+      grant,
+    });
   }
   return {
     roles,
     permissions: effectivePermissions(permissions),
     grants,
+    sources,
   };
 }
