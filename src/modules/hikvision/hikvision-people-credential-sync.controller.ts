@@ -13,7 +13,8 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { IsEnum, IsOptional } from 'class-validator';
+import { IsBoolean, IsEnum, IsOptional } from 'class-validator';
+import { ConfigService } from '@nestjs/config';
 import { AuthGuard } from '@nestjs/passport';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Request as ExpressRequest } from 'express';
@@ -31,7 +32,7 @@ import { HikvisionSyncJobsService } from './hikvision-sync-jobs.service';
 // ── Unified action enum ────────────────────────────────────────────────────────
 
 export enum HikvisionDeviceAction {
-  /** Full sync: users + right plans + fingerprints + cards (synchronous) */
+  /** Full sync: users + right plans + fingerprints + cards */
   SYNC_ALL = 'SYNC_ALL',
   /** Queue a background job: users + right plans only */
   SYNC_USERS = 'SYNC_USERS',
@@ -51,6 +52,10 @@ class HikvisionDeviceManageDto {
 
   @IsOptional()
   jobUserId?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  background?: boolean;
 }
 
 // ── Controller ─────────────────────────────────────────────────────────────────
@@ -65,6 +70,7 @@ export class HikvisionPeopleCredentialSyncController {
     private readonly hikvisionSyncJobsService: HikvisionSyncJobsService,
     private readonly hikvisionHelper: HikvisionHelperService,
     private readonly maintenance: HikvisionDeviceMaintenanceService,
+    private readonly config: ConfigService,
   ) {}
 
   @Post('devices/:deviceId/manage')
@@ -75,7 +81,8 @@ export class HikvisionPeopleCredentialSyncController {
     'Manage Device',
     `Single entry point for all Hikvision device operations.
     Pass \`action\` in the body to choose what to run:
-    SYNC_ALL | SYNC_USERS | SYNC_FINGERPRINTS | SYNC_CARDS | CHECK_RESTART | RESTART`,
+    SYNC_ALL | SYNC_USERS | SYNC_FINGERPRINTS | SYNC_CARDS | CHECK_RESTART | RESTART.
+    Set \`background\` for SYNC_ALL to use the sync queue when enabled.`,
   )
   async manage(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
@@ -102,6 +109,18 @@ export class HikvisionPeopleCredentialSyncController {
 
     switch (body.action) {
       case HikvisionDeviceAction.SYNC_ALL:
+        if (body.background && this.config.get<boolean>('USE_REDIS', false)) {
+          await this.hikvisionHelper.findHikvisionDeviceOrFail(
+            companyId,
+            deviceId,
+          );
+          return this.hikvisionSyncJobsService.enqueueFullSync(
+            companyId,
+            deviceId,
+            userId,
+            membershipId,
+          );
+        }
         return this.peopleCredentialSyncService.syncUsersFingerprintsAndCards(
           companyId,
           deviceId,

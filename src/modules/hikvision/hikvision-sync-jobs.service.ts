@@ -19,45 +19,60 @@ export class HikvisionSyncJobsService {
     private readonly syncQueue: Queue<HikvisionSyncJobData>,
   ) {}
 
-  async enqueueUsersSync(
+  enqueueFullSync(
     companyId: number,
     deviceId: number,
     requestedByUserId: number | null,
     requestedByCompanyUserId: number | null,
   ) {
-    const job = await this.syncQueue.add(
-      HikvisionSyncJobName.SYNC_USERS,
-      {
-        companyId,
-        deviceId,
-        requestedByUserId,
-        requestedByCompanyUserId,
-        requestedAt: new Date().toISOString(),
-      },
-      {
-        attempts: 1,
-        removeOnComplete: {
-          age: 24 * 60 * 60,
-          count: 1000,
-        },
-        removeOnFail: {
-          age: 7 * 24 * 60 * 60,
-          count: 1000,
-        },
-      },
+    return this.enqueueDeviceSync(
+      HikvisionSyncJobName.SYNC_ALL,
+      companyId,
+      deviceId,
+      requestedByUserId,
+      requestedByCompanyUserId,
     );
-
-    return this.mapQueuedJob(job);
   }
 
-  async enqueueFingerprintsSync(
+  enqueueUsersSync(
+    companyId: number,
+    deviceId: number,
+    requestedByUserId: number | null,
+    requestedByCompanyUserId: number | null,
+  ) {
+    return this.enqueueDeviceSync(
+      HikvisionSyncJobName.SYNC_USERS,
+      companyId,
+      deviceId,
+      requestedByUserId,
+      requestedByCompanyUserId,
+    );
+  }
+
+  enqueueFingerprintsSync(
+    companyId: number,
+    deviceId: number,
+    requestedByUserId: number | null,
+    requestedByCompanyUserId: number | null,
+  ) {
+    return this.enqueueDeviceSync(
+      HikvisionSyncJobName.SYNC_FINGERPRINTS,
+      companyId,
+      deviceId,
+      requestedByUserId,
+      requestedByCompanyUserId,
+    );
+  }
+
+  private async enqueueDeviceSync(
+    name: HikvisionSyncJobName,
     companyId: number,
     deviceId: number,
     requestedByUserId: number | null,
     requestedByCompanyUserId: number | null,
   ) {
     const job = await this.syncQueue.add(
-      HikvisionSyncJobName.SYNC_FINGERPRINTS,
+      name,
       {
         companyId,
         deviceId,

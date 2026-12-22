@@ -64,6 +64,21 @@ type SyncAccumulator = {
   unmappedEmployees: number;
 };
 
+function attendanceSyncCounters(): SyncAccumulator {
+  return {
+    totalMatches: 0,
+    pagesProcessed: 0,
+    recordsReceived: 0,
+    validPunchRecords: 0,
+    skippedSystemEvents: 0,
+    recordsCreated: 0,
+    recordsSkipped: 0,
+    recordsFailed: 0,
+    recordsUpdated: 0,
+    unmappedEmployees: 0,
+  };
+}
+
 type ParsedAcsEventPage = {
   searchID: string;
   responseStatusStrg: string;
@@ -172,6 +187,7 @@ export class HikvisionAttendanceSyncService {
   private readonly automaticSyncLookbackMinutes = 10;
   private readonly attendanceJobRetentionSeconds = 24 * 60 * 60;
   private readonly maxAttendancePaginationPages = 10000;
+  private readonly attendanceSearchWindowMs = 28 * 24 * 60 * 60 * 1000;
 
   constructor(
     @InjectRepository(AttendanceDevice)
@@ -893,11 +909,7 @@ export class HikvisionAttendanceSyncService {
       order: { createdAt: 'DESC' },
     });
 
-    if (!latestJob) {
-      throw new NotFoundException(
-        'Attendance sync status not found for this device',
-      );
-    }
+    if (!latestJob) return { status: null };
 
     const job = await this.reconcileAttendanceSyncJobState(latestJob);
     return this.mapAttendanceSyncJob(job);
@@ -1041,185 +1053,40 @@ export class HikvisionAttendanceSyncService {
       condition,
     );
     const syncStartedAt = new Date();
-    const counters: SyncAccumulator = {
-      totalMatches: 0,
-      pagesProcessed: 0,
-      recordsReceived: 0,
-      validPunchRecords: 0,
-      skippedSystemEvents: 0,
-      recordsCreated: 0,
-      recordsSkipped: 0,
-      recordsFailed: 0,
-      recordsUpdated: 0,
-      unmappedEmployees: 0,
-    };
+    const counters = attendanceSyncCounters();
 
     let status: AttendanceSyncStatus = 'SUCCESS';
-    let cursor = normalized.searchResultPosition ?? 0;
-    let pageNumber = 1;
     let failureReason: string | null = null;
-    const visitedCursors = new Set<number>();
     const rawLogIds = new Set<number>();
 
     this.logger.log(
       `Attendance sync started for device ${device.id}: start=${normalized.startTime ?? 'n/a'}, end=${normalized.endTime ?? 'n/a'}, employeeNo=${normalized.employeeNoString ?? 'ALL'}, maxResults=${normalized.maxResults ?? this.defaultAttendancePageSize}`,
     );
 
-    const totalNumHint = await this.fetchTotalMatchesHint(
-      companyId,
-      device.id,
+    for (const window of this.buildAttendanceSearchWindows(
+      device,
       normalized,
-    );
-    if (totalNumHint !== null) {
-      counters.totalMatches = totalNumHint;
-      this.logger.log(
-        `Attendance sync total matches hint for device ${device.id}: ${totalNumHint}`,
-      );
-    }
-
-    while (true) {
-      if (pageNumber > this.maxAttendancePaginationPages) {
-        failureReason = `Attendance sync aborted after ${this.maxAttendancePaginationPages} pages to prevent an infinite pagination loop`;
-        this.logger.warn(failureReason);
-        status = counters.recordsReceived > 0 ? 'PARTIAL' : 'FAILED';
-        break;
-      }
-
-      if (visitedCursors.has(cursor)) {
-        failureReason = `Attendance sync detected a repeated searchResultPosition (${cursor}) and stopped to prevent an infinite pagination loop`;
-        this.logger.warn(failureReason);
-        status = counters.recordsReceived > 0 ? 'PARTIAL' : 'FAILED';
-        break;
-      }
-      visitedCursors.add(cursor);
-
-      const pagedCond: AcsEventCondDto = {
-        ...normalized,
-        searchResultPosition: cursor,
-      };
-
-      this.logger.log(
-        `Fetching attendance sync page ${pageNumber} for device ${device.id} at position ${cursor}`,
+    )) {
+      const pulled = await this.pullAttendanceWindow(
+        companyId,
+        device,
+        window,
+        rawLogIds,
       );
 
-      let response: {
-        status: number;
-        ok: boolean;
-        raw: string;
-        parsed: Record<string, unknown> | string;
-      };
-      try {
-        response = await this.requestAcsEventsWithRetry(companyId, device.id, {
-          AcsEventCond: pagedCond,
-        });
-      } catch (error) {
-        failureReason = `Device connection failure on attendance sync page ${pageNumber}: ${(error as Error).message}`;
-        this.logger.warn(
-          `Attendance sync page ${pageNumber} failed: ${failureReason}`,
-        );
-        status = counters.recordsReceived > 0 ? 'PARTIAL' : 'FAILED';
-        break;
+      for (const key of Object.keys(counters) as (keyof SyncAccumulator)[]) {
+        counters[key] += pulled.counters[key];
       }
 
-      if (!response.ok) {
-        failureReason = this.buildAcsEventRequestFailureMessage(
-          response.status,
-          pageNumber,
-        );
-        this.logger.warn(
-          `Attendance sync page ${pageNumber} failed: ${failureReason}`,
-        );
-        status = counters.recordsReceived > 0 ? 'PARTIAL' : 'FAILED';
-        break;
-      }
-
-      let parsedPage: ParsedAcsEventPage;
-      try {
-        parsedPage = this.parseAcsEventPage(response.parsed);
-      } catch (error) {
-        failureReason = `Invalid Hikvision response on attendance sync page ${pageNumber}: ${(error as Error).message}`;
-        this.logger.warn(failureReason);
-        status = counters.recordsReceived > 0 ? 'PARTIAL' : 'FAILED';
-        break;
-      }
-
-      counters.totalMatches = Math.max(
-        counters.totalMatches,
-        parsedPage.totalMatches,
-      );
-
-      let persisted: PersistResult;
-      try {
-        persisted = await this.persistAttendanceEvents(
-          device,
-          parsedPage.infoList,
-        );
-      } catch (error) {
-        failureReason = `Failed to persist attendance sync page ${pageNumber}: ${(error as Error).message}`;
-        this.logger.warn(failureReason);
-        status = counters.recordsReceived > 0 ? 'PARTIAL' : 'FAILED';
-        break;
-      }
-
-      counters.pagesProcessed += 1;
-      counters.recordsReceived += persisted.received;
-      counters.validPunchRecords += persisted.validPunchRecords;
-      counters.skippedSystemEvents += persisted.skippedSystemEvents;
-      counters.recordsCreated += persisted.created;
-      counters.recordsSkipped += persisted.skipped;
-      counters.recordsFailed += persisted.failed;
-      counters.recordsUpdated += persisted.updated;
-      counters.unmappedEmployees += persisted.unmappedEmployees;
-      for (const rawLogId of persisted.rawLogIds) rawLogIds.add(rawLogId);
-
-      this.logger.log(
-        `Attendance sync page ${pageNumber} fetched for device ${device.id}: pageMatches=${parsedPage.numOfMatches}, totalMatches=${parsedPage.totalMatches}, inserted=${persisted.created}, updated=${persisted.updated}, duplicatesSkipped=${persisted.skipped}, unmappedEmployees=${persisted.unmappedEmployees}`,
-      );
-
-      if (persisted.failed > 0 && status === 'SUCCESS') {
-        status = 'PARTIAL';
-      }
-
-      const fetchedOnPage = parsedPage.infoList.length;
-      const pageStep =
-        fetchedOnPage ||
-        parsedPage.numOfMatches ||
-        normalized.maxResults ||
-        this.defaultAttendancePageSize;
-      const nextCursor = cursor + pageStep;
-      const stopByStatus =
-        parsedPage.responseStatusStrg.toUpperCase() !== 'MORE';
-      const stopByTotal =
-        parsedPage.totalMatches > 0 && nextCursor >= parsedPage.totalMatches;
-      const stopByReceived =
-        counters.totalMatches > 0 &&
-        counters.recordsReceived >= counters.totalMatches;
-      const stopByEmpty = fetchedOnPage === 0;
-
-      if (
-        stopByEmpty &&
-        parsedPage.responseStatusStrg.toUpperCase() === 'MORE'
-      ) {
+      if (pulled.failureReason) {
         failureReason =
-          'Hikvision returned MORE with an empty InfoList, stopping pagination to prevent an infinite loop';
-        this.logger.warn(failureReason);
-        status = counters.recordsReceived > 0 ? 'PARTIAL' : 'FAILED';
-      }
-
-      if (stopByStatus || stopByTotal || stopByReceived || stopByEmpty) {
-        break;
-      }
-
-      if (pageStep <= 0) {
-        failureReason =
-          'Device returned MORE while page size was 0, stopping to avoid an infinite pagination loop';
-        this.logger.warn(failureReason);
+          window.startTime && window.endTime
+            ? `${pulled.failureReason} (${window.startTime} to ${window.endTime})`
+            : pulled.failureReason;
         status = counters.recordsReceived > 0 ? 'PARTIAL' : 'FAILED';
         break;
       }
-
-      cursor = nextCursor;
-      pageNumber += 1;
+      if (pulled.counters.recordsFailed > 0) status = 'PARTIAL';
     }
 
     if (
@@ -1311,6 +1178,200 @@ export class HikvisionAttendanceSyncService {
       startedAt: syncStartedAt.toISOString(),
       completedAt: syncCompletedAt.toISOString(),
     };
+  }
+
+  private *buildAttendanceSearchWindows(
+    device: AttendanceDevice,
+    condition: AcsEventCondDto,
+  ): Generator<AcsEventCondDto> {
+    if (!condition.startTime || !condition.endTime) {
+      yield condition;
+      return;
+    }
+
+    const timezone = device.timezone?.trim() || 'UTC';
+    const end = Date.parse(condition.endTime);
+    let start = Date.parse(condition.startTime);
+    let window = condition;
+    while (end - start >= this.attendanceSearchWindowMs + 1000) {
+      const nextStart =
+        Math.floor((start + this.attendanceSearchWindowMs) / 1000) * 1000;
+      // Reuse the boundary so punches with subsecond timestamps are covered.
+      const boundary = this.formatDateForDevice(new Date(nextStart), timezone);
+      yield {
+        ...window,
+        endTime: boundary,
+      };
+      start = nextStart;
+      window = {
+        ...condition,
+        searchID: buildAttendanceDeviceSearchId('attendance_sync', device.id),
+        searchResultPosition: 0,
+        startTime: boundary,
+      };
+    }
+    yield window;
+  }
+
+  private async pullAttendanceWindow(
+    companyId: number,
+    device: AttendanceDevice,
+    condition: AcsEventCondDto,
+    rawLogIds: Set<number>,
+  ) {
+    const counters = attendanceSyncCounters();
+
+    let cursor = condition.searchResultPosition ?? 0;
+    let pageNumber = 1;
+    let failureReason: string | null = null;
+    const visitedCursors = new Set<number>();
+
+    const totalNumHint = await this.fetchTotalMatchesHint(
+      companyId,
+      device.id,
+      condition,
+    );
+    if (totalNumHint !== null) {
+      counters.totalMatches = totalNumHint;
+      this.logger.log(
+        `Attendance sync total matches hint for device ${device.id}: ${totalNumHint}`,
+      );
+    }
+
+    while (true) {
+      if (pageNumber > this.maxAttendancePaginationPages) {
+        failureReason = `Attendance sync aborted after ${this.maxAttendancePaginationPages} pages to prevent an infinite pagination loop`;
+        this.logger.warn(failureReason);
+        break;
+      }
+
+      if (visitedCursors.has(cursor)) {
+        failureReason = `Attendance sync detected a repeated searchResultPosition (${cursor}) and stopped to prevent an infinite pagination loop`;
+        this.logger.warn(failureReason);
+        break;
+      }
+      visitedCursors.add(cursor);
+
+      const pagedCond: AcsEventCondDto = {
+        ...condition,
+        searchResultPosition: cursor,
+      };
+
+      this.logger.log(
+        `Fetching attendance sync page ${pageNumber} for device ${device.id} at position ${cursor}`,
+      );
+
+      let response: {
+        status: number;
+        ok: boolean;
+        raw: string;
+        parsed: Record<string, unknown> | string;
+      };
+      try {
+        response = await this.requestAcsEventsWithRetry(companyId, device.id, {
+          AcsEventCond: pagedCond,
+        });
+      } catch (error) {
+        failureReason = `Device connection failure on attendance sync page ${pageNumber}: ${(error as Error).message}`;
+        this.logger.warn(
+          `Attendance sync page ${pageNumber} failed: ${failureReason}`,
+        );
+        break;
+      }
+
+      if (!response.ok) {
+        failureReason = this.buildAcsEventRequestFailureMessage(
+          response.status,
+          pageNumber,
+        );
+        this.logger.warn(
+          `Attendance sync page ${pageNumber} failed: ${failureReason}`,
+        );
+        break;
+      }
+
+      let parsedPage: ParsedAcsEventPage;
+      try {
+        parsedPage = this.parseAcsEventPage(response.parsed);
+      } catch (error) {
+        failureReason = `Invalid Hikvision response on attendance sync page ${pageNumber}: ${(error as Error).message}`;
+        this.logger.warn(failureReason);
+        break;
+      }
+
+      counters.totalMatches = Math.max(
+        counters.totalMatches,
+        parsedPage.totalMatches,
+      );
+
+      let persisted: PersistResult;
+      try {
+        persisted = await this.persistAttendanceEvents(
+          device,
+          parsedPage.infoList,
+        );
+      } catch (error) {
+        failureReason = `Failed to persist attendance sync page ${pageNumber}: ${(error as Error).message}`;
+        this.logger.warn(failureReason);
+        break;
+      }
+
+      counters.pagesProcessed += 1;
+      counters.recordsReceived += persisted.received;
+      counters.validPunchRecords += persisted.validPunchRecords;
+      counters.skippedSystemEvents += persisted.skippedSystemEvents;
+      counters.recordsCreated += persisted.created;
+      counters.recordsSkipped += persisted.skipped;
+      counters.recordsFailed += persisted.failed;
+      counters.recordsUpdated += persisted.updated;
+      counters.unmappedEmployees += persisted.unmappedEmployees;
+      for (const rawLogId of persisted.rawLogIds) rawLogIds.add(rawLogId);
+
+      this.logger.log(
+        `Attendance sync page ${pageNumber} fetched for device ${device.id}: pageMatches=${parsedPage.numOfMatches}, totalMatches=${parsedPage.totalMatches}, inserted=${persisted.created}, updated=${persisted.updated}, duplicatesSkipped=${persisted.skipped}, unmappedEmployees=${persisted.unmappedEmployees}`,
+      );
+
+      const fetchedOnPage = parsedPage.infoList.length;
+      const pageStep =
+        fetchedOnPage ||
+        parsedPage.numOfMatches ||
+        condition.maxResults ||
+        this.defaultAttendancePageSize;
+      const nextCursor = cursor + pageStep;
+      const stopByStatus =
+        parsedPage.responseStatusStrg.toUpperCase() !== 'MORE';
+      const stopByTotal =
+        parsedPage.totalMatches > 0 && nextCursor >= parsedPage.totalMatches;
+      const stopByReceived =
+        counters.totalMatches > 0 &&
+        counters.recordsReceived >= counters.totalMatches;
+      const stopByEmpty = fetchedOnPage === 0;
+
+      if (
+        stopByEmpty &&
+        parsedPage.responseStatusStrg.toUpperCase() === 'MORE'
+      ) {
+        failureReason =
+          'Hikvision returned MORE with an empty InfoList, stopping pagination to prevent an infinite loop';
+        this.logger.warn(failureReason);
+      }
+
+      if (stopByStatus || stopByTotal || stopByReceived || stopByEmpty) {
+        break;
+      }
+
+      if (pageStep <= 0) {
+        failureReason =
+          'Device returned MORE while page size was 0, stopping to avoid an infinite pagination loop';
+        this.logger.warn(failureReason);
+        break;
+      }
+
+      cursor = nextCursor;
+      pageNumber += 1;
+    }
+
+    return { counters, failureReason };
   }
 
   private async persistAttendanceEvents(
@@ -2283,6 +2344,7 @@ export class HikvisionAttendanceSyncService {
       minute: '2-digit',
       second: '2-digit',
       hourCycle: 'h23',
+      timeZoneName: 'longOffset',
     }).formatToParts(date);
 
     const year = parts.find((part) => part.type === 'year')?.value ?? '1970';
@@ -2292,7 +2354,9 @@ export class HikvisionAttendanceSyncService {
     const minute = parts.find((part) => part.type === 'minute')?.value ?? '00';
     const second = parts.find((part) => part.type === 'second')?.value ?? '00';
     const datePart = `${year}-${month}-${day}`;
-    const offset = this.resolveOffsetForDate(timezone, datePart);
+    const offset =
+      parts.find((part) => part.type === 'timeZoneName')?.value.slice(3) ||
+      '+00:00';
 
     return `${datePart}T${hour}:${minute}:${second}${offset}`;
   }
