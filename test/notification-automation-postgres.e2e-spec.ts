@@ -9,7 +9,6 @@ import { Company } from '../src/modules/companies/entities/company.entity';
 import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../src/modules/hr/employees/enums/employment-status.enum';
-import { User } from '../src/modules/users/entities/user.entity';
 import {
   BIRTHDAY_EVENT,
   NotificationAutomationSettingsService,
@@ -68,18 +67,21 @@ describe('Notification automation with PostgreSQL', () => {
   const clock = new Date('2028-02-29T05:30:00Z');
 
   async function membership(tenant: Company, index: number) {
-    const user = await db.getRepository(User).save({
-      user_no: 'NT-' + key + '-' + index,
-      first_name: 'Example',
-      last_name: String(index),
-      phone:
+    // The historical schema predates some columns on the current entities.
+    const [user] = await db.query<{ id: number }[]>(
+      `INSERT INTO users (user_no, first_name, last_name, phone, email, password)
+       VALUES ($1, 'Example', $2, $3, $4, $5) RETURNING id`,
+      [
+        'NT-' + key + '-' + index,
+        String(index),
         '+2557' +
-        ((Number.parseInt(key.slice(0, 7), 16) % 99_999_000) + index)
-          .toString()
-          .padStart(8, '0'),
-      email: `fixture-${key}-${index}@example.test`,
-      password: 'unused-test-fixture',
-    });
+          ((Number.parseInt(key.slice(0, 7), 16) % 99_999_000) + index)
+            .toString()
+            .padStart(8, '0'),
+        `fixture-${key}-${index}@example.test`,
+        'unused-test-fixture',
+      ],
+    );
     const member = await db
       .getRepository(CompanyUser)
       .save({ company_id: tenant.id, user_id: user.id });
