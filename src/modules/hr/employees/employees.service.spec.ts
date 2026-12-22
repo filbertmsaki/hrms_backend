@@ -874,6 +874,19 @@ describe('EmployeesService.removeContact', () => {
   });
 
   it('releases matching login contact values for an exited employee', async () => {
+    const accessEditor: AuthenticatedUser = {
+      ...actor,
+      permissions: [...actor.permissions, 'company_users:update'],
+      grants: [
+        {
+          role: 'HR_ADMIN',
+          permissions: ['company_users:update'],
+          scopes: ['company'],
+          branchIds: null,
+          departmentIds: null,
+        },
+      ],
+    };
     const employee = {
       id: 16,
       employment_status: EmploymentStatusEnum.EXITED,
@@ -909,21 +922,28 @@ describe('EmployeesService.removeContact', () => {
     };
     const membershipRepository = {
       findOne: jest.fn().mockResolvedValue(membership),
+      findOneByOrFail: jest.fn().mockResolvedValue(membership),
       find: jest.fn().mockResolvedValue([membership]),
-      save: jest.fn().mockImplementation(async (value) => value),
     };
     const userRepository = {
       findOne: jest.fn().mockResolvedValue(user),
       save: jest.fn().mockImplementation(async (value) => value),
     };
+    const companyRepository = {
+      findOneOrFail: jest.fn().mockResolvedValue({ id: actor.companyId }),
+    };
+    const manager = {
+      getRepository: jest.fn().mockReturnValue(companyRepository),
+    };
     const service = {
       findEmployeeByIdOrFail: jest.fn().mockResolvedValue(employee),
       hrAccessService: { assertCanAccessEmployee: jest.fn() },
       dataSource: {
-        transaction: jest.fn(
-          async (work: (manager: Record<string, never>) => unknown) => work({}),
-        ),
+        transaction: (work: (tx: typeof manager) => Promise<unknown>) =>
+          work(manager),
       },
+      companiesService: { removeUserFromCompany: jest.fn() },
+      securityEventsService: { log: jest.fn() },
       getEmployeeContactRepository: jest
         .fn()
         .mockReturnValue(contactRepository),
@@ -939,7 +959,7 @@ describe('EmployeesService.removeContact', () => {
       actor.companyId,
       employee.id,
       contact.id,
-      actor,
+      accessEditor,
     );
 
     expect(userRepository.save).toHaveBeenCalledWith(
@@ -952,8 +972,12 @@ describe('EmployeesService.removeContact', () => {
         auth_token_invalid_before: expect.any(Date),
       }),
     );
-    expect(membershipRepository.save).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'inactive' }),
+    expect(service.companiesService.removeUserFromCompany).toHaveBeenCalledWith(
+      actor.companyId,
+      user.id,
+      accessEditor,
+      expect.any(Object),
+      manager,
     );
     expect(contactRepository.save).toHaveBeenCalledWith(
       expect.objectContaining({ email: null, phone_number: null }),
