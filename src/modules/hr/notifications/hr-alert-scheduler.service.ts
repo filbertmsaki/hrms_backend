@@ -160,7 +160,7 @@ export class HrAlertSchedulerService {
           continue;
 
         const isAbsent =
-          row.attendanceStatus === AttendanceDailyStatusEnum.ABSENT;
+          row.attendanceStatus === String(AttendanceDailyStatusEnum.ABSENT);
         const dayEnded = row.attendanceDate < localToday;
         if (
           isAbsent &&
