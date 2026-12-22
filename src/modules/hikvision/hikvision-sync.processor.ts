@@ -26,6 +26,16 @@ export class HikvisionSyncProcessor extends WorkerHost {
     await job.updateProgress(5);
 
     switch (job.name as HikvisionSyncJobName) {
+      case HikvisionSyncJobName.SYNC_ALL: {
+        const result =
+          await this.peopleCredentialSyncService.syncUsersFingerprintsAndCards(
+            job.data.companyId,
+            job.data.deviceId,
+          );
+        await job.updateProgress(100);
+        return result;
+      }
+
       case HikvisionSyncJobName.SYNC_ATTENDANCE: {
         const result = await this.attendanceSyncService.runQueuedAttendanceSync(
           job.data,

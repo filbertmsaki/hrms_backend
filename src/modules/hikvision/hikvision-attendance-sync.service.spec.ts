@@ -104,6 +104,8 @@ describe('HikvisionAttendanceSyncService', () => {
   let attendanceRecalculationService: {
     processDeviceLogs: jest.Mock;
   };
+  let attendanceSyncJobRepository: { findOne: jest.Mock };
+  let hikvisionHelper: { findHikvisionDeviceOrFail: jest.Mock };
 
   beforeEach(() => {
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
@@ -119,20 +121,136 @@ describe('HikvisionAttendanceSyncService', () => {
     attendanceRecalculationService = {
       processDeviceLogs: jest.fn(),
     };
+    attendanceSyncJobRepository = { findOne: jest.fn() };
+    hikvisionHelper = { findHikvisionDeviceOrFail: jest.fn() };
     service = new HikvisionAttendanceSyncService(
       {} as Repository<AttendanceDevice>,
       attendanceLogRepository as unknown as Repository<HikvisionAttendanceLog>,
       {} as Repository<Employee>,
-      {} as Repository<HikvisionAttendanceSyncJob>,
+      attendanceSyncJobRepository as unknown as Repository<HikvisionAttendanceSyncJob>,
       {} as Repository<HikvisionSyncLog>,
       {} as Queue<HikvisionSyncJobData>,
       {} as HikvisionAccessControlService,
-      {} as HikvisionHelperService,
+      hikvisionHelper as unknown as HikvisionHelperService,
       attendanceEmployeeResolver as unknown as AttendanceEmployeeResolverService,
       attendanceRecalculationService as unknown as AttendanceRecalculationService,
     );
     internals = service as unknown as HikvisionAttendanceSyncServiceInternals;
   });
+
+  it('returns an empty sync status for a device that has never queued an attendance sync', async () => {
+    attendanceSyncJobRepository.findOne.mockResolvedValue(null);
+
+    await expect(service.getLatestAttendanceSyncStatus(7, 44)).resolves.toEqual(
+      { status: null },
+    );
+    expect(hikvisionHelper.findHikvisionDeviceOrFail).toHaveBeenCalledWith(
+      7,
+      44,
+    );
+  });
+
+  it.each([false, true])(
+    'pulls a multi-month range in bounded windows (second window fails: %s)',
+    async (secondWindowFails) => {
+      const device = { id: 44, companyId: 7, timezone: 'Africa/Dar_es_Salaam' };
+      hikvisionHelper.findHikvisionDeviceOrFail.mockResolvedValue(device);
+      attendanceRecalculationService.processDeviceLogs.mockResolvedValue({
+        status: AttendanceProcessingJobStatusEnum.SUCCESS,
+      });
+      jest
+        .spyOn(service as any, 'persistSyncLogSafe')
+        .mockResolvedValue(undefined);
+      const conditions: Array<{
+        startTime: string;
+        endTime: string;
+        searchID: string;
+        searchResultPosition: number;
+      }> = [];
+      jest
+        .spyOn(service as any, 'requestAcsEventsWithRetry')
+        .mockImplementation(
+          (
+            _companyId: number,
+            _deviceId: number,
+            payload: { AcsEventCond: (typeof conditions)[number] },
+          ) => {
+            const count = conditions.push(payload.AcsEventCond);
+            if (secondWindowFails && count === 2)
+              return { ok: false, status: 400 };
+            return {
+              ok: true,
+              status: 200,
+              parsed: {
+                AcsEvent: {
+                  responseStatusStrg: 'OK',
+                  totalMatches: 1,
+                  numOfMatches: 1,
+                  InfoList: [{ id: count }],
+                },
+              },
+            };
+          },
+        );
+      jest
+        .spyOn(internals, 'persistAttendanceEvents')
+        .mockImplementation(async (_device, [event]) => ({
+          received: 1,
+          validPunchRecords: 1,
+          skippedSystemEvents: 0,
+          created: 1,
+          skipped: 0,
+          failed: 0,
+          updated: 0,
+          unmappedEmployees: 0,
+          rawLogIds: [Number(event.id)],
+        }));
+
+      const result = await service.syncAttendanceByDateRangeForDeviceTimezone(
+        7,
+        44,
+        '2026-08-01',
+        '2026-10-04',
+      );
+
+      const expectedWindows = [
+        ['2026-08-01T00:00:00+03:00', '2026-08-29T00:00:00+03:00'],
+        ['2026-08-29T00:00:00+03:00', '2026-09-26T00:00:00+03:00'],
+        ['2026-09-26T00:00:00+03:00', '2026-10-04T23:59:59+03:00'],
+      ];
+      expect(
+        conditions.map(({ startTime, endTime }) => [startTime, endTime]),
+      ).toEqual(
+        secondWindowFails ? expectedWindows.slice(0, 2) : expectedWindows,
+      );
+      expect(
+        conditions.every(
+          ({ searchResultPosition }) => searchResultPosition === 0,
+        ),
+      ).toBe(true);
+      expect(new Set(conditions.map(({ searchID }) => searchID)).size).toBe(
+        conditions.length,
+      );
+      const fetched = secondWindowFails ? 1 : 3;
+      expect(result).toMatchObject({
+        status: secondWindowFails ? 'PARTIAL' : 'SUCCESS',
+        recordsCreated: fetched,
+        totalMatches: fetched,
+      });
+      if (secondWindowFails)
+        expect(result.errorMessage).toContain(expectedWindows[1][0]);
+      expect(
+        attendanceRecalculationService.processDeviceLogs,
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        attendanceRecalculationService.processDeviceLogs,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rawLogIds: secondWindowFails ? [1] : [1, 2, 3],
+        }),
+      );
+    },
+  );
 
   it('does not rewrite an already processed mapped event when sync no longer resolves its employee', async () => {
     const existing = {

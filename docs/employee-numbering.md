@@ -4,7 +4,7 @@ Company administrators configure **Employee Number Prefix** under **Structure �
 
 Registration, invitation acceptance, and employee imports use the same backend allocator. The preview uses that allocator’s formatting with a read-only view of the company counter. PostgreSQL increments the company’s `bigint` counter inside the employee creation transaction. A committed number stays consumed when an employee leaves, moves to a different status, or is removed. The employee’s existing number and sequence survive a prefix change. Previously used prefixes remain reserved to their company. Company-wide numbering permission is required to change the prefix.
 
-Employee numbers in import files identify existing employees and connect records within the file. The system assigns numbers when it creates new employees. For intercompany transfers, the receiving reviewer may register a new profile for an employee with an active receiving-company account, subject to company-wide employee creation permission. Registration assigns the receiving company’s next number. Existing receiving profiles keep their assigned number. The handoff links the separate employee IDs and records each company’s number in employment history when it completes.
+Employee imports use the workbook number exactly for the employee and their linked account. New employees require a supplied number. In update modes, a matching email identifies the existing employee and a supplied number replaces both identifiers in one transaction. Every participant in an exchange must be selected. A shared user account whose number would change is reported as a conflict. Imports advance the automatic sequence when applicable. Intercompany transfers continue to create a separate receiving profile with the receiving company's automatic number.
 
 ## Database transition
 
@@ -28,13 +28,13 @@ For an existing database on the earlier Payroll Opening schema, complete that re
 
 | Area | Behavior |
 | --- | --- |
-| Company setup, employee registrations, invitations and bulk imports | Company-scoped permission and one transaction-safe allocator. Manual overrides and configurable padding are retired. Imports use the company prefix and preserve links within a workbook. |
+| Company setup, employee registrations, invitations and bulk imports | Registration and invitation acceptance use the company sequence. Employee imports save the workbook number and audit the previous values against stable employee and user IDs. |
 | Employee portal, web profile and mobile | The employee number is display text. The employee ID is used for data requests and remains stable. The profile endpoint resolves exact former numbers within the caller’s company and employee scope. |
 | Transfers, promotions, branches, departments, terminations and retirement | Ordinary changes keep the employee number. Intercompany handoffs link separate employer records, with an independent number for new receiving profiles. |
 | Attendance, shifts, access control and biometrics | Device identifiers and device mappings keep their original values. Linked mappings take precedence. Attendance can still resolve a former HRMS number when an explicit device mapping is absent. Unlink decisions still take precedence. Live organization and access-group labels migrate by employee ID. |
 | Payroll, finance, leave, contracts, training, performance and reporting | Live views and exports read the employee record and use the current number. Imports use employee numbers as lookup keys. Recognized external payroll numbers retain their own mapping. Previously issued documents, posted payroll snapshots, and raw upload files retain their original evidence. |
 
-The migration adds prefix ownership and employee number history, removes configurable padding, and protects employee numbers against ordinary updates. The old employee numbers remain as company-scoped aliases tied to the same employee IDs. Existing published payroll and access audit evidence remains available under its original identifiers. New registrations and imports use the new format.
+The migrations protect numbers against ordinary updates and keep company-scoped number history tied to employee IDs. HR profile lookups and payroll use the current number in preference to an old alias. Attendance resolves device mappings first and flags an ambiguous historical number for review. Published payroll and device evidence retain their original identifiers.
 
 ## Verification on 19 December 2026
 

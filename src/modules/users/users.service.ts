@@ -31,7 +31,7 @@ import { UpdateUserDto } from './dtos/update-user.dto';
 import { UpdateDashboardCardStyleDto } from './dtos/update-dashboard-card-style.dto';
 import { UserProfileDto } from './dtos/user-profile-dto';
 import { User } from './entities/user.entity';
-import { allocateUserNumber } from './user-number';
+import { allocateUserNumber, lockUserNumberAllocation } from './user-number';
 import { createEmployeeImportPlaceholderEmail } from './employee-import-placeholder-email.util';
 import { DefaultAvatarsService } from '../hr/default-avatars/default-avatars.service';
 import { Employee } from '../hr/employees/entities/employee.entity';
@@ -57,6 +57,7 @@ type EmployeeImportAccountResult = {
   user: User;
   membership: CompanyUser;
   action: 'CREATED' | 'REUSED';
+  previousUserNumber?: string | null;
 };
 
 type EmployeeImportAccountMetadata = {
@@ -444,6 +445,7 @@ export class UsersService {
       firstName: string;
       lastName: string;
       roleNames?: string[];
+      employeeNumber?: string;
     },
     manager?: EntityManager,
   ): Promise<EmployeeImportAccountResult> {
@@ -455,13 +457,33 @@ export class UsersService {
     const repository = manager.getRepository(User);
     const membershipRepository = manager.getRepository(CompanyUser);
 
+    if (input.employeeNumber !== undefined)
+      await lockUserNumberAllocation(manager);
     const realEmail = input.email?.trim().toLowerCase() || null;
-    let user = realEmail
+    const matchingAccounts =
+      realEmail && input.employeeNumber !== undefined
+        ? await manager.query<{ id: number }[]>(
+            `SELECT id FROM users WHERE lower(btrim(email))=$1 ORDER BY id LIMIT 2 FOR UPDATE`,
+            [realEmail],
+          )
+        : null;
+    if (matchingAccounts && matchingAccounts.length > 1) {
+      throw new ConflictException(
+        'The workbook email matches more than one user account.',
+      );
+    }
+    const accountWhere = matchingAccounts
+      ? matchingAccounts[0]
+      : realEmail
+        ? { email: realEmail }
+        : null;
+    let user = accountWhere
       ? await repository.findOne({
-          where: { email: realEmail },
+          where: accountWhere,
           select: [
             'id',
             'email',
+            'user_no',
             'status',
             'user_type',
             'is_email_verified',
@@ -472,6 +494,23 @@ export class UsersService {
         })
       : null;
     let action: EmployeeImportAccountResult['action'] = 'REUSED';
+    const previousUserNumber = user?.user_no ?? null;
+    if (input.employeeNumber !== undefined) {
+      const [{ conflict }] = await manager.query<{ conflict: boolean }[]>(
+        `SELECT EXISTS (SELECT 1 FROM users WHERE upper(btrim(user_no))=upper($1) AND id IS DISTINCT FROM $2::int)
+           OR EXISTS (SELECT 1 FROM company_users WHERE user_id=$2 AND company_id<>$3 AND $4 IS DISTINCT FROM $1) AS conflict`,
+        [input.employeeNumber, user?.id ?? null, companyId, previousUserNumber],
+      );
+      if (conflict || (user && user.user_type !== 'COMPANY_USER')) {
+        throw new ConflictException(
+          'The workbook number conflicts with another user account or company membership.',
+        );
+      }
+      if (user && user.user_no !== input.employeeNumber) {
+        await repository.update(user.id, { user_no: input.employeeNumber });
+        user.user_no = input.employeeNumber;
+      }
+    }
 
     if (!user) {
       // Without an email nobody can sign in, so the password is random and
@@ -483,7 +522,7 @@ export class UsersService {
       );
       user = await repository.save(
         repository.create({
-          user_no: await this.generateUserNo(manager),
+          user_no: input.employeeNumber ?? (await this.generateUserNo(manager)),
           first_name: input.firstName.trim(),
           last_name: input.lastName.trim(),
           phone: await this.generateImportPlaceholderPhone(manager),
@@ -528,6 +567,7 @@ export class UsersService {
       user,
       membership,
       action,
+      ...(input.employeeNumber !== undefined ? { previousUserNumber } : {}),
     };
   }
 

@@ -260,7 +260,8 @@ export class AttendanceRecalculationService {
         (result.status === 'PARTIAL' || result.status === 'FAILED')
       ) {
         throw new Error(
-          `Device refresh returned ${result.status.toLowerCase()} results.`,
+          ('errorMessage' in result && result.errorMessage) ||
+            `Attendance refresh returned ${result.status.toLowerCase()} results.`,
         );
       }
     } catch (error) {
@@ -514,6 +515,7 @@ export class AttendanceRecalculationService {
       processingSource: AttendanceRefreshProcessingSourceEnum.FETCH_AND_PROCESS,
       fetch: fetchResult,
       process: processingResult,
+      errorMessage: fetchResult.errorMessage,
       status: this.combineRefreshStatuses(
         fetchResult.status,
         processingResult.status,
@@ -721,7 +723,6 @@ export class AttendanceRecalculationService {
         validPunchRecords: 0,
       };
       const syncResults: Array<Record<string, unknown>> = [];
-      let deviceFailed = false;
       let failureMessage: string | null = null;
 
       for (const employeeNo of employeeNos) {
@@ -747,6 +748,11 @@ export class AttendanceRecalculationService {
           deviceTotals.unmappedEmployees += result.unmappedEmployees;
           deviceTotals.recordsFailed += result.recordsFailed;
           deviceTotals.validPunchRecords += result.validPunchRecords;
+          if (result.status !== 'SUCCESS') {
+            failureMessage ??=
+              result.errorMessage ||
+              `Device pull returned ${result.status.toLowerCase()} results.`;
+          }
           syncResults.push({
             employee_no: employeeNo,
             status: result.status,
@@ -756,17 +762,18 @@ export class AttendanceRecalculationService {
             duplicates_skipped: result.duplicatesSkipped,
             unmapped_employees: result.unmappedEmployees,
             records_failed: result.recordsFailed,
+            error_message: result.errorMessage,
           });
         } catch (error) {
-          deviceFailed = true;
-          failureMessage = (error as Error).message;
+          const message = (error as Error).message;
+          failureMessage ??= message;
           this.logger.warn(
-            `Attendance fetch skipped failed device ${target.device.id}: ${(error as Error).message}`,
+            `Attendance fetch skipped failed device ${target.device.id}: ${message}`,
           );
           syncResults.push({
             employee_no: employeeNo,
             status: 'FAILED',
-            error_message: failureMessage,
+            error_message: message,
           });
         }
       }
@@ -779,12 +786,12 @@ export class AttendanceRecalculationService {
       totals.recordsFailed += deviceTotals.recordsFailed;
       totals.validPunchRecords += deviceTotals.validPunchRecords;
 
-      if (
-        deviceFailed &&
-        deviceTotals.recordsCreated + deviceTotals.recordsUpdated === 0
-      ) {
-        devicesFailed += 1;
-      } else if (deviceFailed) {
+      const deviceStatus = failureMessage
+        ? syncResults.some(({ status }) => status !== 'FAILED')
+          ? 'PARTIAL'
+          : 'FAILED'
+        : 'SUCCESS';
+      if (deviceStatus !== 'SUCCESS') {
         devicesFailed += 1;
       } else if ((target.employeeNos?.length ?? 0) === 0 && input.employeeId) {
         devicesSkipped += 1;
@@ -796,11 +803,7 @@ export class AttendanceRecalculationService {
         device_id: target.device.id,
         device_code: target.device.deviceCode,
         employee_nos: target.employeeNos,
-        status: deviceFailed
-          ? deviceTotals.recordsCreated + deviceTotals.recordsUpdated > 0
-            ? 'PARTIAL'
-            : 'FAILED'
-          : 'SUCCESS',
+        status: deviceStatus,
         message: failureMessage,
         ...this.toSnakeSyncTotals(deviceTotals),
         sync_results: syncResults,
@@ -820,13 +823,23 @@ export class AttendanceRecalculationService {
       devices,
       skipped_messages: skippedMessages,
       ...this.toSnakeSyncTotals(totals),
-      status: this.resolveFetchStatus(
-        targets.length,
-        devicesSucceeded,
-        devicesFailed,
-        devicesSkipped,
-      ),
+      errorMessage: this.describeFetchFailure(devices),
+      status: devices.some(({ status }) => status === 'PARTIAL')
+        ? 'PARTIAL'
+        : this.resolveFetchStatus(
+            targets.length,
+            devicesSucceeded,
+            devicesFailed,
+            devicesSkipped,
+          ),
     };
+  }
+
+  private describeFetchFailure(devices: Array<Record<string, unknown>>) {
+    const failed = devices.find(({ message }) => message);
+    return failed
+      ? `Device ${String(failed.device_code || failed.device_id)}: ${String(failed.message)}`
+      : null;
   }
 
   private combineRefreshStatuses(

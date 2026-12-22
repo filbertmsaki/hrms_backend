@@ -23,6 +23,7 @@ jest.mock('@nestjs/passport', () => ({
 
 import 'reflect-metadata';
 import { INestApplication } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -33,9 +34,21 @@ import { SecurityEventsService } from '../src/modules/security/security-events.s
 import { AttendanceDevicesController } from '../src/modules/access-control/attendance-devices/controller/attendance-devices.controller';
 import { AccessControlAttendanceDevicesService } from '../src/modules/access-control/attendance-devices/service/attendance-devices.service';
 import { DeviceUserFingerprintsService } from '../src/modules/access-control/attendance-devices/service/device-user-fingerprints.service';
+import { HikvisionPeopleCredentialSyncController } from '../src/modules/hikvision/hikvision-people-credential-sync.controller';
+import { HikvisionPeopleCredentialSyncService } from '../src/modules/hikvision/hikvision-people-credential-sync.service';
+import { HikvisionSyncJobsService } from '../src/modules/hikvision/hikvision-sync-jobs.service';
+import { HikvisionDeviceMaintenanceService } from '../src/modules/hikvision/hikvision-device-maintenance.service';
+import { HikvisionHelperService } from '../src/modules/hikvision/helpers/hikvision-helper.service';
 
 describe('Attendance device route aliases', () => {
   let app: INestApplication;
+  const enqueueFullSync = jest
+    .fn()
+    .mockResolvedValue({ job_id: '15', state: 'waiting' });
+  const syncUsersFingerprintsAndCards = jest
+    .fn()
+    .mockResolvedValue({ status: 'SUCCESS' });
+  const redisEnabled = jest.fn().mockReturnValue(true);
   const devices = {
     findAll: jest.fn().mockResolvedValue({ data: [{ id: 7 }] }),
     findOne: jest.fn().mockResolvedValue({ id: 7 }),
@@ -51,9 +64,23 @@ describe('Attendance device route aliases', () => {
   };
   beforeAll(async () => {
     const module = await Test.createTestingModule({
-      controllers: [AttendanceDevicesController],
+      controllers: [
+        AttendanceDevicesController,
+        HikvisionPeopleCredentialSyncController,
+      ],
       providers: [
         { provide: AccessControlAttendanceDevicesService, useValue: devices },
+        {
+          provide: HikvisionPeopleCredentialSyncService,
+          useValue: { syncUsersFingerprintsAndCards },
+        },
+        { provide: HikvisionSyncJobsService, useValue: { enqueueFullSync } },
+        {
+          provide: HikvisionHelperService,
+          useValue: { findHikvisionDeviceOrFail: jest.fn() },
+        },
+        { provide: HikvisionDeviceMaintenanceService, useValue: {} },
+        { provide: ConfigService, useValue: { get: redisEnabled } },
         {
           provide: DeviceUserFingerprintsService,
           useValue: { list: jest.fn() },
@@ -84,6 +111,28 @@ describe('Attendance device route aliases', () => {
   });
   afterAll(async () => {
     await app.close();
+  });
+
+  it('queues full Hikvision imports when requested and retains synchronous imports', async () => {
+    permissions = ['access_control_sync:execute'];
+    const manage = () =>
+      request(app.getHttpServer() as App).post('/hikvision/devices/7/manage');
+
+    await manage()
+      .send({ action: 'SYNC_ALL', background: true })
+      .expect(200, { job_id: '15', state: 'waiting' });
+    expect(enqueueFullSync).toHaveBeenCalledWith(10, 7, 1, 33);
+    expect(syncUsersFingerprintsAndCards).not.toHaveBeenCalled();
+
+    await manage()
+      .send({ action: 'SYNC_ALL' })
+      .expect(200, { status: 'SUCCESS' });
+    redisEnabled.mockReturnValueOnce(false);
+    await manage()
+      .send({ action: 'SYNC_ALL', background: true })
+      .expect(200, { status: 'SUCCESS' });
+    expect(enqueueFullSync).toHaveBeenCalledTimes(1);
+    expect(syncUsersFingerprintsAndCards).toHaveBeenCalledTimes(2);
   });
 
   it('enforces permissions and serves both prefixes from the same handlers', async () => {

@@ -26,7 +26,10 @@ import { LEAVE_BALANCE_BULK_IMPORT_PERMISSION } from '../../leave/services/leave
 import { LeaveBalanceLedgerService } from '../../leave/services/leave-balance-ledger.service';
 import { LeaveBalanceService } from '../../leave/services/leave-balance.service';
 import { parseLeaveBalanceDecimal } from '../../leave/services/leave-balance-import-workbook';
-import { isEmployeeEligibleForLeaveType } from '../../leave/utils/leave-balance-rules.util';
+import {
+  calculateAvailableLeaveDays,
+  isEmployeeEligibleForLeaveType,
+} from '../../leave/utils/leave-balance-rules.util';
 import { EmployeeConfirmationStatusEnum } from '../enums/employee-confirmation-status.enum';
 import type { AuditRequestContext } from '../../../../common/interfaces/audit-request-context.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
@@ -70,7 +73,11 @@ import { buildPaginationMeta } from '../../shared/hr.utils';
 import { ContactTypeEnum } from '../enums/contact-type.enum';
 import { BranchesService } from '../../branches/branches.service';
 import { EmployeeImportJobData } from './employee-import-job.constants';
-import { EmployeeNumberSequence } from '../entities/employee-number-sequence.entity';
+import {
+  type ImportedNumberChange,
+  reassignImportedEmployeeNumbers,
+  recordImportedNumberChange,
+} from './employee-import-numbering';
 
 type UploadedExcelFile = {
   originalname: string;
@@ -106,6 +113,7 @@ type ExistingEmployeeSummary = {
   companyUserId: number;
   userId: number | null;
   employeeNumber: string | null;
+  userNumber?: string | null;
   fullName: string;
   email: string | null;
   phone: string | null;
@@ -169,6 +177,11 @@ type PreviewRow = {
   duplicateInFile: DuplicateInFileIssue[];
   previewStatus: PreviewRecordStatus;
   employeeNumber: string | null;
+  numberChange?: {
+    previousEmployeeNumber: string | null;
+    previousUserNumber: string | null;
+    employeeNumber: string;
+  };
   employeeName: string | null;
   userAccount: UserAccountPreview | null;
 };
@@ -196,6 +209,7 @@ type ReferenceData = {
   }>;
   companyUsers: CompanyUser[];
   users: User[];
+  sharedUserIds?: number[];
   /** Active leave type with code ANNUAL; null when the company has none. */
   annualLeaveType: LeaveType | null;
   sickLeaveType: LeaveType | null;
@@ -204,8 +218,7 @@ type ReferenceData = {
 const EMPLOYEE_SHEET = 'Employees';
 const INSTRUCTIONS_SHEET = 'Instructions';
 const LISTS_SHEET = 'Lists';
-/** 3.0: human-readable headers; optional columns remain backward compatible. */
-const EMPLOYEE_IMPORT_SCHEMA_VERSION = '3.0';
+const EMPLOYEE_IMPORT_SCHEMA_VERSION = '4.0';
 const XLSX_MIME_TYPE =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const SUPPORTED_MIME_TYPES = new Set([
@@ -388,7 +401,7 @@ const EMPLOYEE_IMPORT_COLUMNS: readonly ImportColumnSpec[] = [
     header: 'Employee Number',
     required: false,
     format:
-      'Text, up to 50 characters. Used to match existing employees and reference managers. HRMS assigns numbers to new employees.',
+      'Text, up to 50 characters. Required for new employees. HRMS saves this exact number on the employee and user account.',
     example: 'ALC-0142',
     width: 17,
     section: 'Job details',
@@ -858,7 +871,7 @@ export class EmployeeImportService {
       ],
       [
         'Existing employees',
-        'In update mode, rows are matched by Employee Number or Email. A matching email lets you update a row with an older number in the file. HRMS keeps the assigned number. Blank cells keep their existing values.',
+        'In update mode, HRMS matches employees by Email first. A supplied Employee Number replaces the employee and account numbers together. A blank Employee Number keeps existing numbers and is invalid for new employees.',
       ],
       [
         'After the import',
@@ -1052,6 +1065,7 @@ export class EmployeeImportService {
 
     this.applyBatchDuplicateValidation(rows);
     this.applyManagerValidation(companyId, rows, references);
+    this.applyNumberValidation(rows, references);
     rows.forEach((row) => {
       row.previewStatus = this.determinePreviewStatus(row);
     });
@@ -1246,6 +1260,7 @@ export class EmployeeImportService {
       );
       this.applyBatchDuplicateValidation(previewRows);
       this.applyManagerValidation(companyId, previewRows, references);
+      this.applyNumberValidation(previewRows, references);
       previewRows.forEach((row) => {
         row.previewStatus = this.determinePreviewStatus(row);
       });
@@ -1310,13 +1325,32 @@ export class EmployeeImportService {
         );
       }
 
-      await this.assertEmployeeNumberConfigurationForCreateRows(
-        companyId,
-        batch,
-        previewRowsByStoredId,
+      const selectedPreviews = Array.from(
         selectedRowIds,
-        manager.getRepository(EmployeeNumberSequence),
+        (id) => previewRowsByStoredId.get(id)!,
       );
+      for (const stored of batch.rows) {
+        const rowId = this.getStoredRowKey(stored);
+        const previewRow = previewRowsByStoredId.get(rowId);
+        if (
+          selectedRowIds.has(rowId) &&
+          previewRow &&
+          this.employeeMatchChanged(stored, previewRow)
+        ) {
+          throw new ConflictException(
+            `Row ${stored.rowNumber} changed after preview. Upload the workbook again and review the match.`,
+          );
+        }
+      }
+      this.applyNumberValidation(selectedPreviews, references);
+      const selectionError = selectedPreviews.find(
+        (row) => row.errors.length > 0,
+      );
+      if (selectionError) {
+        throw new BadRequestException(
+          `Row ${selectionError.rowNumber}: ${selectionError.errors.join(' ')}`,
+        );
+      }
 
       let queuedRows = 0;
       let existingSkipped = 0;
@@ -1350,6 +1384,7 @@ export class EmployeeImportService {
           issues: previewRow.issues,
           matched_by: previewRow.matchedBy,
           existing_employee: previewRow.existingEmployee,
+          number_change: previewRow.numberChange,
           duplicate_in_file: previewRow.duplicateInFile,
           user_account: previewRow.userAccount,
         };
@@ -1562,11 +1597,37 @@ export class EmployeeImportService {
     );
     this.applyBatchDuplicateValidation(previewRows);
     this.applyManagerValidation(jobData.companyId, previewRows, references);
+    const selectedRows = new Map(
+      batch.rows
+        .filter((row) => row.status === EmployeeImportRowStatusEnum.QUEUED)
+        .map((row) => [row.rowNumber, row]),
+    );
+    const selectedPreviews = previewRows.filter((row) =>
+      selectedRows.has(row.rowNumber),
+    );
+    for (const row of selectedPreviews) {
+      if (this.employeeMatchChanged(selectedRows.get(row.rowNumber)!, row)) {
+        this.addIssue(
+          row,
+          'employee_number',
+          row.employeeNumber,
+          'The employee match changed after confirmation. Review a fresh import.',
+        );
+      }
+    }
+    this.applyNumberValidation(selectedPreviews, references);
     previewRows.forEach((row) => {
       row.previewStatus = this.determinePreviewStatus(row);
     });
     const previewRowMap = new Map(
       previewRows.map((row) => [row.rowNumber, row] as const),
+    );
+
+    await this.applyNumberReassignments(
+      jobData.companyId,
+      batch,
+      selectedPreviews,
+      actor,
     );
 
     /** Imported employees by lower-cased number: as in the file, and as saved. */
@@ -1617,10 +1678,21 @@ export class EmployeeImportService {
             previewRow.existingEmployee?.userId ?? null;
           let userAction: UserAccountAction =
             previewRow.userAccount?.action ?? 'CANNOT_CREATE_USER';
+          const employeeRepository = manager.getRepository(Employee);
 
           if (importAction === 'UPDATE') {
             employeeId = previewRow.matchedEmployeeId!;
-            const updateDto = this.buildEmployeeUpdateDto(normalizedData);
+            const currentEmployee = await employeeRepository.findOneOrFail({
+              where: { id: employeeId, company_id: jobData.companyId },
+            });
+            await this.hrAccessService.assertCanAccessEmployee(
+              actor,
+              currentEmployee,
+            );
+            const updateDto = this.buildEmployeeUpdateDto(
+              normalizedData,
+              currentEmployee,
+            );
             if (Object.keys(updateDto).length > 0) {
               await this.employeesService.update(
                 jobData.companyId,
@@ -1631,8 +1703,10 @@ export class EmployeeImportService {
               );
             }
 
-            const assignmentChange =
-              this.buildAssignmentChangeDto(normalizedData);
+            const assignmentChange = this.buildAssignmentChangeDto(
+              normalizedData,
+              currentEmployee,
+            );
             if (assignmentChange) {
               await this.employeeAssignmentService.changeAssignment(
                 jobData.companyId,
@@ -1644,6 +1718,11 @@ export class EmployeeImportService {
               );
             }
           } else {
+            if (!previewRow.employeeNumber) {
+              throw new BadRequestException(
+                'Employee Number is required for a new employee.',
+              );
+            }
             const account = await this.ensureMembershipForImportRow(
               jobData.companyId,
               previewRow,
@@ -1660,11 +1739,26 @@ export class EmployeeImportService {
               this.buildEmployeeCreateDto(normalizedData, batch),
               actor,
               manager,
+              previewRow.employeeNumber,
             );
             employeeId = creation.employeeId;
+            await recordImportedNumberChange(
+              manager,
+              jobData.companyId,
+              batch.id,
+              actor.companyMembershipId ?? null,
+              {
+                rowNumber: storedRow.rowNumber,
+                employeeId,
+                userId: account.linkedUserId,
+                previousEmployeeNumber: null,
+                previousUserNumber: account.previousUserNumber ?? null,
+                employeeNumber: previewRow.employeeNumber,
+                email: null,
+              },
+            );
           }
 
-          const employeeRepository = manager.getRepository(Employee);
           const employee = await employeeRepository.findOneOrFail({
             where: { id: employeeId, company_id: jobData.companyId },
           });
@@ -1684,15 +1778,6 @@ export class EmployeeImportService {
           const proposedContractType = Object.values(
             EmploymentContractType,
           ).find((value) => value === normalizedData.contract_type);
-          if (
-            importAction === 'UPDATE' &&
-            (typeof annualLeaveDays === 'number' ||
-              typeof sickLeaveDays === 'number' ||
-              proposedContractType)
-          ) {
-            await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-          }
-
           const annualLeaveBalance =
             typeof annualLeaveDays === 'number'
               ? await this.applyLeaveOpeningBalance(
@@ -1721,7 +1806,10 @@ export class EmployeeImportService {
                 )
               : null;
 
-          if (proposedContractType) {
+          if (
+            proposedContractType &&
+            proposedContractType !== employee.proposed_contract_type
+          ) {
             const update = await employeeRepository.update(
               { id: employeeId, company_id: jobData.companyId },
               { proposed_contract_type: proposedContractType },
@@ -2156,6 +2244,7 @@ export class EmployeeImportService {
           issues: row.issues,
           matched_by: row.matchedBy,
           existing_employee: row.existingEmployee,
+          number_change: row.numberChange,
           duplicate_in_file: row.duplicateInFile,
           user_account: row.userAccount,
         },
@@ -2208,7 +2297,11 @@ export class EmployeeImportService {
     const email = this.optionalString(values.email)?.toLowerCase() ?? null;
     const genderText = this.optionalString(values.gender);
     const gender = this.resolveGender(genderText);
-    const employeeNumber = this.optionalString(values.employee_number);
+    const rawEmployeeNumber = values.employee_number;
+    const employeeNumber =
+      this.optionalString(rawEmployeeNumber) === null
+        ? null
+        : String(rawEmployeeNumber);
     const phone = this.optionalString(values.phone);
     const nationality = this.optionalString(values.nationality);
     const managerEmployeeNumber = this.optionalString(
@@ -2233,6 +2326,23 @@ export class EmployeeImportService {
     this.checkLength(row, 'middle_name', middleName, 100);
     this.checkLength(row, 'last_name', lastName, 100);
     this.checkLength(row, 'employee_number', employeeNumber, 50);
+    if (
+      (rawEmployeeNumber != null &&
+        rawEmployeeNumber !== '' &&
+        typeof rawEmployeeNumber !== 'string' &&
+        (typeof rawEmployeeNumber !== 'number' ||
+          !Number.isSafeInteger(rawEmployeeNumber))) ||
+      (employeeNumber &&
+        (employeeNumber.trim() !== employeeNumber ||
+          /\p{Cc}/u.test(employeeNumber)))
+    ) {
+      this.addIssue(
+        row,
+        'employee_number',
+        employeeNumber,
+        'Enter the exact Employee Number as Text, with no surrounding whitespace or control characters.',
+      );
+    }
     this.checkLength(row, 'nationality', nationality, 100);
     this.checkLength(row, 'manager_employee_number', managerEmployeeNumber, 50);
 
@@ -2383,11 +2493,9 @@ export class EmployeeImportService {
     }
 
     const matchedEmployee = this.matchExistingEmployee(
-      companyId,
       employeeNumber,
       email,
       references,
-      row,
     );
     const importMode = dto.import_mode ?? EmployeeImportModeEnum.CREATE_ONLY;
     let importAction: string | null = null;
@@ -2403,30 +2511,6 @@ export class EmployeeImportService {
           employeeNumber ?? email,
           `This employee already exists (${matchedEmployee.employee.fullName}). The import is set to add new employees only.`,
           'Exclude this row, or choose an import mode that updates existing employees.',
-          'existing',
-        );
-      } else if (
-        employeeNumber &&
-        matchedEmployee.employee.employeeNumber &&
-        matchedEmployee.matchedBy.includes('email') &&
-        matchedEmployee.employee.employeeNumber.toLowerCase() !==
-          employeeNumber.toLowerCase()
-      ) {
-        warnings.push(
-          `Matched by email. The employee will keep HRMS Employee Number ${matchedEmployee.employee.employeeNumber}.`,
-        );
-      }
-      if (
-        email &&
-        matchedEmployee.employee.email?.trim().toLowerCase() !==
-          email.toLowerCase()
-      ) {
-        this.addIssue(
-          row,
-          'email',
-          email,
-          'Email cannot be changed for an existing employee through the import. Change it on the employee profile.',
-          undefined,
           'existing',
         );
       }
@@ -2813,6 +2897,12 @@ export class EmployeeImportService {
       manager,
       { leaveType, asOfDate: today, forceRecalculate: true },
     );
+    if (
+      row.importAction === 'UPDATE' &&
+      calculateAvailableLeaveDays(balance) === days
+    ) {
+      return { days, leave_year: leaveYear, leave_balance_id: balance.id };
+    }
     await this.leaveBalanceLedgerService.applyManualAdjustment(
       balance,
       {
@@ -2988,6 +3078,7 @@ export class EmployeeImportService {
 
   private buildEmployeeUpdateDto(
     normalizedData: Record<string, unknown>,
+    employee?: Employee,
   ): Partial<CreateEmployeeDto> {
     // Blank cells never clear existing values.
     const dto: Partial<CreateEmployeeDto> = {};
@@ -3018,6 +3109,23 @@ export class EmployeeImportService {
       dto.classification_change_reason = 'Employee import';
     if (this.optionalString(normalizedData.employment_date)) {
       dto.hire_date = String(normalizedData.employment_date);
+    }
+    if (employee) {
+      for (const field of [
+        'first_name',
+        'middle_name',
+        'last_name',
+        'gender',
+        'date_of_birth',
+        'nationality',
+        'hire_date',
+        'employee_category',
+        'working_arrangement',
+      ] as const) {
+        if (dto[field] === employee[field]) delete dto[field];
+      }
+      if (!dto.employee_category && !dto.working_arrangement)
+        delete dto.classification_change_reason;
     }
     return dto;
   }
@@ -3229,6 +3337,7 @@ export class EmployeeImportService {
     createdUserId: number | null;
     linkedUserId: number;
     userAction: UserAccountAction;
+    previousUserNumber?: string | null;
   }> {
     const normalizedData = previewRow.normalizedData ?? {};
     const companyUserRepository =
@@ -3305,6 +3414,9 @@ export class EmployeeImportService {
         firstName,
         lastName,
         roleNames: [role.name],
+        ...(previewRow.employeeNumber
+          ? { employeeNumber: previewRow.employeeNumber }
+          : {}),
       },
       manager,
     );
@@ -3313,6 +3425,7 @@ export class EmployeeImportService {
       membership: account.membership,
       createdUserId: account.action === 'CREATED' ? account.user.id : null,
       linkedUserId: account.user.id,
+      previousUserNumber: account.previousUserNumber,
       userAction:
         account.action === 'CREATED'
           ? 'CREATE_NEW_USER'
@@ -3445,6 +3558,232 @@ export class EmployeeImportService {
         row.warnings = [...(row.warnings ?? []), outcome.message];
       }
       await this.rowRepository.save(row);
+    }
+  }
+
+  private applyNumberValidation(
+    rows: PreviewRow[],
+    references: ReferenceData,
+  ): void {
+    const usersByEmail = new Map<string, User[]>();
+    const usersByNumber = new Map<string, number[]>();
+    for (const user of references.users) {
+      const email = user.email?.trim().toLowerCase();
+      if (email)
+        usersByEmail.set(email, [...(usersByEmail.get(email) ?? []), user]);
+      const number = user.user_no?.trim().toUpperCase();
+      if (number)
+        usersByNumber.set(number, [
+          ...(usersByNumber.get(number) ?? []),
+          user.id,
+        ]);
+    }
+    const employeesByNumber = new Map<string, number[]>();
+    for (const employee of references.employees) {
+      const number = employee.employee_no.trim().toUpperCase();
+      employeesByNumber.set(number, [
+        ...(employeesByNumber.get(number) ?? []),
+        employee.id,
+      ]);
+    }
+    const sharedUsers = new Set(references.sharedUserIds ?? []);
+    const candidates = rows.flatMap((row) => {
+      if (row.errors.length) return [];
+      if (!row.employeeNumber) {
+        if (row.importAction === 'CREATE') {
+          this.addIssue(
+            row,
+            'employee_number',
+            null,
+            'Employee Number is required for a new employee.',
+          );
+        }
+        return [];
+      }
+      const employee = row.existingEmployee;
+      const email = this.optionalString(
+        row.normalizedData?.email,
+      )?.toLowerCase();
+      const matchedUsers = email ? (usersByEmail.get(email) ?? []) : [];
+      if (matchedUsers.length > 1) {
+        this.addIssue(
+          row,
+          'email',
+          email,
+          'The workbook email matches more than one user account.',
+        );
+        return [];
+      }
+      const [user] = matchedUsers;
+      const userId = employee?.userId ?? user?.id ?? null;
+      const previousUserNumber = employee?.userNumber ?? user?.user_no ?? null;
+      if (
+        userId &&
+        sharedUsers.has(userId) &&
+        previousUserNumber !== row.employeeNumber
+      ) {
+        this.addIssue(
+          row,
+          'employee_number',
+          row.employeeNumber,
+          'This account belongs to another company. Its shared user number cannot be changed by this import.',
+        );
+        return [];
+      }
+      row.numberChange = {
+        previousEmployeeNumber: employee?.employeeNumber ?? null,
+        previousUserNumber,
+        employeeNumber: row.employeeNumber,
+      };
+      return [
+        {
+          row,
+          employeeId: employee?.id ?? null,
+          userId,
+          number: row.employeeNumber.trim().toUpperCase(),
+        },
+      ];
+    });
+
+    // A holder can release its number only when its own change can be applied in this selection.
+    let remaining = candidates;
+    while (remaining.length) {
+      const movingEmployees = new Map(
+        remaining.map(({ employeeId, number }) => [employeeId, number]),
+      );
+      const movingUsers = new Map(
+        remaining
+          .filter(({ employeeId }) => employeeId !== null)
+          .map(({ userId, number }) => [userId, number]),
+      );
+      const valid = remaining.filter(({ row, employeeId, userId, number }) => {
+        const employeeOwners = employeesByNumber.get(number) ?? [];
+        const accountOwners = usersByNumber.get(number) ?? [];
+        if (
+          employeeOwners.some(
+            (owner) =>
+              owner !== employeeId &&
+              (!movingEmployees.has(owner) ||
+                movingEmployees.get(owner) === number),
+          ) ||
+          accountOwners.some(
+            (owner) =>
+              owner !== userId &&
+              (!movingUsers.has(owner) || movingUsers.get(owner) === number),
+          )
+        ) {
+          this.addIssue(
+            row,
+            'employee_number',
+            row.employeeNumber,
+            `Number ${row.employeeNumber} belongs to another employee or user. Include that employee's reassignment or correct the workbook.`,
+          );
+          return false;
+        }
+        return true;
+      });
+      if (valid.length === remaining.length) break;
+      remaining = valid;
+    }
+  }
+
+  private employeeMatchChanged(
+    stored: EmployeeImportRow,
+    row: PreviewRow,
+  ): boolean {
+    if (stored.matchedEmployeeId !== row.matchedEmployeeId) return true;
+    const previous = stored.resultData
+      ?.number_change as PreviewRow['numberChange'];
+    const employee = row.existingEmployee;
+    return Boolean(
+      previous &&
+      employee &&
+      stored.resultData?.number_change_applied !== true &&
+      (previous.previousEmployeeNumber !== employee.employeeNumber ||
+        previous.previousUserNumber !== employee.userNumber),
+    );
+  }
+
+  private async applyNumberReassignments(
+    companyId: number,
+    batch: EmployeeImportBatch,
+    previewRows: PreviewRow[],
+    actor: AuthenticatedUser,
+  ): Promise<void> {
+    const changes = previewRows.flatMap((row): ImportedNumberChange[] => {
+      const change = row.numberChange;
+      const employee = row.existingEmployee;
+      if (
+        row.previewStatus !== 'READY_FOR_IMPORT' ||
+        !change ||
+        !employee?.userId ||
+        (change.employeeNumber === change.previousEmployeeNumber &&
+          change.employeeNumber === change.previousUserNumber)
+      )
+        return [];
+      return [
+        {
+          ...change,
+          rowNumber: row.rowNumber,
+          employeeId: employee.id,
+          userId: employee.userId,
+          email: employee.email?.toLowerCase() ?? null,
+        },
+      ];
+    });
+    if (!changes.length) return;
+
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        for (const change of changes) {
+          const employee = await manager.getRepository(Employee).findOneOrFail({
+            where: { id: change.employeeId, company_id: companyId },
+          });
+          await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+        }
+        await reassignImportedEmployeeNumbers(
+          manager,
+          companyId,
+          batch.id,
+          actor.companyMembershipId ?? null,
+          changes,
+        );
+        for (const change of changes) {
+          const stored = batch.rows.find(
+            (row) => row.rowNumber === change.rowNumber,
+          )!;
+          const resultData = {
+            ...stored.resultData,
+            number_change: change,
+            number_change_applied: true,
+          };
+          await manager
+            .getRepository(EmployeeImportRow)
+            .update(stored.id, { resultData });
+        }
+      });
+      for (const change of changes) {
+        const stored = batch.rows.find(
+          (row) => row.rowNumber === change.rowNumber,
+        )!;
+        stored.resultData = {
+          ...stored.resultData,
+          number_change: change,
+          number_change_applied: true,
+        };
+      }
+    } catch (error) {
+      const message =
+        error instanceof ConflictException ||
+        error instanceof ForbiddenException
+          ? error.message
+          : 'Employee and user number changes were rolled back. Review the workbook and current assignments.';
+      for (const row of previewRows) {
+        if (row.numberChange && row.previewStatus === 'READY_FOR_IMPORT') {
+          this.addIssue(row, 'employee_number', row.employeeNumber, message);
+          row.previewStatus = 'INVALID_RECORD';
+        }
+      }
     }
   }
 
@@ -3739,6 +4078,8 @@ export class EmployeeImportService {
       selectable: previewStatus === 'READY_FOR_IMPORT',
       selectedByDefault: previewStatus === 'READY_FOR_IMPORT',
       existingEmployee,
+      numberChange:
+        storedRow.resultData?.number_change ?? previewRow?.numberChange ?? null,
       matchedBy,
       duplicateInFile,
       issues,
@@ -3787,6 +4128,11 @@ export class EmployeeImportService {
         `Row ${row.rowNumber}`,
       employeeName: row.employeeName,
       employeeNumber: row.employeeNumber,
+      numberChange: row.resultData?.number_change ?? null,
+      numberChangeApplied:
+        row.resultData?.number_change_applied === true ||
+        (row.importAction === 'CREATE' &&
+          row.status === EmployeeImportRowStatusEnum.IMPORTED),
       importAction: row.importAction,
       employeeId: row.createdEmployeeId ?? row.matchedEmployeeId,
       userId: row.resultData?.user_id ?? row.createdUserId,
@@ -3919,41 +4265,6 @@ export class EmployeeImportService {
       },
       rows,
     };
-  }
-
-  private async assertEmployeeNumberConfigurationForCreateRows(
-    companyId: number,
-    batch: EmployeeImportBatch,
-    previewRowsByStoredId: Map<number, PreviewRow>,
-    selectedRowIds: Set<number>,
-    sequenceRepository: Repository<EmployeeNumberSequence>,
-  ): Promise<void> {
-    const requiresGeneratedOrReservedNumbers = batch.rows.some((storedRow) => {
-      const rowId = this.getStoredRowKey(storedRow);
-      if (!selectedRowIds.has(rowId)) {
-        return false;
-      }
-
-      const previewRow = previewRowsByStoredId.get(rowId);
-      if (!previewRow || previewRow.previewStatus !== 'READY_FOR_IMPORT') {
-        return false;
-      }
-
-      return (previewRow.importAction ?? 'CREATE') === 'CREATE';
-    });
-
-    if (!requiresGeneratedOrReservedNumbers) {
-      return;
-    }
-
-    const sequence = await sequenceRepository.findOne({
-      where: { company_id: companyId },
-    });
-    if (!sequence?.prefix) {
-      throw new BadRequestException(
-        'Set the Employee Number Prefix in company setup before confirming an import that creates employees.',
-      );
-    }
   }
 
   private async findBatchForProcessing(
@@ -4146,12 +4457,17 @@ export class EmployeeImportService {
 
   private buildAssignmentChangeDto(
     normalizedData: Record<string, unknown>,
+    employee?: Employee,
   ): ChangeEmployeeAssignmentDto | null {
     const branchId = this.toNumber(normalizedData.branch_id);
     const departmentId = this.toNumber(normalizedData.department_id);
     const positionId = this.toNumber(normalizedData.position_id);
 
-    if (!branchId && !departmentId && !positionId) {
+    if (
+      (!branchId || branchId === employee?.primary_branch_id) &&
+      (!departmentId || departmentId === employee?.primary_department_id) &&
+      (!positionId || positionId === employee?.primary_position_id)
+    ) {
       return null;
     }
 
@@ -4222,6 +4538,10 @@ export class EmployeeImportService {
       'user_id',
       'matched_by',
       'existing_employee',
+      'previous_employee_number',
+      'previous_user_number',
+      'requested_employee_number',
+      'number_change_applied',
       'errors',
       'warnings',
     ];
@@ -4234,6 +4554,10 @@ export class EmployeeImportService {
       user_id: 'User ID',
       matched_by: 'Matched By',
       existing_employee: 'Existing Employee',
+      previous_employee_number: 'Previous Employee Number',
+      previous_user_number: 'Previous User Number',
+      requested_employee_number: 'Requested Employee and User Number',
+      number_change_applied: 'Number Change Applied',
       errors: 'Errors',
       warnings: 'Warnings',
     };
@@ -4276,6 +4600,19 @@ export class EmployeeImportService {
           ? ((row.resultData.existing_employee as { fullName?: string })
               .fullName ?? '')
           : '';
+      const numberChange = row.resultData
+        ?.number_change as PreviewRow['numberChange'];
+      output.previous_employee_number =
+        numberChange?.previousEmployeeNumber ?? '';
+      output.previous_user_number = numberChange?.previousUserNumber ?? '';
+      output.requested_employee_number = numberChange?.employeeNumber ?? '';
+      output.number_change_applied = numberChange
+        ? row.resultData?.number_change_applied === true ||
+          (row.importAction === 'CREATE' &&
+            row.status === EmployeeImportRowStatusEnum.IMPORTED)
+          ? 'Yes'
+          : 'No'
+        : '';
       output.errors = (row.errors ?? []).join(' | ');
       output.warnings = (row.warnings ?? []).join(' | ');
       resultSheet.addRow(columns.map((column) => output[column] ?? ''));
@@ -4387,7 +4724,21 @@ export class EmployeeImportService {
       let hasValue = false;
 
       for (const { key, columnNumber } of columns) {
-        const cellValue = this.readCellValue(row.getCell(columnNumber).value);
+        const cell = row.getCell(columnNumber);
+        let cellValue: unknown = this.readCellValue(cell.value);
+        if (
+          key === 'employee_number' &&
+          typeof cellValue === 'number' &&
+          cell.numFmt &&
+          cell.numFmt !== 'General'
+        ) {
+          cellValue =
+            /^0+$/.test(cell.numFmt) &&
+            Number.isSafeInteger(cellValue) &&
+            cellValue >= 0
+              ? String(cellValue).padStart(cell.numFmt.length, '0')
+              : { formattedNumber: cellValue };
+        }
         if (cellValue !== null && cellValue !== '') {
           hasValue = true;
         }
@@ -4480,6 +4831,7 @@ export class EmployeeImportService {
       employees,
       companyUsers,
       users,
+      sharedUsers,
       annualLeaveType,
       sickLeaveType,
     ] = await Promise.all([
@@ -4518,9 +4870,13 @@ export class EmployeeImportService {
       }),
       this.employeeRepository
         .createQueryBuilder('employee')
-        .innerJoin('employee.company_user', 'membership')
-        .innerJoin('membership.user', 'user')
-        .where('membership.company_id = :companyId', { companyId })
+        .leftJoin(
+          'employee.company_user',
+          'membership',
+          'membership.company_id = employee.company_id',
+        )
+        .leftJoin('membership.user', 'user')
+        .where('employee.company_id = :companyId', { companyId })
         .select([
           'employee.id AS id',
           'employee.employee_no AS employee_no',
@@ -4539,6 +4895,10 @@ export class EmployeeImportService {
         where: { company_id: companyId, status: 'active' },
       }),
       this.userRepository.find(),
+      this.dataSource.query<{ user_id: number }[]>(
+        'SELECT DISTINCT user_id FROM company_users WHERE company_id <> $1',
+        [companyId],
+      ),
       this.dataSource.getRepository(LeaveType).findOne({
         where: {
           company_id: companyId,
@@ -4566,6 +4926,7 @@ export class EmployeeImportService {
       employees,
       companyUsers,
       users,
+      sharedUserIds: sharedUsers.map(({ user_id }) => user_id),
       annualLeaveType,
       sickLeaveType,
     };
@@ -5195,71 +5556,30 @@ export class EmployeeImportService {
   }
 
   private matchExistingEmployee(
-    companyId: number,
     employeeNumber: string | null,
     email: string | null,
     references: ReferenceData,
-    row: PreviewRow,
   ): ExistingEmployeeMatch | null {
-    const matches = new Map<
-      number,
-      { employee: ReferenceData['employees'][number]; matchedBy: Set<string> }
-    >();
+    const employee = email
+      ? references.employees.find(
+          (item) => item.email?.trim().toLowerCase() === email.toLowerCase(),
+        )
+      : references.employees.find(
+          (item) =>
+            item.employee_no.trim().toLowerCase() ===
+            employeeNumber?.toLowerCase(),
+        );
+    if (!employee) return null;
 
-    if (employeeNumber) {
-      const employee = references.employees.find(
-        (item) =>
-          item.employee_no.trim().toLowerCase() ===
-          employeeNumber.toLowerCase(),
-      );
-      if (employee) {
-        const existing = matches.get(employee.id) ?? {
-          employee,
-          matchedBy: new Set<string>(),
-        };
-        existing.matchedBy.add('employee_number');
-        matches.set(employee.id, existing);
-      }
-    }
-    if (email) {
-      const employee = references.employees.find(
-        (item) => item.email?.trim().toLowerCase() === email.toLowerCase(),
-      );
-      if (employee) {
-        const existing = matches.get(employee.id) ?? {
-          employee,
-          matchedBy: new Set<string>(),
-        };
-        existing.matchedBy.add('email');
-        matches.set(employee.id, existing);
-      }
-    }
-
-    if (matches.size > 1) {
-      this.addIssue(
-        row,
-        'employee',
-        employeeNumber ?? email,
-        'This row matches different existing employees across employee number and email',
-        'Ensure employee number and email belong to the same employee before importing.',
-        'existing',
-      );
-      return null;
-    }
-
-    void companyId;
-    const matched = Array.from(matches.values())[0] ?? null;
-    if (!matched) {
-      return null;
-    }
-
-    const employee = matched.employee;
     return {
       employee: {
         id: employee.id,
         companyUserId: employee.company_user_id,
         userId: employee.user_id,
-        employeeNumber: this.optionalString(employee.employee_no),
+        employeeNumber: employee.employee_no,
+        userNumber:
+          references.users.find((user) => user.id === employee.user_id)
+            ?.user_no ?? null,
         fullName: [
           employee.first_name,
           employee.middle_name,
@@ -5274,7 +5594,7 @@ export class EmployeeImportService {
         phone: this.optionalString(employee.phone),
         employmentStatus: employee.employment_status,
       },
-      matchedBy: Array.from(matched.matchedBy),
+      matchedBy: [email ? 'email' : 'employee_number'],
     };
   }
 

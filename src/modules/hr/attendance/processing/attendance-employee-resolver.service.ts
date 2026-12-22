@@ -112,7 +112,7 @@ export class AttendanceEmployeeResolverService {
       .createQueryBuilder('employee')
       .innerJoin('employee.company_user', 'companyUser')
       .where('companyUser.company_id = :companyId', { companyId })
-      .andWhere(employeeNumberMatches('employee', ':employeeNo'), {
+      .andWhere(employeeNumberMatches('employee', ':employeeNo', true), {
         employeeNo: normalized,
       })
       .orderBy('employee.id', 'ASC')

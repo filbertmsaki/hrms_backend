@@ -275,88 +275,99 @@ describe('AttendanceRecalculationService', () => {
     expect(attendanceProcessingService.processRange).not.toHaveBeenCalled();
   });
 
-  it('fetches from Hikvision first and then processes stored data through the existing range processor', async () => {
-    const deviceQueryBuilder = {
-      where: jest.fn().mockReturnThis(),
-      andWhere: jest.fn().mockReturnThis(),
-      orderBy: jest.fn().mockReturnThis(),
-      getMany: jest.fn().mockResolvedValue([
+  it.each(['SUCCESS', 'PARTIAL', 'FAILED'])(
+    'rebuilds a multi-month range from stored data when the device pull returns %s',
+    async (deviceStatus) => {
+      const deviceQueryBuilder = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          {
+            id: 12,
+            companyId: 3,
+            deviceCode: 'HQ-ENTRY',
+            status: 'ACTIVE',
+            syncMode: 'PULL',
+            integrationType: 'hikvision',
+            vendorName: 'Hikvision',
+          },
+        ]),
+      };
+      attendanceDeviceRepository.createQueryBuilder.mockReturnValue(
+        deviceQueryBuilder,
+      );
+      hikvisionAttendanceSyncService.syncAttendanceByDateRangeForDeviceTimezone.mockResolvedValue(
         {
-          id: 12,
-          companyId: 3,
-          deviceCode: 'HQ-ENTRY',
-          status: 'ACTIVE',
-          syncMode: 'PULL',
-          integrationType: 'hikvision',
-          vendorName: 'Hikvision',
+          status: deviceStatus,
+          errorMessage:
+            deviceStatus === 'SUCCESS' ? null : 'Device connection timed out',
+          recordsReceived: 18,
+          recordsCreated: 10,
+          recordsUpdated: 4,
+          duplicatesSkipped: 4,
+          unmappedEmployees: 0,
+          recordsFailed: 0,
+          validPunchRecords: 18,
         },
-      ]),
-    };
-    attendanceDeviceRepository.createQueryBuilder.mockReturnValue(
-      deviceQueryBuilder,
-    );
-    hikvisionAttendanceSyncService.syncAttendanceByDateRangeForDeviceTimezone.mockResolvedValue(
-      {
+      );
+      attendanceProcessingService.processRange.mockResolvedValue({
         status: 'SUCCESS',
-        recordsReceived: 18,
-        recordsCreated: 10,
-        recordsUpdated: 4,
-        duplicatesSkipped: 4,
-        unmappedEmployees: 0,
-        recordsFailed: 0,
-        validPunchRecords: 18,
-      },
-    );
-    attendanceProcessingService.processRange.mockResolvedValue({
-      status: 'SUCCESS',
-      summary: { summariesUpserted: 5 },
-    });
+        summary: { summariesUpserted: 5 },
+      });
 
-    const result = await service.refreshSummaries(3, 9, {
-      start_date: '2026-07-01',
-      end_date: '2026-07-31',
-      processing_source:
-        AttendanceRefreshProcessingSourceEnum.FETCH_AND_PROCESS,
-      execution_mode: AttendanceRefreshExecutionModeEnum.IMMEDIATE,
-    });
-
-    expect(
-      hikvisionAttendanceSyncService.syncAttendanceByDateRangeForDeviceTimezone,
-    ).toHaveBeenCalledWith(
-      3,
-      12,
-      '2026-07-01',
-      '2026-07-31',
-      undefined,
-      undefined,
-      9,
-      {
-        queueAttendanceRecalculation: false,
-      },
-    );
-    expect(attendanceProcessingService.processRange).toHaveBeenCalledWith(3, {
-      start_date: '2026-07-01',
-      end_date: '2026-07-31',
-      employee_id: undefined,
-      device_id: undefined,
-      rebuild_summaries: true,
-    });
-    expect(result.job).toBeNull();
-    expect(result.executionResult).toEqual(
-      expect.objectContaining({
-        processingSource:
+      const result = await service.refreshSummaries(3, 9, {
+        start_date: '2026-07-01',
+        end_date: '2026-09-30',
+        processing_source:
           AttendanceRefreshProcessingSourceEnum.FETCH_AND_PROCESS,
-        status: 'SUCCESS',
-      }),
-    );
-    expect(result.executionResult).toMatchObject({
-      fetch: {
-        devices_succeeded: 1,
-        records_created: 10,
-      },
-      process: {
-        status: 'SUCCESS',
-      },
-    });
-  });
+        execution_mode: AttendanceRefreshExecutionModeEnum.IMMEDIATE,
+      });
+
+      expect(
+        hikvisionAttendanceSyncService.syncAttendanceByDateRangeForDeviceTimezone,
+      ).toHaveBeenCalledWith(
+        3,
+        12,
+        '2026-07-01',
+        '2026-09-30',
+        undefined,
+        undefined,
+        9,
+        {
+          queueAttendanceRecalculation: false,
+        },
+      );
+      expect(attendanceProcessingService.processRange).toHaveBeenCalledWith(3, {
+        start_date: '2026-07-01',
+        end_date: '2026-09-30',
+        employee_id: undefined,
+        device_id: undefined,
+        rebuild_summaries: true,
+      });
+      expect(result.job).toBeNull();
+      expect(result.executionResult).toEqual(
+        expect.objectContaining({
+          processingSource:
+            AttendanceRefreshProcessingSourceEnum.FETCH_AND_PROCESS,
+          status: deviceStatus === 'SUCCESS' ? 'SUCCESS' : 'PARTIAL',
+          errorMessage:
+            deviceStatus === 'SUCCESS'
+              ? null
+              : 'Device HQ-ENTRY: Device connection timed out',
+        }),
+      );
+      expect(result.executionResult).toMatchObject({
+        fetch: {
+          status: deviceStatus,
+          devices_succeeded: deviceStatus === 'SUCCESS' ? 1 : 0,
+          devices_failed: deviceStatus === 'SUCCESS' ? 0 : 1,
+          records_created: 10,
+        },
+        process: {
+          status: 'SUCCESS',
+        },
+      });
+    },
+  );
 });

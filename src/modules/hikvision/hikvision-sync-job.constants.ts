@@ -2,6 +2,7 @@ export const HIKVISION_SYNC_QUEUE = 'hikvision-sync';
 
 export enum HikvisionSyncJobName {
   SYNC_ATTENDANCE = 'sync-attendance',
+  SYNC_ALL = 'sync-all',
   SYNC_USERS = 'sync-users',
   SYNC_FINGERPRINTS = 'sync-fingerprints',
   SYNC_IMPORTED_EMPLOYEES = 'sync-imported-employees',

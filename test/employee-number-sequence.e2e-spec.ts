@@ -9,6 +9,7 @@ import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { DataSource, In } from 'typeorm';
+import type { AuthenticatedUser } from '../src/common/interfaces/authenticated-user.interface';
 import { hashPassword } from '../src/common/utils/hash.util';
 import { Company } from '../src/modules/companies/entities/company.entity';
 import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
@@ -17,6 +18,10 @@ import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { EmployeeNumberSequence } from '../src/modules/hr/employees/entities/employee-number-sequence.entity';
 import { EmployeeNumberService } from '../src/modules/hr/employees/employee-number.service';
 import { EmploymentStatusEnum } from '../src/modules/hr/employees/enums/employment-status.enum';
+import { EmployeeImportService } from '../src/modules/hr/employees/import/employee-import.service';
+import { EmployeeImportActivationModeEnum } from '../src/modules/hr/employees/import/enums/employee-import-activation-mode.enum';
+import { EmployeeImportExecutionModeEnum } from '../src/modules/hr/employees/import/dto/employee-import-confirm.dto';
+import { EmployeeImportModeEnum } from '../src/modules/hr/employees/import/enums/employee-import-mode.enum';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
 import { User } from '../src/modules/users/entities/user.entity';
 import { createE2eApp } from './helpers/create-e2e-app';
@@ -43,6 +48,16 @@ describe('Employee number sequence (e2e, real Postgres)', () => {
   });
 
   afterEach(async () => {
+    if (companyId) {
+      await dataSource.query(
+        'DELETE FROM employee_import_number_changes WHERE company_id=$1',
+        [companyId],
+      );
+      await dataSource.query(
+        'DELETE FROM employee_import_batches WHERE company_id=$1',
+        [companyId],
+      );
+    }
     if (createdEmployeeIds.length > 0) {
       await dataSource
         .getRepository(Employee)
@@ -68,6 +83,19 @@ describe('Employee number sequence (e2e, real Postgres)', () => {
         'DELETE FROM company_users WHERE company_id = $1',
         [companyId],
       );
+      await dataSource.query(
+        'DELETE FROM department_positions WHERE company_id=$1',
+        [companyId],
+      );
+      await dataSource.query('DELETE FROM positions WHERE company_id=$1', [
+        companyId,
+      ]);
+      await dataSource.query('DELETE FROM departments WHERE company_id=$1', [
+        companyId,
+      ]);
+      await dataSource.query('DELETE FROM branches WHERE company_id=$1', [
+        companyId,
+      ]);
     }
 
     if (createdUserEmails.length > 0) {
@@ -402,6 +430,176 @@ describe('Employee number sequence (e2e, real Postgres)', () => {
       await dataSource.getRepository(Company).delete(other.id);
     }
   });
+
+  it('imports an exchange atomically and keeps exact employee and user numbers on retry', async () => {
+    const token = await login();
+    const prefix = `SWAP${companyId}`;
+    await request(app.getHttpServer() as App)
+      .put('/api/employee-numbering')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ prefix })
+      .expect(200);
+    const firstEmail = `first.swap.${companyId}@example.com`;
+    const secondEmail = `second.swap.${companyId}@example.com`;
+    const first = await createEmployee(token, {
+      firstName: 'First',
+      lastName: 'Fixture',
+      emailAddress: firstEmail,
+      phone: '+255765400001',
+    });
+    const second = await createEmployee(token, {
+      firstName: 'Second',
+      lastName: 'Fixture',
+      emailAddress: secondEmail,
+      phone: '+255765400002',
+    });
+    const users = dataSource.getRepository(User);
+    const oldUser = await users.findOneByOrFail({ email: firstEmail });
+    const importer = app.get(EmployeeImportService);
+    const actor: AuthenticatedUser = {
+      id: userId,
+      email,
+      companyId,
+      companyMembershipId: companyUserId,
+      scope: 'company',
+      userType: 'COMPANY_USER',
+      roles: [],
+      permissions: ['data_scope:company', 'employees:change-status'],
+    };
+    const preview = async (numbers: [string, string]) => {
+      const buffer = Buffer.from(
+        `First Name,Last Name,Gender,Email,Employee Number,Hire Date,Branch,Department,Position\nFirst,Fixture,Female,${firstEmail},${numbers[0]},,,,\nSecond,Fixture,Female,${secondEmail},${numbers[1]},,,,\n`,
+      );
+      return importer.previewImport(
+        companyId,
+        {
+          originalname: 'employees.csv',
+          mimetype: 'text/csv',
+          size: buffer.length,
+          buffer,
+        },
+        { import_mode: EmployeeImportModeEnum.UPDATE_EXISTING },
+        actor,
+      );
+    };
+    const confirm = (previewToken: string, rows?: number[]) =>
+      importer.confirmImport(
+        companyId,
+        {
+          preview_token: previewToken,
+          execution_mode: EmployeeImportExecutionModeEnum.SYNC,
+          row_ids: rows,
+        },
+        actor,
+      );
+
+    const exchange = await preview([second.employee_no, first.employee_no]);
+    expect(exchange.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          rowNumber: 2,
+          status: 'READY_FOR_IMPORT',
+          numberChange: {
+            previousEmployeeNumber: first.employee_no,
+            previousUserNumber: oldUser.user_no,
+            employeeNumber: second.employee_no,
+          },
+        }),
+      ]),
+    );
+    await expect(
+      confirm(String(exchange.previewToken), [Number(exchange.rows[0].rowId)]),
+    ).rejects.toThrow('another employee or user');
+    await expect(confirm(String(exchange.previewToken))).resolves.toMatchObject(
+      { status: 'COMPLETED' },
+    );
+    await expect(
+      dataSource.getRepository(Employee).findOneByOrFail({ id: first.id }),
+    ).resolves.toMatchObject({ employee_no: second.employee_no });
+    await expect(
+      users.findOneByOrFail({ id: oldUser.id }),
+    ).resolves.toMatchObject({
+      email: firstEmail,
+      user_no: second.employee_no,
+    });
+
+    const exactNumber = `nR/${companyId}-0007`;
+    const exact = await preview([exactNumber, first.employee_no]);
+    await expect(confirm(String(exact.previewToken))).resolves.toMatchObject({
+      status: 'COMPLETED',
+    });
+    const replay = await preview([exactNumber, first.employee_no]);
+    await expect(confirm(String(replay.previewToken))).resolves.toMatchObject({
+      status: 'COMPLETED',
+    });
+    await expect(
+      users.findOneByOrFail({ id: oldUser.id }),
+    ).resolves.toMatchObject({ user_no: exactNumber });
+    const changes = await dataSource.query<{ employee_number: string }[]>(
+      'SELECT employee_number FROM employee_import_number_changes WHERE company_id=$1 ORDER BY id',
+      [companyId],
+    );
+    expect(changes.map((change) => change.employee_number)).toEqual([
+      second.employee_no,
+      first.employee_no,
+      exactNumber,
+    ]);
+
+    const [branch] = await dataSource.query<{ id: number }[]>(
+      "INSERT INTO branches (company_id,name,code) VALUES ($1,'Import Branch','IMP') RETURNING id",
+      [companyId],
+    );
+    const [department] = await dataSource.query<{ id: number }[]>(
+      "INSERT INTO departments (company_id,name,code,branch_id) VALUES ($1,'Import Department','IMPD',$2) RETURNING id",
+      [companyId, branch.id],
+    );
+    await dataSource.query(
+      "INSERT INTO positions (company_id,name,code,department_id,branch_id) VALUES ($1,'Import Position','IMPP',$2,$3)",
+      [companyId, department.id, branch.id],
+    );
+    const newEmail = `new.swap.${companyId}@example.com`;
+    const newNumber = 'nEw/001234';
+    createdUserEmails.push(newEmail);
+    const source = Buffer.from(
+      `First Name,Last Name,Gender,Email,Employee Number,Hire Date,Branch,Department,Position\nNew,Fixture,Female,${newEmail},${newNumber},01/01/2020,IMP,IMPD,IMPP\n`,
+    );
+    const newEmployee = await importer.previewImport(
+      companyId,
+      {
+        originalname: 'new.csv',
+        mimetype: 'text/csv',
+        size: source.length,
+        buffer: source,
+      },
+      {
+        import_mode: EmployeeImportModeEnum.CREATE_OR_UPDATE,
+        activation_mode: EmployeeImportActivationModeEnum.MIGRATE_AS_ACTIVE,
+      },
+      actor,
+    );
+    expect(newEmployee.rows[0]).toMatchObject({
+      status: 'READY_FOR_IMPORT',
+      employeeNumber: newNumber,
+    });
+    const created = await confirm(String(newEmployee.previewToken));
+    const employee = await dataSource
+      .getRepository(Employee)
+      .findOneBy({ company_id: companyId, employee_no: newNumber });
+    if (employee) createdEmployeeIds.push(employee.id);
+    const creationErrors =
+      'rows' in created ? created.rows.flatMap((row) => row.errors ?? []) : [];
+    expect(creationErrors).toEqual([]);
+    expect(created).toMatchObject({ status: 'COMPLETED', createdEmployees: 1 });
+    await expect(
+      users.findOneByOrFail({ email: newEmail }),
+    ).resolves.toMatchObject({ user_no: newNumber });
+    expect(employee).not.toBeNull();
+    await expect(
+      dataSource.transaction((manager) =>
+        app.get(EmployeeNumberService).allocateNext(companyId, manager),
+      ),
+    ).resolves.toBe(`${prefix}-1235`);
+  }, 60000);
 
   it('assigns a receiving-company number during an intercompany handoff', async () => {
     const token = await login();

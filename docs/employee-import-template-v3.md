@@ -46,7 +46,7 @@ Headers are Title Case. Matching ignores case, spaces, underscores, punctuation 
 | 7 | Email | Email **or** Phone | Valid email, unique in the file; it is the sign-in | amina.mollel@example.co.tz | user login + work contact |
 | 8 | Phone Number | Email **or** Phone | Digits, may start with +; Text cell | +255712345678 | work contact |
 | **Job details** ||||||
-| 9 | Employee Number | Optional | Text, max 50. Use the current employee number to match existing employees or to reference a manager in the file. The system assigns the number for new employees. | ALC-0142 | Employee lookup |
+| 9 | Employee Number | Required for new employees | Text, max 50. The workbook value is saved exactly on both the employee and linked account. An existing employee keeps their numbers when this cell is blank. | ALC-0142 | `employees.employee_no`, `users.user_no` |
 | 10 | Hire Date | **Required** (new employees) | DD/MM/YYYY, today or earlier | 01/03/2021 | `employees.hire_date`; start of the default work schedule |
 | 11 | Probation End Date | Optional | DD/MM/YYYY, after the Hire Date, at most `PROBATION_MAX_TOTAL_DAYS` (365) days from it; new employees only | 31/08/2026 | `employees.probation_*`, `confirmation_due_date` |
 | 12 | Branch | **Required** (new employees) | Code from the Branches sheet | HQ | `employees.primary_branch_id` |
@@ -117,9 +117,7 @@ The import calculates the current available balance, then records the difference
   matches nothing, points to itself, or forms a loop (A → B → A). It gets a warning when the manager's own row has
   errors and may not be imported.
 - **At import**, managers are linked in a **second pass, after every row has been imported**, so row order does
-  not matter. File numbers are mapped to the created employees even when employee numbers are generated (the saved
-  number then differs from the one in the file). Rows of the file take precedence over an older employee with the
-  same number.
+  not matter. Use the manager's final employee number from the workbook when that manager is also being updated.
 - Each row records the outcome (`manager_assignment`: SET or NOT_SET). A manager that could not be set, for example
   because its row failed, becomes a row warning in the result. Nothing fails silently.
 
@@ -154,7 +152,7 @@ Step 2 of the wizard asks whether the employees are new hires or existing staff:
 - **Employees are:** "New hires (onboarding)" (default) or "Existing staff (Active)". Active needs the
   `employees:change-status` permission. Annual and sick leave balances require Active for new rows.
 
-New employees receive numbers from the company sequence. Configure **Employee Number Prefix** under **Structure → Employee numbering** before importing new employees. [Employee numbering](employee-numbering.md)
+Enter a unique number for each new employee. Existing employees are matched by email when it is supplied. Include all affected employees in the same confirmation when exchanging numbers. User numbers are global, so a shared account that would need a number change must be resolved before import. The preview and result show the previous employee and user numbers, the requested workbook number, and whether the number change was applied. [Employee numbering](employee-numbering.md)
 
 The preview shows file warnings (ignored columns) in an amber notice above the rows, issue labels use the template
 header, and the device summary under each name is replaced by the annual leave days, when given.
