@@ -41,6 +41,7 @@ import {
   usesBranchPayrollJurisdiction,
 } from './payroll-paye-jurisdiction';
 import { lockPayrollLifecycle } from './payroll-change-window';
+import { payrollSelfApprovalAllowed } from './payroll-self-approval';
 import { countPayrollEmployerHeadcount } from './payroll-employer-headcount';
 import { createZanzibarContributionDrafts } from './zanzibar-contribution-drafts';
 import {
@@ -592,8 +593,9 @@ export class StatutoryConfigurationService {
       const approverId = actor.companyMembershipId;
       if (
         !approverId ||
-        approverId === version.createdByCompanyUserId ||
-        approverId === version.submittedByCompanyUserId
+        (!(await payrollSelfApprovalAllowed(manager, companyId)) &&
+          (approverId === version.createdByCompanyUserId ||
+            approverId === version.submittedByCompanyUserId))
       )
         throw new ForbiddenException(
           'A separate reviewer must approve the statutory rules.',

@@ -30,6 +30,7 @@ import {
 } from '../payroll.enums';
 import { PayrollAuditService } from './payroll-audit.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
+import { payrollSelfApprovalAllowed } from './payroll-self-approval';
 import {
   GradeBand,
   GradeCatalog,
@@ -467,7 +468,12 @@ export class SalaryGradeAdministrationService {
         WHERE company_id = $1 AND id = $2 FOR UPDATE`,
         [companyId, revisionId],
       );
-      this.assertReview(actor, revision, dto);
+      this.assertReview(
+        actor,
+        revision,
+        dto,
+        await payrollSelfApprovalAllowed(manager, companyId),
+      );
       if (dto.approve) {
         this.assertEffectiveDate(revision.effectiveFrom);
         await this.assertLinkedStructures(
@@ -520,7 +526,12 @@ export class SalaryGradeAdministrationService {
         WHERE company_id = $1 AND id = $2 FOR UPDATE`,
         [companyId, mappingId],
       );
-      this.assertReview(actor, mapping, dto);
+      this.assertReview(
+        actor,
+        mapping,
+        dto,
+        await payrollSelfApprovalAllowed(manager, companyId),
+      );
       if (dto.approve) {
         this.assertEffectiveDate(mapping.effectiveFrom);
         await this.target(
@@ -1063,13 +1074,14 @@ export class SalaryGradeAdministrationService {
     actor: AuthenticatedUser,
     item: GradeRevision | GradeMapping | undefined,
     dto: ReviewGradeChangeDto,
+    allowSelfApproval: boolean,
   ) {
     if (!item) throw new NotFoundException('Payroll grade change not found.');
     if (item.state !== 'PENDING')
       throw new ConflictException('This change has already been reviewed.');
     if (
       !actor.companyMembershipId ||
-      item.preparedBy === actor.companyMembershipId
+      (!allowSelfApproval && item.preparedBy === actor.companyMembershipId)
     )
       throw new ForbiddenException(
         'A different payroll approver must review this change.',

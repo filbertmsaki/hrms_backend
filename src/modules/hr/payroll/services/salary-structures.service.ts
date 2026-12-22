@@ -55,6 +55,7 @@ import { resolveEarningRules } from './payroll-earning-rules';
 import { earningAttendanceMetric } from '../earning-attendance-source';
 import { earningsRounding } from './payroll-period-settings';
 import { lockPayrollLifecycle } from './payroll-change-window';
+import { payrollSelfApprovalAllowed } from './payroll-self-approval';
 import {
   assertExpectedVersion,
   cleanText,
@@ -425,7 +426,11 @@ export class SalaryStructuresService {
             structure.effectiveFrom,
           )
         : null,
-      can_approve: canApproveStructure(actor, structure),
+      can_approve: canApproveStructure(
+        actor,
+        structure,
+        await payrollSelfApprovalAllowed(this.dataSource.manager, companyId),
+      ),
       lines: resolved.lines,
       versions,
       employee_count: Number(employees?.count ?? 0),
@@ -722,7 +727,13 @@ export class SalaryStructuresService {
           'Only a structure pending approval can be approved.',
         );
       assertCompanyApprover(actor);
-      if (!canApproveStructure(actor, structure))
+      if (
+        !canApproveStructure(
+          actor,
+          structure,
+          await payrollSelfApprovalAllowed(manager, companyId),
+        )
+      )
         throw new ForbiddenException(
           'An authorized reviewer who did not create or submit this version must approve it.',
         );
@@ -1367,16 +1378,22 @@ function assertCompanyApprover(actor: AuthenticatedUser) {
     );
 }
 
+/**
+ * The approver needs the permission and, unless the company allows
+ * self-approval, must not have created or submitted the version.
+ */
 function canApproveStructure(
   actor: AuthenticatedUser,
   structure: SalaryStructure,
+  allowSelfApproval: boolean,
 ) {
   const membershipId = actor.companyMembershipId;
   return (
     !!membershipId &&
     hasPermission(actor.permissions, 'payroll:structure-approve') &&
-    membershipId !== structure.createdByCompanyUserId &&
-    membershipId !== structure.submittedByCompanyUserId
+    (allowSelfApproval ||
+      (membershipId !== structure.createdByCompanyUserId &&
+        membershipId !== structure.submittedByCompanyUserId))
   );
 }
 

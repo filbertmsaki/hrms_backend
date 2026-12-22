@@ -31,6 +31,7 @@ import {
 } from '../payroll.enums';
 import { PayrollAuditService } from './payroll-audit.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
+import { payrollSelfApprovalAllowed } from './payroll-self-approval';
 import {
   assertExpectedVersion,
   cleanText,
@@ -531,7 +532,11 @@ export class SalaryCatalogService {
         throw new ConflictException(
           'This earning rule has already been reviewed.',
         );
-      if (approved && rule.preparedBy === reviewer)
+      if (
+        approved &&
+        rule.preparedBy === reviewer &&
+        !(await payrollSelfApprovalAllowed(manager, companyId))
+      )
         throw new ForbiddenException(
           'A different payroll administrator must approve this earning rule.',
         );
