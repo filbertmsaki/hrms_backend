@@ -2,6 +2,7 @@ import { UpdateAppearanceDto } from './dtos/update-appearance.dto';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   forwardRef,
   Inject,
   Injectable,
@@ -20,6 +21,15 @@ import { normalizeTanzaniaOrUgandaPhone } from '../../common/utils/tanzania-phon
 import { CompaniesService } from '../companies/companies.service';
 import { roleAssignmentScopesById } from '../companies/role-assignment-scope';
 import { CompanyUser } from '../companies/entities/company-user.entity';
+import {
+  assertCompanyAccessEditor,
+  assertReplacementAdministrator,
+  lockCompanyAccess,
+} from '../companies/company-administrator-protection';
+import { SecurityEvent } from '../security/entities/security-event.entity';
+import { SecurityEventsService } from '../security/security-events.service';
+import { SecurityEventOutcome } from '../security/enums/security-event-outcome.enum';
+import { SecurityEventType } from '../security/enums/security-event-type.enum';
 import { AuthSessionsService } from '../auth/auth-sessions.service';
 import { AuthService } from '../auth/auth.service';
 import { Permission } from '../permissions/entities/permission.entity';
@@ -1448,6 +1458,69 @@ export class UsersService {
       const repository = manager.getRepository(User);
       if (Object.keys(otherFields).length) {
         const user = await repository.findOneByOrFail({ id });
+        const previousStatus = user.status;
+        if (
+          otherFields.status !== undefined &&
+          otherFields.status !== previousStatus
+        ) {
+          const memberships = await manager.getRepository(CompanyUser).find({
+            where: { user_id: id, status: 'active' },
+            order: { company_id: 'ASC' },
+          });
+          if (audit?.actor.id === id)
+            throw new ForbiddenException(
+              'You cannot change your own account status.',
+            );
+          if (audit?.actor.scope === 'company') {
+            const companyId = audit.actor.companyId!;
+            assertCompanyAccessEditor(audit.actor, companyId, id);
+            if (
+              memberships.some(
+                (membership) => membership.company_id !== companyId,
+              )
+            )
+              throw new ForbiddenException(
+                'Use company access deactivation for a login shared by multiple companies.',
+              );
+            if (
+              !(await this.companiesService.canDeactivateCompanyMembership(
+                audit.actor,
+                companyId,
+                id,
+              ))
+            )
+              throw new ForbiddenException(
+                'You cannot change access for this account.',
+              );
+          }
+          for (const membership of memberships)
+            await lockCompanyAccess(manager, membership.company_id);
+          if (previousStatus === 'active') {
+            for (const membership of memberships) {
+              await assertReplacementAdministrator(
+                manager,
+                membership.company_id,
+                membership.id,
+              );
+            }
+          }
+          await new SecurityEventsService(
+            manager.getRepository(SecurityEvent),
+            repository,
+          ).log(
+            {
+              eventType: SecurityEventType.USER_STATUS_CHANGED,
+              outcome: SecurityEventOutcome.SUCCESS,
+              actor: audit?.actor,
+              companyId: audit?.companyId,
+              targetUserId: id,
+              oldValues: { status: previousStatus },
+              newValues: { status: otherFields.status },
+              context: audit?.context,
+            },
+            manager,
+          );
+        }
         Object.assign(user, otherFields);
         await repository.save(user);
       }
@@ -1759,15 +1832,29 @@ export class UsersService {
     userId: number,
     roleId: number,
     actor: AuthenticatedUser,
+    context?: AuditRequestContext,
   ): Promise<UserProfileDto> {
-    await this.companiesService.revokeRole(companyId, userId, roleId, actor);
+    await this.companiesService.revokeRole(
+      companyId,
+      userId,
+      roleId,
+      actor,
+      context,
+    );
     return this.findProfileInCompany(userId, companyId);
   }
 
   async removeFromCompany(
     companyId: number,
     userId: number,
+    actor: AuthenticatedUser,
+    context?: AuditRequestContext,
   ): Promise<{ message: string }> {
-    return this.companiesService.removeUserFromCompany(companyId, userId);
+    return this.companiesService.removeUserFromCompany(
+      companyId,
+      userId,
+      actor,
+      context,
+    );
   }
 }

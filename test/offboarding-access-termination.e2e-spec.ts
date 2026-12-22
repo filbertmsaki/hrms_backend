@@ -34,6 +34,8 @@ import { OffboardingRequest } from '../src/modules/hr/offboarding/entities/offbo
 import { OffboardingAccessOperation } from '../src/modules/hr/offboarding/entities/offboarding-access-operation.entity';
 import { Company } from '../src/modules/companies/entities/company.entity';
 import { User } from '../src/modules/users/entities/user.entity';
+import { SecurityEvent } from '../src/modules/security/entities/security-event.entity';
+import { SecurityEventsService } from '../src/modules/security/security-events.service';
 import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import type { EmployeeAssignmentService } from '../src/modules/hr/employees/employee-assignment.service';
@@ -180,6 +182,10 @@ describe('Offboarding access termination (e2e, real Postgres)', () => {
         isLetterGenerated: jest.fn().mockResolvedValue(true),
         generateAndStore: jest.fn(),
       } as unknown as OffboardingLetterService,
+      new SecurityEventsService(
+        dataSource.getRepository(SecurityEvent),
+        dataSource.getRepository(User),
+      ),
     );
 
     const financeRecovery = {
@@ -251,6 +257,10 @@ describe('Offboarding access termination (e2e, real Postgres)', () => {
         isLetterGenerated: jest.fn().mockResolvedValue(true),
         generateAndStore: jest.fn(),
       } as unknown as OffboardingLetterService,
+      new SecurityEventsService(
+        dataSource.getRepository(SecurityEvent),
+        dataSource.getRepository(User),
+      ),
     );
 
     const service = new OffboardingAccessTerminationService(

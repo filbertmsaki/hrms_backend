@@ -88,6 +88,13 @@ import {
 } from './company-membership-access';
 import { provisionRoleCatalog } from '../roles/provision-role-catalog';
 import {
+  assertCompanyAccessEditor,
+  assertCompanyAdministrationPreserved,
+  assertReplacementAdministrator,
+  lockCompanyAccess,
+  workingCompanyAdministratorIds,
+} from './company-administrator-protection';
+import {
   authorizeCompanyAction,
   companyPermissionDecision,
 } from '../../common/authorization/company-action-authorization';
@@ -349,8 +356,11 @@ export class CompaniesService {
     return manager?.getRepository(User) ?? this.userRepository;
   }
 
-  private async revokeAllUserSessions(userId: number): Promise<void> {
-    await this.userRepository
+  private async revokeAllUserSessions(
+    userId: number,
+    manager: EntityManager,
+  ): Promise<void> {
+    await this.getUserRepository(manager)
       .createQueryBuilder()
       .update(User)
       .set({
@@ -896,6 +906,14 @@ export class CompaniesService {
       throw new NotFoundException('Company not found');
     }
 
+    const datedAssignments = Object.values(options?.roleScopes ?? {}).some(
+      (scope) => scope.valid_from !== undefined || scope.valid_to !== undefined,
+    );
+    if (datedAssignments) await lockCompanyAccess(manager, companyId);
+    const administrators = datedAssignments
+      ? await workingCompanyAdministratorIds(manager, companyId)
+      : [];
+
     const user = await userRepository.findOne({
       where: { id: userId },
       select: ['id', 'user_type'],
@@ -1075,6 +1093,12 @@ export class CompaniesService {
       }
     }
 
+    if (datedAssignments)
+      await assertCompanyAdministrationPreserved(
+        manager,
+        companyId,
+        administrators,
+      );
     const membershipContext = await this.getMembershipContext(
       userId,
       companyId,
@@ -1210,17 +1234,9 @@ export class CompaniesService {
     context?: AuditRequestContext,
   ) {
     if (actor?.scope === 'company') {
-      const decision = companyPermissionDecision(
-        actor,
-        [['company_users:update']],
-        'company',
-      );
-      if (decision.companyId !== companyId || actor.id === userId) {
-        throw new ForbiddenException(
-          'A different user in the active company is required',
-        );
-      }
+      assertCompanyAccessEditor(actor, companyId, userId);
     }
+    if (!dto.preview) await lockCompanyAccess(manager, companyId);
     const membership = await manager.findOne(CompanyUser, {
       where: { company_id: companyId, user_id: userId, status: 'active' },
       ...(dto.preview ? {} : { lock: { mode: 'pessimistic_write' as const } }),
@@ -1248,7 +1264,7 @@ export class CompaniesService {
     const repository = manager.getRepository(CompanyUserRole);
     const current = await repository.find({
       where: { company_user_id: membership.id },
-      relations: { role: true },
+      relations: { role: { permissions: true } },
     });
     const existing = new Map(
       current.map((assignment) => [assignment.role_id, assignment]),
@@ -1281,6 +1297,16 @@ export class CompaniesService {
         return { role, assignment, window };
       }),
     );
+    const removals = current.filter((item) => removed.has(item.role_id));
+    for (const assignment of removals) {
+      assertCanDelegateCompanyReach(
+        actor,
+        roleDelegatedPermissions(assignment.role),
+        companyId,
+        assignment.scope_type ?? assignment.role.default_scope_type,
+        assignment.scope_ids,
+      );
+    }
     const conflicts = await getRoleAssignmentWarnings(
       manager,
       membership.id,
@@ -1298,9 +1324,11 @@ export class CompaniesService {
     );
     if (dto.preview) return { conflicts };
 
-    for (const assignment of current.filter((item) =>
-      removed.has(item.role_id),
-    )) {
+    const administrators = await workingCompanyAdministratorIds(
+      manager,
+      companyId,
+    );
+    for (const assignment of removals) {
       await repository.delete(assignment.id);
       if (actor)
         await this.securityEventsService.log(
@@ -1360,6 +1388,11 @@ export class CompaniesService {
           manager,
         );
     }
+    await assertCompanyAdministrationPreserved(
+      manager,
+      companyId,
+      administrators,
+    );
     return { conflicts };
   }
 
@@ -1370,42 +1403,18 @@ export class CompaniesService {
     actor?: AuthenticatedUser,
     context?: AuditRequestContext,
   ): Promise<CompanyMembershipContext> {
-    const membership = await this.companyUserRepository.findOne({
-      where: {
-        company_id: companyId,
-        user_id: userId,
-        status: 'active',
-      },
-    });
-
-    if (!membership) {
-      throw new NotFoundException('User is not a member of this company');
-    }
-
-    await this.companyUserRoleRepository.delete({
-      company_user_id: membership.id,
-      role_id: roleId,
-    });
-
-    if (actor) {
-      const role = await this.roleRepository.findOne({ where: { id: roleId } });
-      await this.securityEventsService.log({
-        eventType: SecurityEventType.ROLE_REVOKED,
-        outcome: SecurityEventOutcome.SUCCESS,
-        actor,
+    assertCompanyAccessEditor(actor, companyId, userId);
+    return this.companyUserRepository.manager.transaction(async (manager) => {
+      await this.applyRoleChanges(
+        manager,
         companyId,
-        targetUserId: userId,
-        targetCompanyUserId: membership.id,
-        roleId,
-        oldValues: {
-          role_id: roleId,
-          role_name: role?.name ?? null,
-        },
+        userId,
+        { assignments: [], remove_role_ids: [roleId] },
+        actor,
         context,
-      });
-    }
-
-    return this.getMembershipContext(userId, companyId);
+      );
+      return this.getMembershipContext(userId, companyId, manager);
+    });
   }
 
   async touchMembership(membershipId: number): Promise<void> {
@@ -1417,14 +1426,33 @@ export class CompaniesService {
   async removeUserFromCompany(
     companyId: number,
     userId: number,
-    actor?: AuthenticatedUser,
+    actor: AuthenticatedUser,
     context?: AuditRequestContext,
+    manager?: EntityManager,
   ): Promise<{ message: string }> {
-    const membership = await this.companyUserRepository.findOne({
+    assertCompanyAccessEditor(actor, companyId, userId);
+    if (!manager) {
+      return this.companyUserRepository.manager.transaction((transaction) =>
+        this.removeUserFromCompany(
+          companyId,
+          userId,
+          actor,
+          context,
+          transaction,
+        ),
+      );
+    }
+    await lockCompanyAccess(manager, companyId);
+    const repository = manager.getRepository(CompanyUser);
+    const membership = await repository.findOne({
       where: {
         company_id: companyId,
         user_id: userId,
         status: 'active',
+      },
+      relations: {
+        role_assignments: { role: { permissions: true } },
+        permission_assignments: { permission: true },
       },
     });
 
@@ -1432,7 +1460,9 @@ export class CompaniesService {
       throw new NotFoundException('User is not a member of this company');
     }
 
-    const activeMembershipCount = await this.companyUserRepository.count({
+    await assertReplacementAdministrator(manager, companyId, membership.id);
+    this.assertCanDelegateMembershipAccess(actor, membership);
+    const activeMembershipCount = await repository.count({
       where: { company_id: companyId, status: 'active' },
     });
 
@@ -1442,32 +1472,81 @@ export class CompaniesService {
       );
     }
 
+    const oldValues = {
+      status: membership.status,
+      is_default: membership.is_default,
+    };
     membership.status = 'inactive';
     membership.is_default = false;
-    await this.companyUserRepository.save(membership);
-    await this.revokeAllUserSessions(userId);
-
-    if (actor) {
-      await this.securityEventsService.log({
+    await repository.save(membership);
+    await this.revokeAllUserSessions(userId, manager);
+    await this.securityEventsService.log(
+      {
         eventType: SecurityEventType.COMPANY_MEMBERSHIP_REMOVED,
         outcome: SecurityEventOutcome.SUCCESS,
         actor,
         companyId,
         targetUserId: userId,
         targetCompanyUserId: membership.id,
-        oldValues: {
-          status: 'active',
-          is_default: true,
-        },
+        oldValues,
         newValues: {
           status: 'inactive',
           is_default: false,
         },
         context,
-      });
-    }
+      },
+      manager,
+    );
 
     return { message: 'User removed from company successfully' };
+  }
+
+  private assertCanDelegateMembershipAccess(
+    actor: AuthenticatedUser,
+    membership: CompanyUser,
+  ) {
+    for (const assignment of activeCompanyRoleAssignments(membership)) {
+      assertCanDelegateCompanyReach(
+        actor,
+        roleDelegatedPermissions(assignment.role),
+        membership.company_id,
+        assignment.scope_type ?? assignment.role.default_scope_type,
+        assignment.scope_ids,
+      );
+    }
+    for (const assignment of membership.permission_assignments ?? []) {
+      if (!assignment.permission || !isAssignmentActive(assignment)) continue;
+      assertCanDelegateCompanyReach(
+        actor,
+        [assignment.permission],
+        membership.company_id,
+        assignment.scope_type,
+        assignment.scope_ids,
+      );
+    }
+  }
+
+  async canDeactivateCompanyMembership(
+    actor: AuthenticatedUser,
+    companyId: number,
+    userId: number,
+  ): Promise<boolean> {
+    try {
+      assertCompanyAccessEditor(actor, companyId, userId);
+      const membership = await this.companyUserRepository.findOne({
+        where: { company_id: companyId, user_id: userId, status: 'active' },
+        relations: {
+          role_assignments: { role: { permissions: true } },
+          permission_assignments: { permission: true },
+        },
+      });
+      if (!membership) return false;
+      this.assertCanDelegateMembershipAccess(actor, membership);
+      return true;
+    } catch (error) {
+      if (error instanceof ForbiddenException) return false;
+      throw error;
+    }
   }
 
   async findCompanyUserContext(
@@ -1758,6 +1837,11 @@ export class CompaniesService {
 
     await this.companyUserPermissionRepository.manager.transaction(
       async (manager) => {
+        await lockCompanyAccess(manager, companyId);
+        const administrators = await workingCompanyAdministratorIds(
+          manager,
+          companyId,
+        );
         const membership = await manager.getRepository(CompanyUser).findOne({
           where: { company_id: companyId, user_id: userId, status: 'active' },
           lock: { mode: 'pessimistic_write' },
@@ -1801,6 +1885,11 @@ export class CompaniesService {
           if (!current) return;
           await repository.remove(current);
         }
+        await assertCompanyAdministrationPreserved(
+          manager,
+          companyId,
+          administrators,
+        );
         await this.securityEventsService.log(
           {
             eventType: assignment

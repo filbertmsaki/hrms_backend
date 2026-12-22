@@ -6,7 +6,10 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
-import { resolveActionEmployeeIds } from '../../../common/authorization/company-action-authorization';
+import {
+  companyPermissionDecision,
+  resolveActionEmployeeIds,
+} from '../../../common/authorization/company-action-authorization';
 import { hasCombinedPermissionScope } from '../../../common/utils/access-grants.util';
 import { hasPermission } from '../../../common/utils/permission.util';
 import { CompanyUserBranchAccess } from '../branches/entities/company-user-branch-access.entity';
@@ -500,6 +503,30 @@ export class HrAccessService {
       throw new ForbiddenException(
         'You do not have access to the requested branch',
       );
+    }
+  }
+
+  async canAccessEmployeeWithPermission(
+    actor: AuthenticatedUser,
+    employee: Pick<Employee, 'id' | 'company_id'>,
+    permission: string,
+  ): Promise<boolean> {
+    if (actor.companyId !== employee.company_id) return false;
+    try {
+      const decision = companyPermissionDecision(
+        actor,
+        [[permission]],
+        'employee',
+      );
+      const employeeIds = await resolveActionEmployeeIds(
+        actor,
+        decision,
+        (scoped) => this.getAccessibleEmployeeIds(scoped),
+      );
+      return employeeIds === null || employeeIds.includes(employee.id);
+    } catch (error) {
+      if (error instanceof ForbiddenException) return false;
+      throw error;
     }
   }
 

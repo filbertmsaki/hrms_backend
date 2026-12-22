@@ -485,8 +485,14 @@ export class UsersController {
   remove(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @CurrentAuditContext() context: AuditRequestContext,
   ) {
-    return this.usersService.removeFromCompany(req.user.companyId!, id);
+    return this.usersService.removeFromCompany(
+      req.user.companyId!,
+      id,
+      req.user,
+      context,
+    );
   }
 
   @Post(':userId/roles/:roleId')
@@ -528,12 +534,14 @@ export class UsersController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('userId', ParseIntPipe) userId: number,
     @Param('roleId', ParseIntPipe) roleId: number,
+    @CurrentAuditContext() context: AuditRequestContext,
   ) {
     return this.usersService.revokeRoleInCompany(
       req.user.companyId!,
       userId,
       roleId,
       req.user,
+      context,
     );
   }
 

@@ -11,8 +11,10 @@ import { PermissionScope } from '../permissions/enums/permission-scope.enum';
 import { COMPANY_ROLE_SEEDS } from '../roles/company-role-catalog';
 import type { CompanyUser } from './entities/company-user.entity';
 
-export function activeCompanyRoleAssignments(membership: CompanyUser) {
-  const today = todayIsoDate();
+export function activeCompanyRoleAssignments(
+  membership: CompanyUser,
+  today = todayIsoDate(),
+) {
   return (membership.role_assignments ?? []).filter(
     (assignment) =>
       assignment.role?.company_id === membership.company_id &&
@@ -20,8 +22,11 @@ export function activeCompanyRoleAssignments(membership: CompanyUser) {
   );
 }
 
-export function companyMembershipAccess(membership: CompanyUser) {
-  const assignments = activeCompanyRoleAssignments(membership);
+export function companyMembershipAccess(
+  membership: CompanyUser,
+  today = todayIsoDate(),
+) {
+  const assignments = activeCompanyRoleAssignments(membership, today);
   const roles = assignments.map(({ role }) => role.name).filter(Boolean);
   const employeeSeed =
     roles.length && roles.every((role) => role === 'EMPLOYEE')
@@ -37,7 +42,7 @@ export function companyMembershipAccess(membership: CompanyUser) {
     (assignment) =>
       assignment.permission &&
       assignment.permission.scope !== PermissionScope.PLATFORM &&
-      isAssignmentActive(assignment),
+      isAssignmentActive(assignment, today),
   );
   const permissions = new Set(
     direct

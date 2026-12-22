@@ -34,6 +34,12 @@ import {
 import { Company } from '../companies/entities/company.entity';
 import { CompanyUser } from '../companies/entities/company-user.entity';
 import { CompanyUserRole } from '../companies/entities/company-user-role.entity';
+import { CompaniesService } from '../companies/companies.service';
+import {
+  assertCompanyAdministrationPreserved,
+  lockCompanyAccess,
+  workingCompanyAdministratorIds,
+} from '../companies/company-administrator-protection';
 import { Permission } from '../permissions/entities/permission.entity';
 import { CreateRoleDto } from './dtos/create-role.dto';
 import { UpdateRoleDto } from './dtos/update-role.dto';
@@ -110,6 +116,7 @@ export class RolesService {
     private readonly roleAuditService: RoleAuditService,
     private readonly defaultAvatarsService: DefaultAvatarsService,
     private readonly securityEventsService: SecurityEventsService,
+    private readonly companiesService: CompaniesService,
   ) {}
 
   private createBaseQuery() {
@@ -517,6 +524,7 @@ export class RolesService {
     );
     return this.companyUserRoleRepository.manager.transaction(
       async (manager) => {
+        await lockCompanyAccess(manager, companyId);
         const assignments = manager.getRepository(CompanyUserRole);
         const membership = await manager.findOne(CompanyUser, {
           where: {
@@ -588,11 +596,20 @@ export class RolesService {
             JSON.stringify(previous) !==
             JSON.stringify(roleAssignmentScopeSnapshot(normalizedScope))
           ) {
+            const administrators = await workingCompanyAdministratorIds(
+              manager,
+              companyId,
+            );
             await assignments.update(assignment.id, {
               ...normalizedScope,
               assigned_by_user_id: actor.id,
             });
             Object.assign(assignment, normalizedScope);
+            await assertCompanyAdministrationPreserved(
+              manager,
+              companyId,
+              administrators,
+            );
             await this.securityEventsService.log(
               {
                 eventType: SecurityEventType.ROLE_ASSIGNED,
@@ -636,6 +653,8 @@ export class RolesService {
               },
             },
           });
+          if (normalizedScope?.valid_to)
+            await assertCompanyAdministrationPreserved(manager, companyId, []);
 
           await this.securityEventsService.log(
             {
@@ -708,25 +727,13 @@ export class RolesService {
       );
     }
 
-    await this.companyUserRoleRepository.delete({
-      company_user_id: membership.id,
-      role_id: role.id,
-    });
-
-    await this.securityEventsService.log({
-      eventType: SecurityEventType.ROLE_REVOKED,
-      outcome: SecurityEventOutcome.SUCCESS,
-      actor,
+    await this.companiesService.revokeRole(
       companyId,
-      targetUserId: userId,
-      targetCompanyUserId: membership.id,
-      roleId: role.id,
-      oldValues: {
-        role_id: role.id,
-        role_name: role.name,
-      },
+      userId,
+      roleId,
+      actor,
       context,
-    });
+    );
 
     return {
       message: 'User revoked from role successfully',
@@ -795,39 +802,50 @@ export class RolesService {
       role.default_scope_type ?? 'company',
     );
 
-    const currentPermissions = role.permissions ?? [];
-    const exists = currentPermissions.some((item) => item.id === permission.id);
-
-    if (!exists) {
-      role.permissions = [...currentPermissions, permission];
-      await this.rolesRepository.save(role);
-
-      await this.roleAuditService.log({
-        action: RoleAuditActionEnum.PERMISSION_ASSIGNED,
-        role_id: role.id,
-        permission_id: permission.id,
-        actor,
-        description: `Permission "${permission.name}" assigned to role "${role.name}"`,
-        new_values: {
-          permission_id: permission.id,
-          permission_name: permission.name,
-        },
+    await this.rolesRepository.manager.transaction(async (manager) => {
+      await lockCompanyAccess(manager, role.company_id!);
+      const current = await manager.getRepository(Role).findOneOrFail({
+        where: { id: role.id, company_id: role.company_id! },
+        relations: { permissions: true },
       });
-
-      await this.securityEventsService.log({
-        eventType: SecurityEventType.ROLE_PERMISSION_ASSIGNED,
-        outcome: SecurityEventOutcome.SUCCESS,
-        actor,
-        companyId: role.company_id,
-        roleId: role.id,
-        permissionId: permission.id,
-        newValues: {
+      if (current.permissions.some((item) => item.id === permission.id)) return;
+      await manager
+        .createQueryBuilder()
+        .relation(Role, 'permissions')
+        .of(role.id)
+        .add(permission.id);
+      await this.roleAuditService.log(
+        {
+          action: RoleAuditActionEnum.PERMISSION_ASSIGNED,
+          role_id: role.id,
           permission_id: permission.id,
-          permission_name: permission.name,
+          actor,
+          description: `Permission "${permission.name}" assigned to role "${role.name}"`,
+          new_values: {
+            permission_id: permission.id,
+            permission_name: permission.name,
+          },
         },
-        context,
-      });
-    }
+        manager,
+      );
+
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.ROLE_PERMISSION_ASSIGNED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId: role.company_id,
+          roleId: role.id,
+          permissionId: permission.id,
+          newValues: {
+            permission_id: permission.id,
+            permission_name: permission.name,
+          },
+          context,
+        },
+        manager,
+      );
+    });
 
     const updated = await this.findAccessibleRoleOrFail(role.id, actor);
 
@@ -880,28 +898,49 @@ export class RolesService {
       (permission) => permission.id !== permissionId,
     );
 
-    await this.rolesRepository.save(role);
-
-    await this.roleAuditService.log({
-      action: RoleAuditActionEnum.PERMISSION_REVOKED,
-      role_id: role.id,
-      permission_id: permissionId,
-      actor,
-      description: `Permission id ${permissionId} revoked from role "${role.name}"`,
-      old_values: { permission_id: permissionId },
-    });
-
-    await this.securityEventsService.log({
-      eventType: SecurityEventType.ROLE_PERMISSION_REVOKED,
-      outcome: SecurityEventOutcome.SUCCESS,
-      actor,
-      companyId: role.company_id,
-      roleId: role.id,
-      permissionId,
-      oldValues: {
-        permission_id: permissionId,
-      },
-      context,
+    await this.rolesRepository.manager.transaction(async (manager) => {
+      const companyId = role.company_id!;
+      await lockCompanyAccess(manager, companyId);
+      const administrators = await workingCompanyAdministratorIds(
+        manager,
+        companyId,
+      );
+      await manager
+        .createQueryBuilder()
+        .relation(Role, 'permissions')
+        .of(role.id)
+        .remove(permissionId);
+      await assertCompanyAdministrationPreserved(
+        manager,
+        companyId,
+        administrators,
+      );
+      await this.roleAuditService.log(
+        {
+          action: RoleAuditActionEnum.PERMISSION_REVOKED,
+          role_id: role.id,
+          permission_id: permissionId,
+          actor,
+          description: `Permission id ${permissionId} revoked from role "${role.name}"`,
+          old_values: { permission_id: permissionId },
+        },
+        manager,
+      );
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.ROLE_PERMISSION_REVOKED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId: role.company_id,
+          roleId: role.id,
+          permissionId,
+          oldValues: {
+            permission_id: permissionId,
+          },
+          context,
+        },
+        manager,
+      );
     });
 
     const updated = await this.findAccessibleRoleOrFail(role.id, actor);
@@ -1016,32 +1055,54 @@ export class RolesService {
       role.is_system_generated = updateRoleDto.is_system_generated;
     }
 
-    const savedRole = await this.rolesRepository.save(role);
+    return this.rolesRepository.manager.transaction(async (manager) => {
+      const companyIds = [
+        ...new Set([previousValues.company_id, role.company_id]),
+      ]
+        .filter((companyId): companyId is number => companyId !== null)
+        .sort((left, right) => left - right);
+      const administrators = new Map<number, number[]>();
+      for (const companyId of companyIds) {
+        await lockCompanyAccess(manager, companyId);
+        administrators.set(
+          companyId,
+          await workingCompanyAdministratorIds(manager, companyId),
+        );
+      }
+      const savedRole = await manager.getRepository(Role).save(role);
+      for (const [companyId, previous] of administrators)
+        await assertCompanyAdministrationPreserved(
+          manager,
+          companyId,
+          previous,
+        );
 
-    if (actor) {
-      await this.securityEventsService.log({
-        eventType: SecurityEventType.ROLE_UPDATED,
-        outcome: SecurityEventOutcome.SUCCESS,
-        actor,
-        companyId: savedRole.company_id,
-        roleId: savedRole.id,
-        resourceType: 'role',
-        resourceId: savedRole.id,
-        oldValues: previousValues,
-        newValues: {
-          name: savedRole.name,
-          display_name: savedRole.display_name,
-          description: savedRole.description,
-          company_id: savedRole.company_id,
-          default_scope_type: savedRole.default_scope_type,
-          permission_ids:
-            savedRole.permissions?.map((permission) => permission.id) ?? [],
-        },
-        context,
-      });
-    }
-
-    return savedRole;
+      if (actor)
+        await this.securityEventsService.log(
+          {
+            eventType: SecurityEventType.ROLE_UPDATED,
+            outcome: SecurityEventOutcome.SUCCESS,
+            actor,
+            companyId: savedRole.company_id,
+            roleId: savedRole.id,
+            resourceType: 'role',
+            resourceId: savedRole.id,
+            oldValues: previousValues,
+            newValues: {
+              name: savedRole.name,
+              display_name: savedRole.display_name,
+              description: savedRole.description,
+              company_id: savedRole.company_id,
+              default_scope_type: savedRole.default_scope_type,
+              permission_ids:
+                savedRole.permissions?.map((permission) => permission.id) ?? [],
+            },
+            context,
+          },
+          manager,
+        );
+      return savedRole;
+    });
   }
 
   async remove(
@@ -1059,26 +1120,44 @@ export class RolesService {
     if (role.is_system_generated && role.name === 'COMPANY_ADMIN')
       throw new ForbiddenException('The Company Admin role cannot be deleted');
 
-    if (actor) {
-      await this.securityEventsService.log({
-        eventType: SecurityEventType.ROLE_DELETED,
-        outcome: SecurityEventOutcome.SUCCESS,
-        actor,
-        companyId: role.company_id,
-        roleId: role.id,
-        resourceType: 'role',
-        resourceId: role.id,
-        oldValues: {
-          name: role.name,
-          display_name: role.display_name,
-          description: role.description,
-          permission_ids:
-            role.permissions?.map((permission) => permission.id) ?? [],
-        },
-        context,
-      });
-    }
-
-    await this.rolesRepository.remove(role);
+    await this.rolesRepository.manager.transaction(async (manager) => {
+      const companyId = role.company_id;
+      let administrators: number[] = [];
+      if (companyId !== null) {
+        await lockCompanyAccess(manager, companyId);
+        administrators = await workingCompanyAdministratorIds(
+          manager,
+          companyId,
+        );
+      }
+      if (actor)
+        await this.securityEventsService.log(
+          {
+            eventType: SecurityEventType.ROLE_DELETED,
+            outcome: SecurityEventOutcome.SUCCESS,
+            actor,
+            companyId: role.company_id,
+            roleId: role.id,
+            resourceType: 'role',
+            resourceId: role.id,
+            oldValues: {
+              name: role.name,
+              display_name: role.display_name,
+              description: role.description,
+              permission_ids:
+                role.permissions?.map((permission) => permission.id) ?? [],
+            },
+            context,
+          },
+          manager,
+        );
+      await manager.getRepository(Role).remove(role);
+      if (companyId !== null)
+        await assertCompanyAdministrationPreserved(
+          manager,
+          companyId,
+          administrators,
+        );
+    });
   }
 }

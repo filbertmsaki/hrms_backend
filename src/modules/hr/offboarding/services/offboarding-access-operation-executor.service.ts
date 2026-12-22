@@ -3,6 +3,13 @@ import { ConfigService } from '@nestjs/config';
 import { EntityManager } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
+import {
+  assertReplacementAdministrator,
+  lockCompanyAccess,
+} from '../../../companies/company-administrator-protection';
+import { SecurityEventsService } from '../../../security/security-events.service';
+import { SecurityEventOutcome } from '../../../security/enums/security-event-outcome.enum';
+import { SecurityEventType } from '../../../security/enums/security-event-type.enum';
 import { User } from '../../../users/entities/user.entity';
 import { AccessControlSyncService } from '../../../access-control/service/access-control-sync.service';
 import { AccessGroupEmployee } from '../../../access-control/access-group-employees/entity/access-group-employee.entity';
@@ -40,6 +47,7 @@ export class OffboardingAccessOperationExecutorService {
     private readonly employeeAssignmentService: EmployeeAssignmentService,
     private readonly accessControlSyncService: AccessControlSyncService,
     private readonly offboardingLetterService: OffboardingLetterService,
+    private readonly securityEvents: SecurityEventsService,
   ) {}
 
   async execute(
@@ -105,6 +113,7 @@ export class OffboardingAccessOperationExecutorService {
     request: OffboardingRequest,
     manager: EntityManager,
   ): Promise<AccessOperationExecutionResult> {
+    await lockCompanyAccess(manager, request.company_id);
     const membership = await manager
       .getRepository(CompanyUser)
       .createQueryBuilder('membership')
@@ -131,6 +140,31 @@ export class OffboardingAccessOperationExecutorService {
       };
     }
 
+    await assertReplacementAdministrator(
+      manager,
+      request.company_id,
+      membership.id,
+    );
+    await this.securityEvents.log(
+      {
+        eventType: SecurityEventType.COMPANY_MEMBERSHIP_REMOVED,
+        outcome: SecurityEventOutcome.SUCCESS,
+        companyId: request.company_id,
+        targetUserId: membership.user_id,
+        targetCompanyUserId: membership.id,
+        reason: 'Offboarding access termination',
+        oldValues: {
+          status: membership.status,
+          is_default: membership.is_default,
+        },
+        newValues: { status: 'inactive', is_default: false },
+        metadata: {
+          offboarding_request_id: request.id,
+          initiated_by_company_user_id: request.created_by_company_user_id,
+        },
+      },
+      manager,
+    );
     membership.status = 'inactive';
     membership.is_default = false;
     await manager.getRepository(CompanyUser).save(membership);

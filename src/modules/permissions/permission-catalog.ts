@@ -1,5 +1,6 @@
 import { PermissionScope } from './enums/permission-scope.enum';
 import { FAMILY_CONTACT_PERMISSION_DEFINITIONS } from '../hr/employees/family-contact-permissions';
+import { EMPLOYEE_SENSITIVE_PERMISSIONS } from '../hr/employees/employee-sensitive-permissions';
 
 type PermissionSeed = {
   name: string;
@@ -601,6 +602,21 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     name: 'employees:read',
     displayName: 'Read employees',
     description: 'Allow listing and viewing employee profiles',
+  },
+  {
+    name: EMPLOYEE_SENSITIVE_PERMISSIONS.bankNumber,
+    displayName: 'Read full employee bank account numbers',
+    description: 'View full bank account numbers within employee scope.',
+  },
+  {
+    name: EMPLOYEE_SENSITIVE_PERMISSIONS.identificationNumber,
+    displayName: 'Read full employee identification numbers',
+    description: 'View full identification numbers within employee scope.',
+  },
+  {
+    name: EMPLOYEE_SENSITIVE_PERMISSIONS.identificationCopy,
+    displayName: 'Download employee identification copies',
+    description: 'Download identification copies within employee scope.',
   },
   {
     name: 'employees:create',

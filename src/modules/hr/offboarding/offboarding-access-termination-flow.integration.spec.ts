@@ -6,6 +6,8 @@ import { OffboardingAccessOperationTypeEnum } from './enums/offboarding-access-o
 import { OffboardingAccessOperationStatusEnum } from './enums/offboarding-access-operation-status.enum';
 import { OffboardingRequestStatusEnum } from './enums/offboarding-request-status.enum';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
+import { Company } from '../../companies/entities/company.entity';
+import { SecurityEventsService } from '../../security/security-events.service';
 import { User } from '../../users/entities/user.entity';
 import { AccessGroupEmployee } from '../../access-control/access-group-employees/entity/access-group-employee.entity';
 import { EmployeeAccessCredential } from '../../access-control/employee-access-credentials/entity/employee-access-credential.entity';
@@ -88,6 +90,7 @@ describe('Offboarding access-termination flow (integration)', () => {
     };
 
     const companyUserRepo = {
+      find: jest.fn().mockResolvedValue([]),
       createQueryBuilder: jest.fn(() =>
         buildQueryBuilder({ getOne: jest.fn().mockResolvedValue(membership) }),
       ),
@@ -154,6 +157,12 @@ describe('Offboarding access-termination flow (integration)', () => {
         if (entity === OffboardingAccessOperation)
           return operationRepoInManager;
         if (entity === CompanyUser) return companyUserRepo;
+        if (entity === Company)
+          return {
+            findOneOrFail: jest
+              .fn()
+              .mockResolvedValue({ id: request.company_id }),
+          };
         if (entity === User) return userRepo;
         if (entity === AccessGroupEmployee) return accessGroupEmployeeRepo;
         if (entity === EmployeeAccessCredential)
@@ -189,6 +198,7 @@ describe('Offboarding access-termination flow (integration)', () => {
       employeeAssignmentService,
       accessControlSyncService,
       offboardingLetterService,
+      { log: jest.fn() } as unknown as SecurityEventsService,
     );
 
     const service = new OffboardingAccessTerminationService(
@@ -343,6 +353,7 @@ describe('Offboarding access-termination flow (integration)', () => {
         isLetterGenerated: jest.fn(),
         generateAndStore: jest.fn(),
       } as unknown as OffboardingLetterService,
+      { log: jest.fn() } as unknown as SecurityEventsService,
     );
 
     const requestRepository = {

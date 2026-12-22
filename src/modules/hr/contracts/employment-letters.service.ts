@@ -1,11 +1,13 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository, IsNull } from 'typeorm';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
+import { companyPermissionDecision } from '../../../common/authorization/company-action-authorization';
 import { FilesService } from '../../files/files.service';
 import { Company } from '../../companies/entities/company.entity';
 import { Document } from '../documents/entities/document.entity';
@@ -26,6 +28,7 @@ import {
 } from './entities/employment-letter-template.entity';
 import { UpsertEmploymentLetterTemplateDto } from './dto/upsert-employment-letter-template.dto';
 import { renderSystemLetterPdf } from '../letters/system-letter-pdf';
+import { HrAccessService } from '../shared/hr-access.service';
 
 const TEMPLATE_KEYS = [
   'company_name',
@@ -51,6 +54,15 @@ const LETTER_DOCUMENT_TYPES = [
   'JOINING_FORM_LETTER',
   'OTHER_LETTER',
 ];
+
+const SALARY_PERMISSION = 'employee_salary:read';
+const SALARY_FIELDS = new Set(['salary', 'currency', 'pay_frequency']);
+
+function containsSalaryFields(body: string): boolean {
+  return [...body.matchAll(/\{\{([^}]+)\}\}/g)].some((match) =>
+    SALARY_FIELDS.has(match[1].trim()),
+  );
+}
 
 export function renderEmploymentLetterBody(
   template: string,
@@ -96,6 +108,7 @@ export class EmploymentLettersService {
     @InjectRepository(Department)
     private readonly departmentRepository: Repository<Department>,
     private readonly filesService: FilesService,
+    private readonly hrAccess: HrAccessService,
   ) {}
 
   async listTemplates(actor: AuthenticatedUser) {
@@ -141,6 +154,7 @@ export class EmploymentLettersService {
 
   async generateForCandidate(actor: AuthenticatedUser, candidateId: number) {
     const companyId = this.companyId(actor);
+    companyPermissionDecision(actor, [['employees:update']], 'company');
     const candidate = await this.candidateRepository.findOneBy({
       id: candidateId,
       companyId,
@@ -167,6 +181,12 @@ export class EmploymentLettersService {
           company_id: companyId,
         })
       : null;
+    const template = await this.findTemplate(
+      companyId,
+      EmploymentLetterType.OFFER,
+    );
+    if (containsSalaryFields(template.body))
+      this.assertCompanySalaryRead(actor);
     const values = await this.values(
       companyId,
       {
@@ -180,7 +200,7 @@ export class EmploymentLettersService {
         currency: '',
         pay_frequency: '',
       },
-      EmploymentLetterType.OFFER,
+      template,
     );
     const document = await this.storePdf(
       companyId,
@@ -241,23 +261,20 @@ export class EmploymentLettersService {
       throw new BadRequestException('Unsupported employee letter type');
     }
     const companyId = this.companyId(actor);
-    const employee = await this.employeeRepository.findOne({
-      where: { id: employeeId, company_id: companyId },
-      relations: {
-        company: true,
-        primary_position: true,
-        primary_department: true,
-      },
-    });
-    if (!employee) throw new NotFoundException('Employee not found');
-    const compensation = await this.compensationRepository.findOne({
-      where: {
-        companyId,
-        employeeId,
-        status: EmployeeCompensationVersionStatusEnum.ACTIVE,
-      },
-      order: { effectiveFrom: 'DESC' },
-    });
+    const employee = await this.findAccessibleEmployee(actor, employeeId);
+    const template = await this.findTemplate(companyId, type);
+    const requiresSalary = containsSalaryFields(template.body);
+    if (requiresSalary) await this.assertEmployeeSalaryRead(actor, employee);
+    const compensation = requiresSalary
+      ? await this.compensationRepository.findOne({
+          where: {
+            companyId,
+            employeeId,
+            status: EmployeeCompensationVersionStatusEnum.ACTIVE,
+          },
+          order: { effectiveFrom: 'DESC' },
+        })
+      : null;
     const values = await this.values(
       companyId,
       {
@@ -270,18 +287,14 @@ export class EmploymentLettersService {
         currency: compensation?.currency ?? '',
         pay_frequency: compensation?.payFrequency ?? '',
       },
-      type,
+      template,
     );
     return values;
   }
 
   async employeeHistory(actor: AuthenticatedUser, employeeId: number) {
     const companyId = this.companyId(actor);
-    const employee = await this.employeeRepository.findOneBy({
-      id: employeeId,
-      company_id: companyId,
-    });
-    if (!employee) throw new NotFoundException('Employee not found');
+    const employee = await this.findAccessibleEmployee(actor, employeeId);
     const documents = await this.documentRepository.find({
       where: {
         company_id: companyId,
@@ -293,7 +306,21 @@ export class EmploymentLettersService {
       order: { created_at: 'DESC' },
       take: 100,
     });
-    return documents.map((document) => this.mapDocument(document));
+    const canReadSalary =
+      documents.some(
+        (document) => document.metadata?.contains_salary !== false,
+      ) &&
+      (await this.hrAccess.canAccessEmployeeWithPermission(
+        actor,
+        employee,
+        SALARY_PERMISSION,
+      ));
+    return documents
+      .filter(
+        (document) =>
+          document.metadata?.contains_salary === false || canReadSalary,
+      )
+      .map((document) => this.mapDocument(document));
   }
 
   async download(actor: AuthenticatedUser, documentId: number) {
@@ -307,6 +334,20 @@ export class EmploymentLettersService {
       },
     });
     if (!document) throw new NotFoundException('Employment letter not found');
+    if (document.entity_type === DocumentEntityTypeEnum.EMPLOYEE) {
+      const employee = await this.findAccessibleEmployee(
+        actor,
+        document.entity_id,
+      );
+      if (document.metadata?.contains_salary !== false)
+        await this.assertEmployeeSalaryRead(actor, employee);
+    } else if (document.entity_type === DocumentEntityTypeEnum.CANDIDATE) {
+      companyPermissionDecision(actor, [['employees:read']], 'company');
+      if (document.metadata?.contains_salary !== false)
+        this.assertCompanySalaryRead(actor);
+    } else {
+      throw new NotFoundException('Employment letter not found');
+    }
     const buffer = await this.filesService.readManagedFile(document.file_path);
     if (!buffer)
       throw new NotFoundException('Employment letter file not found');
@@ -317,11 +358,47 @@ export class EmploymentLettersService {
     };
   }
 
-  private async values(
-    companyId: number,
-    person: PersonTemplateValues,
-    type: EmploymentLetterType,
+  private async findAccessibleEmployee(
+    actor: AuthenticatedUser,
+    employeeId: number,
   ) {
+    const employee = await this.employeeRepository.findOne({
+      where: { id: employeeId, company_id: this.companyId(actor) },
+      relations: { primary_position: true, primary_department: true },
+    });
+    if (!employee) throw new NotFoundException('Employee not found');
+    await this.hrAccess.assertCanAccessEmployee(actor, employee);
+    return employee;
+  }
+
+  private async assertEmployeeSalaryRead(
+    actor: AuthenticatedUser,
+    employee: Employee,
+  ) {
+    if (
+      !(await this.hrAccess.canAccessEmployeeWithPermission(
+        actor,
+        employee,
+        SALARY_PERMISSION,
+      ))
+    )
+      throw new ForbiddenException(
+        'Salary permission is required for this employee’s letter.',
+      );
+  }
+
+  private assertCompanySalaryRead(actor: AuthenticatedUser) {
+    try {
+      companyPermissionDecision(actor, [[SALARY_PERMISSION]], 'company');
+    } catch (error) {
+      if (!(error instanceof ForbiddenException)) throw error;
+      throw new ForbiddenException(
+        'Company-wide salary permission is required for this candidate’s letter.',
+      );
+    }
+  }
+
+  private async findTemplate(companyId: number, type: EmploymentLetterType) {
     const template = await this.templateRepository.findOneBy({
       companyId,
       letterType: type,
@@ -331,6 +408,14 @@ export class EmploymentLettersService {
       throw new BadRequestException(
         `Configure the ${type.toLowerCase()} letter template first`,
       );
+    return template;
+  }
+
+  private async values(
+    companyId: number,
+    person: PersonTemplateValues,
+    template: EmploymentLetterTemplate,
+  ) {
     const company = await this.companyRepository.findOneBy({ id: companyId });
     return {
       template,
@@ -388,6 +473,7 @@ export class EmploymentLettersService {
         metadata: {
           template_id: values.template.id,
           template_version: values.template.version,
+          contains_salary: containsSalaryFields(values.template.body),
           letter_type: type,
           generated_by_company_user_id: actorCompanyUserId,
         },

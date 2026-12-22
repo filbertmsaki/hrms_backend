@@ -59,6 +59,7 @@ describe('EmployeesService.findOne contract proposal', () => {
             .mockResolvedValue([{ proposed_contract_type: 'SPECIFIC_TASK' }]),
         },
         familyContacts: { canAccess: jest.fn().mockResolvedValue(false) },
+        canViewSensitiveEmployeeRecord: jest.fn().mockResolvedValue(false),
         mapEmployee: jest.fn().mockResolvedValue({ id: 15 }),
       };
 
@@ -193,13 +194,30 @@ describe('EmployeesService.changeStatus onboarding guard', () => {
 
 describe('EmployeesService.unlinkCompanyUser', () => {
   function buildService(employee: Record<string, unknown>) {
+    const employeeRepository = {
+      findOne: jest.fn().mockResolvedValue({ id: employee.id }),
+      save: jest.fn().mockImplementation((value) => Promise.resolve(value)),
+    };
+    const companyRepository = {
+      findOneOrFail: jest.fn().mockResolvedValue({ id: actor.companyId }),
+    };
+    const manager = {
+      getRepository: jest
+        .fn()
+        .mockImplementation((entity: { name: string }) =>
+          entity.name === 'Company' ? companyRepository : employeeRepository,
+        ),
+    };
     return {
       findEmployeeByIdOrFail: jest.fn().mockResolvedValue(employee),
       hrAccessService: {
         assertCanAccessEmployee: jest.fn().mockResolvedValue(undefined),
       },
-      employeeRepository: {
-        save: jest.fn().mockImplementation((value) => Promise.resolve(value)),
+      employeeRepository,
+      manager,
+      dataSource: {
+        transaction: (operation: (tx: typeof manager) => Promise<unknown>) =>
+          operation(manager),
       },
       companiesService: {
         removeUserFromCompany: jest.fn().mockResolvedValue({
@@ -207,7 +225,7 @@ describe('EmployeesService.unlinkCompanyUser', () => {
         }),
       },
       securityEventsService: {
-        logBestEffort: jest.fn().mockResolvedValue(undefined),
+        log: jest.fn().mockResolvedValue(undefined),
       },
     };
   }
@@ -266,6 +284,7 @@ describe('EmployeesService.unlinkCompanyUser', () => {
       88,
       actor,
       context,
+      service.manager,
     );
     expect(result.account_deactivated).toBe(true);
     expect(result.unlinked_company_user_id).toBe(66);
@@ -666,6 +685,7 @@ describe('EmployeesService.verifyBankAccount', () => {
     const account = {
       id: 4,
       employee_id: employee.id,
+      account_number: '12348092',
       created_by_company_user_id: actor.companyMembershipId,
       verification_status: 'PENDING',
     };
@@ -686,6 +706,9 @@ describe('EmployeesService.verifyBankAccount', () => {
       bankAuditSnapshot: EmployeesService.prototype['bankAuditSnapshot'],
       maskAuditNumber: EmployeesService.prototype['maskAuditNumber'],
       mapBankAccount: EmployeesService.prototype['mapBankAccount'],
+      mapBankAccountForActor:
+        EmployeesService.prototype['mapBankAccountForActor'],
+      canViewSensitiveEmployeeRecord: jest.fn().mockResolvedValue(false),
       securityEventsService: { log: jest.fn() },
     };
     const verify = (reviewer: AuthenticatedUser) =>

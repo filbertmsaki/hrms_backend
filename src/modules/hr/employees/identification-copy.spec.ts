@@ -29,7 +29,7 @@ describe('Employee identification PDFs', () => {
     verified_by_company_user_id: 51,
   };
 
-  function fixture() {
+  function fixture(canReadSensitiveData = true) {
     const repository = {
       create: jest.fn((identification: EmployeeIdentification) => ({
         id: 5,
@@ -61,6 +61,9 @@ describe('Employee identification PDFs', () => {
         getEmployeeIdentificationRepository: () => repository,
         hrAccessService: {
           assertCanAccessEmployee: jest.fn().mockResolvedValue(undefined),
+          canAccessEmployeeWithPermission: jest
+            .fn()
+            .mockResolvedValue(canReadSensitiveData),
         },
         securityEventsService: {
           log: jest.fn().mockResolvedValue(undefined),
@@ -193,5 +196,21 @@ describe('Employee identification PDFs', () => {
       ),
     ).rejects.toThrow('Identification PDF not found.');
     expect(files.readManagedFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a copy private when the file permission does not reach the employee', async () => {
+    const { service, files } = fixture(false);
+    await expect(
+      service.downloadIdentificationCopy(
+        companyId,
+        employee.id,
+        id.id,
+        actor,
+        {},
+      ),
+    ).rejects.toThrow(
+      'Permission to download identification copies is required for this employee.',
+    );
+    expect(files.readManagedFile).not.toHaveBeenCalled();
   });
 });

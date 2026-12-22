@@ -941,7 +941,7 @@ export class EmployeesController {
 
   @Delete(':id/company-user/account')
   @UseGuards(PermissionsGuard)
-  @Permissions('users:delete')
+  @Permissions('company_users:update')
   @ApiOperationSummary(
     'Remove an employee linked account',
     'Detaches the login from an employee and deactivates that company membership while retaining audit history.',

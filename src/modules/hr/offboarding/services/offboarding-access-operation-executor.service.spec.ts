@@ -3,6 +3,8 @@ import { EntityManager } from 'typeorm';
 import { OffboardingAccessOperationExecutorService } from './offboarding-access-operation-executor.service';
 import { OffboardingAccessOperationTypeEnum } from '../enums/offboarding-access-operation-type.enum';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
+import { Company } from '../../../companies/entities/company.entity';
+import { SecurityEventsService } from '../../../security/security-events.service';
 import { User } from '../../../users/entities/user.entity';
 import { EmployeeDeviceAssignment } from '../../../access-control/employee-device-assignments/entity/employee-device-assignment.entity';
 import { AccessGroupEmployee } from '../../../access-control/access-group-employees/entity/access-group-employee.entity';
@@ -82,12 +84,14 @@ describe('OffboardingAccessOperationExecutorService', () => {
       employeeAssignmentService as unknown as EmployeeAssignmentService,
       accessControlSyncService as unknown as AccessControlSyncService,
       offboardingLetterService as unknown as OffboardingLetterService,
+      { log: jest.fn() } as unknown as SecurityEventsService,
     );
   });
 
   it('deactivates the company membership and clears is_default', async () => {
     const membership = { id: 90, status: 'active', is_default: true };
     const companyUserRepo = {
+      find: jest.fn().mockResolvedValue([]),
       createQueryBuilder: () => ({
         setLock: () => ({
           where: () => ({
@@ -100,7 +104,12 @@ describe('OffboardingAccessOperationExecutorService', () => {
       save: jest.fn((entity: typeof membership) => Promise.resolve(entity)),
     };
 
-    const manager = buildManager(new Map([[CompanyUser, companyUserRepo]]));
+    const manager = buildManager(
+      new Map<unknown, unknown>([
+        [CompanyUser, companyUserRepo],
+        [Company, { findOneOrFail: jest.fn().mockResolvedValue({ id: 10 }) }],
+      ]),
+    );
 
     const result = await executor.execute(
       OffboardingAccessOperationTypeEnum.DEACTIVATE_COMPANY_MEMBERSHIP,

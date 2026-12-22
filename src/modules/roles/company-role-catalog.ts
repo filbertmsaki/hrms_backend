@@ -1,4 +1,5 @@
 import { FAMILY_CONTACT_ROLE_GRANTS } from '../hr/employees/family-contact-permissions';
+import { EMPLOYEE_SENSITIVE_ROLE_GRANTS } from '../hr/employees/employee-sensitive-permissions';
 
 export type CompanyRoleSeed = {
   name: string;
@@ -1722,6 +1723,7 @@ export const COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = RAW_COMPANY_ROLE_SEEDS.map(
       new Set([
         ...role.permissionNames,
         ...(FAMILY_CONTACT_ROLE_GRANTS[role.name] ?? []),
+        ...(EMPLOYEE_SENSITIVE_ROLE_GRANTS[role.name] ?? []),
         ...(leaveGovernanceGrants[role.name] ?? []),
         ...(performanceRecordGrants[role.name] ?? []),
         ...(engagementRoleGrants[role.name] ?? []),

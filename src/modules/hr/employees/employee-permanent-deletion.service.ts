@@ -15,6 +15,10 @@ import { SecurityEventsService } from '../../security/security-events.service';
 import { HrAccessService } from '../shared/hr-access.service';
 import { Employee } from './entities/employee.entity';
 import { EmploymentStatusEnum } from './enums/employment-status.enum';
+import {
+  assertReplacementAdministrator,
+  lockCompanyAccess,
+} from '../../companies/company-administrator-protection';
 import { isIdentificationCopyPath } from './identification-copy';
 
 type Reference = { table: string; column: string; label: string };
@@ -173,6 +177,7 @@ export class EmployeePermanentDeletionService {
     context?: AuditRequestContext,
   ): Promise<PermanentDeletionResult> {
     const outcome = await this.dataSource.transaction(async (manager) => {
+      await lockCompanyAccess(manager, companyId);
       const employee = await manager
         .getRepository(Employee)
         .createQueryBuilder('employee')
@@ -195,6 +200,13 @@ export class EmployeePermanentDeletionService {
       }
 
       await this.assertNoBlockers(manager, employee.id);
+      if (employee.company_user_id !== null) {
+        await assertReplacementAdministrator(
+          manager,
+          companyId,
+          employee.company_user_id,
+        );
+      }
 
       const filePaths = await this.collectFilePaths(manager, employee);
       await this.deleteDocuments(manager, companyId, employee.id);
@@ -213,9 +225,34 @@ export class EmployeePermanentDeletionService {
       ]);
 
       const account = await this.removeAccount(manager, companyUserId);
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.EMPLOYEE_PERMANENTLY_DELETED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetUserId: account.userId ?? undefined,
+          targetCompanyUserId: companyUserId ?? undefined,
+          resourceType: 'employee',
+          resourceId: employeeId,
+          oldValues: {
+            employee_no: employee.employee_no,
+            first_name: employee.first_name,
+            last_name: employee.last_name,
+            employment_status: employee.employment_status,
+          },
+          newValues: null,
+          context,
+          metadata: {
+            action: 'employee_permanently_deleted',
+            company_user_removed: account.companyUserRemoved,
+            user_account_removed: account.userRemoved,
+            files_queued_for_cleanup: filePaths.length,
+          },
+        },
+        manager,
+      );
       return {
-        employee,
-        companyUserId,
         filePaths,
         ...account,
       };
@@ -232,31 +269,6 @@ export class EmployeePermanentDeletionService {
         );
       }
     }
-
-    await this.securityEventsService.logBestEffort({
-      eventType: SecurityEventType.EMPLOYEE_PERMANENTLY_DELETED,
-      outcome: SecurityEventOutcome.SUCCESS,
-      actor,
-      companyId,
-      targetUserId: outcome.userId ?? undefined,
-      targetCompanyUserId: outcome.companyUserId ?? undefined,
-      resourceType: 'employee',
-      resourceId: employeeId,
-      oldValues: {
-        employee_no: outcome.employee.employee_no,
-        first_name: outcome.employee.first_name,
-        last_name: outcome.employee.last_name,
-        employment_status: outcome.employee.employment_status,
-      },
-      newValues: null,
-      context,
-      metadata: {
-        action: 'employee_permanently_deleted',
-        company_user_removed: outcome.companyUserRemoved,
-        user_account_removed: outcome.userRemoved,
-        files_removed: filesRemoved,
-      },
-    });
 
     return {
       message: 'Employee permanently deleted',
