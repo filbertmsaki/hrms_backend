@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { DataSource, EntityManager, In } from 'typeorm';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
-import { hasPermission } from '../../../common/utils/permission.util';
+import { hasPermission, permissionNotBlockedSql } from '../../../common/utils/permission.util';
 import { FilesService } from '../../files/files.service';
 import { MailService } from '../../mail/mail.service';
 import { NotificationsService } from '../../notifications/notifications.service';
@@ -1579,6 +1579,7 @@ export class EmployeeLettersService {
           companyId: letter.company_id,
         })
         .andWhere('companyUser.status = :status', { status: 'active' })
+        .andWhere(permissionNotBlockedSql('companyUser.id', ':permission'))
         .andWhere(
           '(directPermission.name = :permission OR rolePermission.name = :permission)',
           { permission: 'employee_letters:approve' },

@@ -117,6 +117,7 @@ export class ReportAccessService {
         user: true,
         role_assignments: { role: { permissions: true } },
         permission_assignments: { permission: true },
+        permission_denies: { permission: true },
       },
     });
     if (!membership)
@@ -143,6 +144,8 @@ export class ReportAccessService {
       .leftJoinAndSelect('role.permissions', 'rolePermission')
       .leftJoinAndSelect('member.permission_assignments', 'directAssignment')
       .leftJoinAndSelect('directAssignment.permission', 'directPermission')
+      .leftJoinAndSelect('member.permission_denies', 'deny')
+      .leftJoinAndSelect('deny.permission', 'deniedPermission')
       .where('member.company_id = :companyId AND member.status = :active', {
         companyId,
         active: 'active',

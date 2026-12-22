@@ -1,3 +1,4 @@
+import { permissionNotBlockedSql } from '../../common/utils/permission.util';
 import {
   Injectable,
   NotFoundException,
@@ -152,6 +153,7 @@ export class NotificationEmployeeAttachmentsService {
           JOIN company_user_roles ar ON ar.company_user_id = sender.id JOIN roles r ON r.id = ar.role_id
           JOIN permission_role link ON link."rolesId" = r.id JOIN permissions p ON p.id = link."permissionsId"
           WHERE sender.id = $4 AND sender.company_id = $1 AND sender.status = 'active' AND p.name = ANY($6::varchar[])
+            AND ${permissionNotBlockedSql('sender.id', 'p.name')}
             AND ${activeRoleAssignmentSql('ar')} AND ${companyWideRoleAssignmentSql('ar', 'r')}) = cardinality($6::varchar[])`,
       [
         companyId,

@@ -1,3 +1,4 @@
+import { permissionNotBlockedSql } from '../../../common/utils/permission.util';
 import { Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -78,6 +79,7 @@ export class NotificationQueueMonitorService {
             JOIN company_user_roles ar ON ar.company_user_id = cu.id JOIN roles r ON r.id = ar.role_id
             JOIN permission_role link ON link."rolesId" = r.id JOIN permissions p ON p.id = link."permissionsId"
             WHERE cu.company_id = $1 AND cu.status = 'active' AND p.name = 'notifications:delivery-logs-read'
+              AND ${permissionNotBlockedSql('cu.id', 'p.name')}
               AND ${activeRoleAssignmentSql('ar')} AND ${companyWideRoleAssignmentSql('ar', 'r')}`,
             [incident.company_id],
           );

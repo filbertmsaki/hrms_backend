@@ -64,6 +64,7 @@ export class AccessReviewService {
         employee: true,
         role_assignments: { role: { permissions: true } },
         permission_assignments: { permission: true },
+        permission_denies: { permission: true },
       },
       order: { id: 'ASC' },
     });

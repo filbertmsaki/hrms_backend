@@ -3,6 +3,58 @@ import { CompanyUser } from './entities/company-user.entity';
 import { PermissionScope } from '../permissions/enums/permission-scope.enum';
 
 describe('company membership access', () => {
+  it('blocks a permission and its parent across two roles and a direct grant until expiry', () => {
+    const child = {
+      name: 'leave_balances:read-own',
+      scope: PermissionScope.COMPANY,
+    };
+    const parent = {
+      name: 'leave_balances:read',
+      scope: PermissionScope.COMPANY,
+    };
+    const unrelated = {
+      name: 'employees:read',
+      scope: PermissionScope.COMPANY,
+    };
+    const membership = {
+      company_id: 5,
+      role_assignments: [parent, child].map((permission, index) => ({
+        role_id: index + 1,
+        role: {
+          name: `ROLE_${index}`,
+          company_id: 5,
+          permissions: [permission, unrelated],
+          default_scope_type: 'company',
+        },
+      })),
+      permission_assignments: [{ permission: child, scope_type: 'self' }],
+      permission_denies: [
+        { permission: child, expires_at: new Date('2027-03-01T13:00:00Z') },
+      ],
+    } as unknown as CompanyUser;
+
+    const active = companyMembershipAccess(
+      membership,
+      '2027-03-01',
+      new Date('2027-03-01T12:59:59Z'),
+    );
+    expect(
+      active.permissions.filter((key) => !key.startsWith('data_scope:')),
+    ).toEqual([unrelated.name]);
+    expect(active.grants.flatMap(({ permissions }) => permissions)).toEqual([
+      unrelated.name,
+      unrelated.name,
+    ]);
+    const expired = companyMembershipAccess(
+      membership,
+      '2027-03-01',
+      new Date('2027-03-01T13:00:00Z'),
+    );
+    expect(expired.permissions).toEqual(
+      expect.arrayContaining([child.name, parent.name, unrelated.name]),
+    );
+  });
+
   it('attributes an implied permission to the active scoped assignment only', () => {
     const permission = {
       name: 'leave_balances:read',

@@ -1,3 +1,4 @@
+import { permissionNotBlockedSql } from '../../../common/utils/permission.util';
 import { NotificationRecipient } from './events';
 import type { EntityManager } from 'typeorm';
 import {
@@ -26,6 +27,7 @@ export function findHrAlertRecipients(
      JOIN permission_role role_link ON role_link."rolesId"=role.id
      JOIN permissions permission ON permission.id=role_link."permissionsId" AND permission.name=$2
      WHERE membership.company_id=$1 AND membership.status='active'
+       AND ${permissionNotBlockedSql('membership.id', 'permission.name')}
        AND ${activeRoleAssignmentSql('assignment')}
        AND ${companyWideRoleAssignmentSql('assignment', 'role')}`,
     [companyId, HR_NOTIFICATION_PERMISSION],
@@ -47,6 +49,7 @@ export function findAttendanceBranchHrRecipients(
      JOIN permissions permission ON permission.id=role_link."permissionsId" AND permission.name=ANY($3::text[])
      LEFT JOIN branches branch ON branch.id=$2 AND branch.company_id=membership.company_id
      WHERE membership.company_id=$1 AND membership.status='active'
+       AND ${permissionNotBlockedSql('membership.id', 'permission.name')}
        AND ${activeRoleAssignmentSql('assignment')}
        AND (${companyWideRoleAssignmentSql('assignment', 'role')} OR (
          branch.id IS NOT NULL

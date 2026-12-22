@@ -7817,6 +7817,7 @@ export class LeaveService {
         relations: {
           role_assignments: { role: { permissions: true } },
           permission_assignments: { permission: true },
+          permission_denies: { permission: true },
           user: true,
           employee: true,
         },

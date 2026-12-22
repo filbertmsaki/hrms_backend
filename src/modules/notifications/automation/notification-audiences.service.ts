@@ -1,3 +1,4 @@
+import { permissionNotBlockedSql } from '../../../common/utils/permission.util';
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -73,6 +74,7 @@ export class NotificationAudiencesService {
       LEFT JOIN employees e ON e.company_id = cu.company_id AND e.company_user_id = cu.id
         AND e.employment_status = 'active'
       WHERE cu.company_id = $1 AND cu.status = 'active'
+        AND ($4::varchar IS NULL OR ${permissionNotBlockedSql('cu.id', '$4::varchar')})
         AND (
           (cu.id = ANY($2::int[]) AND (NOT $3::boolean OR $4::varchar IS NULL OR EXISTS (
             SELECT 1 FROM company_user_roles ar JOIN roles rr ON rr.id = ar.role_id

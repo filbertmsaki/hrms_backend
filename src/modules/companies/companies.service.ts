@@ -50,6 +50,7 @@ import {
   getRoleAssignmentWarnings,
 } from './role-conflicts';
 import { CompanyUserPermission } from './entities/company-user-permission.entity';
+import { CompanyUserPermissionDeny } from './entities/company-user-permission-deny.entity';
 import { initializeCompany } from './company-initialization';
 import { allocateUserNumber } from '../users/user-number';
 import { AddCompanyUserDto } from './dtos/add-company-user.dto';
@@ -745,6 +746,7 @@ export class CompaniesService {
         permission_assignments: {
           permission: true,
         },
+        permission_denies: { permission: true },
       },
       order: {
         is_default: 'DESC',
@@ -785,6 +787,7 @@ export class CompaniesService {
         permission_assignments: {
           permission: true,
         },
+        permission_denies: { permission: true },
       },
     });
 
@@ -818,6 +821,7 @@ export class CompaniesService {
           employee: true,
           role_assignments: { role: { permissions: true } },
           permission_assignments: { permission: true },
+          permission_denies: { permission: true },
         },
       })
       .andWhere(
@@ -1330,10 +1334,15 @@ export class CompaniesService {
       where: { company_user_id: membership.id },
       relations: { permission: true },
     });
+    const denies = await manager.find(CompanyUserPermissionDeny, {
+      where: { company_user_id: membership.id },
+      relations: { permission: true },
+    });
     const before = companyMembershipAccess({
       ...membership,
       role_assignments: current,
       permission_assignments: permissions,
+      permission_denies: denies,
     });
     const after = companyMembershipAccess({
       ...membership,
@@ -1344,6 +1353,7 @@ export class CompaniesService {
         ),
       ],
       permission_assignments: permissions,
+      permission_denies: denies,
     });
     const difference = (left: string[], right: string[]) => left
       .filter((name) => !name.startsWith(DATA_SCOPE_PREFIX) && !right.includes(name))
@@ -1484,6 +1494,7 @@ export class CompaniesService {
       relations: {
         role_assignments: { role: { permissions: true } },
         permission_assignments: { permission: true },
+        permission_denies: { permission: true },
       },
     });
 
@@ -1569,6 +1580,7 @@ export class CompaniesService {
         relations: {
           role_assignments: { role: { permissions: true } },
           permission_assignments: { permission: true },
+          permission_denies: { permission: true },
         },
       });
       if (!membership) return false;
@@ -2246,6 +2258,8 @@ export class CompaniesService {
         'permissionAssignments',
       )
       .leftJoinAndSelect('permissionAssignments.permission', 'permissions')
+      .leftJoinAndSelect('membership.permission_denies', 'deny')
+      .leftJoinAndSelect('deny.permission', 'deniedPermission')
       .where('membership.company_id = :companyId', { companyId })
       .andWhere('membership.status = :status', { status: 'active' });
 

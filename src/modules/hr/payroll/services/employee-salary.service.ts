@@ -18,7 +18,7 @@ import {
   activeRoleAssignmentSql,
   narrowActorToPermissions,
 } from '../../../../common/utils/access-grants.util';
-import { hasPermission } from '../../../../common/utils/permission.util';
+import { hasPermission, permissionNotBlockedSql } from '../../../../common/utils/permission.util';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { CompaniesService } from '../../../companies/companies.service';
 import { authorizeCompanyAction } from '../../../../common/authorization/company-action-authorization';
@@ -356,6 +356,7 @@ export class EmployeeSalaryService {
       .leftJoin('role.permissions', 'rolePermission')
       .where('companyUser.company_id = :companyId', { companyId })
       .andWhere('companyUser.status = :status', { status: 'active' })
+      .andWhere(permissionNotBlockedSql('companyUser.id', ':permission'))
       .andWhere(
         '(directPermission.name = :permission OR rolePermission.name = :permission)',
         { permission: 'payroll:salary-approve' },
@@ -1265,6 +1266,7 @@ export class EmployeeSalaryService {
       .where('companyUser.id = :companyUserId', { companyUserId })
       .andWhere('companyUser.company_id = :companyId', { companyId })
       .andWhere('companyUser.status = :status', { status: 'active' })
+      .andWhere(permissionNotBlockedSql('companyUser.id', ':permission'))
       .andWhere(
         '(directPermission.name = :permission OR rolePermission.name = :permission)',
         { permission: 'payroll:salary-approve' },

@@ -67,7 +67,7 @@ import { EmployeeImportConfirmDto } from './import/dto/employee-import-confirm.d
 import { EmployeeImportHistoryQueryDto } from './import/dto/employee-import-history-query.dto';
 import { EmployeeImportPreviewRequestDto } from './import/dto/employee-import-preview-request.dto';
 import { EmployeeAssignmentService } from './employee-assignment.service';
-import { EditEmployeeAccountRolesDto, EmployeeAccountAccessService } from './employee-account-access.service';
+import { EditEmployeeAccountRolesDto, EditEmployeePermissionBlockDto, EmployeeAccountAccessService } from './employee-account-access.service';
 import { EmployeeImportService } from './import/employee-import.service';
 import { EmployeeImportSignInSheetService } from './import/employee-import-sign-in-sheet.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
@@ -838,6 +838,19 @@ export class EmployeesController {
     @CurrentAuditContext() context: AuditRequestContext,
   ) {
     return this.employeeAccountAccess.editRoles(req.user, id, dto, context);
+  }
+
+  @Patch(':id/account-access/permissions/:permissionId/block')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:read', 'company_users:read', 'company_users:update')
+  editAccountPermissionBlock(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Param('permissionId', ParseIntPipe) permissionId: number,
+    @Body() dto: EditEmployeePermissionBlockDto,
+    @CurrentAuditContext() context: AuditRequestContext,
+  ) {
+    return this.employeeAccountAccess.editBlock(req.user, id, permissionId, dto, context);
   }
 
   @Patch(':id')

@@ -2,11 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { hash } from 'bcrypt';
 import { INestApplication } from '@nestjs/common';
 import { DataSource, In } from 'typeorm';
+import request from 'supertest';
+import type { App } from 'supertest/types';
 import { AuthenticatedUser } from '../src/common/interfaces/authenticated-user.interface';
 import { CompaniesService } from '../src/modules/companies/companies.service';
 import { Company } from '../src/modules/companies/entities/company.entity';
 import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
 import { CompanyUserRole } from '../src/modules/companies/entities/company-user-role.entity';
+import { CompanyUserPermission } from '../src/modules/companies/entities/company-user-permission.entity';
+import { CompanyUserPermissionDeny } from '../src/modules/companies/entities/company-user-permission-deny.entity';
 import { EmployeesService } from '../src/modules/hr/employees/employees.service';
 import { EmployeeAccountAccessService } from '../src/modules/hr/employees/employee-account-access.service';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
@@ -23,6 +27,9 @@ import { Role } from '../src/modules/roles/entities/role.entity';
 import { SecurityEventsService } from '../src/modules/security/security-events.service';
 import { SecurityEventType } from '../src/modules/security/enums/security-event-type.enum';
 import { User } from '../src/modules/users/entities/user.entity';
+import { ReportAccessService } from '../src/modules/scheduled-reporting/services/report-access.service';
+import { findHrAlertRecipients } from '../src/modules/hr/notifications/notification-recipient.util';
+import { CompanyMembershipPermissionDenies1799000320000 } from '../src/database/migrations/1799000320000-CompanyMembershipPermissionDenies';
 import { createE2eApp } from './helpers/create-e2e-app';
 
 describe('Employee access safeguards (PostgreSQL)', () => {
@@ -186,6 +193,102 @@ describe('Employee access safeguards (PostgreSQL)', () => {
     await expect(access.editRoles(actor, employee.id, {
       ...proposal, revision: refresh!.revision,
     })).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('enforces an audited block on the next request and during background authorization', async () => {
+    const keys = ['employees:read', 'scheduled_reports:run', 'scheduled_reports:download', 'hr_notifications:receive'];
+    await db.getRepository(Permission).createQueryBuilder().insert()
+      .values(keys.map((name) => ({ name, display_name: name, scope: PermissionScope.COMPANY })))
+      .orIgnore().execute();
+    const all = await db.getRepository(Permission).findBy({ name: In(keys) });
+    expect(all).toHaveLength(keys.length);
+    const denied = all.find(({ name }) => name === keys[0])!;
+    const notify = all.find(({ name }) => name === 'hr_notifications:receive')!;
+    adminRole.permissions = [...adminRole.permissions, ...all];
+    await db.getRepository(Role).save(adminRole);
+    const fallback = await db.getRepository(Role).save({
+      name: 'EMPLOYEE_VIEW', display_name: 'Employee View', company_id: company.id, default_scope_type: 'company', permissions: [denied],
+    });
+    await db.getRepository(CompanyUserRole).save({ company_user_id: second.id, role_id: fallback.id });
+    await db.getRepository(CompanyUserPermission).save({ company_user_id: second.id, permission_id: denied.id, scope_type: 'self' });
+    await assign(first);
+    const account = await db.getRepository(User).findOneByOrFail({ id: second.user_id });
+    const password = randomUUID();
+    await db.getRepository(User).update(account.id, { password: await hash(password, 4) });
+    const http = request(app.getHttpServer() as App);
+    const login = await http.post('/api/auth/login').send({ email: account.email, password }).expect(201);
+    const session = { Authorization: `Bearer ${login.body.access_token}` };
+    const profile = `/api/employees/${employee.id}`;
+    await http.get(profile).set(session).expect(200);
+    const reports = app.get(ReportAccessService);
+    await expect(reports.requireMember(company.id, second.id, 'EMPLOYEE_DIRECTORY')).resolves.toBeTruthy();
+    expect(await findHrAlertRecipients(db.manager, company.id)).toEqual(expect.arrayContaining([expect.objectContaining({ id: second.id })]));
+
+    actor.grants![0].permissions.push(...keys);
+    actor.permissions.push('hr_notifications:receive');
+    const access = app.get(EmployeeAccountAccessService);
+    const setBlock = async (permission: Permission, blocked: boolean) => {
+      const { revision } = (await access.summary(actor, employee.id))!;
+      return access.editBlock(actor, employee.id, permission.id, {
+        membership_id: second.id, revision, blocked, reason: 'Limit employee access',
+      });
+    };
+    await setBlock(denied, true);
+    await setBlock(notify, true);
+    await http.get(profile).set(session).expect(403);
+    await expect(reports.requireMember(company.id, second.id, 'EMPLOYEE_DIRECTORY')).rejects.toMatchObject({ status: 403 });
+    await expect(reports.requireMember(company.id, second.id, 'EMPLOYEE_DIRECTORY', 'download')).rejects.toMatchObject({ status: 403 });
+    expect(await findHrAlertRecipients(db.manager, company.id)).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: second.id })]));
+
+    const other = await db.getRepository(Company).save({ name: 'Other test employer', slug: randomUUID(), status: 'active' });
+    try {
+      const membership = await db.getRepository(CompanyUser).save({ company_id: other.id, user_id: second.user_id, status: 'active' });
+      await db.getRepository(CompanyUserPermission).save({ company_user_id: membership.id, permission_id: denied.id, scope_type: 'self' });
+      expect((await companies.getMembershipContext(second.user_id, other.id)).permissions).toContain(denied.name);
+    } finally {
+      await db.getRepository(Company).delete(other.id);
+    }
+
+    await db.getRepository(CompanyUserPermissionDeny).update({ company_user_id: second.id, permission_id: denied.id }, { expires_at: new Date(Date.now() - 1000) });
+    await http.get(profile).set(session).expect(200);
+    await setBlock(denied, true);
+    await http.get(profile).set(session).expect(403);
+    await setBlock(denied, false);
+    await http.get(profile).set(session).expect(200);
+    const history = await db.query(`SELECT event_type, reason FROM security_events WHERE target_company_user_id = $1 AND permission_id = $2 AND event_type IN ($3, $4) ORDER BY id`, [second.id, denied.id, SecurityEventType.MEMBERSHIP_PERMISSION_BLOCKED, SecurityEventType.MEMBERSHIP_PERMISSION_UNBLOCKED]);
+    expect(history.map(({ event_type }) => event_type)).toEqual([
+      SecurityEventType.MEMBERSHIP_PERMISSION_BLOCKED, SecurityEventType.MEMBERSHIP_PERMISSION_BLOCKED, SecurityEventType.MEMBERSHIP_PERMISSION_UNBLOCKED,
+    ]);
+    expect(history.every(({ reason }) => reason === 'Limit employee access')).toBe(true);
+  });
+
+  it('refuses a block that would remove the last administrator and rolls back on audit failure', async () => {
+    actor.grants![0].permissions.push('employees:read');
+    const access = app.get(EmployeeAccountAccessService);
+    const { revision } = (await access.summary(actor, employee.id))!;
+    const permission = await db.getRepository(Permission).findOneByOrFail({ name: 'company_users:update' });
+    const change = { membership_id: second.id, revision, blocked: true, reason: 'Temporary access hold' };
+    await expect(access.editBlock(actor, employee.id, permission.id, change)).rejects.toThrow(/last.*administrator/i);
+    await assign(first);
+    jest.spyOn(app.get(SecurityEventsService), 'log').mockRejectedValueOnce(new Error('write failed'));
+    await expect(access.editBlock(actor, employee.id, permission.id, change)).rejects.toThrow('write failed');
+    expect(await db.getRepository(CompanyUserPermissionDeny).existsBy({ company_user_id: second.id })).toBe(false);
+  });
+
+  it('refuses migration rollback while a permission block is active', async () => {
+    const runner = db.createQueryRunner();
+    await runner.startTransaction();
+    try {
+      await runner.manager.save(CompanyUserPermissionDeny, {
+        company_user_id: second.id, permission_id: adminRole.permissions[0].id,
+        denied_by: first.user_id, reason: 'Synthetic rollback test',
+      });
+      await expect(new CompanyMembershipPermissionDenies1799000320000().down(runner)).rejects.toThrow(/blocks are active/);
+      expect(await runner.manager.existsBy(CompanyUserPermissionDeny, { company_user_id: second.id })).toBe(true);
+    } finally {
+      await runner.rollbackTransaction();
+      await runner.release();
+    }
   });
 
   it('keeps the last administrator active and retains their role', async () => {

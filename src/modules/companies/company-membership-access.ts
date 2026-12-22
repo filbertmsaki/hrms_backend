@@ -6,7 +6,10 @@ import {
   isRoleAssignmentScope,
   todayIsoDate,
 } from '../../common/utils/access-grants.util';
-import { effectivePermissions } from '../../common/utils/permission.util';
+import {
+  effectivePermissions,
+  permissionBlockEffects,
+} from '../../common/utils/permission.util';
 import { PermissionScope } from '../permissions/enums/permission-scope.enum';
 import { COMPANY_ROLE_SEEDS } from '../roles/company-role-catalog';
 import type { CompanyUser } from './entities/company-user.entity';
@@ -35,7 +38,16 @@ export function activeCompanyRoleAssignments(
 export function companyMembershipAccess(
   membership: CompanyUser,
   today = todayIsoDate(),
+  now = new Date(),
 ) {
+  const blocked = permissionBlockEffects(
+    (membership.permission_denies ?? [])
+      .filter(
+        ({ permission, expires_at }) =>
+          permission && (!expires_at || expires_at > now),
+      )
+      .map(({ permission }) => permission.name),
+  );
   const assignments = activeCompanyRoleAssignments(membership, today);
   const roles = assignments.map(({ role }) => role.name).filter(Boolean);
   const employeeSeed =
@@ -52,6 +64,7 @@ export function companyMembershipAccess(
     (assignment) =>
       assignment.permission &&
       assignment.permission.scope !== PermissionScope.PLATFORM &&
+      !blocked.has(assignment.permission.name) &&
       isAssignmentActive(assignment, today) &&
       (!employeePermissions ||
         employeePermissions.has(assignment.permission.name) ||
@@ -67,6 +80,7 @@ export function companyMembershipAccess(
         (permission) =>
           permission &&
           permission.scope !== PermissionScope.PLATFORM &&
+          !blocked.has(permission.name) &&
           (!employeePermissions || employeePermissions.has(permission.name)),
       )
       .map((permission) => permission.name);

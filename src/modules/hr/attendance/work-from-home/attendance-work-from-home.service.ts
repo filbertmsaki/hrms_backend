@@ -1,3 +1,4 @@
+import { permissionNotBlockedSql } from '../../../../common/utils/permission.util';
 import {
   resolveReportingManager,
   reportingManagerSql,
@@ -387,6 +388,7 @@ export class AttendanceWorkFromHomeService {
       .leftJoin('role.permissions', 'rolePermission')
       .where('companyUser.company_id = :companyId', { companyId })
       .andWhere('companyUser.status = :status', { status: 'active' })
+      .andWhere(permissionNotBlockedSql('companyUser.id', ':permission'))
       .andWhere(
         '(directPermission.name = :permission OR rolePermission.name = :permission)',
         {

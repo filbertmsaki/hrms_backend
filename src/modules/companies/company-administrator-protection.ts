@@ -48,12 +48,14 @@ async function activeMemberships(
     relations: {
       role_assignments: { role: { permissions: true } },
       permission_assignments: { permission: true },
+      permission_denies: { permission: true },
     },
   });
 }
 
 function isAdministrator(membership: CompanyUser, day: string): boolean {
-  const { permissions, grants } = companyMembershipAccess(membership, day);
+  const now = day === todayIsoDate() ? new Date() : new Date(`${day}T00:00:00`);
+  const { permissions, grants } = companyMembershipAccess(membership, day, now);
   return ['company_users:read', 'company_users:update', 'roles:read'].every(
     (key) =>
       hasPermission(permissions, key) &&

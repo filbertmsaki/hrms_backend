@@ -1,3 +1,4 @@
+import { permissionNotBlockedSql } from '../../../common/utils/permission.util';
 import {
   BadRequestException,
   ConflictException,
@@ -438,6 +439,7 @@ export class EvaluationService {
         status: 'active',
       })
       .innerJoin('role.permissions', 'reviewPermission')
+      .andWhere(permissionNotBlockedSql('member.id', ':reviewPermission'))
       .andWhere('reviewPermission.name = :reviewPermission', {
         reviewPermission: P.evaluationHrReview,
       })
