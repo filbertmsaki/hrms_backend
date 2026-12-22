@@ -617,26 +617,24 @@ export class AttendanceDailySummaryService {
         plannedSnapshot,
       );
     }
-    const [processedEvents, mobilePunches, activeAdjustment] =
-      await Promise.all([
-        this.findProcessedEventsForSchedule(
-          companyId,
-          employeeId,
-          normalizedAttendanceDate,
-          baseSchedule,
-        ),
-        this.findMobilePunchesForSchedule(
-          companyId,
-          employeeId,
-          normalizedAttendanceDate,
-          baseSchedule,
-        ),
-        this.findActiveAdjustment(
-          companyId,
-          employeeId,
-          normalizedAttendanceDate,
-        ),
-      ]);
+    // These repositories share the transaction's PostgreSQL connection.
+    const processedEvents = await this.findProcessedEventsForSchedule(
+      companyId,
+      employeeId,
+      normalizedAttendanceDate,
+      baseSchedule,
+    );
+    const mobilePunches = await this.findMobilePunchesForSchedule(
+      companyId,
+      employeeId,
+      normalizedAttendanceDate,
+      baseSchedule,
+    );
+    const activeAdjustment = await this.findActiveAdjustment(
+      companyId,
+      employeeId,
+      normalizedAttendanceDate,
+    );
 
     const events = [
       ...processedEvents.map((event) => ({
@@ -3718,16 +3716,22 @@ export class AttendanceDailySummaryService {
     date: string,
     schedule: ResolvedAttendanceSchedule,
   ) {
-    return Promise.all([
-      this.resolveApprovedLeave(companyId, employeeId, date),
-      findApprovedFullDayDuty(
-        this.officialDutyRepository,
-        companyId,
-        employeeId,
-        date,
-      ),
-      this.resolveScheduledBreakMinutes(schedule, date),
-    ] as const);
+    const approvedLeave = await this.resolveApprovedLeave(
+      companyId,
+      employeeId,
+      date,
+    );
+    const approvedDuty = await findApprovedFullDayDuty(
+      this.officialDutyRepository,
+      companyId,
+      employeeId,
+      date,
+    );
+    const scheduledBreakMinutes = await this.resolveScheduledBreakMinutes(
+      schedule,
+      date,
+    );
+    return [approvedLeave, approvedDuty, scheduledBreakMinutes] as const;
   }
 
   private async resolvePlanObligation(

@@ -254,6 +254,37 @@ describe('Automatic attendance pipeline against PostgreSQL', () => {
       ],
     );
 
+  it('runs daily summary recalculation queries sequentially on one connection', async () => {
+    jest.setSystemTime(at(today, '08:00'));
+    await addMobile('07:58', 'CHECK_IN', 'APPROVED');
+    const query = runner.query.bind(runner);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const querySpy = jest
+      .spyOn(runner, 'query')
+      .mockImplementation(async (...args: Parameters<QueryRunner['query']>) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          return await query(...args);
+        } finally {
+          inFlight -= 1;
+        }
+      });
+
+    try {
+      await expect(
+        summaries.rebuildSummariesForEmployeeDates({
+          companyId,
+          employeeDates: [{ employeeId, attendanceDate: today }],
+        }),
+      ).resolves.toMatchObject({ summariesUpserted: 1 });
+      expect(maxInFlight).toBe(1);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
   it('keeps an early arrival with an early checkout present through recalculation', async () => {
     jest.setSystemTime(at(today, '08:00'));
     await addMobile('07:58', 'CHECK_IN', 'APPROVED');
