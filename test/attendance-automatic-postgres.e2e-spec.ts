@@ -360,7 +360,7 @@ describe('Automatic attendance pipeline against PostgreSQL', () => {
     ]) {
       await runner.query(
         `INSERT INTO permissions (name,display_name)
-        SELECT $1,$1 WHERE NOT EXISTS (SELECT 1 FROM permissions WHERE name=$1)`,
+        VALUES ($1,$1) ON CONFLICT (name) DO NOTHING`,
         [permission],
       );
       await runner.query(
