@@ -239,6 +239,9 @@ if (!databaseReachable)
           await db.getRepository(CompanyUserPermission).save({
             company_user_id: actor.companyMembershipId,
             permission_id: permission.id,
+            scope_type: ['employees:read', 'employees:update'].includes(name)
+              ? 'company'
+              : null,
           });
         }
         const password = 'LettersTestPass123!';
