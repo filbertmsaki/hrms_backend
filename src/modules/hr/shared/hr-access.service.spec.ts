@@ -41,6 +41,37 @@ describe('HrAccessService', () => {
     );
   });
 
+  it('limits direct reports to the immediate company reporting line in record and SQL access', async () => {
+    const actor: AuthenticatedUser = {
+      id: 10,
+      email: 'scope@example.test',
+      scope: 'company',
+      userType: 'COMPANY_USER',
+      companyId: 3,
+      companyMembershipId: 8,
+      employeeId: 81,
+      roles: [],
+      permissions: ['data_scope:direct_reports'],
+    };
+    employeeRepository.find!.mockResolvedValue([{ id: 82 }]);
+    await expect(service.getAccessibleEmployeeIds(actor)).resolves.toEqual([
+      82,
+    ]);
+    await expect(
+      service.getAccessibleEmployeeSqlScope(actor),
+    ).resolves.toMatchObject({
+      companyWide: false,
+      employeeIds: [82],
+      actorEmployeeId: null,
+      managerEmployeeId: null,
+    });
+    expect(employeeRepository.find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ company_id: 3, reports_to: 81 }),
+      }),
+    );
+  });
+
   it('returns no branch assignments for a branch-scoped actor with no grants', async () => {
     const actor: AuthenticatedUser = {
       id: 10,

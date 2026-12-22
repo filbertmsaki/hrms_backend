@@ -939,6 +939,12 @@ export class CompaniesService {
     const existingMembership = await companyUserRepository.findOne({
       where: { company_id: companyId, user_id: userId },
     });
+    const previousMembership = existingMembership
+      ? {
+          status: existingMembership.status,
+          is_default: existingMembership.is_default,
+        }
+      : null;
 
     let membership = existingMembership;
     if (!membership) {
@@ -1081,6 +1087,8 @@ export class CompaniesService {
 
     for (const roleId of roleIds) {
       const existing = existingAssignments.get(roleId);
+      const previous = existing ? roleAssignmentScopeSnapshot(existing) : null;
+      const next = normalizedScopes.get(roleId) ?? previous;
       if (existing && normalizedScopes.has(roleId)) {
         Object.assign(existing, normalizedScopes.get(roleId));
         if (options?.actor) existing.assigned_by_user_id = options.actor.id;
@@ -1098,6 +1106,29 @@ export class CompaniesService {
           }),
         );
       }
+      if (!existing || JSON.stringify(previous) !== JSON.stringify(next)) {
+        await this.securityEventsService.log(
+          {
+            eventType: SecurityEventType.ROLE_ASSIGNED,
+            outcome: SecurityEventOutcome.SUCCESS,
+            actor: options?.actor,
+            companyId,
+            targetUserId: userId,
+            targetCompanyUserId: membership.id,
+            roleId,
+            reason:
+              next?.reason ||
+              'Company role assigned during membership provisioning',
+            oldValues: previous ? { role_id: roleId, ...previous } : null,
+            newValues: {
+              role_id: roleId,
+              ...roleAssignmentScopeSnapshot(next ?? {}),
+            },
+            context: options?.context,
+          },
+          manager,
+        );
+      }
     }
 
     if (datedAssignments)
@@ -1112,23 +1143,30 @@ export class CompaniesService {
       manager,
     );
 
-    if (options?.actor) {
+    if (
+      !previousMembership ||
+      previousMembership.status !== membership.status ||
+      previousMembership.is_default !== membership.is_default
+    ) {
       await this.securityEventsService.log(
         {
           eventType: SecurityEventType.COMPANY_MEMBERSHIP_ADDED,
           outcome: SecurityEventOutcome.SUCCESS,
-          actor: options.actor,
+          actor: options?.actor,
           companyId,
           targetUserId: userId,
           targetCompanyUserId: membership.id,
+          reason: 'Company membership provisioned',
+          oldValues: previousMembership,
           newValues: {
+            status: membership.status,
             is_default: membership.is_default,
             roles: membershipContext.roles,
             ...(conflictWarnings.length
               ? { segregation_warnings: conflictWarnings }
               : {}),
           },
-          context: options.context,
+          context: options?.context,
         },
         manager,
       );
@@ -1229,8 +1267,17 @@ export class CompaniesService {
     manager?: EntityManager,
   ) {
     const edit = (transaction: EntityManager) =>
-      this.applyRoleChanges(transaction, companyId, userId, dto, actor, context);
-    return manager ? edit(manager) : this.companyUserRepository.manager.transaction(edit);
+      this.applyRoleChanges(
+        transaction,
+        companyId,
+        userId,
+        dto,
+        actor,
+        context,
+      );
+    return manager
+      ? edit(manager)
+      : this.companyUserRepository.manager.transaction(edit);
   }
 
   private async applyRoleChanges(
@@ -1347,17 +1394,28 @@ export class CompaniesService {
     const after = companyMembershipAccess({
       ...membership,
       role_assignments: [
-        ...current.filter((item) => !changes.has(item.role_id) && !removed.has(item.role_id)),
+        ...current.filter(
+          (item) => !changes.has(item.role_id) && !removed.has(item.role_id),
+        ),
         ...proposed.map(({ role, assignment, window }) =>
-          repository.create({ ...assignment, ...window, role, role_id: role.id }),
+          repository.create({
+            ...assignment,
+            ...window,
+            role,
+            role_id: role.id,
+          }),
         ),
       ],
       permission_assignments: permissions,
       permission_denies: denies,
     });
-    const difference = (left: string[], right: string[]) => left
-      .filter((name) => !name.startsWith(DATA_SCOPE_PREFIX) && !right.includes(name))
-      .sort();
+    const difference = (left: string[], right: string[]) =>
+      left
+        .filter(
+          (name) =>
+            !name.startsWith(DATA_SCOPE_PREFIX) && !right.includes(name),
+        )
+        .sort();
     const result = {
       conflicts,
       gained: difference(after.permissions, before.permissions),
@@ -1381,6 +1439,7 @@ export class CompaniesService {
             targetUserId: userId,
             targetCompanyUserId: membership.id,
             roleId: assignment.role_id,
+            reason: dto.reason?.trim() || 'Company role removed',
             oldValues: {
               role_id: assignment.role_id,
               role_name: assignment.role.name,
@@ -1415,6 +1474,10 @@ export class CompaniesService {
             targetUserId: userId,
             targetCompanyUserId: membership.id,
             roleId: role.id,
+            reason:
+              dto.reason?.trim() ||
+              window.reason ||
+              'Company role assigned or updated',
             context,
             ...(previous
               ? { oldValues: { role_id: role.id, ...previous } }
@@ -1531,6 +1594,7 @@ export class CompaniesService {
         targetUserId: userId,
         targetCompanyUserId: membership.id,
         oldValues,
+        reason: 'Company access deactivated',
         newValues: {
           status: 'inactive',
           is_default: false,
@@ -1946,6 +2010,11 @@ export class CompaniesService {
             permissionId,
             oldValues: current ? snapshot(current) : undefined,
             newValues: next ? snapshot(next) : undefined,
+            reason:
+              next?.reason ??
+              (assignment
+                ? 'Direct permission assigned or updated'
+                : 'Direct permission removed'),
             context,
           },
           manager,
@@ -1970,6 +2039,7 @@ export class CompaniesService {
     if (!ids.length) return;
 
     await this.companyUserRepository.manager.transaction(async (manager) => {
+      await lockCompanyAccess(manager, companyId);
       const permission = await manager.getRepository(Permission).findOneBy({
         name: 'payroll:salary-approve',
       });
@@ -2001,11 +2071,11 @@ export class CompaniesService {
           permission_id: permission.id,
         };
         const existing = await grants.findOneBy(key);
+        if (actor!.id === member.user_id)
+          throw new ForbiddenException(
+            'You cannot change your own salary approval access',
+          );
         if (assign) {
-          if (actor!.id === member.user_id)
-            throw new ForbiddenException(
-              'You cannot grant yourself salary approval',
-            );
           if (
             existing?.scope_type === 'company' &&
             isAssignmentActive(existing)
@@ -2043,7 +2113,18 @@ export class CompaniesService {
             targetUserId: member.user_id,
             targetCompanyUserId: member.id,
             permissionId: permission.id,
-            ...(assign ? { newValues: values } : { oldValues: values }),
+            reason: assign
+              ? 'Salary approver assignment'
+              : 'Salary approver access removed',
+            oldValues: existing
+              ? {
+                  ...values,
+                  scope_type: existing.scope_type,
+                  valid_from: existing.valid_from,
+                  valid_to: existing.valid_to,
+                }
+              : null,
+            newValues: assign ? values : null,
             context,
           },
           manager,

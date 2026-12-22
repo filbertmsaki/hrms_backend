@@ -166,7 +166,10 @@ import {
   maskEmployeeNumber,
   updatedEmployeeNumber,
 } from './employee-sensitive-number';
-import { lockCompanyAccess } from '../../companies/company-administrator-protection';
+import {
+  assertCompanyAccessEditor,
+  lockCompanyAccess,
+} from '../../companies/company-administrator-protection';
 
 type EmployeeMutationDto = CreateEmployeeDto | UpdateEmployeeDto;
 const EMPTY_AUDIT_CONTEXT: AuditRequestContext = {
@@ -3886,6 +3889,24 @@ export class EmployeesService {
       },
       manager,
     );
+    await this.securityEventsService.log(
+      {
+        eventType: SecurityEventType.EMPLOYEE_UPDATED,
+        outcome: SecurityEventOutcome.SUCCESS,
+        actor,
+        companyId,
+        targetUserId: membership.user_id,
+        targetCompanyUserId: membership.id,
+        resourceType: 'employee',
+        resourceId: savedEmployee.id,
+        reason: 'Employee profile linked to company login',
+        oldValues: { company_user_id: null },
+        newValues: { company_user_id: membership.id },
+        metadata: { action: 'employee_account_linked' },
+        context,
+      },
+      manager,
+    );
 
     return {
       employeeId: savedEmployee.id,
@@ -5591,8 +5612,17 @@ export class EmployeesService {
               })
             : null;
         if (membership) {
+          await lockCompanyAccess(manager, companyId);
+          const currentMembership = await membershipRepository.findOneByOrFail({
+            id: membership.id,
+            company_id: companyId,
+          });
+          const user = await userRepository.findOne({
+            where: { id: currentMembership.user_id },
+            lock: { mode: 'pessimistic_write' },
+          });
           const memberships = await membershipRepository.find({
-            where: { user_id: membership.user_id },
+            where: { user_id: currentMembership.user_id },
           });
           if (memberships.some((entry) => entry.id !== membership.id)) {
             throw new ConflictException(
@@ -5600,12 +5630,6 @@ export class EmployeesService {
             );
           }
 
-          const user =
-            matchedUser?.id === membership.user_id
-              ? matchedUser
-              : await userRepository.findOne({
-                  where: { id: membership.user_id },
-                });
           if (user) {
             if (
               removedEmail &&
@@ -5620,12 +5644,37 @@ export class EmployeesService {
               identityReleased = true;
             }
             if (identityReleased) {
+              assertCompanyAccessEditor(actor, companyId, membership.user_id);
+              if (currentMembership.status === 'active') {
+                await this.companiesService.removeUserFromCompany(
+                  companyId,
+                  membership.user_id,
+                  actor,
+                  resolveAuditContext(),
+                  manager,
+                );
+              }
+              const previousStatus = user.status;
               user.status = 'inactive';
               user.auth_token_version = (user.auth_token_version ?? 0) + 1;
               user.auth_token_invalid_before = new Date();
-              membership.status = 'inactive';
               await userRepository.save(user);
-              await membershipRepository.save(membership);
+              await this.securityEventsService.log(
+                {
+                  eventType: SecurityEventType.USER_STATUS_CHANGED,
+                  outcome: SecurityEventOutcome.SUCCESS,
+                  actor,
+                  companyId,
+                  targetUserId: user.id,
+                  targetCompanyUserId: membership.id,
+                  reason:
+                    'Exited employee login deactivated during contact release',
+                  oldValues: { status: previousStatus },
+                  newValues: { status: user.status },
+                  context: resolveAuditContext(),
+                },
+                manager,
+              );
             }
           }
         }
@@ -7168,6 +7217,9 @@ export class EmployeesService {
           targetCompanyUserId: companyUserId,
           resourceType: 'employee',
           resourceId: employee.id,
+          reason: deactivateAccount
+            ? 'Employee login deactivated and unlinked'
+            : 'Employee login unlinked',
           oldValues: { company_user_id: companyUserId },
           newValues: { company_user_id: null },
           context,

@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, Repository, SelectQueryBuilder } from 'typeorm';
 import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import { AuditRequestContext } from '../../common/interfaces/audit-request-context.interface';
+import { activeRoleAssignmentSql } from '../../common/utils/access-grants.util';
 import { User } from '../users/entities/user.entity';
 import { QuerySecurityEventsDto } from './dto/query-security-events.dto';
 import { SecurityEvent } from './entities/security-event.entity';
@@ -128,7 +129,42 @@ export class SecurityEventsService {
       }),
     });
 
-    return repository.save(event);
+    const saved = await repository.save(event);
+    if (
+      manager &&
+      saved.company_id &&
+      saved.role_id &&
+      saved.outcome === SecurityEventOutcome.SUCCESS
+    ) {
+      const accessChanged =
+        saved.event_type === SecurityEventType.ROLE_PERMISSION_ASSIGNED ||
+        saved.event_type === SecurityEventType.ROLE_PERMISSION_REVOKED ||
+        (saved.event_type === SecurityEventType.ROLE_UPDATED &&
+          (saved.old_values?.default_scope_type !==
+            saved.new_values?.default_scope_type ||
+            JSON.stringify(saved.old_values?.permission_ids) !==
+              JSON.stringify(saved.new_values?.permission_ids)));
+      if (accessChanged)
+        await manager.query(
+          `
+        INSERT INTO security_events (event_type, outcome, company_id, actor_user_id, actor_company_user_id,
+          target_user_id, target_company_user_id, role_id, permission_id, resource_type, resource_id,
+          request_id, session_id, reason, old_values, new_values, metadata, occurred_at)
+        SELECT $1, event.outcome, event.company_id, event.actor_user_id, event.actor_company_user_id,
+          member.user_id, member.id, event.role_id, event.permission_id, 'role', event.role_id::text,
+          event.request_id, event.session_id, COALESCE(event.reason, 'Access changed on an assigned role'),
+          CASE WHEN event.old_values IS NOT NULL THEN event.old_values || jsonb_build_object('role_id', event.role_id) END,
+          CASE WHEN event.new_values IS NOT NULL THEN event.new_values || jsonb_build_object('role_id', event.role_id) END,
+          jsonb_build_object('source_event_id', event.id, 'actor_email', event.metadata->>'actor_email'), event.occurred_at
+        FROM security_events event
+        JOIN company_user_roles assignment ON assignment.role_id = event.role_id
+        JOIN company_users member ON member.id = assignment.company_user_id AND member.company_id = event.company_id
+        WHERE event.id = $2 AND member.status = 'active' AND ${activeRoleAssignmentSql('assignment')}
+      `,
+          [SecurityEventType.MEMBERSHIP_ROLE_CHANGED, saved.id],
+        );
+    }
+    return saved;
   }
 
   async logBestEffort(entry: CreateSecurityEvent): Promise<void> {
@@ -160,7 +196,42 @@ export class SecurityEventsService {
     });
   }
 
-  async findAll(actor: AuthenticatedUser, query: QuerySecurityEventsDto) {
+  async findMembershipAccessHistory(
+    actor: AuthenticatedUser,
+    membershipId: number,
+    pagination: Pick<QuerySecurityEventsDto, 'page' | 'limit'>,
+  ) {
+    const result = await this.findAll(
+      actor,
+      { ...pagination, outcome: SecurityEventOutcome.SUCCESS },
+      membershipId,
+    );
+    return {
+      ...result,
+      data: result.data.map((event) => ({
+        id: event.id,
+        occurred_at: event.occurred_at,
+        event_type: event.event_type,
+        actor_user_id: event.actor_user_id,
+        actor_name: event.actor_name,
+        target_company_user_id: event.target_company_user_id,
+        reason:
+          event.reason ??
+          [event.new_values?.reason, event.old_values?.reason].find(
+            (value) => typeof value === 'string' && value.trim(),
+          ) ??
+          null,
+        old_values: event.old_values,
+        new_values: event.new_values,
+      })),
+    };
+  }
+
+  async findAll(
+    actor: AuthenticatedUser,
+    query: QuerySecurityEventsDto,
+    accessMembershipId?: number,
+  ) {
     const {
       page = 1,
       limit = 20,
@@ -174,6 +245,43 @@ export class SecurityEventsService {
 
     const qb = this.repository.createQueryBuilder('securityEvent');
     this.applyActorScope(qb, actor);
+
+    if (accessMembershipId !== undefined) {
+      qb.andWhere(
+        'securityEvent.target_company_user_id = :accessMembershipId',
+        { accessMembershipId },
+      );
+      qb.andWhere(
+        `(securityEvent.event_type IN (:...accessEventTypes) OR (
+        securityEvent.event_type = :employeeUpdated AND "securityEvent"."metadata"->>'action' IN (:...employeeAccessActions)
+      ))`,
+        {
+          accessEventTypes: [
+            SecurityEventType.COMPANY_MEMBERSHIP_ADDED,
+            SecurityEventType.COMPANY_MEMBERSHIP_REMOVED,
+            SecurityEventType.ROLE_ASSIGNED,
+            SecurityEventType.ROLE_REVOKED,
+            SecurityEventType.DIRECT_PERMISSION_ASSIGNED,
+            SecurityEventType.DIRECT_PERMISSION_REVOKED,
+            SecurityEventType.MEMBERSHIP_PERMISSION_BLOCKED,
+            SecurityEventType.MEMBERSHIP_PERMISSION_UNBLOCKED,
+            SecurityEventType.MEMBERSHIP_ROLE_CHANGED,
+            SecurityEventType.BRANCH_ACCESS_GRANTED,
+            SecurityEventType.BRANCH_ACCESS_REVOKED,
+            SecurityEventType.DEPARTMENT_ACCESS_GRANTED,
+            SecurityEventType.DEPARTMENT_ACCESS_REVOKED,
+            SecurityEventType.USER_STATUS_CHANGED,
+            SecurityEventType.EMPLOYEE_PERMANENTLY_DELETED,
+          ],
+          employeeUpdated: SecurityEventType.EMPLOYEE_UPDATED,
+          employeeAccessActions: [
+            'employee_account_linked',
+            'employee_account_unlinked',
+            'employee_account_unlinked_and_deactivated',
+          ],
+        },
+      );
+    }
 
     if (query.category === 'authentication') {
       const types = Object.values(SecurityEventType).filter((type) =>
@@ -255,7 +363,12 @@ export class SecurityEventsService {
           .trim();
         return {
           ...event,
-          actor_name: actorName || actor?.email || null,
+          actor_name:
+            actorName ||
+            actor?.email ||
+            (typeof event.metadata?.actor_email === 'string'
+              ? event.metadata.actor_email
+              : null),
           actor_email: actor?.email ?? null,
         };
       }),

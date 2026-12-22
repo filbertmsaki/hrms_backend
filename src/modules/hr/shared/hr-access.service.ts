@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, Not, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import {
   companyPermissionDecision,
@@ -59,7 +59,11 @@ export class HrAccessService {
   }
 
   hasManagerTeamAccess(actor: AuthenticatedUser): boolean {
-    return this.hasTeamScope(actor);
+    return this.hasTeamScope(actor) || this.hasDirectReportsScope(actor);
+  }
+
+  private hasDirectReportsScope(actor: AuthenticatedUser): boolean {
+    return hasPermission(actor.permissions, 'data_scope:direct_reports');
   }
 
   private includesOwnRecord(actor: AuthenticatedUser): boolean {
@@ -130,6 +134,21 @@ export class HrAccessService {
     )) as unknown as Array<{ id: number | string }>;
 
     return rows.map((row) => Number(row.id));
+  }
+
+  private async getImmediateReports(
+    actor: AuthenticatedUser,
+  ): Promise<number[]> {
+    if (!actor.companyId || !actor.employeeId) return [];
+    const rows = await this.employeeRepository.find({
+      where: {
+        company_id: actor.companyId,
+        reports_to: actor.employeeId,
+        id: Not(actor.employeeId),
+      },
+      select: { id: true },
+    });
+    return rows.map(({ id }) => id);
   }
 
   async getAccessibleDepartmentIds(
@@ -336,7 +355,9 @@ export class HrAccessService {
     }
 
     if (this.hasManagerTeamAccess(actor)) {
-      const reportingEmployeeIds = await this.getReportingEmployeeIds(actor);
+      const reportingEmployeeIds = this.hasTeamScope(actor)
+        ? await this.getReportingEmployeeIds(actor)
+        : await this.getImmediateReports(actor);
       reportingEmployeeIds.forEach((employeeId) => employeeIds.add(employeeId));
     }
 
@@ -347,7 +368,10 @@ export class HrAccessService {
     actor: AuthenticatedUser,
   ): Promise<AccessibleEmployeeSqlScope> {
     this.assertCompanyScopedActor(actor);
-    if (hasCombinedPermissionScope(actor)) {
+    if (
+      hasCombinedPermissionScope(actor) ||
+      this.hasDirectReportsScope(actor)
+    ) {
       const employeeIds = await this.getAccessibleEmployeeIds(actor);
       return {
         companyWide: employeeIds === null,

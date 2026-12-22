@@ -41,7 +41,9 @@ export interface AccessGrant {
   role: string | null;
   /** Non-scope permissions this grant provides (expanded). */
   permissions: string[];
-  scopes: Array<'self' | 'team' | 'department' | 'branch' | 'company'>;
+  scopes: Array<
+    'self' | 'direct_reports' | 'team' | 'department' | 'branch' | 'company'
+  >;
   branchIds: number[] | null;
   departmentIds: number[] | null;
 }

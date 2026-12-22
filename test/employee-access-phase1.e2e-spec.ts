@@ -13,6 +13,7 @@ import { CompanyUserPermission } from '../src/modules/companies/entities/company
 import { CompanyUserPermissionDeny } from '../src/modules/companies/entities/company-user-permission-deny.entity';
 import { EmployeesService } from '../src/modules/hr/employees/employees.service';
 import { EmployeeAccountAccessService } from '../src/modules/hr/employees/employee-account-access.service';
+import { HrAccessService } from '../src/modules/hr/shared/hr-access.service';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { EmployeePermanentDeletionService } from '../src/modules/hr/employees/employee-permanent-deletion.service';
 import { EmploymentStatusEnum } from '../src/modules/hr/employees/enums/employment-status.enum';
@@ -25,6 +26,7 @@ import { Permission } from '../src/modules/permissions/entities/permission.entit
 import { PermissionScope } from '../src/modules/permissions/enums/permission-scope.enum';
 import { Role } from '../src/modules/roles/entities/role.entity';
 import { SecurityEventsService } from '../src/modules/security/security-events.service';
+import { SecurityEventOutcome } from '../src/modules/security/enums/security-event-outcome.enum';
 import { SecurityEventType } from '../src/modules/security/enums/security-event-type.enum';
 import { User } from '../src/modules/users/entities/user.entity';
 import { ReportAccessService } from '../src/modules/scheduled-reporting/services/report-access.service';
@@ -182,24 +184,252 @@ describe('Employee access safeguards (PostgreSQL)', () => {
       revision: summary!.revision,
       assignments: [],
       remove_role_ids: [adminRole.id],
+      reason: 'Remove expired acting assignment',
     };
-    const preview = await access.editRoles(actor, employee.id, { ...proposal, preview: true });
+    const preview = await access.editRoles(actor, employee.id, {
+      ...proposal,
+      preview: true,
+    });
     expect(preview.lost).toContain('company_users:update');
     expect((await access.summary(actor, employee.id))?.roles).toHaveLength(1);
     await access.editRoles(actor, employee.id, proposal);
-    await expect(access.editRoles(actor, employee.id, proposal)).rejects.toMatchObject({ status: 409 });
+    await expect(
+      access.editRoles(actor, employee.id, proposal),
+    ).rejects.toMatchObject({ status: 409 });
     const refresh = await access.summary(actor, employee.id);
-    await db.getRepository(Employee).update(employee.id, { company_user_id: first.id });
-    await expect(access.editRoles(actor, employee.id, {
-      ...proposal, revision: refresh!.revision,
-    })).rejects.toMatchObject({ status: 409 });
+    await db
+      .getRepository(Employee)
+      .update(employee.id, { company_user_id: first.id });
+    await expect(
+      access.editRoles(actor, employee.id, {
+        ...proposal,
+        revision: refresh!.revision,
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('applies immediate and recursive reporting scopes to separate assigned permissions', async () => {
+    const root = await db.getRepository(Employee).save({
+      company_id: company.id,
+      company_user_id: first.id,
+      gender: 'female',
+      employee_no: 'EMP-' + randomUUID(),
+      first_name: 'Reporting',
+      last_name: 'Manager',
+    });
+    await db
+      .getRepository(Employee)
+      .update(employee.id, { reports_to: root.id });
+    const grandchild = await db.getRepository(Employee).save({
+      company_id: company.id,
+      reports_to: employee.id,
+      gender: 'female',
+      employee_no: 'EMP-' + randomUUID(),
+      first_name: 'Indirect',
+      last_name: 'Report',
+    });
+    const access = app.get(HrAccessService);
+    const employeePermission = await db
+      .getRepository(Permission)
+      .findOneByOrFail({ name: 'employees:read' });
+    const role = await db.getRepository(Role).save({
+      name: 'REPORT_READER',
+      display_name: 'Report reader',
+      company_id: company.id,
+      default_scope_type: 'team',
+      permissions: [employeePermission],
+    });
+    const assignment = await db.getRepository(CompanyUserRole).save({
+      company_user_id: first.id,
+      role_id: role.id,
+      scope_type: 'direct_reports',
+    });
+    const directGrant = await db.getRepository(CompanyUserPermission).save({
+      company_user_id: first.id,
+      permission_id: employeePermission.id,
+      scope_type: 'direct_reports',
+    });
+    const session = async () => ({
+      ...actor,
+      ...(await companies.getMembershipContext(first.user_id, company.id)),
+    });
+    const direct = await session();
+    await expect(access.getAccessibleEmployeeIds(direct)).resolves.toEqual([
+      employee.id,
+    ]);
+    await expect(
+      access.canAccessEmployeeWithPermission(
+        direct,
+        grandchild,
+        'employees:read',
+      ),
+    ).resolves.toBe(false);
+    await expect(
+      access.canAccessEmployeeWithPermission(direct, root, 'employees:read'),
+    ).resolves.toBe(false);
+    await db
+      .getRepository(CompanyUserRole)
+      .update(assignment.id, { scope_type: 'team' });
+    await db.getRepository(CompanyUserPermission).delete(directGrant.id);
+    await expect(
+      access.getAccessibleEmployeeIds(await session()),
+    ).resolves.toEqual(
+      expect.arrayContaining([root.id, employee.id, grandchild.id]),
+    );
+  });
+
+  it('returns only authorized access history for the linked membership', async () => {
+    const access = app.get(EmployeeAccountAccessService);
+    actor.grants![0].permissions.push('employees:read');
+    await expect(
+      access.history(actor, employee.id, { page: 1, limit: 1 }),
+    ).rejects.toMatchObject({ status: 403 });
+    const events = app.get(SecurityEventsService);
+    const shared = {
+      actor,
+      companyId: company.id,
+      outcome: SecurityEventOutcome.SUCCESS,
+    };
+    await events.log({
+      ...shared,
+      targetCompanyUserId: second.id,
+      eventType: SecurityEventType.ROLE_ASSIGNED,
+      reason: 'Time-limited role',
+      newValues: { role_id: adminRole.id },
+    });
+    await events.log({
+      ...shared,
+      targetCompanyUserId: second.id,
+      eventType: SecurityEventType.ROLE_REVOKED,
+      reason: 'Role no longer needed',
+      oldValues: { role_id: adminRole.id },
+    });
+    await events.log({
+      ...shared,
+      targetCompanyUserId: second.id,
+      eventType: SecurityEventType.EMPLOYEE_UPDATED,
+      reason: 'General profile edit',
+    });
+    await events.log({
+      ...shared,
+      targetCompanyUserId: first.id,
+      eventType: SecurityEventType.ROLE_ASSIGNED,
+      reason: 'Another member',
+    });
+    actor.permissions.push('security_events:read');
+    actor.grants![0].permissions.push('security_events:read');
+    const result = await access.history(actor, employee.id, {
+      page: 1,
+      limit: 1,
+    });
+    expect(result.meta).toMatchObject({ totalItems: 2, hasNextPage: true });
+    expect(result.data).toEqual([
+      expect.objectContaining({
+        reason: 'Role no longer needed',
+        target_company_user_id: second.id,
+        old_values: { role_id: adminRole.id },
+      }),
+    ]);
+    expect(result.data[0]).not.toHaveProperty('ip_address');
+    expect(
+      (await access.history(actor, employee.id, { page: 2, limit: 1 })).data[0]
+        .reason,
+    ).toBe('Time-limited role');
+    await db.transaction((manager) =>
+      events.log(
+        {
+          ...shared,
+          eventType: SecurityEventType.ROLE_PERMISSION_ASSIGNED,
+          roleId: adminRole.id,
+          newValues: { permission_name: 'roles:read' },
+        },
+        manager,
+      ),
+    );
+    const latest = (
+      await access.history(actor, employee.id, { page: 1, limit: 1 })
+    ).data[0];
+    expect(latest).toMatchObject({
+      event_type: SecurityEventType.MEMBERSHIP_ROLE_CHANGED,
+      target_company_user_id: second.id,
+      new_values: { permission_name: 'roles:read', role_id: adminRole.id },
+    });
+
+    const permissions = db.getRepository(Permission);
+    const readEmployee = await permissions.findOneByOrFail({
+      name: 'employees:read',
+    });
+    await permissions
+      .createQueryBuilder()
+      .insert()
+      .values({
+        name: 'security_events:read',
+        display_name: 'Read security events',
+        scope: PermissionScope.COMPANY,
+      })
+      .orIgnore()
+      .execute();
+    const readHistory = await permissions.findOneByOrFail({
+      name: 'security_events:read',
+    });
+    adminRole.permissions = [...adminRole.permissions, readEmployee];
+    await db.getRepository(Role).save(adminRole);
+    await assign(first);
+    const admin = await db
+      .getRepository(User)
+      .findOneByOrFail({ id: first.user_id });
+    const password = randomUUID();
+    await db
+      .getRepository(User)
+      .update(admin.id, { password: await hash(password, 4) });
+    const http = request(app.getHttpServer() as App);
+    const login = await http
+      .post('/api/auth/login')
+      .send({ email: admin.email, password })
+      .expect(201);
+    const session = { Authorization: `Bearer ${login.body.access_token}` };
+    const endpoint = `/api/employees/${employee.id}/account-access`;
+    const summary = await http.get(endpoint).set(session).expect(200);
+    expect(summary.body.account.can_view_history).toBe(false);
+    await http.get(`${endpoint}/history`).set(session).expect(403);
+
+    adminRole.permissions = [...adminRole.permissions, readHistory];
+    await db.getRepository(Role).save(adminRole);
+    const response = await http
+      .get(`${endpoint}/history?page=1&limit=1`)
+      .set(session)
+      .expect(200);
+    expect(response.body).toMatchObject({
+      data: [
+        {
+          event_type: SecurityEventType.MEMBERSHIP_ROLE_CHANGED,
+          target_company_user_id: second.id,
+        },
+      ],
+      meta: { totalItems: 3, hasNextPage: true },
+    });
   });
 
   it('enforces an audited block on the next request and during background authorization', async () => {
-    const keys = ['employees:read', 'scheduled_reports:run', 'scheduled_reports:download', 'hr_notifications:receive'];
-    await db.getRepository(Permission).createQueryBuilder().insert()
-      .values(keys.map((name) => ({ name, display_name: name, scope: PermissionScope.COMPANY })))
-      .orIgnore().execute();
+    const keys = [
+      'employees:read',
+      'scheduled_reports:run',
+      'scheduled_reports:download',
+      'hr_notifications:receive',
+    ];
+    await db
+      .getRepository(Permission)
+      .createQueryBuilder()
+      .insert()
+      .values(
+        keys.map((name) => ({
+          name,
+          display_name: name,
+          scope: PermissionScope.COMPANY,
+        })),
+      )
+      .orIgnore()
+      .execute();
     const all = await db.getRepository(Permission).findBy({ name: In(keys) });
     expect(all).toHaveLength(keys.length);
     const denied = all.find(({ name }) => name === keys[0])!;
@@ -207,22 +437,43 @@ describe('Employee access safeguards (PostgreSQL)', () => {
     adminRole.permissions = [...adminRole.permissions, ...all];
     await db.getRepository(Role).save(adminRole);
     const fallback = await db.getRepository(Role).save({
-      name: 'EMPLOYEE_VIEW', display_name: 'Employee View', company_id: company.id, default_scope_type: 'company', permissions: [denied],
+      name: 'EMPLOYEE_VIEW',
+      display_name: 'Employee View',
+      company_id: company.id,
+      default_scope_type: 'company',
+      permissions: [denied],
     });
-    await db.getRepository(CompanyUserRole).save({ company_user_id: second.id, role_id: fallback.id });
-    await db.getRepository(CompanyUserPermission).save({ company_user_id: second.id, permission_id: denied.id, scope_type: 'self' });
+    await db
+      .getRepository(CompanyUserRole)
+      .save({ company_user_id: second.id, role_id: fallback.id });
+    await db.getRepository(CompanyUserPermission).save({
+      company_user_id: second.id,
+      permission_id: denied.id,
+      scope_type: 'self',
+    });
     await assign(first);
-    const account = await db.getRepository(User).findOneByOrFail({ id: second.user_id });
+    const account = await db
+      .getRepository(User)
+      .findOneByOrFail({ id: second.user_id });
     const password = randomUUID();
-    await db.getRepository(User).update(account.id, { password: await hash(password, 4) });
+    await db
+      .getRepository(User)
+      .update(account.id, { password: await hash(password, 4) });
     const http = request(app.getHttpServer() as App);
-    const login = await http.post('/api/auth/login').send({ email: account.email, password }).expect(201);
+    const login = await http
+      .post('/api/auth/login')
+      .send({ email: account.email, password })
+      .expect(201);
     const session = { Authorization: `Bearer ${login.body.access_token}` };
     const profile = `/api/employees/${employee.id}`;
     await http.get(profile).set(session).expect(200);
     const reports = app.get(ReportAccessService);
-    await expect(reports.requireMember(company.id, second.id, 'EMPLOYEE_DIRECTORY')).resolves.toBeTruthy();
-    expect(await findHrAlertRecipients(db.manager, company.id)).toEqual(expect.arrayContaining([expect.objectContaining({ id: second.id })]));
+    await expect(
+      reports.requireMember(company.id, second.id, 'EMPLOYEE_DIRECTORY'),
+    ).resolves.toBeTruthy();
+    expect(await findHrAlertRecipients(db.manager, company.id)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: second.id })]),
+    );
 
     actor.grants![0].permissions.push(...keys);
     actor.permissions.push('hr_notifications:receive');
@@ -230,49 +481,112 @@ describe('Employee access safeguards (PostgreSQL)', () => {
     const setBlock = async (permission: Permission, blocked: boolean) => {
       const { revision } = (await access.summary(actor, employee.id))!;
       return access.editBlock(actor, employee.id, permission.id, {
-        membership_id: second.id, revision, blocked, reason: 'Limit employee access',
+        membership_id: second.id,
+        revision,
+        blocked,
+        reason: 'Limit employee access',
       });
     };
     await setBlock(denied, true);
     await setBlock(notify, true);
     await http.get(profile).set(session).expect(403);
-    await expect(reports.requireMember(company.id, second.id, 'EMPLOYEE_DIRECTORY')).rejects.toMatchObject({ status: 403 });
-    await expect(reports.requireMember(company.id, second.id, 'EMPLOYEE_DIRECTORY', 'download')).rejects.toMatchObject({ status: 403 });
-    expect(await findHrAlertRecipients(db.manager, company.id)).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: second.id })]));
+    await expect(
+      reports.requireMember(company.id, second.id, 'EMPLOYEE_DIRECTORY'),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      reports.requireMember(
+        company.id,
+        second.id,
+        'EMPLOYEE_DIRECTORY',
+        'download',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(await findHrAlertRecipients(db.manager, company.id)).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: second.id })]),
+    );
 
-    const other = await db.getRepository(Company).save({ name: 'Other test employer', slug: randomUUID(), status: 'active' });
+    const other = await db.getRepository(Company).save({
+      name: 'Other test employer',
+      slug: randomUUID(),
+      status: 'active',
+    });
     try {
-      const membership = await db.getRepository(CompanyUser).save({ company_id: other.id, user_id: second.user_id, status: 'active' });
-      await db.getRepository(CompanyUserPermission).save({ company_user_id: membership.id, permission_id: denied.id, scope_type: 'self' });
-      expect((await companies.getMembershipContext(second.user_id, other.id)).permissions).toContain(denied.name);
+      const membership = await db.getRepository(CompanyUser).save({
+        company_id: other.id,
+        user_id: second.user_id,
+        status: 'active',
+      });
+      await db.getRepository(CompanyUserPermission).save({
+        company_user_id: membership.id,
+        permission_id: denied.id,
+        scope_type: 'self',
+      });
+      expect(
+        (await companies.getMembershipContext(second.user_id, other.id))
+          .permissions,
+      ).toContain(denied.name);
     } finally {
       await db.getRepository(Company).delete(other.id);
     }
 
-    await db.getRepository(CompanyUserPermissionDeny).update({ company_user_id: second.id, permission_id: denied.id }, { expires_at: new Date(Date.now() - 1000) });
+    await db
+      .getRepository(CompanyUserPermissionDeny)
+      .update(
+        { company_user_id: second.id, permission_id: denied.id },
+        { expires_at: new Date(Date.now() - 1000) },
+      );
     await http.get(profile).set(session).expect(200);
     await setBlock(denied, true);
     await http.get(profile).set(session).expect(403);
     await setBlock(denied, false);
     await http.get(profile).set(session).expect(200);
-    const history = await db.query(`SELECT event_type, reason FROM security_events WHERE target_company_user_id = $1 AND permission_id = $2 AND event_type IN ($3, $4) ORDER BY id`, [second.id, denied.id, SecurityEventType.MEMBERSHIP_PERMISSION_BLOCKED, SecurityEventType.MEMBERSHIP_PERMISSION_UNBLOCKED]);
+    const history = await db.query(
+      `SELECT event_type, reason FROM security_events WHERE target_company_user_id = $1 AND permission_id = $2 AND event_type IN ($3, $4) ORDER BY id`,
+      [
+        second.id,
+        denied.id,
+        SecurityEventType.MEMBERSHIP_PERMISSION_BLOCKED,
+        SecurityEventType.MEMBERSHIP_PERMISSION_UNBLOCKED,
+      ],
+    );
     expect(history.map(({ event_type }) => event_type)).toEqual([
-      SecurityEventType.MEMBERSHIP_PERMISSION_BLOCKED, SecurityEventType.MEMBERSHIP_PERMISSION_BLOCKED, SecurityEventType.MEMBERSHIP_PERMISSION_UNBLOCKED,
+      SecurityEventType.MEMBERSHIP_PERMISSION_BLOCKED,
+      SecurityEventType.MEMBERSHIP_PERMISSION_BLOCKED,
+      SecurityEventType.MEMBERSHIP_PERMISSION_UNBLOCKED,
     ]);
-    expect(history.every(({ reason }) => reason === 'Limit employee access')).toBe(true);
+    expect(
+      history.every(({ reason }) => reason === 'Limit employee access'),
+    ).toBe(true);
   });
 
   it('refuses a block that would remove the last administrator and rolls back on audit failure', async () => {
     actor.grants![0].permissions.push('employees:read');
     const access = app.get(EmployeeAccountAccessService);
     const { revision } = (await access.summary(actor, employee.id))!;
-    const permission = await db.getRepository(Permission).findOneByOrFail({ name: 'company_users:update' });
-    const change = { membership_id: second.id, revision, blocked: true, reason: 'Temporary access hold' };
-    await expect(access.editBlock(actor, employee.id, permission.id, change)).rejects.toThrow(/last.*administrator/i);
+    const permission = await db
+      .getRepository(Permission)
+      .findOneByOrFail({ name: 'company_users:update' });
+    const change = {
+      membership_id: second.id,
+      revision,
+      blocked: true,
+      reason: 'Temporary access hold',
+    };
+    await expect(
+      access.editBlock(actor, employee.id, permission.id, change),
+    ).rejects.toThrow(/last.*administrator/i);
     await assign(first);
-    jest.spyOn(app.get(SecurityEventsService), 'log').mockRejectedValueOnce(new Error('write failed'));
-    await expect(access.editBlock(actor, employee.id, permission.id, change)).rejects.toThrow('write failed');
-    expect(await db.getRepository(CompanyUserPermissionDeny).existsBy({ company_user_id: second.id })).toBe(false);
+    jest
+      .spyOn(app.get(SecurityEventsService), 'log')
+      .mockRejectedValueOnce(new Error('write failed'));
+    await expect(
+      access.editBlock(actor, employee.id, permission.id, change),
+    ).rejects.toThrow('write failed');
+    expect(
+      await db
+        .getRepository(CompanyUserPermissionDeny)
+        .existsBy({ company_user_id: second.id }),
+    ).toBe(false);
   });
 
   it('refuses migration rollback while a permission block is active', async () => {
@@ -280,11 +594,19 @@ describe('Employee access safeguards (PostgreSQL)', () => {
     await runner.startTransaction();
     try {
       await runner.manager.save(CompanyUserPermissionDeny, {
-        company_user_id: second.id, permission_id: adminRole.permissions[0].id,
-        denied_by: first.user_id, reason: 'Synthetic rollback test',
+        company_user_id: second.id,
+        permission_id: adminRole.permissions[0].id,
+        denied_by: first.user_id,
+        reason: 'Synthetic rollback test',
       });
-      await expect(new CompanyMembershipPermissionDenies1799000320000().down(runner)).rejects.toThrow(/blocks are active/);
-      expect(await runner.manager.existsBy(CompanyUserPermissionDeny, { company_user_id: second.id })).toBe(true);
+      await expect(
+        new CompanyMembershipPermissionDenies1799000320000().down(runner),
+      ).rejects.toThrow(/blocks are active/);
+      expect(
+        await runner.manager.existsBy(CompanyUserPermissionDeny, {
+          company_user_id: second.id,
+        }),
+      ).toBe(true);
     } finally {
       await runner.rollbackTransaction();
       await runner.release();

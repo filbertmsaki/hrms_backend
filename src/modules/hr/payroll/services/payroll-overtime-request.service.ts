@@ -9,6 +9,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
+import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
 import { hasPermission } from '../../../../common/utils/permission.util';
 import { AttendanceDailySummary } from '../../attendance/processing/entities/attendance-daily-summary.entity';
 import { requiresOvertimeApproval } from '../../attendance/processing/overtime-reconciliation.util';
@@ -290,8 +291,15 @@ export class PayrollOvertimeRequestService {
 
   async listPayroll(actor: AuthenticatedUser) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    const employeeIds = await this.hrAccessService.getAccessibleEmployeeIds(
+      narrowActorToPermissions(actor, ['payroll:inputs-read']),
+    );
     const rows = await this.requestRepository.find({
-      where: { companyId, status: 'APPROVED' },
+      where: {
+        companyId,
+        status: 'APPROVED',
+        ...(employeeIds === null ? {} : { employeeId: In(employeeIds) }),
+      },
       order: { workDate: 'DESC' },
       take: 100,
     });
@@ -306,7 +314,12 @@ export class PayrollOvertimeRequestService {
     });
     if (!employee) throw new NotFoundException('Employee not found.');
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-    const canReview = hasPermission(actor.permissions, OVERTIME_HR_REVIEW);
+    const canReview =
+      await this.hrAccessService.canAccessEmployeeWithPermission(
+        actor,
+        employee,
+        OVERTIME_HR_REVIEW,
+      );
     const rows = await this.requestRepository.find({
       where: {
         companyId,

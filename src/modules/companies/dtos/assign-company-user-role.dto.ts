@@ -83,4 +83,9 @@ export class EditCompanyUserRolesDto {
   @IsOptional()
   @IsBoolean()
   preview?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
 }

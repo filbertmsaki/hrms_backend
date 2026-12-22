@@ -263,7 +263,9 @@ export class KpiWorkflowService {
           .where('membership.company_id = :companyId', {
             companyId: actor.companyId,
           })
-          .andWhere(permissionNotBlockedSql('membership.id', 'reviewPermission.name'))
+          .andWhere(
+            permissionNotBlockedSql('membership.id', 'reviewPermission.name'),
+          )
           .andWhere('membership.status = :status', { status: 'active' })
           .andWhere('reviewPermission.name = :reviewPermission', {
             reviewPermission: P.evaluationHrReview,
@@ -518,7 +520,9 @@ export class KpiWorkflowService {
         .innerJoin('assignment.role', 'role')
         .innerJoin('role.permissions', 'reviewPermission')
         .where('membership.company_id = :companyId', { companyId })
-        .andWhere(permissionNotBlockedSql('membership.id', 'reviewPermission.name'))
+        .andWhere(
+          permissionNotBlockedSql('membership.id', 'reviewPermission.name'),
+        )
         .andWhere('membership.status = :status', { status: 'active' })
         .andWhere('reviewPermission.name = :reviewPermission', {
           reviewPermission: P.evaluationHrReview,

@@ -17,6 +17,7 @@ import {
   Min,
 } from 'class-validator';
 import { DataSource, EntityManager, In } from 'typeorm';
+import { PickType } from '@nestjs/swagger';
 import { companyPermissionDecision } from '../../../common/authorization/company-action-authorization';
 import type { AuditRequestContext } from '../../../common/interfaces/audit-request-context.interface';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
@@ -48,6 +49,7 @@ import { Role } from '../../roles/entities/role.entity';
 import { Permission } from '../../permissions/entities/permission.entity';
 import { PermissionScope } from '../../permissions/enums/permission-scope.enum';
 import { SecurityEventsService } from '../../security/security-events.service';
+import { QuerySecurityEventsDto } from '../../security/dto/query-security-events.dto';
 import { SecurityEventOutcome } from '../../security/enums/security-event-outcome.enum';
 import { SecurityEventType } from '../../security/enums/security-event-type.enum';
 import { HrAccessService } from '../shared/hr-access.service';
@@ -84,6 +86,11 @@ export class EditEmployeePermissionBlockDto {
   expires_at?: string | null;
 }
 
+export class QueryEmployeeAccessHistoryDto extends PickType(
+  QuerySecurityEventsDto,
+  ['page', 'limit'] as const,
+) {}
+
 @Injectable()
 export class EmployeeAccountAccessService {
   constructor(
@@ -97,8 +104,36 @@ export class EmployeeAccountAccessService {
     const employee = await this.employee(this.db.manager, actor, employeeId);
     const membership = await this.membership(this.db.manager, employee);
     return membership
-      ? this.describe(this.db.manager, actor, membership)
+      ? this.describe(this.db.manager, actor, membership, employee)
       : null;
+  }
+
+  async history(
+    actor: AuthenticatedUser,
+    employeeId: number,
+    pagination: QueryEmployeeAccessHistoryDto,
+  ) {
+    const employee = await this.employee(this.db.manager, actor, employeeId);
+    if (
+      !(await this.hrAccess.canAccessEmployeeWithPermission(
+        actor,
+        employee,
+        'security_events:read',
+      ))
+    )
+      throw new ForbiddenException(
+        'You do not have access to this employee’s access history.',
+      );
+    const membership = await this.membership(this.db.manager, employee);
+    if (!membership)
+      throw new NotFoundException(
+        'No company membership is linked to this employee.',
+      );
+    return this.events.findMembershipAccessHistory(
+      actor,
+      membership.id,
+      pagination,
+    );
   }
 
   async editRoles(
@@ -348,6 +383,8 @@ export class EmployeeAccountAccessService {
         role_assignments: { role: { permissions: true } },
         permission_assignments: { permission: true },
         permission_denies: { permission: true, denier: true },
+        branch_accesses: true,
+        department_accesses: true,
       },
     });
   }
@@ -362,6 +399,7 @@ export class EmployeeAccountAccessService {
     manager: EntityManager,
     actor: AuthenticatedUser,
     membership: CompanyUser,
+    employee?: Employee,
   ) {
     let canEdit = membership.status === 'active';
     try {
@@ -405,7 +443,7 @@ export class EmployeeAccountAccessService {
       .filter(
         ({ permission }) =>
           permission &&
-          permission.scope !== 'platform' &&
+          permission.scope !== PermissionScope.PLATFORM &&
           !permission.name.startsWith(DATA_SCOPE_PREFIX),
       )
       .sort((a, b) => a.id - b.id)
@@ -487,6 +525,12 @@ export class EmployeeAccountAccessService {
           roles,
           direct,
           blocks,
+          membership.branch_accesses
+            .map(({ branch_id }) => branch_id)
+            .sort((a, b) => a - b),
+          membership.department_accesses
+            .map(({ department_id }) => department_id)
+            .sort((a, b) => a - b),
           catalog.map((role) => [
             role.id,
             role.name,
@@ -509,6 +553,14 @@ export class EmployeeAccountAccessService {
       user_status: membership.user.status,
       last_login_at: membership.user.last_login_at,
       can_edit: canEdit,
+      can_view_history: Boolean(
+        employee &&
+        (await this.hrAccess.canAccessEmployeeWithPermission(
+          actor,
+          employee,
+          'security_events:read',
+        )),
+      ),
       roles,
       role_catalog: catalog
         .filter(

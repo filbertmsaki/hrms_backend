@@ -18,7 +18,10 @@ import {
   activeRoleAssignmentSql,
   narrowActorToPermissions,
 } from '../../../../common/utils/access-grants.util';
-import { hasPermission, permissionNotBlockedSql } from '../../../../common/utils/permission.util';
+import {
+  hasPermission,
+  permissionNotBlockedSql,
+} from '../../../../common/utils/permission.util';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { CompaniesService } from '../../../companies/companies.service';
 import { authorizeCompanyAction } from '../../../../common/authorization/company-action-authorization';

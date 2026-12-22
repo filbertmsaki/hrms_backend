@@ -1504,22 +1504,27 @@ export class UsersService {
               );
             }
           }
-          await new SecurityEventsService(
+          const events = new SecurityEventsService(
             manager.getRepository(SecurityEvent),
             repository,
-          ).log(
-            {
-              eventType: SecurityEventType.USER_STATUS_CHANGED,
-              outcome: SecurityEventOutcome.SUCCESS,
-              actor: audit?.actor,
-              companyId: audit?.companyId,
-              targetUserId: id,
-              oldValues: { status: previousStatus },
-              newValues: { status: otherFields.status },
-              context: audit?.context,
-            },
-            manager,
           );
+          const targets = memberships.length ? memberships : [null];
+          for (const membership of targets)
+            await events.log(
+              {
+                eventType: SecurityEventType.USER_STATUS_CHANGED,
+                outcome: SecurityEventOutcome.SUCCESS,
+                actor: audit?.actor,
+                companyId: membership?.company_id ?? audit?.companyId,
+                targetUserId: id,
+                targetCompanyUserId: membership?.id,
+                reason: 'Login account status changed',
+                oldValues: { status: previousStatus },
+                newValues: { status: otherFields.status },
+                context: audit?.context,
+              },
+              manager,
+            );
         }
         Object.assign(user, otherFields);
         await repository.save(user);

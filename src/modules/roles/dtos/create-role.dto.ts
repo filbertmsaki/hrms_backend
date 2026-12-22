@@ -58,13 +58,14 @@ export class CreateRoleDto {
   @ApiPropertyOptional({
     description:
       "Default data reach of a company role. A role assignment's own scope overrides it.",
-    enum: ['self', 'team', 'department', 'branch', 'company'],
+    enum: ['self', 'direct_reports', 'team', 'department', 'branch', 'company'],
     nullable: true,
   })
-  @IsIn(['self', 'team', 'department', 'branch', 'company'])
+  @IsIn(['self', 'direct_reports', 'team', 'department', 'branch', 'company'])
   @IsOptional()
   default_scope_type?:
     | 'self'
+    | 'direct_reports'
     | 'team'
     | 'department'
     | 'branch'

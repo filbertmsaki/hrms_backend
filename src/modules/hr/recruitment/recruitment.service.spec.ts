@@ -51,6 +51,22 @@ describe('RecruitmentService', () => {
         work({ getRepository: () => transactionalRepository }),
       ),
     };
+    const requests = {
+      create: jest.fn((value) => value),
+      save: jest.fn(async (value) => value),
+    };
+    const positions = {
+      findOneBy: jest.fn().mockResolvedValue({
+        id: 1,
+        branch_id: 10,
+        department_id: 2,
+        headcount: 5,
+        name: 'Test role',
+      }),
+    };
+    const employees = {
+      findOneBy: jest.fn().mockResolvedValue({ id: 18, company_user_id: 20 }),
+    };
     const service = new RecruitmentService(
       dataSource as never,
       config as never,
@@ -58,14 +74,30 @@ describe('RecruitmentService', () => {
       documents as never,
       {} as never,
       {} as never,
-      {} as never,
+      requests as never,
       candidates as never,
-      {} as never,
-      {} as never,
+      positions as never,
+      employees as never,
       {} as never,
     );
-    return { service, candidate, candidates, documents, dataSource };
+    return { service, candidate, candidates, documents, dataSource, requests };
   }
+
+  it('requires the request permission from the linked hiring manager', async () => {
+    const { service, requests } = harness();
+    const manager = { ...(actor as object), permissions: [] } as never;
+    await expect(
+      service.createRequest(manager, {
+        position_id: 1,
+        manager_employee_id: 18,
+        vacancies: 1,
+        budget_amount: 50,
+        job_title: 'Test role',
+        job_description: 'Synthetic vacancy',
+      } as never),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(requests.save).not.toHaveBeenCalled();
+  });
 
   it('sets a retention deadline and revokes the offer token when rejected', async () => {
     const { service, candidate, candidates } = harness();

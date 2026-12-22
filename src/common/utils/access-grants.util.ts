@@ -6,6 +6,7 @@ import { effectivePermissions, hasPermission } from './permission.util';
 
 export type RoleAssignmentScope =
   | 'self'
+  | 'direct_reports'
   | 'team'
   | 'department'
   | 'branch'
@@ -15,6 +16,7 @@ export const DATA_SCOPE_PREFIX = 'data_scope:';
 
 const SCOPE_ORDER: RoleAssignmentScope[] = [
   'self',
+  'direct_reports',
   'team',
   'department',
   'branch',

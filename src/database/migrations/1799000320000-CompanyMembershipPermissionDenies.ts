@@ -22,10 +22,10 @@ export class CompanyMembershipPermissionDenies1799000320000 implements Migration
     await queryRunner.query(
       'LOCK TABLE company_user_permission_denies IN ACCESS EXCLUSIVE MODE',
     );
-    const [state] = await queryRunner.query(`
+    const [state] = (await queryRunner.query(`
       SELECT EXISTS (SELECT 1 FROM company_user_permission_denies
         WHERE expires_at IS NULL OR expires_at > now()) AS active
-    `);
+    `)) as Array<{ active: boolean }>;
     if (state.active)
       throw new Error(
         'Cannot roll back while membership permission blocks are active',
