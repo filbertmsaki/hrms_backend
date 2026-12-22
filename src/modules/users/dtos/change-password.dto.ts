@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, MinLength } from 'class-validator';
+import { IsNotEmpty, IsString, IsStrongPassword } from 'class-validator';
 
 export class ChangePasswordDto {
   @ApiProperty({
@@ -10,11 +10,26 @@ export class ChangePasswordDto {
   old_password: string;
 
   @ApiProperty({
-    description: 'New password (minimum 8 characters).',
+    description:
+      'New password: at least 8 characters with an uppercase letter, a lowercase letter, a number and a special character (the same rule as password reset).',
     example: 'NewP@ssw0rd#2026',
     minLength: 8,
   })
+  @IsString()
   @IsNotEmpty()
-  @MinLength(8)
+  @IsStrongPassword(
+    {
+      minLength: 8,
+      minLowercase: 1,
+      minUppercase: 1,
+      minNumbers: 1,
+      minSymbols: 1,
+    },
+    {
+      message:
+        'Password must be at least 8 characters long and contain at least ' +
+        'one uppercase letter, one lowercase letter, one number, and one special character.',
+    },
+  )
   new_password: string;
 }

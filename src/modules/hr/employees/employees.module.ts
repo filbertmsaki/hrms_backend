@@ -26,6 +26,7 @@ import { EmployeeImportOutboxDispatcher } from './import/employee-import-outbox.
 import { EmployeeImportProcessor } from './import/employee-import.processor';
 import { EMPLOYEE_IMPORT_QUEUE } from './import/employee-import-job.constants';
 import { EmployeeImportService } from './import/employee-import.service';
+import { EmployeeImportSignInSheetService } from './import/employee-import-sign-in-sheet.service';
 import { EmployeeImportBatch } from './import/entities/employee-import-batch.entity';
 import { EmployeeImportOutboxEvent } from './import/entities/employee-import-outbox-event.entity';
 import { EmployeeImportRow } from './import/entities/employee-import-row.entity';
@@ -146,6 +147,7 @@ import { ConditionalBullModule } from '../../../infrastructure/queues/conditiona
     EmployeeProfileRecordsService,
     EmployeePermanentDeletionService,
     EmployeeImportService,
+    EmployeeImportSignInSheetService,
     EmployeeNumberService,
     EmployeeAssignmentService,
     EmployeeLifecycleService,

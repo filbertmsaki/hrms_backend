@@ -14,6 +14,7 @@ import { EmployeesController } from './employees.controller';
 import { EmployeesService } from './employees.service';
 import { EmployeeAssignmentService } from './employee-assignment.service';
 import { EmployeeImportService } from './import/employee-import.service';
+import { EmployeeImportSignInSheetService } from './import/employee-import-sign-in-sheet.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
 import { EmploymentClassificationReportService } from './employment-classification-report.service';
 import { Employee } from './entities/employee.entity';
@@ -247,6 +248,7 @@ describe('Employee and onboarding creation HTTP contract', () => {
         { provide: OnboardingWorkspaceService, useValue: {} },
         { provide: EmployeeAssignmentService, useValue: {} },
         { provide: EmployeeImportService, useValue: {} },
+        { provide: EmployeeImportSignInSheetService, useValue: {} },
         { provide: EmployeePermanentDeletionService, useValue: {} },
         { provide: EmploymentClassificationReportService, useValue: {} },
       ],

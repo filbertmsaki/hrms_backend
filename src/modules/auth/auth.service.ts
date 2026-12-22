@@ -32,6 +32,7 @@ import {
 import { MailService } from '../mail/mail.service';
 import { User } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
+import { isEmailVerificationExempt } from '../users/email-verification-exemption';
 import { TwoFaService } from './2fa/2fa.service';
 import { SecurityEventOutcome } from '../security/enums/security-event-outcome.enum';
 import { SecurityEventType } from '../security/enums/security-event-type.enum';
@@ -319,7 +320,13 @@ export class AuthService {
       'ENABLE_EMAIL_VERIFICATION',
       true,
     );
-    if (isVerificationEnabled && !user.is_email_verified) {
+    // Accounts from the employee import never get a verification email; HR
+    // gives them a temporary password that must be changed at first sign-in.
+    if (
+      isVerificationEnabled &&
+      !user.is_email_verified &&
+      !isEmailVerificationExempt(user)
+    ) {
       await this.logSecurityEvent(
         SecurityEventType.LOGIN_BLOCKED,
         SecurityEventOutcome.DENIED,
@@ -1206,6 +1213,11 @@ export class AuthService {
       await this.usersService.updatePasswordAndRevokeSessions(
         payload.sub,
         hashed,
+      );
+      // The reset link proved the employee reads this mailbox, so an imported
+      // account no longer waits for the verification email it never got.
+      await this.usersService.exemptImportedAccountFromEmailVerification(
+        payload.sub,
       );
 
       const user = await this.usersService.findById(payload.sub);

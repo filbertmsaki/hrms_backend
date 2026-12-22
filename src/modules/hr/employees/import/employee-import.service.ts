@@ -1736,7 +1736,11 @@ export class EmployeeImportService {
             const creation = await this.employeesService.createForCompanyUser(
               jobData.companyId,
               account.membership.id,
-              this.buildEmployeeCreateDto(normalizedData, batch),
+              this.buildEmployeeCreateDto(
+                normalizedData,
+                batch,
+                account.userAction === 'CREATE_NEW_USER',
+              ),
               actor,
               manager,
               previewRow.employeeNumber,
@@ -2939,6 +2943,7 @@ export class EmployeeImportService {
   private buildEmployeeCreateDto(
     normalizedData: Record<string, unknown>,
     batch: EmployeeImportBatch,
+    accountCreated = true,
   ): CreateEmployeeDto {
     const contacts: EmployeeContactInputDto[] = [];
     if (this.optionalString(normalizedData.email)) {
@@ -3003,8 +3008,10 @@ export class EmployeeImportService {
       hire_date: hireDate,
       metadata: {
         employee_import_account: {
-          provisioned: true,
-          requires_password_change: true,
+          // Only an account this import created has a temporary password.
+          // An existing user linked to the new employee keeps theirs.
+          provisioned: accountCreated,
+          requires_password_change: accountCreated,
           activation_mode: activationMode,
           provisioned_at: new Date().toISOString(),
         },
@@ -3322,7 +3329,7 @@ export class EmployeeImportService {
       userStatus: 'active',
       existingUserId: null,
       message:
-        'A new active system user will be created with the default employee import password and must change it on first login.',
+        'A new active system user will be created. After the import, download the sign-in sheet to give the employee a temporary password; they must change it on first login.',
       passwordChangeRequiredOnFirstLogin: true,
       limitation,
     };

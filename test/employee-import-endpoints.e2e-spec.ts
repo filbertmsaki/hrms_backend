@@ -43,6 +43,7 @@ import { TenantGuard } from '../src/common/guards/tenant.guard';
 import { EmployeesController } from '../src/modules/hr/employees/employees.controller';
 import { EmploymentClassificationReportService } from '../src/modules/hr/employees/employment-classification-report.service';
 import { EmployeeImportService } from '../src/modules/hr/employees/import/employee-import.service';
+import { EmployeeImportSignInSheetService } from '../src/modules/hr/employees/import/employee-import-sign-in-sheet.service';
 import { EmployeePermanentDeletionService } from '../src/modules/hr/employees/employee-permanent-deletion.service';
 import { EmployeesService } from '../src/modules/hr/employees/employees.service';
 import { EmployeeAssignmentService } from '../src/modules/hr/employees/employee-assignment.service';
@@ -143,6 +144,7 @@ describe('Employee Import Endpoints (e2e)', () => {
         { provide: EmployeesService, useValue: {} },
         { provide: EmployeeAssignmentService, useValue: {} },
         { provide: EmployeeImportService, useValue: employeeImportService },
+        { provide: EmployeeImportSignInSheetService, useValue: {} },
         { provide: EmployeePermanentDeletionService, useValue: {} },
         { provide: EmploymentClassificationReportService, useValue: {} },
         PermissionsGuard,

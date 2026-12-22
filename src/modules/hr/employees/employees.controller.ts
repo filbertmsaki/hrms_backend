@@ -68,6 +68,7 @@ import { EmployeeImportHistoryQueryDto } from './import/dto/employee-import-hist
 import { EmployeeImportPreviewRequestDto } from './import/dto/employee-import-preview-request.dto';
 import { EmployeeAssignmentService } from './employee-assignment.service';
 import { EmployeeImportService } from './import/employee-import.service';
+import { EmployeeImportSignInSheetService } from './import/employee-import-sign-in-sheet.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
 import { EmployeesService } from './employees.service';
 import {
@@ -98,6 +99,7 @@ export class EmployeesController {
     private readonly employeesService: EmployeesService,
     private readonly employeeAssignmentService: EmployeeAssignmentService,
     private readonly employeeImportService: EmployeeImportService,
+    private readonly employeeImportSignInSheetService: EmployeeImportSignInSheetService,
     private readonly permanentDeletionService: EmployeePermanentDeletionService,
     private readonly classificationReport: EmploymentClassificationReportService,
   ) {}
@@ -326,6 +328,56 @@ export class EmployeesController {
       `attachment; filename=${result.fileName}`,
     );
     res.send(result.buffer);
+  }
+
+  @Get('import/:batchId/sign-in-sheet')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employee_import:execute')
+  @ApiOperationSummary(
+    'Sign-in sheet status of an employee import',
+    'How many employees of the batch would get a temporary password, and when sheets were issued before. No passwords are returned.',
+  )
+  getImportSignInSheetStatus(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('batchId') batchId: string,
+  ) {
+    return this.employeeImportSignInSheetService.getStatus(
+      req.user.companyId!,
+      batchId,
+      req.user,
+    );
+  }
+
+  @Post('import/:batchId/sign-in-sheet')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employee_import:execute')
+  @ApiOperationSummary(
+    'Download the sign-in sheet of an employee import',
+    'Gives every employee of the batch who has not signed in yet a new temporary password and returns them in an Excel workbook. Earlier sheets stop working for those employees.',
+  )
+  async downloadImportSignInSheet(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @CurrentAuditContext() context: AuditRequestContext,
+    @Param('batchId') batchId: string,
+    @Res() res: Response,
+  ) {
+    const sheet = await this.employeeImportSignInSheetService.issue(
+      req.user.companyId!,
+      batchId,
+      req.user,
+      context,
+    );
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename=${sheet.fileName}`,
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(sheet.buffer);
   }
 
   @Get('me')

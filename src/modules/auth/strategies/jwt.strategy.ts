@@ -66,47 +66,39 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     return user.user_type === 'OWNER' ? 'OWNER' : 'COMPANY_USER';
   }
 
-  private isPasswordChangeAllowedRoute(req: Request): boolean {
-    const method = req.method.toUpperCase();
-    const path = (
-      req.originalUrl.split('?')[0] ??
-      req.path ??
-      ''
-    ).toLowerCase();
-
-    const matchesRoute = (expectedPath: string) =>
-      path === expectedPath || path.endsWith(expectedPath);
-
-    if (
-      (method === 'GET' && matchesRoute('/auth/session-policy')) ||
-      (method === 'POST' && matchesRoute('/auth/sessions/activity'))
-    )
-      return true;
-
-    if (method === 'GET' && matchesRoute('/users/me')) {
-      return true;
-    }
-
+  /**
+   * The only calls allowed while the user still has a temporary password:
+   * setting the new password, signing out, keeping the session alive, and
+   * the read-only "who am I" snapshots the update-password page needs to
+   * load. Paths must match exactly (after the global prefix).
+   */
+  private static readonly PASSWORD_CHANGE_ALLOWED_ROUTES = new Set([
+    'POST /users/me/change-password',
+    'POST /auth/logout',
+    'POST /auth/refresh',
+    'GET /users/me',
     // Read-only session/access snapshot. The web app checks it on every
     // page, including /change-password; blocking it signed the user out
     // before they could set their new password.
-    if (method === 'GET' && matchesRoute('/auth/session')) {
-      return true;
+    'GET /auth/session',
+    'GET /auth/session-policy',
+    'POST /auth/sessions/activity',
+  ]);
+
+  private isPasswordChangeAllowedRoute(req: Request): boolean {
+    const method = req.method.toUpperCase();
+    const prefix = `/${(
+      this.configService.get<string>('APP_GLOBAL_PREFIX') ?? 'api'
+    ).replace(/^\/+|\/+$/g, '')}`;
+    let path = (req.originalUrl ?? req.url ?? '').split('?')[0].toLowerCase();
+    path = path.replace(/\/+$/, '') || '/';
+    if (prefix !== '/' && path.startsWith(`${prefix}/`)) {
+      path = path.slice(prefix.length);
+    } else if (prefix !== '/') {
+      return false;
     }
 
-    if (method === 'POST' && matchesRoute('/users/me/change-password')) {
-      return true;
-    }
-
-    if (method === 'POST' && matchesRoute('/auth/logout')) {
-      return true;
-    }
-
-    if (method === 'POST' && matchesRoute('/auth/refresh')) {
-      return true;
-    }
-
-    return false;
+    return JwtStrategy.PASSWORD_CHANGE_ALLOWED_ROUTES.has(`${method} ${path}`);
   }
 
   constructor(

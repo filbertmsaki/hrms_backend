@@ -45,6 +45,7 @@ import {
 } from '../identity-sync/identity-sync.service';
 import { IdentityChangeSource } from '../identity-sync/entities/identity-change-audit.entity';
 import { isAssignmentActive } from '../../common/utils/access-grants.util';
+import { EMAIL_VERIFICATION_EXEMPT_EMPLOYEE_IMPORT } from './email-verification-exemption';
 
 type UploadedAccountProfilePhoto = {
   originalname: string;
@@ -513,12 +514,13 @@ export class UsersService {
     }
 
     if (!user) {
-      // Without an email nobody can sign in, so the password is random and
-      // never shown; the employee sets one after HR adds their real email.
+      // The password is random and never shown or stored in plain text. HR
+      // gives the employee a temporary password by downloading the import's
+      // sign-in sheet, which replaces this one (see
+      // EmployeeImportSignInSheetService). Employees without an email cannot
+      // sign in until HR adds it.
       const hashedPassword = await hashPassword(
-        realEmail
-          ? this.resolveEmployeeInitialPassword()
-          : randomBytes(24).toString('base64url'),
+        randomBytes(24).toString('base64url'),
       );
       user = await repository.save(
         repository.create({
@@ -531,6 +533,8 @@ export class UsersService {
           status: 'active',
           user_type: 'COMPANY_USER',
           is_email_verified: false,
+          email_verification_exempt_reason:
+            EMAIL_VERIFICATION_EXEMPT_EMPLOYEE_IMPORT,
           must_set_password: true,
           activated_at: new Date(),
           account_provisioning_status: 'active',
@@ -569,6 +573,26 @@ export class UsersService {
       action,
       ...(input.employeeNumber !== undefined ? { previousUserNumber } : {}),
     };
+  }
+
+  /**
+   * An employee import created this account, and its holder has just proved
+   * control of the email by completing a password reset from the emailed
+   * link: they may sign in without the verification email the import never
+   * sent. Other accounts are left unchanged.
+   */
+  async exemptImportedAccountFromEmailVerification(
+    userId: number,
+  ): Promise<boolean> {
+    const result: unknown = await this.userRepository.query(
+      `UPDATE users SET email_verification_exempt_reason = $2
+        WHERE id = $1
+          AND email_verification_exempt_reason IS NULL
+          AND EXISTS (SELECT 1 FROM employee_import_rows r WHERE r.created_user_id = users.id)`,
+      [userId, EMAIL_VERIFICATION_EXEMPT_EMPLOYEE_IMPORT],
+    );
+    // pg returns [rows, affectedCount] for UPDATE through TypeORM.
+    return Array.isArray(result) && Number(result[1]) > 0;
   }
 
   async hasPendingImportedPasswordChange(
@@ -729,6 +753,7 @@ export class UsersService {
         'last_login_at',
         'last_login_ip',
         'is_email_verified',
+        'email_verification_exempt_reason',
         'must_set_password',
         'is_two_factor_enabled',
         'two_factor_setup_required',
@@ -1360,7 +1385,13 @@ export class UsersService {
         .set({
           password: hashedPassword,
           must_set_password: false,
-          auth_token_invalid_before: new Date(),
+          // Tokens carry whole-second iat. A cutoff of "now" would also reject
+          // the tokens issued right after this change (same second), signing
+          // the user out. Old tokens stay rejected by the version bump below
+          // and the session revocation.
+          auth_token_invalid_before: new Date(
+            Math.floor(Date.now() / 1000) * 1000 - 1,
+          ),
           auth_token_version: () => '"auth_token_version" + 1',
         })
         .where('id = :userId', {

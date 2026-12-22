@@ -425,6 +425,87 @@ describe('AuthService', () => {
     expect(result.user.dashboard_type).toBe('employee');
   });
 
+  describe('first sign-in of imported employees', () => {
+    const companyContext = {
+      companyId: 12,
+      companyName: 'Acme HR',
+      companySlug: 'acme-hr',
+      membershipId: 54,
+      employeeId: 91,
+      employeeNo: '00091',
+      isDefault: true,
+      modules: { roles: true, permissions: true },
+      roles: ['EMPLOYEE'],
+      permissions: ['data_scope:self'],
+    };
+    const unverifiedUser = (overrides: Record<string, unknown>) =>
+      ({
+        id: 19,
+        email: 'employee@example.com',
+        first_name: 'Grace',
+        last_name: 'Mrema',
+        status: 'active',
+        user_type: 'COMPANY_USER',
+        is_email_verified: false,
+        email_verification_exempt_reason: null,
+        must_set_password: true,
+        is_two_factor_enabled: false,
+        two_factor_setup_required: false,
+        ...overrides,
+      }) as never;
+
+    beforeEach(() => {
+      companiesService.listUserCompanies.mockResolvedValue([companyContext]);
+      companiesService.setActiveMembership.mockResolvedValue({
+        ...companyContext,
+        status: 'active',
+      });
+      twoFaService.getTwoFactorStatus.mockResolvedValue({
+        enabled: false,
+        setupRequired: false,
+        fullyConfigured: false,
+      });
+    });
+
+    it('signs an imported employee in with the temporary password and requires a new password, without email verification', async () => {
+      jest.spyOn(service, 'validateUser').mockResolvedValue(
+        unverifiedUser({
+          email_verification_exempt_reason: 'EMPLOYEE_IMPORT',
+        }),
+      );
+
+      const result = (await service.login(
+        { email: 'employee@example.com', password: 'Tmp#Pass9word' },
+        { ipAddress: '197.250.10.22', userAgent: null, requestId: null },
+      )) as Record<string, unknown> & { user: Record<string, unknown> };
+
+      expect(result.requiresEmailVerification).toBeUndefined();
+      expect(result.access_token).toBe('access-token');
+      expect(result.requiresPasswordChange).toBe(true);
+      expect(result.user.requiresPasswordChange).toBe(true);
+      expect(result.message).toBe(
+        'You must change your temporary password before continuing.',
+      );
+    });
+
+    it('still requires email verification for an unverified account that the import did not create', async () => {
+      jest.spyOn(service, 'validateUser').mockResolvedValue(unverifiedUser({}));
+
+      const result = (await service.login(
+        { email: 'employee@example.com', password: 'Tmp#Pass9word' },
+        { ipAddress: '197.250.10.22', userAgent: null, requestId: null },
+      )) as Record<string, unknown>;
+
+      expect(result).toEqual({
+        requiresEmailVerification: true,
+        message: 'Please verify your email address before continuing.',
+        userId: 19,
+        email: 'employee@example.com',
+      });
+      expect(usersService.updateLastLogin).not.toHaveBeenCalled();
+    });
+  });
+
   it('requires a 2FA challenge when the user has fully configured 2FA', async () => {
     jest.spyOn(service, 'validateUser').mockResolvedValue({
       id: 9,
