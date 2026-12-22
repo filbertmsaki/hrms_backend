@@ -40,6 +40,7 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { PermissionsGuard } from '../src/common/guards/permissions.guard';
 import { TenantGuard } from '../src/common/guards/tenant.guard';
+import { EmployeeAccountAccessService } from '../src/modules/hr/employees/employee-account-access.service';
 import { EmployeesController } from '../src/modules/hr/employees/employees.controller';
 import { EmploymentClassificationReportService } from '../src/modules/hr/employees/employment-classification-report.service';
 import { EmployeeImportService } from '../src/modules/hr/employees/import/employee-import.service';
@@ -142,6 +143,7 @@ describe('Employee Import Endpoints (e2e)', () => {
       controllers: [EmployeesController],
       providers: [
         { provide: EmployeesService, useValue: {} },
+        { provide: EmployeeAccountAccessService, useValue: {} },
         { provide: EmployeeAssignmentService, useValue: {} },
         { provide: EmployeeImportService, useValue: employeeImportService },
         { provide: EmployeeImportSignInSheetService, useValue: {} },

@@ -541,7 +541,7 @@ describe('Auth sessions (e2e, real Postgres)', () => {
       .set('Authorization', bearer)
       .expect(403);
     await grant('company_users:manage');
-    await grant('security_events:read');
+    await grant('security_events:read', 'company');
     const { body: own } = await request(server)
       .get('/api/auth/session-policy')
       .set('Authorization', bearer)
@@ -589,14 +589,14 @@ describe('Auth sessions (e2e, real Postgres)', () => {
     );
   });
 
-  async function grant(name: string) {
+  async function grant(name: string, scope: 'company' | null = null) {
     await dataSource.query(
       'INSERT INTO permissions (name,display_name) VALUES ($1,$1) ON CONFLICT (name) DO NOTHING',
       [name],
     );
     await dataSource.query(
-      'INSERT INTO company_user_permissions (company_user_id,permission_id) SELECT $1,id FROM permissions WHERE name=$2 ON CONFLICT DO NOTHING',
-      [companyUserId, name],
+      'INSERT INTO company_user_permissions (company_user_id,permission_id,scope_type) SELECT $1,id,$3 FROM permissions WHERE name=$2 ON CONFLICT DO NOTHING',
+      [companyUserId, name, scope],
     );
   }
 

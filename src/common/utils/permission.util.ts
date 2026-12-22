@@ -64,10 +64,11 @@ export function permissionNotBlockedSql(
         .map((operation) => `'${operation}'`)
         .join(', ')})`,
   );
+  // Parentheses let TypeORM recognize and quote the outer alias before the newline.
   return `NOT EXISTS (
     SELECT 1 FROM company_user_permission_denies deny
     JOIN permissions blocked_permission ON blocked_permission.id = deny.permission_id
-    WHERE deny.company_user_id = ${memberId}
+    WHERE deny.company_user_id = (${memberId})
       AND (deny.expires_at IS NULL OR deny.expires_at > CURRENT_TIMESTAMP)
       AND (CASE ${implications.join(' ')} ELSE blocked_permission.name = ${permission} END)
   )`;
