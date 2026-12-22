@@ -30,6 +30,7 @@ import {
   ApiUpdateOperation,
 } from '../../../../docs/swagger-decorators';
 import { AssignAccessOrganizationEmployeesDto } from '../dto/assign-access-organization-employees.dto';
+import { OrganizationEmployeeQueryDto } from '../dto/organization-employee-query.dto';
 import { CreateAccessOrganizationDto } from '../dto/create-access-organization.dto';
 import { SyncAccessOrganizationDto } from '../dto/sync-access-organization.dto';
 import { UpdateAccessOrganizationDto } from '../dto/update-access-organization.dto';
@@ -200,10 +201,12 @@ export class AccessOrganizationsController {
   listEmployees(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @Query() query: OrganizationEmployeeQueryDto,
   ) {
     return this.accessOrganizationsService.listEmployees(
       req.user.companyId!,
       id,
+      query,
     );
   }
 
