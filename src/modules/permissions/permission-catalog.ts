@@ -2793,6 +2793,12 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
       'Allow viewing payroll components, structures, calendars, and statutory rules',
   },
   {
+    name: 'payroll:setup-approve',
+    displayName: 'Approve payroll setup changes',
+    description:
+      'Approve payroll setup changes across the company, including changes you prepared or submitted',
+  },
+  {
     name: 'payroll:statutory-approve',
     displayName: 'Approve statutory payroll rules',
     description:

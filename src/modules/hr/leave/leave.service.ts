@@ -175,6 +175,7 @@ import { AttendanceProcessingJobStatusEnum } from '../attendance/processing/enum
 import { AttendanceHoliday } from '../attendance/holidays/entities/holiday.entity';
 import { AttendanceHolidayTypeEnum } from '../attendance/holidays/enums/attendance-holiday-type.enum';
 import { HolidayGroup } from '../attendance/holidays/entities/holiday-group.entity';
+import { matchCatalog } from './holiday-catalog/holiday-catalog.rules';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   emitLeaveLifecycle,
@@ -1240,6 +1241,8 @@ export class LeaveService {
         item.branchId == null ||
         hasPermission(actor.permissions, 'attendance_holidays:update'),
       import_country_code: item.importCountryCode ?? null,
+      type: item.type,
+      is_provisional: item.isProvisional,
       created_at: item.createdAt,
       updated_at: item.updatedAt,
     };
@@ -4743,14 +4746,24 @@ export class LeaveService {
     }
   }
 
+  /**
+   * Adds reviewed catalog holidays to the shared calendar. The automatic yearly
+   * load calls this without an actor and with its own audit action.
+   */
   async importReviewedHolidays(
     companyId: number,
     dto: ImportReviewedHolidaysDto,
-    actor: AuthenticatedUser,
+    actor: AuthenticatedUser | undefined,
+    auditAction = 'holiday.reviewed_import',
   ) {
     const entries = dto.holidays.map((row) => ({
       name: row.name.trim(),
       date: row.holiday_date,
+      type:
+        row.type === 'RELIGIOUS'
+          ? AttendanceHolidayTypeEnum.RELIGIOUS
+          : AttendanceHolidayTypeEnum.PUBLIC,
+      isProvisional: row.is_provisional === true,
     }));
     const reference = dto.approval_reference.trim();
     if (
@@ -4776,13 +4789,21 @@ export class LeaveService {
           lock: { mode: 'pessimistic_write' },
         });
         const repo = manager.getRepository(AttendanceHoliday);
-        const existing = await repo.findBy({
-          companyId,
-          branchId: IsNull(),
-          date: In(entries.map((row) => row.date)),
+        // Holidays already recorded on the same date are skipped. Moved
+        // moon-based dates need the whole year's list, so the catalog preview
+        // and the automatic load leave those out before calling this.
+        const existing = await repo.find({
+          select: { id: true, name: true, date: true },
+          where: {
+            companyId,
+            branchId: IsNull(),
+            date: In(entries.map((row) => row.date)),
+          },
         });
-        const existingKeys = new Set(existing.map(key));
-        const created = entries.filter((row) => !existingKeys.has(key(row)));
+        const matches = matchCatalog(entries, existing);
+        const created = entries.filter(
+          (_row, index) => matches[index].status !== 'exists',
+        );
         if (created.length) {
           await repo.save(
             repo.create(
@@ -4792,7 +4813,6 @@ export class LeaveService {
                 holidayGroupId: group.id,
                 branchId: null,
                 isRecurring: false,
-                type: AttendanceHolidayTypeEnum.PUBLIC,
                 isPaid: true,
                 affectsOvertime: false,
                 countsAsWorkingDay: false,
@@ -4803,7 +4823,7 @@ export class LeaveService {
           await this.leaveAuditService.log(
             {
               company_id: companyId,
-              action: 'holiday.reviewed_import',
+              action: auditAction,
               entity_name: 'holiday_group',
               entity_id: group.id,
               actor,
@@ -4820,6 +4840,11 @@ export class LeaveService {
         return {
           added: created.length,
           skipped: entries.length - created.length,
+          holidays: created.map((row) => ({
+            name: row.name,
+            holiday_date: row.date,
+            is_provisional: row.isProvisional,
+          })),
         };
       },
     );
@@ -4898,6 +4923,8 @@ export class LeaveService {
         }
         if (dto.is_recurring !== undefined)
           holiday.isRecurring = dto.is_recurring;
+        if (dto.is_provisional !== undefined)
+          holiday.isProvisional = dto.is_provisional;
         const saved = await this.saveCalendarHoliday(repo, holiday);
         await this.leaveAuditService.log(
           {

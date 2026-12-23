@@ -55,7 +55,11 @@ import { resolveEarningRules } from './payroll-earning-rules';
 import { earningAttendanceMetric } from '../earning-attendance-source';
 import { earningsRounding } from './payroll-period-settings';
 import { lockPayrollLifecycle } from './payroll-change-window';
-import { payrollSelfApprovalAllowed } from './payroll-self-approval';
+import {
+  assertPayrollSetupReviewPermission,
+  hasPayrollSetupApproval,
+  payrollSetupSelfApprovalAllowed,
+} from './payroll-self-approval';
 import {
   assertExpectedVersion,
   cleanText,
@@ -429,7 +433,11 @@ export class SalaryStructuresService {
       can_approve: canApproveStructure(
         actor,
         structure,
-        await payrollSelfApprovalAllowed(this.dataSource.manager, companyId),
+        await payrollSetupSelfApprovalAllowed(
+          this.dataSource.manager,
+          companyId,
+          actor,
+        ),
       ),
       lines: resolved.lines,
       versions,
@@ -731,7 +739,7 @@ export class SalaryStructuresService {
         !canApproveStructure(
           actor,
           structure,
-          await payrollSelfApprovalAllowed(manager, companyId),
+          await payrollSetupSelfApprovalAllowed(manager, companyId, actor),
         )
       )
         throw new ForbiddenException(
@@ -749,6 +757,7 @@ export class SalaryStructuresService {
 
   async reject(actor: AuthenticatedUser, id: number, reason: string) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    assertPayrollSetupReviewPermission(actor, 'payroll:structure-approve');
     return this.dataSource.transaction(async (manager) => {
       const structure = await this.lock(manager, companyId, id);
       if (structure.status !== SalaryStructureStatusEnum.PENDING_APPROVAL)
@@ -1379,8 +1388,8 @@ function assertCompanyApprover(actor: AuthenticatedUser) {
 }
 
 /**
- * The approver needs the permission and, unless the company allows
- * self-approval, must not have created or submitted the version.
+ * The approver needs the permission and, unless allowed to self-approve,
+ * must not have created or submitted the version.
  */
 function canApproveStructure(
   actor: AuthenticatedUser,
@@ -1390,7 +1399,8 @@ function canApproveStructure(
   const membershipId = actor.companyMembershipId;
   return (
     !!membershipId &&
-    hasPermission(actor.permissions, 'payroll:structure-approve') &&
+    (hasPayrollSetupApproval(actor) ||
+      hasPermission(actor.permissions, 'payroll:structure-approve')) &&
     (allowSelfApproval ||
       (membershipId !== structure.createdByCompanyUserId &&
         membershipId !== structure.submittedByCompanyUserId))

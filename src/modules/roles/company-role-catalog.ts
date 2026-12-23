@@ -223,6 +223,7 @@ export const PAYROLL_APPROVE_PERMISSIONS = [
 export const HR_PAYROLL_WORKFLOW_PERMISSIONS = [
   ...PAYROLL_READ_PERMISSIONS,
   'payroll:config',
+  'payroll:setup-approve',
   'payroll:inputs',
   'payroll:periods',
   'payroll:profiles',

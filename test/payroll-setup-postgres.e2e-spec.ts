@@ -2,9 +2,10 @@ import 'reflect-metadata';
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { App } from 'supertest/types';
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
 import { hashPassword } from '../src/common/utils/hash.util';
 import { Company } from '../src/modules/companies/entities/company.entity';
+import { CompanyUserRole } from '../src/modules/companies/entities/company-user-role.entity';
 import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
 import { CompanyUserPermission } from '../src/modules/companies/entities/company-user-permission.entity';
 import { SalaryComponent } from '../src/modules/hr/payroll/entities/salary-component.entity';
@@ -29,6 +30,9 @@ import { EmployeeMovementTypeEnum } from '../src/modules/hr/employee-movements/e
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { provisionPayroll } from '../src/modules/companies/templates/payroll';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
+import { COMPANY_ROLE_SEEDS } from '../src/modules/roles/company-role-catalog';
+import { Role } from '../src/modules/roles/entities/role.entity';
+import { provisionRoleCatalog } from '../src/modules/roles/provision-role-catalog';
 import { User } from '../src/modules/users/entities/user.entity';
 import { createE2eApp } from './helpers/create-e2e-app';
 import {
@@ -67,6 +71,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
   const password = 'PayrollSetup!2026';
   let maker: string;
   let checker: string;
+  let hrAdmin: string;
   let soloHr: string;
   let otherPreparer: string;
 
@@ -86,7 +91,22 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       log: () => undefined,
     });
 
-    const login = async (label: string, permissionNames: string[]) => {
+    const roles = dataSource.getRepository(Role);
+    await provisionRoleCatalog(
+      roles,
+      dataSource.getRepository(Permission),
+      COMPANY_ROLE_SEEDS.filter((role) => role.name === 'HR_ADMIN'),
+      companyId,
+    );
+    const hrAdminRole = await roles.findOneByOrFail({
+      name: 'HR_ADMIN',
+      company_id: companyId,
+    });
+    const login = async (
+      label: string,
+      permissionNames: string[],
+      roleId?: number,
+    ) => {
       const email = `payroll.setup.${label}.${suffix}@example.com`;
       const user = await dataSource.getRepository(User).save({
         user_no: `E2E-PS-${label}-${suffix}`.slice(0, 20),
@@ -108,9 +128,15 @@ describe('Payroll setup (e2e, real Postgres)', () => {
         is_default: true,
       });
       membershipIds.set(label, membership.id);
+      if (roleId) {
+        await dataSource.getRepository(CompanyUserRole).save({
+          company_user_id: membership.id,
+          role_id: roleId,
+        });
+      }
       const permissions = await dataSource
         .getRepository(Permission)
-        .findBy(permissionNames.map((name) => ({ name })));
+        .findBy({ name: In(permissionNames) });
       expect(permissions).toHaveLength(permissionNames.length);
       await dataSource.getRepository(CompanyUserPermission).save(
         permissions.map((permission) => ({
@@ -134,6 +160,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       'payroll:statutory-approve',
       'payroll:structure-approve',
     ]);
+    hrAdmin = await login('hr', [], hrAdminRole.id);
     soloHr = await login('solohr', [
       'payroll:config',
       'payroll:config-read',
@@ -399,10 +426,10 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     });
   });
 
-  it('reviews a new earning independently and starts recurring pay mid-period', async () => {
+  it('lets HR Admin approve its own earning rule and starts recurring pay mid-period', async () => {
     const created = await http()
       .post(api('/components'))
-      .set('Authorization', maker)
+      .set('Authorization', hrAdmin)
       .send({
         effective_from: '2099-02-15',
         code: 'SHIFT_SUPPORT',
@@ -428,8 +455,14 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     const route = api(
       `/components/${created.body.id}/rules/${created.body.pendingRule.id}/approve`,
     );
-    await http().post(route).set('Authorization', maker).expect(403);
-    await http().post(route).set('Authorization', otherPreparer).expect(201);
+    const reviewed = await http()
+      .post(route)
+      .set('Authorization', hrAdmin)
+      .expect(201);
+    expect(reviewed.body).toMatchObject({
+      status: 'APPROVED',
+      reviewedBy: membershipIds.get('hr'),
+    });
     const component = await dataSource
       .getRepository(SalaryComponent)
       .findOneByOrFail({ id: created.body.id });
@@ -488,7 +521,13 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     ]);
   });
 
-  it('requires a separate authorized reviewer to verify and approve statutory versions', async () => {
+  it('requires verification and lets HR Admin approve statutory rules, including its own', async () => {
+    const { body: settings } = await http()
+      .get(api('/settings'))
+      .set('Authorization', hrAdmin)
+      .expect(200);
+    expect(settings.settings.allowSelfApproval).toBe(false);
+
     const list = async () =>
       (
         await http()
@@ -523,21 +562,23 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       .expect(403);
     await http()
       .post(api(`/statutory/versions/${draft.id}/approve`))
-      .set('Authorization', checker)
+      .set('Authorization', hrAdmin)
       .send({ rates_verified: false })
       .expect(400);
     await http()
       .post(api(`/statutory/versions/${draft.id}/approve`))
-      .set('Authorization', checker)
+      .set('Authorization', hrAdmin)
       .send({ rates_verified: true, note: 'Checked against TRA rates' })
       .expect(201);
 
     for (const scheme of schemes) {
       if (scheme.code !== 'PAYE') {
         const id = scheme.versions[0].id;
+        const approver = scheme.code === 'PSSSF' ? hrAdmin : checker;
+        const preparer = scheme.code === 'PSSSF' ? hrAdmin : maker;
         await http()
           .post(api(`/statutory/versions/${id}/submit`))
-          .set('Authorization', scheme.code === 'NSSF' ? soloHr : maker)
+          .set('Authorization', scheme.code === 'NSSF' ? soloHr : preparer)
           .expect(201);
         if (scheme.code === 'NSSF') {
           await http()
@@ -548,7 +589,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
         }
         await http()
           .post(api(`/statutory/versions/${id}/approve`))
-          .set('Authorization', checker)
+          .set('Authorization', approver)
           .send({ rates_verified: true })
           .expect(201);
       }
@@ -666,19 +707,19 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       const mapped = (
         await http()
           .put(api(`/grades/${target}/${id}`))
-          .set('Authorization', soloHr)
+          .set('Authorization', hrAdmin)
           .send({ salary_grade_id: grade.id, effective_from: future, ...extra })
           .expect(200)
       ).body;
       expect(mapped).toMatchObject({ state: 'PENDING', gradeId: grade.id });
       await http()
         .post(api(`/grades/mappings/${mapped.id}/review`))
-        .set('Authorization', soloHr)
+        .set('Authorization', maker)
         .send({ approve: true })
         .expect(403);
       await http()
         .post(api(`/grades/mappings/${mapped.id}/review`))
-        .set('Authorization', checker)
+        .set('Authorization', hrAdmin)
         .send({ approve: true })
         .expect(201);
     }
@@ -802,13 +843,13 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       );
       const proposal = await http()
         .put(api(`/grades/${grade.id}`))
-        .set('Authorization', maker)
+        .set('Authorization', hrAdmin)
         .send(nextScale)
         .expect(200);
       const review = (acknowledge_impact: boolean) =>
         http()
           .post(api(`/grades/versions/${proposal.body.id}/review`))
-          .set('Authorization', checker)
+          .set('Authorization', hrAdmin)
           .send({ approve: true, acknowledge_impact });
       await review(false).expect(409);
       await review(true).expect(201);
@@ -827,7 +868,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     }
   });
 
-  it('requires an independent approver and previews the effective structure version', async () => {
+  it('lets HR Admin approve its own structure and previews the effective version', async () => {
     const structures = (
       await http()
         .get(api('/salary-structures'))
@@ -883,7 +924,7 @@ describe('Payroll setup (e2e, real Postgres)', () => {
     const midyear = `${targetDate.slice(0, 4)}-07-01`;
     const next = await http()
       .post(api(`/salary-structures/${str003.id}/versions`))
-      .set('Authorization', maker)
+      .set('Authorization', hrAdmin)
       .send({ effective_from: midyear, change_reason: 'Mid-year review' })
       .expect(201);
     const draft = await http()
@@ -900,11 +941,16 @@ describe('Payroll setup (e2e, real Postgres)', () => {
 
     await http()
       .post(api(`/salary-structures/${next.body.id}/submit`))
-      .set('Authorization', maker)
+      .set('Authorization', hrAdmin)
       .expect(201);
+    const pendingAsHrAdmin = await http()
+      .get(api(`/salary-structures/${next.body.id}`))
+      .set('Authorization', hrAdmin)
+      .expect(200);
+    expect(pendingAsHrAdmin.body.can_approve).toBe(true);
     await http()
       .post(api(`/salary-structures/${next.body.id}/approve`))
-      .set('Authorization', checker)
+      .set('Authorization', hrAdmin)
       .expect(201);
     const dated = await http()
       .get(api(`/salary-structures/${str003.id}/preview`))

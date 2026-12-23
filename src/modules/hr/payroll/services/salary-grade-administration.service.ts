@@ -30,7 +30,10 @@ import {
 } from '../payroll.enums';
 import { PayrollAuditService } from './payroll-audit.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
-import { payrollSelfApprovalAllowed } from './payroll-self-approval';
+import {
+  assertPayrollSetupReviewPermission,
+  payrollSetupSelfApprovalAllowed,
+} from './payroll-self-approval';
 import {
   GradeBand,
   GradeCatalog,
@@ -461,6 +464,7 @@ export class SalaryGradeAdministrationService {
     dto: ReviewGradeChangeDto,
   ) {
     const companyId = this.access.ensureActorCompanyId(actor);
+    assertPayrollSetupReviewPermission(actor, 'payroll:structure-approve');
     return this.db.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, companyId);
       const [revision] = await manager.query<GradeRevision[]>(
@@ -472,7 +476,7 @@ export class SalaryGradeAdministrationService {
         actor,
         revision,
         dto,
-        await payrollSelfApprovalAllowed(manager, companyId),
+        await payrollSetupSelfApprovalAllowed(manager, companyId, actor),
       );
       if (dto.approve) {
         this.assertEffectiveDate(revision.effectiveFrom);
@@ -519,6 +523,7 @@ export class SalaryGradeAdministrationService {
     dto: ReviewGradeChangeDto,
   ) {
     const companyId = this.access.ensureActorCompanyId(actor);
+    assertPayrollSetupReviewPermission(actor, 'payroll:structure-approve');
     return this.db.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, companyId);
       const [mapping] = await manager.query<GradeMapping[]>(
@@ -530,7 +535,7 @@ export class SalaryGradeAdministrationService {
         actor,
         mapping,
         dto,
-        await payrollSelfApprovalAllowed(manager, companyId),
+        await payrollSetupSelfApprovalAllowed(manager, companyId, actor),
       );
       if (dto.approve) {
         this.assertEffectiveDate(mapping.effectiveFrom);

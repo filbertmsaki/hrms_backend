@@ -41,7 +41,10 @@ import {
   usesBranchPayrollJurisdiction,
 } from './payroll-paye-jurisdiction';
 import { lockPayrollLifecycle } from './payroll-change-window';
-import { payrollSelfApprovalAllowed } from './payroll-self-approval';
+import {
+  assertPayrollSetupReviewPermission,
+  payrollSetupSelfApprovalAllowed,
+} from './payroll-self-approval';
 import { countPayrollEmployerHeadcount } from './payroll-employer-headcount';
 import { createZanzibarContributionDrafts } from './zanzibar-contribution-drafts';
 import {
@@ -582,6 +585,7 @@ export class StatutoryConfigurationService {
     dto: ApproveStatutoryVersionDto,
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    assertPayrollSetupReviewPermission(actor, 'payroll:statutory-approve');
     return this.dataSource.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, companyId);
       const version = await this.lockVersion(manager, companyId, versionId);
@@ -593,9 +597,9 @@ export class StatutoryConfigurationService {
       const approverId = actor.companyMembershipId;
       if (
         !approverId ||
-        (!(await payrollSelfApprovalAllowed(manager, companyId)) &&
-          (approverId === version.createdByCompanyUserId ||
-            approverId === version.submittedByCompanyUserId))
+        ((approverId === version.createdByCompanyUserId ||
+          approverId === version.submittedByCompanyUserId) &&
+          !(await payrollSetupSelfApprovalAllowed(manager, companyId, actor)))
       )
         throw new ForbiddenException(
           'A separate reviewer must approve the statutory rules.',
@@ -706,6 +710,7 @@ export class StatutoryConfigurationService {
     reason: string,
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    assertPayrollSetupReviewPermission(actor, 'payroll:statutory-approve');
     return this.dataSource.transaction(async (manager) => {
       const version = await this.lockVersion(manager, companyId, versionId);
       if (version.status !== StatutoryVersionStatusEnum.PENDING_APPROVAL)

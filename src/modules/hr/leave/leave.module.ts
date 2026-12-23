@@ -37,6 +37,9 @@ import { AttendanceHoliday } from '../attendance/holidays/entities/holiday.entit
 import { HolidayGroup } from '../attendance/holidays/entities/holiday-group.entity';
 import { LeaveController } from './leave.controller';
 import { LeaveService } from './leave.service';
+import { HolidayCatalogService } from './holiday-catalog/holiday-catalog.service';
+import { HolidayAutoLoadService } from './holiday-catalog/holiday-auto-load.service';
+import { HolidayAutoLoadSetting } from './holiday-catalog/holiday-auto-load-setting.entity';
 import { LeaveManagementRulesController } from './leave-management-rules.controller';
 import { LeaveManagementRuleService } from './services/leave-management-rule.service';
 import { LeaveCarryForwardController } from './leave-carry-forward.controller';
@@ -147,6 +150,7 @@ import { LeaveExitHistoryService } from './services/leave-exit-history.service';
       AttendanceRecalculationJob,
       AttendanceHoliday,
       HolidayGroup,
+      HolidayAutoLoadSetting,
       LeaveRolloverRun,
       LeaveRolloverLine,
       LeaveStatutoryRuleSet,
@@ -179,6 +183,8 @@ import { LeaveExitHistoryService } from './services/leave-exit-history.service';
   ],
   providers: [
     LeaveService,
+    HolidayCatalogService,
+    HolidayAutoLoadService,
     LeaveVerificationService,
     LeaveEvidenceCronService,
     LeaveReturnReminderService,
