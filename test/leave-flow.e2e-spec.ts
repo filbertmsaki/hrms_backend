@@ -39,6 +39,8 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import { HolidayAutoLoadService } from '../src/modules/hr/leave/holiday-catalog/holiday-auto-load.service';
+import { HolidayCatalogService } from '../src/modules/hr/leave/holiday-catalog/holiday-catalog.service';
 import { LeaveController } from '../src/modules/hr/leave/leave.controller';
 import { LeaveService } from '../src/modules/hr/leave/leave.service';
 import { LeaveImportService } from '../src/modules/hr/leave/services/leave-import.service';
@@ -396,6 +398,8 @@ describe('Leave Flow (e2e)', () => {
           provide: LeaveImportService,
           useValue: leaveImportService,
         },
+        { provide: HolidayCatalogService, useValue: {} },
+        { provide: HolidayAutoLoadService, useValue: {} },
         {
           provide: LeaveBalanceImportService,
           useValue: {
