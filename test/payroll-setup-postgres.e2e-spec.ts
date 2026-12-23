@@ -537,7 +537,17 @@ describe('Payroll setup (e2e, real Postgres)', () => {
       ).body as Scheme[];
     const schemes = await list();
     expect(schemes.map((scheme) => scheme.code).sort()).toEqual(
-      ['HESLB', 'NHIF', 'NSSF', 'PAYE', 'PSSSF', 'SDL', 'WCF'].sort(),
+      [
+        'HESLB',
+        'NHIF',
+        'NSSF',
+        'PAYE',
+        'PAYE_NONRES',
+        'PAYE_SECONDARY',
+        'PSSSF',
+        'SDL',
+        'WCF',
+      ].sort(),
     );
     const paye = schemes.find((scheme) => scheme.code === 'PAYE')!;
     const draft = paye.versions[0];
