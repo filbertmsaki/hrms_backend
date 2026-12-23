@@ -21,7 +21,11 @@ import {
   StatutoryConfigurationService,
 } from './statutory-configuration.service';
 
-const actor = { companyId: 9, companyMembershipId: 19 } as AuthenticatedUser;
+const actor = {
+  companyId: 9,
+  companyMembershipId: 19,
+  permissions: ['payroll:statutory-approve'],
+} as AuthenticatedUser;
 const validBands = [
   {
     sequence: 1,
