@@ -35,6 +35,7 @@ import {
   isLeaveBalanceVisibleForEmployee,
 } from '../utils/leave-balance-rules.util';
 import { isPolicyEffectiveOn } from '../utils/leave-policy-version.util';
+import { allocatedDatesInYear } from '../utils/leave-period-allocation.util';
 import { carryForwardDaysFor } from '../utils/leave-policy-calculations.util';
 import {
   LeaveCycle,
@@ -856,44 +857,84 @@ export class LeaveBalanceService {
   }
 
   private async summarizeLeaveUsage(
-    employeeId: number,
+    companyId: number,
+    employee: EmployeeScope,
     leaveTypeId: number,
     fiscalYear: string,
     manager?: EntityManager,
     cycle?: LeaveCycle,
+    policyId?: number,
   ): Promise<{ usedDays: number; pendingDays: number }> {
     const { startDate, endDate } =
       cycle ?? this.getFiscalYearBounds(fiscalYear);
     const requests = await this.getLeaveRequestRepository(manager).find({
       where: {
-        employee_id: employeeId,
+        employee_id: employee.id,
         leave_type_id: leaveTypeId,
+        status: In([
+          LeaveStatusEnum.APPROVED,
+          LeaveStatusEnum.PENDING_DEPARTMENT_MANAGER,
+          LeaveStatusEnum.PENDING_HR,
+          LeaveStatusEnum.IN_REVIEW,
+        ]),
       },
       select: [
         'status',
         'total_days',
         'start_date',
         'end_date',
+        'requested_minutes',
         'calculation_snapshot',
       ],
     });
 
+    const earlierPolicyIds = [
+      ...new Set(
+        requests.flatMap((request) => {
+          const snapshot = request.calculation_snapshot;
+          const id = snapshot?.policy_id;
+          return !snapshot?.balance_year_by_date &&
+            typeof id === 'number' &&
+            id !== policyId
+            ? [id]
+            : [];
+        }),
+      ),
+    ];
+    const previousCycles = new Map(
+      earlierPolicyIds.length
+        ? (
+            await this.getLeavePolicyRepository(manager).find({
+              where: { company_id: companyId, id: In(earlierPolicyIds) },
+            })
+          ).map((policy) => [
+            policy.id,
+            this.cycleForLabel(policy, fiscalYear, employee),
+          ])
+        : [],
+    );
+
     let usedDays = 0;
     let pendingDays = 0;
-
     for (const request of requests) {
-      const overlapStart =
-        request.start_date > startDate ? request.start_date : startDate;
-      const overlapEnd =
-        request.end_date < endDate ? request.end_date : endDate;
-      if (overlapStart > overlapEnd) {
-        continue;
-      }
-
+      const snapshot = request.calculation_snapshot;
+      const dates = allocatedDatesInYear(snapshot, fiscalYear);
+      const requestCycle =
+        snapshot?.policy_id === null
+          ? this.getFiscalYearBounds(fiscalYear)
+          : (previousCycles.get(Number(snapshot?.policy_id)) ?? {
+              startDate,
+              endDate,
+            });
       const totalDays = this.getRequestDaysWithinRange(
-        request,
-        overlapStart,
-        overlapEnd,
+        dates
+          ? {
+              ...request,
+              calculation_snapshot: { ...snapshot, included_dates: dates },
+            }
+          : request,
+        dates ? request.start_date : requestCycle.startDate,
+        dates ? request.end_date : requestCycle.endDate,
       );
       if (request.status === LeaveStatusEnum.APPROVED) {
         usedDays += totalDays;
@@ -1260,11 +1301,13 @@ export class LeaveBalanceService {
       employee,
     );
     const usage = await this.summarizeLeaveUsage(
-      employee.id,
+      companyId,
+      employee,
       leaveTypeId,
       normalizedFiscalYear,
       manager,
       cycle,
+      assignment?.policy.id,
     );
     const attendanceDeductionDays = await this.calculateAttendanceDeductionDays(
       companyId,

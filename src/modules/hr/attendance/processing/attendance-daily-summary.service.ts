@@ -4319,6 +4319,9 @@ export class AttendanceDailySummaryService {
     fiscalYear: string,
     reason: string,
   ): Promise<void> {
+    // The balance refresh recomputes accrual, so it needs every field the
+    // leave engine reads. Without hire_date it accrues from the leave-year
+    // start, crediting mid-year hires a full year of leave.
     const employee = await this.employeeRepository.findOne({
       where: { id: employeeId },
       select: {
@@ -4326,6 +4329,16 @@ export class AttendanceDailySummaryService {
         primary_branch_id: true,
         primary_department_id: true,
         primary_position_id: true,
+        grade_id: true,
+        employment_type: true,
+        confirmation_status: true,
+        hire_date: true,
+        exit_date: true,
+        probation_start_date: true,
+        probation_end_date: true,
+        confirmation_due_date: true,
+        confirmation_date: true,
+        gender: true,
       },
     });
 

@@ -31,6 +31,7 @@ import { LeaveType } from './leave-type.entity';
 @Index('IDX_leave_request_type', ['leave_type_id'])
 @Index('IDX_leave_request_status', ['status'])
 @Index('IDX_leave_request_period', ['start_date', 'end_date'])
+@Index('IDX_leave_request_policy_usage', { synchronize: false })
 export class LeaveRequest {
   @PrimaryGeneratedColumn()
   id: number;

@@ -658,28 +658,56 @@ export class LeaveService {
    */
   private async balanceYearMapper(
     companyId: number,
-    employeeId: number,
+    employee: Employee,
     leaveTypeId: number,
     manager?: EntityManager,
+    request?: LeaveRequest,
   ): Promise<(date: string) => string> {
-    const calendar = (date: string) => String(date).slice(0, 4);
-    const employee = await (
-      manager?.getRepository(Employee) ?? this.employeeRepository
-    ).findOne({ where: { id: employeeId, company_id: companyId } });
-    if (!employee) return calendar;
+    const allocatedYears = request?.calculation_snapshot
+      ?.balance_year_by_date as Record<string, string> | undefined;
+    if (allocatedYears)
+      return (date) => allocatedYears[date] ?? date.slice(0, 4);
     const { accrual } = await this.resolvePolicyContext(
       companyId,
       employee,
       leaveTypeId,
       manager,
+      request?.calculation_snapshot,
     );
-    if (isCalendarLeaveYear(accrual, employee.hire_date)) return calendar;
+    return this.yearMapper(accrual, employee);
+  }
+
+  private yearMapper(accrual: AccrualConfig | null, employee: Employee) {
+    if (isCalendarLeaveYear(accrual, employee.hire_date)) {
+      return (date: string) => date.slice(0, 4);
+    }
     return (date: string) =>
       this.leaveBalanceService.cycleForDate(
         accrual,
-        String(date).slice(0, 10),
+        date.slice(0, 10),
         employee,
       ).label;
+  }
+
+  private preserveBalanceYears(
+    snapshot: Record<string, unknown> | null,
+    yearOf: (date: string) => string,
+  ) {
+    if (
+      snapshot?.balance_year_by_date ||
+      !Array.isArray(snapshot?.included_dates)
+    ) {
+      return snapshot;
+    }
+    const dates = snapshot.included_dates.filter(
+      (date): date is string => typeof date === 'string',
+    );
+    return {
+      ...snapshot,
+      balance_year_by_date: Object.fromEntries(
+        dates.map((date) => [date, yearOf(date)]),
+      ),
+    };
   }
 
   /**
@@ -705,7 +733,7 @@ export class LeaveService {
     ) => {
       const yearOf = await this.balanceYearMapper(
         companyId,
-        employee.id,
+        employee,
         leaveTypeId,
         manager,
       );
@@ -901,19 +929,11 @@ export class LeaveService {
     leaveRequest: LeaveRequest,
     result: ReturnType<LeaveService['assertMinimumNotice']>,
     actor: AuthenticatedUser,
-    manager?: EntityManager,
+    manager: EntityManager,
   ): Promise<void> {
     // Nothing to write when no override is needed and none was stamped.
     if (!result.overridden && !leaveRequest.notice_overridden_at) return;
-    const columns = this.noticeOverrideColumns(result, actor);
-    const repository = manager
-      ? manager.getRepository(LeaveRequest)
-      : this.leaveRequestRepository;
-    await repository.update(
-      { id: leaveRequest.id, company_id: companyId },
-      columns,
-    );
-    Object.assign(leaveRequest, columns);
+    Object.assign(leaveRequest, this.noticeOverrideColumns(result, actor));
     if (!result.overridden) return;
     await this.auditNoticeOverride(
       companyId,
@@ -1338,6 +1358,7 @@ export class LeaveService {
     companyId: number;
     employee: Employee;
     policy: LeavePolicy | null;
+    accrual?: AccrualConfig | null;
     durationType: LeaveDurationTypeEnum;
     startDate: string;
     endDate: string;
@@ -1396,6 +1417,10 @@ export class LeaveService {
       startTime: params.startTime ?? undefined,
       endTime: params.endTime ?? undefined,
       sandwichRule,
+      balanceYearForDate:
+        params.accrual !== undefined
+          ? this.yearMapper(params.accrual, params.employee)
+          : undefined,
     });
   }
 
@@ -1458,13 +1483,42 @@ export class LeaveService {
     employee: Employee,
     leaveTypeId: number,
     manager?: EntityManager,
+    snapshot?: Record<string, unknown> | null,
   ): Promise<PolicyContext> {
-    const selected = await this.leaveBalanceService.resolvePolicyAssignment(
-      companyId,
-      employee,
-      leaveTypeId,
-      manager,
-    );
+    let selected: Awaited<
+      ReturnType<LeaveBalanceService['resolvePolicyAssignment']>
+    >;
+    if (typeof snapshot?.policy_id === 'number') {
+      const policy = await (
+        manager?.getRepository(LeavePolicy) ?? this.leavePolicyRepository
+      ).findOne({
+        where: { id: snapshot.policy_id, company_id: companyId },
+        relations: { leave_types: true },
+      });
+      const policyType = policy?.leave_types.find(
+        (type) => type.leave_type_id === leaveTypeId,
+      );
+      selected =
+        policy && policyType
+          ? {
+              policy,
+              policyType,
+              annualQuotaDays: this.leaveBalanceService.toNumber(
+                policyType.annual_quota_days,
+              ),
+            }
+          : null;
+    } else {
+      selected =
+        snapshot?.policy_id === null
+          ? null
+          : await this.leaveBalanceService.resolvePolicyAssignment(
+              companyId,
+              employee,
+              leaveTypeId,
+              manager,
+            );
+    }
 
     if (!selected) {
       return {
@@ -1545,6 +1599,17 @@ export class LeaveService {
     await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
       `leave-submit:${companyId}:${leaveRequest.employee_id}`,
     ]);
+    const currentPolicy = await this.resolvePolicyContext(
+      companyId,
+      employee,
+      leaveRequest.leave_type_id,
+      manager,
+    );
+    if (currentPolicy.policy?.id !== policyContext.policy?.id) {
+      throw new ConflictException(
+        'The leave policy changed while submitting. Please submit the request again.',
+      );
+    }
     await this.validateNoOverlap(
       companyId,
       leaveRequest.employee_id,
@@ -1593,8 +1658,10 @@ export class LeaveService {
     );
     const yearOf = await this.balanceYearMapper(
       companyId,
-      leaveRequest.employee_id,
+      employee,
       leaveRequest.leave_type_id,
+      manager,
+      leaveRequest,
     );
     const balanceYears = Array.isArray(
       (leaveRequest.calculation_snapshot as { included_dates?: unknown } | null)
@@ -1791,6 +1858,7 @@ export class LeaveService {
       min_service_months: entity.min_service_months,
       allow_during_probation: entity.allow_during_probation,
       allow_negative_balance: entity.allow_negative_balance,
+      day_counting_method: entity.day_counting_method,
       weekly_off_treatment: entity.weekly_off_treatment,
       holiday_treatment: entity.holiday_treatment,
       allow_half_day: entity.allow_half_day,
@@ -2826,6 +2894,7 @@ export class LeaveService {
     await this.validatePolicyReferences(companyId, dto);
 
     const created = await this.dataSource.transaction(async (manager) => {
+      await this.lockPolicyChanges(manager, companyId);
       const repository = manager.getRepository(LeavePolicy);
       const policy = await repository.save(
         repository.create({
@@ -2851,6 +2920,7 @@ export class LeaveService {
           min_service_months: dto.min_service_months ?? 0,
           allow_during_probation: dto.allow_during_probation ?? true,
           allow_negative_balance: dto.allow_negative_balance ?? false,
+          day_counting_method: dto.day_counting_method ?? null,
           weekly_off_treatment:
             dto.weekly_off_treatment ?? LeaveDayTreatmentEnum.EMPLOYEE_SCHEDULE,
           holiday_treatment:
@@ -2915,19 +2985,12 @@ export class LeaveService {
         dto.leave_types,
       );
 
-      return repository.findOneOrFail({
+      const created = await repository.findOneOrFail({
         where: { id: policy.id },
         relations: { leave_types: true },
       });
-    });
-
-    await this.leaveAuditService.log({
-      company_id: companyId,
-      action: 'leave_policy.created',
-      entity_name: 'leave_policy',
-      entity_id: created.id,
-      actor,
-      payload: this.mapLeavePolicy(created),
+      await this.auditPolicyChange(manager, actor, 'created', null, created);
+      return created;
     });
 
     return this.mapLeavePolicy(created);
@@ -3062,6 +3125,9 @@ export class LeaveService {
     if (dto.allow_negative_balance !== undefined) {
       policy.allow_negative_balance = dto.allow_negative_balance;
     }
+    if (dto.day_counting_method != null) {
+      policy.day_counting_method = dto.day_counting_method;
+    }
     if (dto.weekly_off_treatment !== undefined) {
       policy.weekly_off_treatment = dto.weekly_off_treatment;
     }
@@ -3148,30 +3214,32 @@ export class LeaveService {
     actor: AuthenticatedUser,
   ) {
     await this.validatePolicyReferences(companyId, dto);
-    const existing = await this.findPolicyVersionOrFail(companyId, policyId);
-    if (['superseded', 'archived'].includes(existing.lifecycle_status)) {
-      throw new BadRequestException(
-        'Historical policy versions cannot be edited. Revise the current version instead.',
-      );
-    }
-    // Changing an approved policy creates a new version instead of
-    // rewriting the one past calculations used.
-    if (
-      existing.lifecycle_status === 'active' &&
-      this.isVersionedPolicyChange(dto)
-    ) {
-      return this.revisePolicy(companyId, policyId, dto, actor);
-    }
-
-    const updated = await this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction(async (manager) => {
+      await this.lockPolicyChanges(manager, companyId);
       const repository = manager.getRepository(LeavePolicy);
-      const policy = await repository.findOne({
-        where: { id: policyId, company_id: companyId },
-      });
-      if (!policy) {
-        throw new NotFoundException('Leave policy not found');
+      const existing = await this.findPolicyVersionOrFail(
+        companyId,
+        policyId,
+        manager,
+      );
+      if (['superseded', 'archived'].includes(existing.lifecycle_status)) {
+        throw new BadRequestException(
+          'Historical policy versions cannot be edited. Revise the current version instead.',
+        );
+      }
+      if (
+        existing.lifecycle_status === 'active' &&
+        (dto.leave_types ||
+          dto.effective_from ||
+          VERSIONED_POLICY_FIELDS.some((field) => dto[field] !== undefined))
+      ) {
+        return this.mapLeavePolicy(
+          await this.revisePolicyRecord(manager, existing, dto, actor),
+        );
       }
 
+      // Load the edited row without its cascading leave-type relation.
+      const policy = repository.create({ ...existing, leave_types: undefined });
       this.applyPolicyDto(policy, dto);
       if (dto.change_reason !== undefined) {
         policy.change_reason = dto.change_reason?.trim() || null;
@@ -3182,7 +3250,6 @@ export class LeaveService {
       ) {
         policy.effective_from = dto.effective_from?.slice(0, 10) ?? null;
       }
-      // Editing a submitted version sends it back to draft.
       if (policy.lifecycle_status === 'pending_approval') {
         policy.lifecycle_status = 'draft';
       }
@@ -3196,41 +3263,73 @@ export class LeaveService {
           dto.leave_types,
         );
       }
-
-      return repository.findOneOrFail({
-        where: { id: policy.id },
-        relations: { leave_types: true },
-      });
+      const updated = await this.findPolicyVersionOrFail(
+        companyId,
+        policy.id,
+        manager,
+      );
+      await this.auditPolicyChange(
+        manager,
+        actor,
+        'updated',
+        existing,
+        updated,
+      );
+      return this.mapLeavePolicy(updated);
     });
-
-    await this.leaveAuditService.log({
-      company_id: companyId,
-      action: 'leave_policy.updated',
-      entity_name: 'leave_policy',
-      entity_id: updated.id,
-      actor,
-      payload: this.mapLeavePolicy(updated),
-    });
-
-    return this.mapLeavePolicy(updated);
   }
 
-  // ---------------------------------------------------------------------
-  // Policy versions: every change to an approved policy is a new version
-  // row in the same lineage (policy_key). Old versions keep their dates and
-  // stay available for historical calculations and audit.
-  // ---------------------------------------------------------------------
-
-  /** Whether a DTO changes behaviour (not just the on/off switch or notes). */
-  private isVersionedPolicyChange(dto: UpdateLeavePolicyDto): boolean {
-    const nonVersioned = new Set([
-      'status',
-      'change_reason',
-      'save_as_draft',
-      'effective_from',
+  /** Order policy writes and request submissions at the effective cutover. */
+  private async lockPolicyChanges(
+    manager: EntityManager,
+    companyId: number,
+    shared = false,
+  ): Promise<void> {
+    const lock = shared
+      ? 'pg_advisory_xact_lock_shared'
+      : 'pg_advisory_xact_lock';
+    await manager.query(`SELECT ${lock}(hashtext('leave-policy'), $1::int)`, [
+      companyId,
     ]);
-    return Object.entries(dto).some(
-      ([key, value]) => value !== undefined && !nonVersioned.has(key),
+  }
+
+  private async auditPolicyChange(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    action: string,
+    before: LeavePolicy | null,
+    after: LeavePolicy,
+    detail?: Record<string, unknown>,
+  ): Promise<void> {
+    const changes = comparePolicyVersions(before ?? {}, after);
+    for (const field of [
+      'lifecycle_status',
+      'effective_from',
+      'effective_to',
+      'change_reason',
+    ] as const) {
+      const previous = before?.[field] ?? null;
+      if (previous !== after[field]) {
+        changes.push({ field, before: previous, after: after[field] });
+      }
+    }
+    if (!changes.length && !detail) return;
+    await this.leaveAuditService.log(
+      {
+        company_id: after.company_id,
+        action: `leave_policy.${action}`,
+        entity_name: 'leave_policy',
+        entity_id: after.id,
+        actor,
+        payload: {
+          ...detail,
+          actor_email: actor.email,
+          version_no: after.version_no,
+          previous_policy_id: before?.id ?? null,
+          changes,
+        },
+      },
+      manager,
     );
   }
 
@@ -3302,124 +3401,155 @@ export class LeaveService {
     actor: AuthenticatedUser,
   ) {
     await this.validatePolicyReferences(companyId, dto);
-    const draft = await this.dataSource.transaction(async (manager) => {
-      const repository = manager.getRepository(LeavePolicy);
+    return this.dataSource.transaction(async (manager) => {
+      await this.lockPolicyChanges(manager, companyId);
       const source = await this.findPolicyVersionOrFail(
         companyId,
         policyId,
         manager,
       );
-      if (!['active', 'superseded'].includes(source.lifecycle_status)) {
-        throw new BadRequestException(
-          'Only an approved policy version can be revised; edit the draft instead.',
-        );
-      }
-      const open = await repository.findOne({
-        where: {
-          company_id: companyId,
-          policy_key: source.policy_key,
-          lifecycle_status: In(['draft', 'pending_approval']),
-        },
-      });
-      if (open) {
-        throw new ConflictException(
-          `Version ${open.version_no} of this policy is already ${open.lifecycle_status === 'draft' ? 'a draft' : 'awaiting approval'}. Finish or discard it first.`,
-        );
-      }
-      const { max } = (await repository
-        .createQueryBuilder('policy')
-        .select('MAX(policy.version_no)', 'max')
-        .where('policy.company_id = :companyId', { companyId })
-        .andWhere('policy.policy_key = :key', { key: source.policy_key })
-        .getRawOne<{ max: number | string | null }>()) ?? { max: null };
-      const copy = repository.create({
-        company_id: companyId,
-        status: source.status,
-        policy_key: source.policy_key,
-        version_no: Number(max ?? source.version_no) + 1,
-        lifecycle_status: 'draft',
-        effective_from: dto.effective_from?.slice(0, 10) ?? null,
-        effective_to: null,
-        change_reason: dto.change_reason?.trim() || null,
-        supersedes_policy_id: source.id,
-        created_by_company_user_id: actor.companyMembershipId ?? null,
-      });
-      for (const field of VERSIONED_POLICY_FIELDS) {
-        (copy as unknown as Record<string, unknown>)[field] = (
-          source as unknown as Record<string, unknown>
-        )[field];
-      }
-      this.applyPolicyDto(copy, dto);
-      const entries =
-        dto.leave_types ??
-        source.leave_types.map((row) => this.policyTypeRowToInput(row));
-      // A version that changes nothing would only add noise to the history.
-      const changes = comparePolicyVersions(source, {
-        ...copy,
-        leave_types: entries as unknown as LeavePolicyType[],
-      });
-      if (!changes.length && !dto.effective_from) {
-        throw new BadRequestException(
-          'Nothing changed compared with the current version, so no new version was created.',
-        );
-      }
-      const saved = await repository.save(copy);
-      await this.syncPolicyTypes(manager, saved.id, companyId, entries);
-      return this.findPolicyVersionOrFail(companyId, saved.id, manager);
-    });
-    await this.leaveAuditService.log({
-      company_id: companyId,
-      action: 'leave_policy.version_created',
-      entity_name: 'leave_policy',
-      entity_id: draft.id,
-      actor,
-      payload: {
-        policy_key: draft.policy_key,
-        version_no: draft.version_no,
-        supersedes_policy_id: draft.supersedes_policy_id,
-        change_reason: draft.change_reason,
-      },
-    });
-    if (dto.save_as_draft) return this.mapLeavePolicy(draft);
-    if (hasPermission(actor.permissions, 'leave_policies:approve')) {
-      return this.approvePolicyVersion(
-        companyId,
-        draft.id,
-        {
-          effective_from: dto.effective_from,
-          change_reason: dto.change_reason,
-        },
-        actor,
+      return this.mapLeavePolicy(
+        await this.revisePolicyRecord(manager, source, dto, actor),
       );
-    }
-    return this.submitPolicyVersion(companyId, draft.id, actor);
+    });
   }
 
-  /** Draft → pending approval. */
+  private async revisePolicyRecord(
+    manager: EntityManager,
+    source: LeavePolicy,
+    dto: UpdateLeavePolicyDto,
+    actor: AuthenticatedUser,
+  ): Promise<LeavePolicy> {
+    const repository = manager.getRepository(LeavePolicy);
+    const companyId = source.company_id;
+    if (source.lifecycle_status !== 'active') {
+      throw new ConflictException(
+        'This policy version is no longer current. Refresh the policy list before editing.',
+      );
+    }
+    const lineage = { company_id: companyId, policy_key: source.policy_key };
+    const open = await repository.findOne({
+      where: {
+        ...lineage,
+        lifecycle_status: In(['draft', 'pending_approval']),
+      },
+    });
+    if (open) {
+      throw new ConflictException(
+        `Version ${open.version_no} of this policy is already ${open.lifecycle_status === 'draft' ? 'a draft' : 'awaiting approval'}. Finish or discard it first.`,
+      );
+    }
+    const latest = await repository.findOne({
+      where: lineage,
+      order: { version_no: 'DESC' },
+    });
+    const copy = repository.create({
+      ...Object.fromEntries(
+        VERSIONED_POLICY_FIELDS.map((field) => [field, source[field]]),
+      ),
+      ...lineage,
+      version_no: (latest?.version_no ?? source.version_no) + 1,
+      lifecycle_status: 'draft',
+      effective_from: dto.effective_from?.slice(0, 10) ?? null,
+      effective_to: null,
+      change_reason: dto.change_reason?.trim() || null,
+      supersedes_policy_id: source.id,
+      created_by_company_user_id: actor.companyMembershipId ?? null,
+    });
+    this.applyPolicyDto(copy, dto);
+    const saved = await repository.save(copy);
+    await this.syncPolicyTypes(
+      manager,
+      saved.id,
+      companyId,
+      dto.leave_types ??
+        source.leave_types.map((row) => this.policyTypeRowToInput(row)),
+    );
+    const draft = await this.findPolicyVersionOrFail(
+      companyId,
+      saved.id,
+      manager,
+    );
+    if (!comparePolicyVersions(source, draft).length && !dto.effective_from) {
+      throw new BadRequestException('No policy settings changed.');
+    }
+    await this.auditPolicyChange(
+      manager,
+      actor,
+      'version_created',
+      source,
+      draft,
+    );
+    if (dto.save_as_draft) return draft;
+    if (hasPermission(actor.permissions, 'leave_policies:approve')) {
+      return this.approvePolicyVersionRecord(manager, draft, dto, actor);
+    }
+    return this.changePolicyVersionStatus(
+      manager,
+      draft,
+      'pending_approval',
+      'version_submitted',
+      actor,
+    );
+  }
+
+  private async changePolicyVersionStatus(
+    manager: EntityManager,
+    version: LeavePolicy,
+    status: 'draft' | 'pending_approval' | 'archived',
+    action: string,
+    actor: AuthenticatedUser,
+    reason?: string,
+  ): Promise<LeavePolicy> {
+    const updated = { ...version, lifecycle_status: status };
+    if (status === 'pending_approval') {
+      updated.submitted_by_company_user_id = actor.companyMembershipId ?? null;
+    }
+    await manager.getRepository(LeavePolicy).update(
+      { id: version.id, company_id: version.company_id },
+      {
+        lifecycle_status: status,
+        submitted_by_company_user_id: updated.submitted_by_company_user_id,
+      },
+    );
+    await this.auditPolicyChange(
+      manager,
+      actor,
+      action,
+      version,
+      updated,
+      reason ? { reason } : undefined,
+    );
+    return updated;
+  }
+
   async submitPolicyVersion(
     companyId: number,
     policyId: number,
     actor: AuthenticatedUser,
   ) {
-    const policy = await this.findPolicyVersionOrFail(companyId, policyId);
-    if (policy.lifecycle_status !== 'draft') {
-      throw new BadRequestException('Only a draft version can be submitted.');
-    }
-    policy.lifecycle_status = 'pending_approval';
-    policy.submitted_by_company_user_id = actor.companyMembershipId ?? null;
-    await this.leavePolicyRepository.save(policy);
-    await this.leaveAuditService.log({
-      company_id: companyId,
-      action: 'leave_policy.version_submitted',
-      entity_name: 'leave_policy',
-      entity_id: policy.id,
-      actor,
-      payload: { version_no: policy.version_no },
+    return this.dataSource.transaction(async (manager) => {
+      await this.lockPolicyChanges(manager, companyId);
+      const version = await this.findPolicyVersionOrFail(
+        companyId,
+        policyId,
+        manager,
+      );
+      if (version.lifecycle_status !== 'draft') {
+        throw new BadRequestException('Only a draft version can be submitted.');
+      }
+      return this.mapLeavePolicy(
+        await this.changePolicyVersionStatus(
+          manager,
+          version,
+          'pending_approval',
+          'version_submitted',
+          actor,
+        ),
+      );
     });
-    return this.mapLeavePolicy(policy);
   }
 
-  /** Pending approval → draft, with the approver's comment. */
   async returnPolicyVersion(
     companyId: number,
     policyId: number,
@@ -3431,39 +3561,35 @@ export class LeaveService {
         'Returning a policy version needs leave_policies:approve.',
       );
     }
-    const policy = await this.findPolicyVersionOrFail(companyId, policyId);
-    if (policy.lifecycle_status !== 'pending_approval') {
-      throw new BadRequestException(
-        'Only a version awaiting approval can be returned.',
+    return this.dataSource.transaction(async (manager) => {
+      await this.lockPolicyChanges(manager, companyId);
+      const version = await this.findPolicyVersionOrFail(
+        companyId,
+        policyId,
+        manager,
       );
-    }
-    policy.lifecycle_status = 'draft';
-    await this.leavePolicyRepository.save(policy);
-    await this.leaveAuditService.log({
-      company_id: companyId,
-      action: 'leave_policy.version_returned',
-      entity_name: 'leave_policy',
-      entity_id: policy.id,
-      actor,
-      payload: { version_no: policy.version_no, reason },
+      if (version.lifecycle_status !== 'pending_approval') {
+        throw new BadRequestException(
+          'Only a version awaiting approval can be returned.',
+        );
+      }
+      return this.mapLeavePolicy(
+        await this.changePolicyVersionStatus(
+          manager,
+          version,
+          'draft',
+          'version_returned',
+          actor,
+          reason,
+        ),
+      );
     });
-    return this.mapLeavePolicy(policy);
   }
 
-  /**
-   * Approves a draft or submitted version and makes it effective from the
-   * given date. The version it replaces ends the day before; a later-dated
-   * version that never took effect is archived. Back-dating needs an
-   * explicit allow_retroactive flag and a reason.
-   */
   async approvePolicyVersion(
     companyId: number,
     policyId: number,
-    dto: {
-      effective_from?: string;
-      change_reason?: string;
-      allow_retroactive?: boolean;
-    },
+    dto: { effective_from?: string; change_reason?: string },
     actor: AuthenticatedUser,
   ) {
     if (!hasPermission(actor.permissions, 'leave_policies:approve')) {
@@ -3471,130 +3597,138 @@ export class LeaveService {
         'Approving a policy version needs leave_policies:approve.',
       );
     }
-    const today = new Date().toISOString().slice(0, 10);
-    const approved = await this.dataSource.transaction(async (manager) => {
-      const repository = manager.getRepository(LeavePolicy);
-      const version = await repository.findOne({
-        where: { id: policyId, company_id: companyId },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!version) throw new NotFoundException('Leave policy not found');
-      if (!['draft', 'pending_approval'].includes(version.lifecycle_status)) {
-        throw new BadRequestException(
-          'Only a draft or submitted version can be approved.',
-        );
-      }
-      const from = (
-        dto.effective_from ??
-        version.effective_from ??
-        today
-      ).slice(0, 10);
-      const reason = (dto.change_reason ?? version.change_reason ?? '').trim();
-      if (from < today) {
-        if (!dto.allow_retroactive) {
-          throw new BadRequestException(
-            `Effective date ${from} is in the past. Set allow_retroactive (with a reason) to apply a retroactive correction.`,
-          );
-        }
-        if (reason.length < 5) {
-          throw new BadRequestException(
-            'A retroactive policy change needs a reason of at least 5 characters.',
-          );
-        }
-      }
-      const lineage = await repository.find({
-        where: {
-          company_id: companyId,
-          policy_key: version.policy_key,
-          lifecycle_status: In(['active', 'superseded']),
-        },
-        lock: { mode: 'pessimistic_write' },
-      });
-      for (const other of lineage) {
-        const otherFrom = other.effective_from
-          ? String(other.effective_from).slice(0, 10)
-          : null;
-        const otherTo = other.effective_to
-          ? String(other.effective_to).slice(0, 10)
-          : null;
-        if (otherTo && otherTo < from) continue;
-        if (otherFrom && otherFrom >= from) {
-          // Never took effect before the new date: replaced entirely.
-          other.lifecycle_status = 'archived';
-        } else {
-          other.effective_to = dayBefore(from);
-          other.lifecycle_status = 'superseded';
-        }
-        await repository.save(other);
-      }
-      version.lifecycle_status = 'active';
-      version.effective_from = from;
-      version.effective_to = null;
-      version.change_reason = reason || null;
-      version.approved_by_company_user_id = actor.companyMembershipId ?? null;
-      version.approved_at = new Date();
-      await repository.save(version);
-      return this.findPolicyVersionOrFail(companyId, version.id, manager);
-    });
-    const previous = approved.supersedes_policy_id
-      ? await this.leavePolicyRepository.findOne({
-          where: { id: approved.supersedes_policy_id, company_id: companyId },
-          relations: { leave_types: true },
-        })
-      : null;
-    await this.leaveAuditService.log({
-      company_id: companyId,
-      action: 'leave_policy.version_approved',
-      entity_name: 'leave_policy',
-      entity_id: approved.id,
-      actor,
-      payload: {
-        version_no: approved.version_no,
-        effective_from: approved.effective_from,
-        change_reason: approved.change_reason,
-        retroactive: (approved.effective_from ?? today) < today,
-        changes: previous ? comparePolicyVersions(previous, approved) : [],
-      },
-    });
-    // Bring current balances in line with the new version (closed years are
-    // untouched). Runs after the response so a large company does not block.
-    void this.leaveBalanceService
-      .generateBalancesForCompany(companyId, today.slice(0, 4), {
-        forceRecalculate: true,
-        asOfDate: today,
-      })
-      .catch((error: unknown) =>
-        this.logger.error(
-          `Balance refresh after policy approval failed for company ${companyId}`,
-          error instanceof Error ? error.stack : String(error),
-        ),
+    return this.dataSource.transaction(async (manager) => {
+      await this.lockPolicyChanges(manager, companyId);
+      const version = await this.findPolicyVersionOrFail(
+        companyId,
+        policyId,
+        manager,
       );
-    return this.mapLeavePolicy(approved);
+      return this.mapLeavePolicy(
+        await this.approvePolicyVersionRecord(manager, version, dto, actor),
+      );
+    });
   }
 
-  /** Discards a draft or submitted version (kept as archived for audit). */
+  private async approvePolicyVersionRecord(
+    manager: EntityManager,
+    version: LeavePolicy,
+    dto: { effective_from?: string; change_reason?: string },
+    actor: AuthenticatedUser,
+  ): Promise<LeavePolicy> {
+    if (!['draft', 'pending_approval'].includes(version.lifecycle_status)) {
+      throw new BadRequestException(
+        'Only a draft or submitted version can be approved.',
+      );
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const from = (
+      dto.effective_from ??
+      (version.effective_from && version.effective_from > today
+        ? version.effective_from
+        : today)
+    ).slice(0, 10);
+    if (from < today) {
+      throw new BadRequestException(
+        'Policy changes must take effect today or later.',
+      );
+    }
+
+    const repository = manager.getRepository(LeavePolicy);
+    const lineage = await repository.find({
+      where: {
+        company_id: version.company_id,
+        policy_key: version.policy_key,
+        lifecycle_status: In(['active', 'superseded']),
+      },
+      relations: { leave_types: true },
+    });
+    for (const other of lineage) {
+      if (other.effective_to && other.effective_to < from) continue;
+      const updated: LeavePolicy =
+        other.effective_from && other.effective_from >= from
+          ? { ...other, lifecycle_status: 'archived' }
+          : {
+              ...other,
+              effective_to: dayBefore(from),
+              lifecycle_status: 'superseded',
+            };
+      await repository.update(other.id, {
+        effective_to: updated.effective_to,
+        lifecycle_status: updated.lifecycle_status,
+      });
+      await this.auditPolicyChange(
+        manager,
+        actor,
+        'version_replaced',
+        other,
+        updated,
+        { replacement_policy_id: version.id },
+      );
+    }
+    const approved: LeavePolicy = {
+      ...version,
+      lifecycle_status: 'active',
+      effective_from: from,
+      effective_to: null,
+      change_reason:
+        (dto.change_reason ?? version.change_reason ?? '').trim() || null,
+      approved_by_company_user_id: actor.companyMembershipId ?? null,
+      approved_at: new Date(),
+    };
+    await repository.update(version.id, {
+      lifecycle_status: approved.lifecycle_status,
+      effective_from: approved.effective_from,
+      effective_to: approved.effective_to,
+      change_reason: approved.change_reason,
+      approved_by_company_user_id: approved.approved_by_company_user_id,
+      approved_at: approved.approved_at,
+    });
+    const previous = lineage.find(
+      (other) => other.id === version.supersedes_policy_id,
+    );
+    await this.auditPolicyChange(
+      manager,
+      actor,
+      'version_approved',
+      version,
+      approved,
+      {
+        policy_changes: previous
+          ? comparePolicyVersions(previous, approved)
+          : [],
+      },
+    );
+    return approved;
+  }
+
   async discardPolicyVersion(
     companyId: number,
     policyId: number,
     actor: AuthenticatedUser,
   ) {
-    const policy = await this.findPolicyVersionOrFail(companyId, policyId);
-    if (!['draft', 'pending_approval'].includes(policy.lifecycle_status)) {
-      throw new BadRequestException(
-        'Only a draft or submitted version can be discarded; approved versions are history.',
+    return this.dataSource.transaction(async (manager) => {
+      await this.lockPolicyChanges(manager, companyId);
+      const version = await this.findPolicyVersionOrFail(
+        companyId,
+        policyId,
+        manager,
       );
-    }
-    policy.lifecycle_status = 'archived';
-    await this.leavePolicyRepository.save(policy);
-    await this.leaveAuditService.log({
-      company_id: companyId,
-      action: 'leave_policy.version_discarded',
-      entity_name: 'leave_policy',
-      entity_id: policy.id,
-      actor,
-      payload: { version_no: policy.version_no },
+      if (!['draft', 'pending_approval'].includes(version.lifecycle_status)) {
+        throw new BadRequestException(
+          'Only a draft or submitted version can be discarded; approved versions are history.',
+        );
+      }
+      return this.mapLeavePolicy(
+        await this.changePolicyVersionStatus(
+          manager,
+          version,
+          'archived',
+          'version_discarded',
+          actor,
+        ),
+      );
     });
-    return this.mapLeavePolicy(policy);
   }
 
   /** Every version in a policy's lineage, newest first. */
@@ -3639,6 +3773,83 @@ export class LeaveService {
             ? (typeNames.get(change.leave_type_id) ?? null)
             : null,
       })),
+    };
+  }
+
+  async getPolicyVersionHistory(
+    companyId: number,
+    policyId: number,
+    actor: AuthenticatedUser,
+  ) {
+    const version = await this.findPolicyVersionOrFail(companyId, policyId);
+    const employeeIds = await this.hrAccessService.getAccessibleEmployeeIds(
+      narrowActorToPermissions(actor, ['leave_policies:read']),
+    );
+    const usage = this.leaveRequestRepository
+      .createQueryBuilder('request')
+      .innerJoin(
+        'request.employee',
+        'employee',
+        'employee.company_id = :companyId',
+      )
+      .select('employee.id', 'employee_id')
+      .addSelect('employee.employee_no', 'employee_no')
+      .addSelect(
+        "concat_ws(' ', employee.first_name, employee.last_name)",
+        'employee_name',
+      )
+      .addSelect('count(*)::int', 'request_count')
+      .addSelect('sum(request.total_days)', 'total_days')
+      .where('request.company_id = :companyId', { companyId })
+      .andWhere("request.calculation_snapshot->>'policy_id' = :policyId", {
+        policyId: String(policyId),
+      })
+      .andWhere("request.status = 'approved'")
+      .groupBy('employee.id')
+      .orderBy('employee.last_name', 'ASC')
+      .addOrderBy('employee.first_name', 'ASC')
+      .addOrderBy('employee.id', 'ASC');
+
+    if (employeeIds !== null) {
+      usage.andWhere('employee.id = ANY(:employeeIds)', { employeeIds });
+    }
+    const [logs, employees] = await Promise.all([
+      this.dataSource.getRepository(LeaveAuditLog).find({
+        where: {
+          company_id: companyId,
+          entity_name: 'leave_policy',
+          entity_id: policyId,
+        },
+        relations: { actor_company_user: { user: true } },
+        order: { id: 'DESC' },
+      }),
+      usage.getRawMany<{
+        employee_id: number;
+        employee_no: string;
+        employee_name: string;
+        request_count: number;
+        total_days: string;
+      }>(),
+    ]);
+    return {
+      version_no: version.version_no,
+      employees,
+      audit: logs.map((log) => {
+        const user = log.actor_company_user?.user;
+        return {
+          id: log.id,
+          action: log.action,
+          created_at: log.created_at,
+          actor_name: user
+            ? [user.first_name, user.last_name].filter(Boolean).join(' ')
+            : null,
+          actor_email: log.payload?.actor_email ?? user?.email ?? null,
+          actor_user_id: log.actor_user_id,
+          reason: log.payload?.reason ?? null,
+          changes: log.payload?.changes ?? null,
+          policy_changes: log.payload?.policy_changes ?? null,
+        };
+      }),
     };
   }
 
@@ -3816,22 +4027,39 @@ export class LeaveService {
     policyId: number,
     actor: AuthenticatedUser,
   ) {
-    const policy = await this.leavePolicyRepository.findOne({
-      where: { id: policyId, company_id: companyId },
+    return this.dataSource.transaction(async (manager) => {
+      await this.lockPolicyChanges(manager, companyId);
+      const policy = await this.findPolicyVersionOrFail(
+        companyId,
+        policyId,
+        manager,
+      );
+      if (['draft', 'pending_approval'].includes(policy.lifecycle_status)) {
+        await this.changePolicyVersionStatus(
+          manager,
+          policy,
+          'archived',
+          'version_discarded',
+          actor,
+        );
+      } else {
+        const updated = { ...policy, status: LeaveRecordStatusEnum.INACTIVE };
+        await manager
+          .getRepository(LeavePolicy)
+          .update(policy.id, { status: updated.status });
+        await this.auditPolicyChange(
+          manager,
+          actor,
+          'deactivated',
+          policy,
+          updated,
+        );
+      }
+      return {
+        message:
+          'Leave policy retired. Its history is available under policy versions.',
+      };
     });
-    if (!policy) {
-      throw new NotFoundException('Leave policy not found');
-    }
-
-    await this.leavePolicyRepository.remove(policy);
-    await this.leaveAuditService.log({
-      company_id: companyId,
-      action: 'leave_policy.deleted',
-      entity_name: 'leave_policy',
-      entity_id: policyId,
-      actor,
-    });
-    return { message: 'Leave policy deleted successfully' };
   }
 
   private validateWorkflowSteps(
@@ -6534,6 +6762,7 @@ export class LeaveService {
       leaveTypeId: dto.leave_type_id,
       employee,
       policy: policyContext.policy,
+      accrual: policyContext.accrual,
       durationType,
       startDate: normalizedStartDate,
       endDate: normalizedEndDate,
@@ -6586,6 +6815,7 @@ export class LeaveService {
     const shouldSubmit = dto.submit ?? true;
 
     const leaveRequest = await this.dataSource.transaction(async (manager) => {
+      await this.lockPolicyChanges(manager, companyId, true);
       const repository = manager.getRepository(LeaveRequest);
       const leaveNo = await this.generateLeaveNo(companyId, manager);
       const created = await repository.save(
@@ -6927,6 +7157,7 @@ export class LeaveService {
       leaveTypeId: leaveRequest.leave_type_id,
       employee: leaveRequest.employee,
       policy: policyContext.policy,
+      accrual: policyContext.accrual,
       durationType:
         leaveRequest.duration_type ?? LeaveDurationTypeEnum.FULL_DAY,
       startDate: normalizedStartDate,
@@ -6936,17 +7167,12 @@ export class LeaveService {
       endTime: leaveRequest.end_time,
     });
     const totalDays = calculation.totalDays;
-    await this.recordNoticeOverride(
-      companyId,
-      leaveRequest,
-      this.assertMinimumNotice(
-        policyContext.policy,
-        leaveRequest.employee,
-        normalizedStartDate,
-        actor,
-        leaveRequest.notice_override_reason,
-      ),
+    const noticeOverride = this.assertMinimumNotice(
+      policyContext.policy,
+      leaveRequest.employee,
+      normalizedStartDate,
       actor,
+      leaveRequest.notice_override_reason,
     );
 
     if (totalDays <= 0) {
@@ -6983,6 +7209,7 @@ export class LeaveService {
     }
 
     const submitted = await this.dataSource.transaction(async (manager) => {
+      await this.lockPolicyChanges(manager, companyId, true);
       const repository = manager.getRepository(LeaveRequest);
       const current = await repository.findOne({
         where: { id: leaveRequest.id, company_id: companyId },
@@ -6999,6 +7226,18 @@ export class LeaveService {
         );
       }
 
+      if (current.version !== leaveRequest.version) {
+        throw new ConflictException(
+          'This leave request changed. Refresh it before submitting.',
+        );
+      }
+      await this.recordNoticeOverride(
+        companyId,
+        current,
+        noticeOverride,
+        actor,
+        manager,
+      );
       current.total_days = this.leaveBalanceService.toDecimal(totalDays);
       current.requested_minutes = calculation.requestedMinutes;
       current.calculation_snapshot = calculation.snapshot;
@@ -7346,6 +7585,7 @@ export class LeaveService {
       leaveTypeId: leaveRequest.leave_type_id,
       employee: leaveRequest.employee,
       policy: policyContext.policy,
+      accrual: policyContext.accrual,
       durationType:
         leaveRequest.duration_type ?? LeaveDurationTypeEnum.FULL_DAY,
       startDate: normalizedStartDate,
@@ -7355,17 +7595,12 @@ export class LeaveService {
       endTime: leaveRequest.end_time,
     });
     const totalDays = calculation.totalDays;
-    await this.recordNoticeOverride(
-      companyId,
-      leaveRequest,
-      this.assertMinimumNotice(
-        policyContext.policy,
-        leaveRequest.employee,
-        normalizedStartDate,
-        actor,
-        leaveRequest.notice_override_reason,
-      ),
+    const noticeOverride = this.assertMinimumNotice(
+      policyContext.policy,
+      leaveRequest.employee,
+      normalizedStartDate,
       actor,
+      leaveRequest.notice_override_reason,
     );
     if (
       policyContext.maxConsecutiveDays &&
@@ -7391,6 +7626,7 @@ export class LeaveService {
     }
 
     const resubmitted = await this.dataSource.transaction(async (manager) => {
+      await this.lockPolicyChanges(manager, companyId, true);
       const repository = manager.getRepository(LeaveRequest);
       const current = await repository.findOne({
         where: { id: leaveRequest.id, company_id: companyId },
@@ -7407,6 +7643,18 @@ export class LeaveService {
         );
       }
 
+      if (current.version !== leaveRequest.version) {
+        throw new ConflictException(
+          'This leave request changed. Refresh it before submitting.',
+        );
+      }
+      await this.recordNoticeOverride(
+        companyId,
+        current,
+        noticeOverride,
+        actor,
+        manager,
+      );
       current.total_days = this.leaveBalanceService.toDecimal(totalDays);
       current.start_date = normalizedStartDate;
       current.end_date = normalizedEndDate;
@@ -7569,8 +7817,10 @@ export class LeaveService {
 
       const yearOf = await this.balanceYearMapper(
         companyId,
-        request.employee_id,
+        employee,
         request.leave_type_id,
+        manager,
+        request,
       );
       const years = [...new Set(removed.map(yearOf))];
       const balances: LeaveBalance[] = [];
@@ -7582,7 +7832,7 @@ export class LeaveService {
             year,
             manager,
             request.leave_type_id,
-            true,
+            !request.calculation_snapshot?.balance_year_by_date,
           )),
         );
       }
@@ -7600,10 +7850,10 @@ export class LeaveService {
           reason: `Leave ended early on ${newEnd}; unused days returned`,
           metadata: {
             leave_request_status: LeaveStatusEnum.APPROVED,
-            calculation_snapshot: {
-              ...snapshot,
-              included_dates: removed,
-            },
+            calculation_snapshot: this.preserveBalanceYears(
+              { ...snapshot, included_dates: removed },
+              yearOf,
+            ),
             previous_end_date: oldEnd,
             new_end_date: newEnd,
           },
@@ -8720,8 +8970,10 @@ export class LeaveService {
       } | null;
       const yearOf = await this.balanceYearMapper(
         companyId,
-        request.employee_id,
+        employee,
         request.leave_type_id,
+        manager,
+        request,
       );
       const balanceYears = Array.isArray(snapshot?.included_dates)
         ? [
@@ -8741,7 +8993,7 @@ export class LeaveService {
             year,
             manager,
             request.leave_type_id,
-            true,
+            !request.calculation_snapshot?.balance_year_by_date,
           )),
         );
       }
@@ -8786,7 +9038,10 @@ export class LeaveService {
           reason: `Leave request auto-approved after ${after} day(s) pending; reserved days consumed`,
           metadata: {
             leave_request_status: LeaveStatusEnum.APPROVED,
-            calculation_snapshot: request.calculation_snapshot,
+            calculation_snapshot: this.preserveBalanceYears(
+              request.calculation_snapshot,
+              yearOf,
+            ),
             auto_approved: true,
           },
           idempotencyKey: `leave-request:${request.id}:cycle:${request.approval_cycle}:approve`,
@@ -8869,20 +9124,24 @@ export class LeaveService {
       | Awaited<ReturnType<LeaveActingAssignmentService['assign']>>
       | undefined;
     const updated = await this.dataSource.transaction(async (manager) => {
-      await manager.getRepository(LeaveRequest).findOneOrFail({
-        where: { id: leaveRequest.id, company_id: companyId },
-        lock: { mode: 'pessimistic_write' },
-      });
+      const lockedRequest = await manager
+        .getRepository(LeaveRequest)
+        .findOneOrFail({
+          where: { id: leaveRequest.id, company_id: companyId },
+          lock: { mode: 'pessimistic_write' },
+        });
       const approvalFiscalYear = this.leaveBalanceService.getFiscalYearFromDate(
-        leaveRequest.start_date,
+        lockedRequest.start_date,
       );
-      const approvalSnapshot = leaveRequest.calculation_snapshot as {
+      const approvalSnapshot = lockedRequest.calculation_snapshot as {
         included_dates?: unknown;
       } | null;
       const yearOf = await this.balanceYearMapper(
         companyId,
-        leaveRequest.employee_id,
-        leaveRequest.leave_type_id,
+        employee,
+        lockedRequest.leave_type_id,
+        manager,
+        lockedRequest,
       );
       const balanceYears = Array.isArray(approvalSnapshot?.included_dates)
         ? [
@@ -8892,9 +9151,9 @@ export class LeaveService {
                 .map(yearOf),
             ),
           ].sort()
-        : [yearOf(String(leaveRequest.start_date))];
+        : [yearOf(String(lockedRequest.start_date))];
       const totalDays = this.leaveBalanceService.toNumber(
-        leaveRequest.total_days,
+        lockedRequest.total_days,
       );
       // Refresh and lock balances while the request is still pending. Doing
       // this after the status change counted the days as used twice (once by
@@ -8907,8 +9166,8 @@ export class LeaveService {
             employee,
             year,
             manager,
-            leaveRequest.leave_type_id,
-            true,
+            lockedRequest.leave_type_id,
+            !lockedRequest.calculation_snapshot?.balance_year_by_date,
           )),
         );
       }
@@ -8958,7 +9217,10 @@ export class LeaveService {
             reason: 'Leave request approved and reserved days consumed',
             metadata: {
               leave_request_status: LeaveStatusEnum.APPROVED,
-              calculation_snapshot: updatedRequest.calculation_snapshot,
+              calculation_snapshot: this.preserveBalanceYears(
+                updatedRequest.calculation_snapshot,
+                yearOf,
+              ),
             },
             idempotencyKey: `leave-request:${leaveRequest.id}:cycle:${cycle}:approve`,
           },
@@ -8979,7 +9241,10 @@ export class LeaveService {
             reason: 'Leave request rejected and reserved days released',
             metadata: {
               leave_request_status: LeaveStatusEnum.REJECTED,
-              calculation_snapshot: updatedRequest.calculation_snapshot,
+              calculation_snapshot: this.preserveBalanceYears(
+                updatedRequest.calculation_snapshot,
+                yearOf,
+              ),
             },
             idempotencyKey: `leave-request:${leaveRequest.id}:cycle:${cycle}:reject-release`,
           },
@@ -9003,7 +9268,10 @@ export class LeaveService {
               'Leave request returned for correction and reserved days released',
             metadata: {
               leave_request_status: LeaveStatusEnum.RETURNED_FOR_CORRECTION,
-              calculation_snapshot: updatedRequest.calculation_snapshot,
+              calculation_snapshot: this.preserveBalanceYears(
+                updatedRequest.calculation_snapshot,
+                yearOf,
+              ),
             },
             idempotencyKey: `leave-request:${leaveRequest.id}:cycle:${cycle}:return-release`,
           },
@@ -9155,6 +9423,8 @@ export class LeaveService {
       companyId,
       employee,
       leaveRequest.leave_type_id,
+      undefined,
+      leaveRequest.calculation_snapshot,
     );
     if (policy?.cancellation_requires_approval) {
       throw new BadRequestException(
@@ -9273,8 +9543,10 @@ export class LeaveService {
         } | null;
         const yearOf = await this.balanceYearMapper(
           companyId,
-          leaveRequest.employee_id,
+          employee,
           leaveRequest.leave_type_id,
+          manager,
+          leaveRequest,
         );
         const years = Array.isArray(snapshot?.included_dates)
           ? [
@@ -9316,7 +9588,7 @@ export class LeaveService {
               year,
               manager,
               leaveRequest.leave_type_id,
-              true,
+              !leaveRequest.calculation_snapshot?.balance_year_by_date,
             )),
           );
         }
@@ -9327,7 +9599,10 @@ export class LeaveService {
         );
         const requestMetadata = {
           leave_request_status: LeaveStatusEnum.CANCELLED,
-          calculation_snapshot: leaveRequest.calculation_snapshot,
+          calculation_snapshot: this.preserveBalanceYears(
+            leaveRequest.calculation_snapshot,
+            yearOf,
+          ),
         };
 
         if (
@@ -10036,10 +10311,17 @@ export class LeaveService {
       (async () => {
         const mapper = await this.balanceYearMapper(
           companyId,
-          leaveRequest.employee_id,
+          leaveRequest.employee,
           leaveRequest.leave_type_id,
+          undefined,
+          leaveRequest,
         );
-        const year = mapper(String(leaveRequest.start_date));
+        const includedDates = leaveRequest.calculation_snapshot?.included_dates;
+        const firstDate =
+          Array.isArray(includedDates) && typeof includedDates[0] === 'string'
+            ? includedDates[0]
+            : String(leaveRequest.start_date);
+        const year = mapper(firstDate);
         const row = await this.leaveBalanceRepository.findOne({
           where: {
             employee_id: leaveRequest.employee_id,
@@ -10086,12 +10368,30 @@ export class LeaveService {
       LeaveStatusEnum.PENDING_HR,
       LeaveStatusEnum.APPROVED,
     ].includes(leaveRequest.status);
-    const availableDays = balance
-      ? this.leaveBalanceService.calculateAvailableDays(balance)
-      : 0;
+    const reservation =
+      spansSingleYear && leaveRequest.status === LeaveStatusEnum.APPROVED
+        ? await this.dataSource
+            .getRepository(LeaveBalanceTransaction)
+            .findOneBy({
+              company_id: companyId,
+              idempotency_key: `leave-request:${leaveRequest.id}:cycle:${leaveRequest.approval_cycle ?? 1}:reserve:year:${fiscalYear}`,
+            })
+        : null;
+    const reservedEntitlement = reservation?.metadata?.entitlement_days;
+    const reservedAccrued = reservation?.metadata?.accrued_days;
     const requestedDays = this.leaveBalanceService.toNumber(
       leaveRequest.total_days,
     );
+    const availableDays = reservation
+      ? this.leaveBalanceService.toNumber(reservation.new_balance_days) +
+        Math.max(
+          0,
+          this.leaveBalanceService.toNumber(reservation.pending_delta_days) -
+            requestedDays,
+        )
+      : balance
+        ? this.leaveBalanceService.calculateAvailableDays(balance)
+        : 0;
     const releasedStatuses: LeaveStatusEnum[] = [
       LeaveStatusEnum.REJECTED,
       LeaveStatusEnum.CANCELLED,
@@ -10388,14 +10688,19 @@ export class LeaveService {
             leave_year_start_date: balance.leave_year_start_date,
             leave_year_end_date: balance.leave_year_end_date,
             entitlement_days:
-              n(balance.entitlement_days) > 0
-                ? balance.entitlement_days
-                : balance.allocated_days,
+              typeof reservedEntitlement === 'string'
+                ? reservedEntitlement
+                : n(balance.entitlement_days) > 0
+                  ? balance.entitlement_days
+                  : balance.allocated_days,
             opening_balance_days: (n(balance.opening_balance_days)
               ? n(balance.opening_balance_days)
               : n(balance.carried_forward_days)
             ).toFixed(2),
-            accrued_days: balance.accrued_days,
+            accrued_days:
+              typeof reservedAccrued === 'string'
+                ? reservedAccrued
+                : balance.accrued_days,
             used_days: balance.used_days,
             taken_before_days: takenBeforeDays.toFixed(2),
             pending_days: balance.pending_days,
@@ -10406,7 +10711,8 @@ export class LeaveService {
             mode: balanceMode,
             before_days:
               balanceMode === 'reserved'
-                ? (availableDays + requestedDays).toFixed(2)
+                ? (reservation?.previous_balance_days ??
+                  (availableDays + requestedDays).toFixed(2))
                 : balanceMode === 'projected'
                   ? availableDays.toFixed(2)
                   : null,

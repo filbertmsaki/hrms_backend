@@ -405,6 +405,46 @@ describe('AttendanceDailySummaryService', () => {
     }
   });
 
+  it('loads the employee fields leave accrual needs before refreshing balances', async () => {
+    const employee = {
+      id: 501,
+      primary_branch_id: 1,
+      primary_department_id: 2,
+      primary_position_id: 3,
+      hire_date: '2026-11-01',
+      exit_date: null,
+    };
+    employeeRepository.findOne.mockResolvedValue(employee);
+
+    await service['refreshAttendanceAffectedLeaveBalances'](
+      10,
+      501,
+      '2026',
+      'Test',
+    );
+
+    // Without hire_date the leave engine accrues from the leave-year start,
+    // so a mid-year hire would be credited a full year of annual leave.
+    expect(employeeRepository.findOne).toHaveBeenCalledWith({
+      where: { id: 501 },
+      select: expect.objectContaining({
+        hire_date: true,
+        exit_date: true,
+        grade_id: true,
+        employment_type: true,
+        confirmation_status: true,
+        probation_start_date: true,
+        probation_end_date: true,
+        confirmation_due_date: true,
+        confirmation_date: true,
+        gender: true,
+      }) as Record<string, boolean>,
+    });
+    expect(
+      leaveBalanceService.synchronizeAttendanceImpactForEmployeeYear,
+    ).toHaveBeenCalledWith(10, employee, '2026', undefined, 'Test');
+  });
+
   it('persists absences for scheduled no-show days', async () => {
     employeeRepository.findOne.mockResolvedValue({
       employment_status: EmploymentStatusEnum.ACTIVE,

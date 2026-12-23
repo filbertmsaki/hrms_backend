@@ -8,6 +8,7 @@ import { LeaveBalanceAdjustment } from '../entities/leave-balance-adjustment.ent
 import { LeaveBalance } from '../entities/leave-balance.entity';
 import { LeaveBalanceTransaction } from '../entities/leave-balance-transaction.entity';
 import { calculateAvailableLeaveDays } from '../utils/leave-balance-rules.util';
+import { allocatedDatesInYear } from '../utils/leave-period-allocation.util';
 import { formatEmployeeDisplayName } from '../../employees/employee-name.util';
 import {
   openingPreviewFingerprint,
@@ -103,20 +104,23 @@ export class LeaveBalanceLedgerService {
           included_dates?: unknown;
           duration_type?: string;
           working_day_minutes?: number;
+          balance_year_by_date?: Record<string, string>;
         }
       | undefined;
     if (!Array.isArray(snapshot?.included_dates)) {
       return balance.fiscal_year === fallbackYear ? totalDays : 0;
     }
 
-    const yearDates = snapshot.included_dates.filter(
-      (date): date is string =>
-        typeof date === 'string' &&
-        (balance.leave_year_start_date && balance.leave_year_end_date
-          ? date >= String(balance.leave_year_start_date).slice(0, 10) &&
-            date <= String(balance.leave_year_end_date).slice(0, 10)
-          : date.startsWith(`${balance.fiscal_year}-`)),
-    );
+    const yearDates =
+      allocatedDatesInYear(snapshot, balance.fiscal_year) ??
+      snapshot.included_dates.filter(
+        (date): date is string =>
+          typeof date === 'string' &&
+          (balance.leave_year_start_date && balance.leave_year_end_date
+            ? date >= String(balance.leave_year_start_date).slice(0, 10) &&
+              date <= String(balance.leave_year_end_date).slice(0, 10)
+            : date.startsWith(`${balance.fiscal_year}-`)),
+      );
     if (!yearDates.length) return 0;
     if (snapshot.duration_type === 'HALF_DAY') return Math.min(totalDays, 0.5);
     if (snapshot.duration_type === 'SHORT_LEAVE') return totalDays;
@@ -510,7 +514,13 @@ export class LeaveBalanceLedgerService {
             leaveYear: year,
             days,
             idempotencyKey: `${params.idempotencyKey}:year:${year}`,
-            metadata: { ...params.metadata, allocated_days: days },
+            metadata: {
+              ...params.metadata,
+              allocated_days: days,
+              entitlement_days:
+                balance.entitlement_days ?? balance.allocated_days,
+              accrued_days: balance.accrued_days,
+            },
           },
           manager,
         ),

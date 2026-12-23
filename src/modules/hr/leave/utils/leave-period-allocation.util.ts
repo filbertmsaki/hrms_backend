@@ -19,6 +19,20 @@ export function hasIncludedDates(leave: AllocatableLeave): boolean {
   );
 }
 
+export function allocatedDatesInYear(
+  snapshot: Record<string, unknown> | null | undefined,
+  year: string,
+): string[] | null {
+  const dates = snapshot?.included_dates;
+  const years = snapshot?.balance_year_by_date as
+    | Record<string, string>
+    | undefined;
+  if (!years || !Array.isArray(dates)) return null;
+  return dates.filter(
+    (date): date is string => typeof date === 'string' && years[date] === year,
+  );
+}
+
 export function leaveDaysInWindow(
   leave: AllocatableLeave,
   start: string,

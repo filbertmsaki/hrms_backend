@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -15,6 +16,7 @@ import { Department } from '../../departments/entities/department.entity';
 import { EmployeeGrade } from '../../grades/entities/employee-grade.entity';
 import { Position } from '../../positions/entities/position.entity';
 import { LeaveAccrualMethodEnum } from '../enums/leave-accrual-method.enum';
+import { LeaveDayCountingMethod } from '../enums/leave-day-counting-method.enum';
 import { LeaveDayTreatmentEnum } from '../enums/leave-day-treatment.enum';
 import { LeaveRecordStatusEnum } from '../enums/leave-record-status.enum';
 import { LeavePolicyType } from './leave-policy-type.entity';
@@ -29,6 +31,10 @@ export type LeavePolicyLifecycleStatus =
 export type LeaveYearType = 'calendar' | 'anniversary' | 'custom';
 
 @Entity('leave_policies')
+@Check(
+  'CHK_leave_policy_day_counting_method',
+  "day_counting_method IN ('calendar_days', 'working_days')",
+)
 @Index('IDX_leave_policy_company', ['company_id'])
 @Index('IDX_leave_policy_branch', ['applicable_branch_id'])
 @Index('IDX_leave_policy_department', ['applicable_department_id'])
@@ -99,6 +105,10 @@ export class LeavePolicy {
 
   @Column({ default: false })
   allow_negative_balance: boolean;
+
+  /** Null keeps the weekly-off and holiday rules of existing policies. */
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  day_counting_method: LeaveDayCountingMethod | null;
 
   @Column({
     type: 'enum',
