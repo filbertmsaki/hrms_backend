@@ -24,6 +24,8 @@ import { LeaveMedicalDetail } from './leave-medical-detail.entity';
 import { LeaveRequestApproval } from './leave-request-approval.entity';
 import { LeaveType } from './leave-type.entity';
 
+export type LeaveEntryMode = 'employee' | 'hr_recorded';
+
 @Entity('leave_requests')
 @Unique('UQ_leave_request_company_no', ['company_id', 'leave_no'])
 @Index('IDX_leave_request_company', ['company_id'])
@@ -148,6 +150,35 @@ export class LeaveRequest {
 
   @Column({ type: 'integer', nullable: true })
   notice_overridden_by_company_user_id: number | null;
+
+  /**
+   * employee: filed through the normal flow (self-service or HR submitting
+   * into the approval workflow). hr_recorded: HR recorded it on the
+   * employee's behalf; it is saved as a draft or activated directly.
+   */
+  @Column({ type: 'varchar', length: 20, default: 'employee' })
+  entry_mode: LeaveEntryMode;
+
+  /** When HR activated the leave directly, skipping the approval workflow. */
+  @Column({ type: 'timestamptz', nullable: true })
+  activated_at: Date | null;
+
+  @Column({ type: 'integer', nullable: true })
+  activated_by_company_user_id: number | null;
+
+  /** Why HR let this leave take the balance below zero. */
+  @Column({ type: 'text', nullable: true })
+  balance_override_reason: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  balance_override_at: Date | null;
+
+  @Column({ type: 'integer', nullable: true })
+  balance_override_by_company_user_id: number | null;
+
+  /** HR confirmed the leave despite clock-ins on some of its dates. */
+  @Column({ type: 'timestamptz', nullable: true })
+  clock_in_conflicts_confirmed_at: Date | null;
 
   /** Life event the leave relates to (e.g. date of birth for paternity). */
   @Column({ type: 'date', nullable: true })

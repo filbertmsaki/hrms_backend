@@ -1,5 +1,7 @@
 import { CompaniesModule } from '../../companies/companies.module';
 import { LeaveOperationsController } from './leave-operations.controller';
+import { LeaveHrRecordsController } from './leave-hr-records.controller';
+import { LeaveHrRecordingService } from './services/leave-hr-recording.service';
 import {
   LeaveSignaturesController,
   MyLeaveSignaturesController,
@@ -180,9 +182,11 @@ import { LeaveExitHistoryService } from './services/leave-exit-history.service';
     LeaveSignaturesController,
     MyLeaveSignaturesController,
     LeaveOperationsController,
+    LeaveHrRecordsController,
   ],
   providers: [
     LeaveService,
+    LeaveHrRecordingService,
     HolidayCatalogService,
     HolidayAutoLoadService,
     LeaveVerificationService,

@@ -204,7 +204,7 @@ import {
 } from './services/leave-evidence';
 import { ExtendLeaveEvidenceDto } from './dtos/extend-leave-evidence.dto';
 
-type PolicyContext = {
+export type PolicyContext = {
   policy: LeavePolicy | null;
   /** Accrual for this leave type (per-type override, else the policy's). */
   accrual: AccrualConfig | null;
@@ -353,7 +353,7 @@ export class LeaveService {
       .join(' ');
   }
 
-  private async findEmployeeOrFail(
+  async findEmployeeOrFail(
     companyId: number,
     employeeId: number,
     manager?: EntityManager,
@@ -656,7 +656,7 @@ export class LeaveService {
    * for this employee and leave type: the calendar year, or the cycle that
    * contains it under an anniversary or custom leave year.
    */
-  private async balanceYearMapper(
+  async balanceYearMapper(
     companyId: number,
     employee: Employee,
     leaveTypeId: number,
@@ -689,7 +689,7 @@ export class LeaveService {
       ).label;
   }
 
-  private preserveBalanceYears(
+  preserveBalanceYears(
     snapshot: Record<string, unknown> | null,
     yearOf: (date: string) => string,
   ) {
@@ -718,7 +718,7 @@ export class LeaveService {
    * maximum accumulation. Days that do not fit, and refunds whose closed
    * year was encashed, are flagged to HR in the audit log.
    */
-  private closedYearRefundHandler(
+  closedYearRefundHandler(
     manager: EntityManager,
     companyId: number,
     employee: Employee,
@@ -860,7 +860,7 @@ export class LeaveService {
     );
   }
 
-  private isOwnLeaveRequest(employee: Employee, actor: AuthenticatedUser) {
+  isOwnLeaveRequest(employee: Employee, actor: AuthenticatedUser) {
     return (
       !!actor.companyMembershipId &&
       employee.company_user_id === actor.companyMembershipId
@@ -969,7 +969,7 @@ export class LeaveService {
     );
   }
 
-  private assertEmployeeCanRequestLeave(
+  assertEmployeeCanRequestLeave(
     employee: Employee,
     startDate: string,
     endDate: string,
@@ -1227,7 +1227,7 @@ export class LeaveService {
     return Array.from(scopedEmployeeIds);
   }
 
-  private async findLeaveTypeOrFail(
+  async findLeaveTypeOrFail(
     companyId: number,
     leaveTypeId: number,
     manager?: EntityManager,
@@ -1307,7 +1307,7 @@ export class LeaveService {
     );
   }
 
-  private async generateLeaveNo(
+  async generateLeaveNo(
     companyId: number,
     manager?: EntityManager,
   ): Promise<string> {
@@ -1354,7 +1354,7 @@ export class LeaveService {
     return `${prefix}${String(sequenceNumber).padStart(6, '0')}`;
   }
 
-  private async calculateLeaveDuration(params: {
+  async calculateLeaveDuration(params: {
     companyId: number;
     employee: Employee;
     policy: LeavePolicy | null;
@@ -1478,7 +1478,7 @@ export class LeaveService {
     return Math.max(0, months);
   }
 
-  private async resolvePolicyContext(
+  async resolvePolicyContext(
     companyId: number,
     employee: Employee,
     leaveTypeId: number,
@@ -1584,13 +1584,18 @@ export class LeaveService {
     );
   }
 
-  private async submitLeaveRequestRecord(
+  async submitLeaveRequestRecord(
     companyId: number,
     leaveRequest: LeaveRequest,
     employee: Employee,
     policyContext: PolicyContext,
     actor: AuthenticatedUser,
     manager: EntityManager,
+    /**
+     * HR recording (leave-hr-recording.service) activates directly: it names
+     * the ledger rows itself and rebuilds attendance inside its transaction.
+     */
+    directApproval?: { ledgerReason: string; skipAttendanceQueue: boolean },
   ): Promise<void> {
     if (leaveRequest.extends_request_id)
       await this.assertExtensionSource(manager, leaveRequest);
@@ -1793,7 +1798,9 @@ export class LeaveService {
         days: totalDays,
         leaveRequestId: leaveRequest.id,
         createdByCompanyUserId: actor.companyMembershipId ?? null,
-        reason: 'Leave request auto-approved and reserved days consumed',
+        reason:
+          directApproval?.ledgerReason ??
+          'Leave request auto-approved and reserved days consumed',
         metadata: {
           leave_request_status: LeaveStatusEnum.APPROVED,
           calculation_snapshot: leaveRequest.calculation_snapshot,
@@ -1802,6 +1809,7 @@ export class LeaveService {
       },
       manager,
     );
+    if (directApproval?.skipAttendanceQueue) return;
     await this.queueAttendanceRecalculationForLeaveWindow(
       companyId,
       employee.id,
@@ -2210,7 +2218,12 @@ export class LeaveService {
       this.isOwnLeaveRequest(request.employee, actor)
     )
       return;
-    const permission = 'leave_requests:read-draft';
+    // HR recorders see the drafts HR saved; employees' own drafts still need read-draft.
+    const permission =
+      request.entry_mode === 'hr_recorded' &&
+      hasPermission(actor.permissions, 'leave_requests:hr_record')
+        ? 'leave_requests:hr_record'
+        : 'leave_requests:read-draft';
     if (!hasPermission(actor.permissions, permission)) {
       throw new ForbiddenException(
         'Leave drafts require a separate read permission.',
@@ -3280,7 +3293,7 @@ export class LeaveService {
   }
 
   /** Order policy writes and request submissions at the effective cutover. */
-  private async lockPolicyChanges(
+  async lockPolicyChanges(
     manager: EntityManager,
     companyId: number,
     shared = false,
@@ -6957,7 +6970,7 @@ export class LeaveService {
     return source;
   }
 
-  private async assertLeaveRevisionOpen(
+  async assertLeaveRevisionOpen(
     manager: EntityManager,
     companyId: number,
     employeeId: number,
@@ -8312,13 +8325,24 @@ export class LeaveService {
             narrowActorToPermissions(actor, [draftPermission]),
           )
         : [];
+      const hrRecordPermission = 'leave_requests:hr_record';
+      const hrDraftScope = hasPermission(actor.permissions, hrRecordPermission)
+        ? await this.hrAccessService.getAccessibleEmployeeIds(
+            narrowActorToPermissions(actor, [hrRecordPermission]),
+          )
+        : [];
       if (draftScope !== null)
         qb.andWhere(
-          `(leaveRequest.status <> 'draft' OR employee.company_user_id = :draftViewer OR employee.id = :draftEmployee OR employee.id IN (:...draftScope))`,
+          `(leaveRequest.status <> 'draft' OR employee.company_user_id = :draftViewer OR employee.id = :draftEmployee OR employee.id IN (:...draftScope)${
+            hrDraftScope === null
+              ? ` OR leaveRequest.entry_mode = 'hr_recorded'`
+              : ` OR (leaveRequest.entry_mode = 'hr_recorded' AND employee.id IN (:...hrDraftScope))`
+          })`,
           {
             draftViewer: actor.companyMembershipId ?? null,
             draftEmployee: actor.employeeId ?? null,
             draftScope: draftScope.length ? draftScope : [0],
+            hrDraftScope: hrDraftScope?.length ? hrDraftScope : [0],
           },
         );
     }

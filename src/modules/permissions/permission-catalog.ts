@@ -1006,6 +1006,12 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
       'Allow HR to approve, reject or return a leave request at the manager stage when the manager is unavailable (reason required, audited)',
   },
   {
+    name: 'leave_requests:hr_record',
+    displayName: 'Record leave on behalf of employees',
+    description:
+      'Record, activate, edit and cancel leave for employees without the approval workflow, including past dates, balance overrides (reason required) and dates with clock-ins. Every change is audited.',
+  },
+  {
     name: 'leave_operations:read',
     displayName: 'View Leave Operations',
     description:
