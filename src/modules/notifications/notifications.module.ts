@@ -54,6 +54,8 @@ import { NotificationReportService } from './automation/notification-report.serv
 import { NotificationQueueMonitorService } from './automation/notification-queue-monitor.service';
 import { FilesModule } from '../files/files.module';
 import { NotificationEmployeeAttachmentsService } from './notification-employee-attachments.service';
+import { NotificationBroadcastController } from './notification-broadcast.controller';
+import { NotificationBroadcastService } from './notification-broadcast.service';
 
 @Global()
 @Module({
@@ -97,12 +99,14 @@ import { NotificationEmployeeAttachmentsService } from './notification-employee-
   ],
   controllers: [
     NotificationsController,
+    NotificationBroadcastController,
     NotificationAutomationController,
     NotificationProviderReceiptsController,
     NotificationGroupsController,
   ],
   providers: [
     NotificationsGateway,
+    NotificationBroadcastService,
     NotificationsService,
     NotificationOrchestratorService,
     NotificationConfigurationService,

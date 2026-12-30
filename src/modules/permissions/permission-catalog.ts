@@ -1542,6 +1542,12 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     description: 'Allow retrying failed queued notification emails',
   },
   {
+    name: 'notifications:broadcast',
+    displayName: 'Send company broadcasts',
+    description:
+      'Queue announcements for active employees across the active company using enabled notification channels.',
+  },
+  {
     name: 'notifications:settings-read',
     displayName: 'Read notification channel settings',
     description: 'Allow viewing email and in-app notification channel settings',
