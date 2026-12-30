@@ -77,16 +77,16 @@ function fixture() {
 }
 
 describe('company broadcasts', () => {
-  it('allows a company-scoped HR send grant to broadcast to all employees', async () => {
+  it('requires the broadcast grant even for company-scoped HR senders', async () => {
     const { service } = fixture();
     const hrActor = {
       ...actor,
       permissions: ['notifications:send'],
       grants: [{ ...actor.grants![0], permissions: ['notifications:send'] }],
     };
-    await expect(service.queue(hrActor, input)).resolves.toMatchObject({
-      recipientCount: 2,
-    });
+    await expect(service.queue(hrActor, input)).rejects.toThrow(
+      ForbiddenException,
+    );
   });
   it('queues the same notice once per active employee account and applies normal channel policy', async () => {
     const { service, query, createAndPush, manager, createdAt } = fixture();

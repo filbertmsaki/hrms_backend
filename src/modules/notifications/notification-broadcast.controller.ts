@@ -2,7 +2,7 @@ import { Body, Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import type { Request } from 'express';
 import { IsString, IsUUID, Matches, MaxLength } from 'class-validator';
-import { PermissionsAny } from '../../common/decorators/permissions.decorator';
+import { Permissions } from '../../common/decorators/permissions.decorator';
 import { RequireCompanyWidePermissions } from '../../common/authorization/company-action-policy';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { TenantGuard } from '../../common/guards/tenant.guard';
@@ -32,7 +32,7 @@ type CompanyRequest = Request & { user: AuthenticatedUser };
 
 @Controller('notifications/broadcasts')
 @UseGuards(AuthGuard('jwt'), TenantGuard, PermissionsGuard)
-@PermissionsAny(BROADCAST_PERMISSION, 'notifications:send')
+@Permissions(BROADCAST_PERMISSION)
 @RequireCompanyWidePermissions()
 export class NotificationBroadcastController {
   constructor(private readonly broadcasts: NotificationBroadcastService) {}

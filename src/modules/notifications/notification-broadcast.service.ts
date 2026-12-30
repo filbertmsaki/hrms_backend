@@ -58,7 +58,7 @@ export class NotificationBroadcastService {
   async overview(actor: AuthenticatedUser) {
     const { companyId } = companyPermissionDecision(
       actor,
-      [[BROADCAST_PERMISSION, 'notifications:send']],
+      [[BROADCAST_PERMISSION]],
       'company',
     );
     const [recipients, channels, history] = await Promise.all([
@@ -78,7 +78,7 @@ export class NotificationBroadcastService {
   async queue(actor: AuthenticatedUser, input: BroadcastInput) {
     const { companyId, membershipId } = companyPermissionDecision(
       actor,
-      [[BROADCAST_PERMISSION, 'notifications:send']],
+      [[BROADCAST_PERMISSION]],
       'company',
     );
     const title = input.title.trim();
