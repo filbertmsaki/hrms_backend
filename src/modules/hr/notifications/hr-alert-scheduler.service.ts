@@ -18,6 +18,7 @@ import { ActionItemTypeEnum } from '../action-inbox/enums/action-item-type.enum'
 import { AttendanceDailySummary } from '../attendance/processing/entities/attendance-daily-summary.entity';
 import { AttendanceDailyStatusEnum } from '../attendance/processing/enums/attendance-daily-status.enum';
 import { AttendancePunchStatus } from '../attendance/processing/enums/attendance-status-dimensions.enum';
+import { formatAttendanceTime } from '../attendance/processing/reports/attendance-report.utils';
 import { Employee } from '../employees/entities/employee.entity';
 import { DailyActivityReport } from '../work-activities/entities/daily-activity.entities';
 import { FieldVisit } from '../work-activities/entities/field-visit.entities';
@@ -47,18 +48,24 @@ const LATE_STATUSES = [
   AttendanceDailyStatusEnum.LATE,
   AttendanceDailyStatusEnum.LATE_AND_EARLY_DEPARTURE,
 ];
+// Lateness can turn a day into a half day or an absence, which hides LATE.
+const LATE_OUTCOME_STATUSES = [
+  AttendanceDailyStatusEnum.HALF_DAY,
+  AttendanceDailyStatusEnum.ABSENT,
+];
 const MISSING_PUNCH_STATUSES = [
   AttendancePunchStatus.MISSING_CHECK_IN,
   AttendancePunchStatus.MISSING_CHECK_OUT,
 ];
 const NOT_LINKED_REASON = 'Not linked to a device';
 
-type UnlinkedAttendanceGroup = {
+type HrAttendanceGroup = {
   companyId: number;
   branchId: number | null;
   attendanceDate: string;
-  employees: Employee[];
+  lines: string[];
 };
+type HrAttendanceGroups = Map<string, HrAttendanceGroup>;
 
 @Injectable()
 export class HrAlertSchedulerService {
@@ -106,7 +113,7 @@ export class HrAlertSchedulerService {
 
   private async scanAttendanceIssues(): Promise<void> {
     for (let days = 0; days <= ATTENDANCE_ALERT_LOOKBACK_DAYS; days++) {
-      await this.scanAttendanceDate(this.dateDaysAgo(days), LATE_STATUSES);
+      await this.scanLateArrivals(this.dateDaysAgo(days));
     }
     await this.scanMissingAttendance();
   }
@@ -119,7 +126,7 @@ export class HrAlertSchedulerService {
       -ATTENDANCE_ALERT_LOOKBACK_DAYS - 1,
     );
     const latest = addDaysToDateOnly(today, 1);
-    const unlinked = new Map<string, UnlinkedAttendanceGroup>();
+    const hrGroups: HrAttendanceGroups = new Map();
     let lastId = 0;
 
     for (;;) {
@@ -170,10 +177,15 @@ export class HrAlertSchedulerService {
         )
           continue;
 
-        if (!isLinkedToActiveDevice(row, links, now)) {
-          if (dayEnded) this.collectUnlinkedAttendance(unlinked, row);
-          continue;
+        const linked = isLinkedToActiveDevice(row, links, now);
+        if (dayEnded) {
+          this.collectForHr(
+            hrGroups,
+            row,
+            linked ? this.missingAttendanceReason(row) : NOT_LINKED_REASON,
+          );
         }
+        if (!linked) continue;
         if (!row.employee.company_user_id) continue;
         if (isAbsent) linkedAbsences.push(row);
         else if (!previouslyAlerted.has(row.id)) {
@@ -185,8 +197,14 @@ export class HrAlertSchedulerService {
       if (rows.length < ATTENDANCE_ALERT_BATCH_SIZE) break;
       lastId = rows[rows.length - 1].id;
     }
-    for (const group of unlinked.values()) {
-      await this.alertHrAboutUnlinkedAttendance(group);
+    for (const group of hrGroups.values()) {
+      await this.alertHrAboutAttendance(group, {
+        type: NotificationTypeEnum.ATTENDANCE_MISSING,
+        title: 'Missing attendance',
+        // Keeps the key of the earlier unlinked-only list, so days already
+        // sent to HR are updated instead of being announced twice.
+        dedupePrefix: 'attendance:unlinked:branch',
+      });
     }
   }
 
@@ -249,9 +267,38 @@ export class HrAlertSchedulerService {
     });
   }
 
-  private collectUnlinkedAttendance(
-    groups: Map<string, UnlinkedAttendanceGroup>,
+  private missingAttendanceReason(row: AttendanceDailySummary) {
+    if (row.attendanceStatus === String(AttendanceDailyStatusEnum.ABSENT)) {
+      return row.checkInAt
+        ? `Counted absent, checked in at ${this.checkInTime(row)}`
+        : 'No punches';
+    }
+    return row.punchStatus === AttendancePunchStatus.MISSING_CHECK_IN
+      ? 'Missing check-in'
+      : 'Missing check-out';
+  }
+
+  private lateArrivalReason(row: AttendanceDailySummary) {
+    const outcome =
+      row.attendanceStatus === String(AttendanceDailyStatusEnum.ABSENT)
+        ? ', counted absent'
+        : row.attendanceStatus === String(AttendanceDailyStatusEnum.HALF_DAY)
+          ? ', counted half day'
+          : '';
+    const checkedIn = row.checkInAt
+      ? `, checked in at ${this.checkInTime(row)}`
+      : '';
+    return `${row.lateMinutes} min late${checkedIn}${outcome}`;
+  }
+
+  private checkInTime(row: AttendanceDailySummary) {
+    return formatAttendanceTime(row.checkInAt, row.timezone).slice(0, 5);
+  }
+
+  private collectForHr(
+    groups: HrAttendanceGroups,
     row: AttendanceDailySummary,
+    reason: string,
   ) {
     const branchId = row.branchId ?? row.employee.primary_branch_id ?? null;
     const key = `${row.companyId}:${branchId}:${row.attendanceDate}`;
@@ -259,47 +306,47 @@ export class HrAlertSchedulerService {
       companyId: row.companyId,
       branchId,
       attendanceDate: row.attendanceDate,
-      employees: [],
+      lines: [],
     };
-    group.employees.push(row.employee);
+    group.lines.push(
+      `${this.employeeName(row.employee)} (${row.employee.employee_no}) · ${row.attendanceDate} · ${reason}`,
+    );
     groups.set(key, group);
   }
 
-  private async alertHrAboutUnlinkedAttendance(group: UnlinkedAttendanceGroup) {
-    const { companyId, branchId, attendanceDate, employees } = group;
+  private async alertHrAboutAttendance(
+    group: HrAttendanceGroup,
+    alert: { type: NotificationTypeEnum; title: string; dedupePrefix: string },
+  ) {
+    const { companyId, branchId, attendanceDate, lines } = group;
     const manager = this.attendanceSummaryRepository.manager;
     const recipients = await findAttendanceBranchHrRecipients(
       manager,
       companyId,
       branchId,
     );
-    const message = employees
-      .map(
-        (employee) =>
-          `${this.employeeName(employee)} (${employee.employee_no}) · ${attendanceDate} · ${NOT_LINKED_REASON}`,
-      )
-      .join('\n');
+    const message = lines.join('\n');
 
     for (const { id, branchName } of recipients) {
       const notice = await this.notify({
         company_id: companyId,
         receiver_company_user_id: id,
         branch_id: branchId,
-        type: NotificationTypeEnum.ATTENDANCE_MISSING,
+        type: alert.type,
         category: NotificationCategoryEnum.HR,
-        title: `Missing attendance · ${branchName ?? 'Unassigned branch'}`,
+        title: `${alert.title} · ${branchName ?? 'Unassigned branch'}`,
         message,
         related_module: 'attendance',
         action_url: '/dashboard/attendance/daily-summaries',
         channels: [NotificationChannelEnum.IN_APP],
         is_mandatory: true,
-        dedupe_key: `attendance:unlinked:branch:${branchId ?? 'none'}:${attendanceDate}`,
+        dedupe_key: `${alert.dedupePrefix}:${branchId ?? 'none'}:${attendanceDate}`,
         metadata: {
           attendance_date: attendanceDate,
           action_label: 'Review daily attendance',
         },
       });
-      // Recalculation can surface additional employees after the first scan of a day.
+      // Later scans and recalculation can surface more employees for the same day.
       // Keep one inbox entry and preserve its delivery and read state.
       if (notice && notice.message !== message) {
         await manager
@@ -309,29 +356,53 @@ export class HrAlertSchedulerService {
     }
   }
 
-  private async scanAttendanceDate(
-    attendanceDate: string,
-    statuses: AttendanceDailyStatusEnum[],
-  ): Promise<void> {
+  private async scanLateArrivals(attendanceDate: string): Promise<void> {
+    const hrGroups: HrAttendanceGroups = new Map();
     let lastId = 0;
 
     for (;;) {
       const summaries = await this.attendanceSummaryRepository.find({
-        where: {
-          id: MoreThan(lastId),
-          attendanceDate,
-          attendanceStatus: In(statuses),
-        },
+        where: [
+          {
+            id: MoreThan(lastId),
+            attendanceDate,
+            attendanceStatus: In(LATE_STATUSES),
+          },
+          {
+            id: MoreThan(lastId),
+            attendanceDate,
+            attendanceStatus: In(LATE_OUTCOME_STATUSES),
+            lateMinutes: MoreThan(0),
+          },
+        ],
         relations: { employee: true },
         order: { id: 'ASC' },
         take: ATTENDANCE_ALERT_BATCH_SIZE,
       });
-      if (!summaries.length) return;
+      if (!summaries.length) break;
 
-      await this.alertAttendanceSummaries(summaries);
+      for (const row of summaries) {
+        if (row.employee) {
+          this.collectForHr(hrGroups, row, this.lateArrivalReason(row));
+        }
+      }
+      // Absences are sent to the employee by the missing attendance scan.
+      await this.alertAttendanceSummaries(
+        summaries.filter(
+          (row) =>
+            row.attendanceStatus !== String(AttendanceDailyStatusEnum.ABSENT),
+        ),
+      );
 
-      if (summaries.length < ATTENDANCE_ALERT_BATCH_SIZE) return;
+      if (summaries.length < ATTENDANCE_ALERT_BATCH_SIZE) break;
       lastId = summaries[summaries.length - 1].id;
+    }
+    for (const group of hrGroups.values()) {
+      await this.alertHrAboutAttendance(group, {
+        type: NotificationTypeEnum.ATTENDANCE_LATE,
+        title: 'Late arrivals',
+        dedupePrefix: 'attendance:late:branch',
+      });
     }
   }
 
@@ -350,20 +421,40 @@ export class HrAlertSchedulerService {
 
       const isAbsent =
         summary.attendanceStatus === String(AttendanceDailyStatusEnum.ABSENT);
+      // The "no punch" templates are wrong for someone who did check in.
+      const absentAfterCheckIn = isAbsent && !!summary.checkInAt;
+      // One late alert per day, even if the status later gains an early exit.
+      const dedupeStatus = isAbsent
+        ? AttendanceDailyStatusEnum.ABSENT
+        : AttendanceDailyStatusEnum.LATE;
 
       const type = isAbsent
         ? NotificationTypeEnum.ATTENDANCE_MISSING
         : NotificationTypeEnum.ATTENDANCE_LATE;
-      const employeeEventKey = isAbsent
-        ? 'attendance.missing'
-        : 'attendance.late';
-      const managerEventKey = isAbsent
-        ? 'attendance.manager_missing'
-        : 'attendance.manager_late';
-      const title = isAbsent ? 'Attendance Missing' : 'Late Attendance';
-      const message = isAbsent
-        ? `No attendance punch was recorded for ${attendanceDate}.`
-        : `Late attendance was recorded for ${attendanceDate}.`;
+      const employeeEventKey = absentAfterCheckIn
+        ? 'attendance.absent_after_check_in'
+        : isAbsent
+          ? 'attendance.missing'
+          : 'attendance.late';
+      const managerEventKey = absentAfterCheckIn
+        ? 'attendance.manager_absent_after_check_in'
+        : isAbsent
+          ? 'attendance.manager_missing'
+          : 'attendance.manager_late';
+      const title = absentAfterCheckIn
+        ? 'Day Counted as Absent'
+        : isAbsent
+          ? 'Attendance Missing'
+          : 'Late Attendance';
+      const checkInTime = this.checkInTime(summary);
+      const message = absentAfterCheckIn
+        ? `You checked in at ${checkInTime} on ${attendanceDate}, but the day was counted as absent. If this is incorrect, review your attendance and submit a correction request.`
+        : isAbsent
+          ? `No attendance punch was recorded for ${attendanceDate}.`
+          : `Late attendance was recorded for ${attendanceDate}.`;
+      const managerMessage = absentAfterCheckIn
+        ? `${this.employeeName(employee)} checked in at ${checkInTime} on ${attendanceDate}, but the day was counted as absent.`
+        : `${this.employeeName(employee)} has ${isAbsent ? 'missing' : 'late'} attendance for ${attendanceDate}.`;
 
       if (!previouslyAlerted?.has(summary.id))
         await this.notify({
@@ -386,7 +477,7 @@ export class HrAlertSchedulerService {
           ],
           dedupe_key: isAbsent
             ? this.missingAttendanceEmployeeKey(summary)
-            : `attendance:${summary.attendanceStatus}:employee:${summary.id}:${employee.company_user_id}`,
+            : `attendance:${dedupeStatus}:employee:${summary.id}:${employee.company_user_id}`,
           event_key: employeeEventKey,
           template_code: employeeEventKey,
           metadata: {
@@ -412,7 +503,7 @@ export class HrAlertSchedulerService {
           ? NotificationPriorityEnum.HIGH
           : NotificationPriorityEnum.MEDIUM,
         title,
-        message: `${this.employeeName(employee)} has ${isAbsent ? 'missing' : 'late'} attendance for ${attendanceDate}.`,
+        message: managerMessage,
         related_module: 'attendance',
         entity_type: 'ATTENDANCE_DAILY_SUMMARY',
         entity_id: summary.id,
@@ -421,7 +512,7 @@ export class HrAlertSchedulerService {
           NotificationChannelEnum.IN_APP,
           NotificationChannelEnum.EMAIL,
         ],
-        dedupe_key: `attendance:${summary.attendanceStatus}:manager:${summary.id}:${manager.company_user_id}`,
+        dedupe_key: `attendance:${dedupeStatus}:manager:${summary.id}:${manager.company_user_id}`,
         event_key: managerEventKey,
         template_code: managerEventKey,
         metadata: {

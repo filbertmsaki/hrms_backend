@@ -447,7 +447,7 @@ describe('Automatic attendance pipeline against PostgreSQL', () => {
       .getRepository(Employee)
       .update(unlinked.id, { reports_to: manager.id });
     const hr = await addBranchHr('Manual HR', manualBranch);
-    await addBranchHr('Other branch HR', readerBranch);
+    const readerHr = await addBranchHr('Other branch HR', readerBranch);
     await addBranchHr(
       'Expired HR',
       manualBranch,
@@ -480,7 +480,7 @@ describe('Automatic attendance pipeline against PostgreSQL', () => {
     await runHrAlertScan();
 
     const notices = await attendanceNotices();
-    expect(notices).toHaveLength(3);
+    expect(notices).toHaveLength(4);
     for (const employee of [linked, offlineEmployee]) {
       const [notice] = notices.filter(
         (row) => row.receiver_company_user_id === employee.memberId,
@@ -506,6 +506,15 @@ describe('Automatic attendance pipeline against PostgreSQL', () => {
       `NoAccount Staff (NoAccount) · ${previousDay} · Not linked to a device`,
     ]);
 
+    expect(
+      notices
+        .find((row) => row.receiver_company_user_id === readerHr)
+        ?.message.split('\n'),
+    ).toEqual([
+      `Linked Staff (Linked) · ${previousDay} · No punches`,
+      `Offline Staff (Offline) · ${previousDay} · No punches`,
+    ]);
+
     const added = await addEmployee('LateSummary', manualBranch);
     await summaries.recomputeForEmployeeDate(
       companyId,
@@ -514,7 +523,7 @@ describe('Automatic attendance pipeline against PostgreSQL', () => {
       false,
     );
     await runHrAlertScan();
-    expect(await attendanceNotices()).toHaveLength(3);
+    expect(await attendanceNotices()).toHaveLength(4);
     expect(
       (
         await runner.manager
@@ -605,7 +614,10 @@ describe('Automatic attendance pipeline against PostgreSQL', () => {
     const digest = firstNotices.find(
       (notice) => notice.receiver_company_user_id === hr,
     )!;
-    expect(digest.message.split('\n')).toHaveLength(6);
+    expect(digest.message.split('\n')).toHaveLength(7);
+    expect(digest.message).toContain(
+      `LinkedMissingOut Staff (LinkedMissingOut) · ${previousDay} · Missing check-out`,
+    );
 
     await runner.query(
       `UPDATE employee_device_assignments SET employee_id=$1 WHERE id=$2`,
@@ -638,7 +650,8 @@ describe('Automatic attendance pipeline against PostgreSQL', () => {
     await runHrAlertScan();
     await runHrAlertScan();
     const notices = await attendanceNotices();
-    expect(notices).toHaveLength(3);
+    // HR also gets a separate list for the newly linked employee's date.
+    expect(notices).toHaveLength(4);
     expect(
       notices.filter(
         (row) => row.receiver_company_user_id === linkedLater.memberId,
@@ -646,6 +659,84 @@ describe('Automatic attendance pipeline against PostgreSQL', () => {
     ).toMatchObject([
       { event_key: 'attendance.missing', metadata: { attendance_date: today } },
     ]);
+  });
+
+  it('lists late staff for HR and alerts each employee once with the right wording', async () => {
+    const branch = await addBranch('Late branch');
+    const reader = await addDevice(branch, 'ACTIVE');
+    const late = await addEmployee('Late', branch);
+    const halfDay = await addEmployee('HalfDay', branch);
+    const absent = await addEmployee('TooLate', branch);
+    const onTime = await addEmployee('OnTime', branch);
+    const hr = await addBranchHr('Late HR', branch);
+    jest.setSystemTime(at(today, '10:00'));
+    const rows = runner.manager.getRepository(AttendanceDailySummary);
+    for (const [person, attendanceStatus, lateMinutes, time] of [
+      [late, 'LATE', 25, '08:25'],
+      [halfDay, 'HALF_DAY', 200, '11:20'],
+      [absent, 'ABSENT', 300, '13:00'],
+      [onTime, 'PRESENT', 0, '08:00'],
+    ] as const) {
+      await addAssignment(reader, person.number, person.id);
+      await summaries.recomputeForEmployeeDate(
+        companyId,
+        person.id,
+        previousDay,
+        false,
+      );
+      await rows.update(
+        { employeeId: person.id, attendanceDate: previousDay },
+        {
+          attendanceStatus,
+          lateMinutes,
+          checkInAt: at(previousDay, time),
+          punchStatus: 'COMPLETE' as never,
+        },
+      );
+    }
+
+    await runHrAlertScan();
+    // An early exit recorded later must not repeat the late alert.
+    await rows.update(
+      { employeeId: late.id, attendanceDate: previousDay },
+      { attendanceStatus: 'LATE_AND_EARLY_DEPARTURE' },
+    );
+    await runHrAlertScan();
+
+    const notices = await attendanceNotices();
+    const sentTo = (memberId: number | null) =>
+      notices.filter((row) => row.receiver_company_user_id === memberId);
+    expect(sentTo(late.memberId)).toMatchObject([
+      { event_key: 'attendance.late' },
+    ]);
+    expect(sentTo(halfDay.memberId)).toMatchObject([
+      { event_key: 'attendance.late' },
+    ]);
+    expect(sentTo(absent.memberId)).toMatchObject([
+      {
+        event_key: 'attendance.absent_after_check_in',
+        message: expect.stringContaining('You checked in at 13:00') as string,
+      },
+    ]);
+    expect(sentTo(onTime.memberId)).toEqual([]);
+
+    const hrNotices = sentTo(hr);
+    expect(hrNotices).toHaveLength(2);
+    expect(
+      hrNotices
+        .find((row) => row.title === 'Late arrivals · Late branch')
+        ?.message.split('\n'),
+    ).toEqual([
+      `Late Staff (Late) · ${previousDay} · 25 min late, checked in at 08:25`,
+      `HalfDay Staff (HalfDay) · ${previousDay} · 200 min late, checked in at 11:20, counted half day`,
+      `TooLate Staff (TooLate) · ${previousDay} · 300 min late, checked in at 13:00, counted absent`,
+    ]);
+    expect(
+      hrNotices.find((row) => row.title === 'Missing attendance · Late branch')
+        ?.message,
+    ).toBe(
+      `TooLate Staff (TooLate) · ${previousDay} · Counted absent, checked in at 13:00`,
+    );
   });
 
   it('runs daily summary recalculation queries sequentially on one connection', async () => {
