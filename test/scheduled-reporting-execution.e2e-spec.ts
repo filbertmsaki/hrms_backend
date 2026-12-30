@@ -223,6 +223,7 @@ describe('Scheduled reporting dispatcher + worker (e2e, real Postgres)', () => {
       dataSource.getRepository(ReportTemplate),
       dataSource.getRepository(ReportExecution),
       new PostgresAdvisoryLockService(dataSource),
+      {} as ReportAccessService,
     );
 
     let executions: Array<{ id: number; status: ReportExecutionStatusEnum }> =

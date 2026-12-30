@@ -125,6 +125,41 @@ export class ReportAccessService {
     return this.requireActor(this.actor(membership), code, operation);
   }
 
+  /**
+   * Finds a member who may run the report, for system-created schedules that
+   * have no owner. Every candidate still passes the normal access check.
+   */
+  async findAuthorizedMemberId(companyId: number, code: string) {
+    const candidates = await this.memberships
+      .createQueryBuilder('member')
+      .select('member.id', 'id')
+      .distinct(true)
+      .leftJoin('member.role_assignments', 'roleAssignment')
+      .leftJoin('roleAssignment.role', 'role')
+      .leftJoin('role.permissions', 'rolePermission')
+      .leftJoin('member.permission_assignments', 'directAssignment')
+      .leftJoin('directAssignment.permission', 'directPermission')
+      .where('member.company_id = :companyId AND member.status = :active', {
+        companyId,
+        active: 'active',
+      })
+      .andWhere(
+        '(rolePermission.name = :permission OR directPermission.name = :permission)',
+        { permission: 'scheduled_reports:run' },
+      )
+      .orderBy('member.id', 'ASC')
+      .getRawMany<{ id: number }>();
+    for (const { id } of candidates) {
+      try {
+        await this.requireMember(companyId, id, code);
+        return id;
+      } catch (error) {
+        if (!(error instanceof ForbiddenException)) throw error;
+      }
+    }
+    return null;
+  }
+
   async eligibleRecipientAddresses(
     companyId: number,
     emails: string[],

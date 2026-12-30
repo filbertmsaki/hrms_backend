@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
+import nodemailer from 'nodemailer';
 import { Not, Repository } from 'typeorm';
 import { PostgresAdvisoryLockService } from '../../../common/database/postgres-advisory-lock.service';
 import {
@@ -56,9 +57,7 @@ type NodemailerModule = {
   }): NodemailerTransporter;
 };
 
-async function loadNodemailer(): Promise<NodemailerModule> {
-  return (await import('nodemailer')) as unknown as NodemailerModule;
-}
+const typedNodemailer = nodemailer as unknown as NodemailerModule;
 
 @Injectable()
 export class ReportExecutionWorkerService {
@@ -258,15 +257,18 @@ export class ReportExecutionWorkerService {
       return;
     }
 
-    const smtpConfiguration = template.smtpConfigurationId
-      ? await this.smtpConfigurationRepository.findOne({
-          where: {
-            id: template.smtpConfigurationId,
-            companyId: execution.companyId,
-            isActive: true,
-          },
-        })
-      : null;
+    // Default reports are created before the company has set up email, so a
+    // template without a configuration uses the company's default one.
+    const smtpConfiguration = await this.smtpConfigurationRepository.findOne({
+      where: {
+        ...(template.smtpConfigurationId
+          ? { id: template.smtpConfigurationId }
+          : {}),
+        companyId: execution.companyId,
+        isActive: true,
+      },
+      order: { isDefault: 'DESC', id: 'ASC' },
+    });
 
     if (!smtpConfiguration) {
       const errorMessage =
@@ -291,6 +293,7 @@ export class ReportExecutionWorkerService {
       return;
     }
 
+    execution.smtpConfigurationId = smtpConfiguration.id;
     const smtpPassword = decryptReportSmtpSecret(
       smtpConfiguration.encryptedPassword,
     );
@@ -310,8 +313,7 @@ export class ReportExecutionWorkerService {
 
     for (const recipient of recipients) {
       try {
-        const nodemailerModule = await loadNodemailer();
-        const transporter = nodemailerModule.createTransport({
+        const transporter = typedNodemailer.createTransport({
           host: smtpConfiguration.host,
           port: smtpConfiguration.port,
           secure:

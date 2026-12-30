@@ -15,9 +15,13 @@ import {
   resolveReportDateRange,
   resolveScheduledPayrollRange,
 } from '../utils/report-date-range.util';
+import { ReportAccessService } from './report-access.service';
 
 export const REPORT_SCHEDULE_DISPATCH_LOCK_KEY =
   'scheduled-reporting:schedule-dispatch';
+
+// Provisioned for every company by the system, so they start without an owner.
+const SYSTEM_REPORT_CODES = ['MORNING_ATTENDANCE', 'END_OF_DAY_ATTENDANCE'];
 
 @Injectable()
 export class ReportScheduleDispatcherService {
@@ -31,6 +35,7 @@ export class ReportScheduleDispatcherService {
     @InjectRepository(ReportExecution)
     private readonly executionRepository: Repository<ReportExecution>,
     private readonly advisoryLockService: PostgresAdvisoryLockService,
+    private readonly reportAccess: ReportAccessService,
   ) {}
 
   @Interval(60000)
@@ -151,8 +156,10 @@ export class ReportScheduleDispatcherService {
             requestedOutputFormat: template.outputFormat,
           },
           maxRetryAttempts: schedule.maxRetryAttempts,
-          triggeredByCompanyUserId:
-            schedule.updatedByCompanyUserId ?? schedule.createdByCompanyUserId,
+          triggeredByCompanyUserId: await this.resolveOwnerId(
+            schedule,
+            template,
+          ),
         }),
       );
     }
@@ -160,6 +167,22 @@ export class ReportScheduleDispatcherService {
     schedule.lastRunAt = now;
     schedule.nextRunAt = this.computeNextRunAt(schedule, now);
     await this.scheduleRepository.save(schedule);
+  }
+
+  private async resolveOwnerId(
+    schedule: ReportSchedule,
+    template: ReportTemplate,
+  ): Promise<number | null> {
+    const ownerId =
+      schedule.updatedByCompanyUserId ?? schedule.createdByCompanyUserId;
+    const reportCode = template.reportDefinition?.reportCode;
+    if (ownerId || !reportCode || !SYSTEM_REPORT_CODES.includes(reportCode)) {
+      return ownerId ?? null;
+    }
+    return this.reportAccess.findAuthorizedMemberId(
+      schedule.companyId,
+      reportCode,
+    );
   }
 
   private computeNextRunAt(schedule: ReportSchedule, from: Date): Date | null {
