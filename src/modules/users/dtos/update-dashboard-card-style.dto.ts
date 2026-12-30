@@ -61,5 +61,11 @@ export class UpdateDashboardCardStyleDto {
   })
   @IsOptional()
   @IsIn(['reference', 'aurora', 'geometric', 'glow', 'lavender', 'original'])
-  background?: 'reference' | 'aurora' | 'geometric' | 'glow' | 'lavender' | 'original';
+  background?:
+    | 'reference'
+    | 'aurora'
+    | 'geometric'
+    | 'glow'
+    | 'lavender'
+    | 'original';
 }

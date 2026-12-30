@@ -126,7 +126,9 @@ describe('AuthService', () => {
         max_sessions: 5,
       }),
     };
-    notificationQueueService = { enqueueMailMethod: jest.fn().mockResolvedValue(undefined) };
+    notificationQueueService = {
+      enqueueMailMethod: jest.fn().mockResolvedValue(undefined),
+    };
 
     service = new AuthService(
       usersService as unknown as UsersService,
@@ -183,7 +185,9 @@ describe('AuthService', () => {
       [
         'staff@example.com',
         'Amina',
-        expect.stringMatching(/^http:\/\/localhost:3000\/verify-email\?token=[^/]+$/),
+        expect.stringMatching(
+          /^http:\/\/localhost:3000\/verify-email\?token=[^/]+$/,
+        ),
       ],
       { companyId: null },
     );
