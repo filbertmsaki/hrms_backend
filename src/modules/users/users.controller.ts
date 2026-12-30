@@ -107,7 +107,7 @@ export class UsersController {
   @Get('me/dashboard-card-style')
   @ApiOperationSummary(
     'Get my dashboard card style',
-    'Returns the signed-in user’s shared dashboard card doodle and color preference.',
+    'Returns the signed-in user’s dashboard layout, background, doodle and color preferences.',
     'Users_getMyDashboardCardStyle',
   )
   @ApiAuthRequired()
@@ -121,7 +121,7 @@ export class UsersController {
   @Patch('me/dashboard-card-style')
   @ApiOperationSummary(
     'Update my dashboard card style',
-    'Updates the signed-in user’s shared dashboard card doodle and color preference.',
+    'Updates the signed-in user’s dashboard layout, background, doodle and color preferences.',
     'Users_updateMyDashboardCardStyle',
   )
   @ApiAuthRequired()

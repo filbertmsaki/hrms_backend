@@ -24,6 +24,8 @@ describe('AuthService', () => {
   let service: AuthService;
   let usersService: {
     findById: jest.Mock;
+    findByEmail: jest.Mock;
+    updateVerificationToken: jest.Mock;
     updateLastLogin: jest.Mock;
     hasPendingImportedPasswordChange: jest.Mock;
   };
@@ -60,10 +62,13 @@ describe('AuthService', () => {
     findActiveSession: jest.Mock;
     getPolicy: jest.Mock;
   };
+  let notificationQueueService: { enqueueMailMethod: jest.Mock };
 
   beforeEach(() => {
     usersService = {
       findById: jest.fn(),
+      findByEmail: jest.fn(),
+      updateVerificationToken: jest.fn(),
       updateLastLogin: jest.fn(),
       hasPendingImportedPasswordChange: jest.fn().mockResolvedValue(false),
     };
@@ -121,6 +126,7 @@ describe('AuthService', () => {
         max_sessions: 5,
       }),
     };
+    notificationQueueService = { enqueueMailMethod: jest.fn().mockResolvedValue(undefined) };
 
     service = new AuthService(
       usersService as unknown as UsersService,
@@ -130,6 +136,8 @@ describe('AuthService', () => {
           switch (key) {
             case 'ENABLE_EMAIL_VERIFICATION':
               return true;
+            case 'APP_FRONTEND_URL':
+              return 'http://localhost:3000';
             case 'JWT_ACCESS_EXPIRATION':
               return '15m';
             case 'JWT_REFRESH_EXPIRATION':
@@ -154,8 +162,30 @@ describe('AuthService', () => {
       securityEventsService as unknown as SecurityEventsService,
       twoFactorPolicyService as unknown as TwoFactorPolicyService,
       smsNotificationManagementService as unknown as SmsNotificationManagementService,
-      {} as never,
+      notificationQueueService as never,
       authSessionsService as unknown as AuthSessionsService,
+    );
+  });
+
+  it('sends verification emails to the frontend verification page', async () => {
+    usersService.findByEmail.mockResolvedValue({
+      id: 9,
+      email: 'staff@example.com',
+      first_name: 'Amina',
+      user_type: 'OWNER',
+      is_email_verified: false,
+    });
+
+    await service.resendVerificationEmail('staff@example.com');
+
+    expect(notificationQueueService.enqueueMailMethod).toHaveBeenCalledWith(
+      'sendEmailVerification',
+      [
+        'staff@example.com',
+        'Amina',
+        expect.stringMatching(/^http:\/\/localhost:3000\/verify-email\?token=[^/]+$/),
+      ],
+      { companyId: null },
     );
   });
 

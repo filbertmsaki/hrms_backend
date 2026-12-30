@@ -1329,7 +1329,7 @@ export class AuthService {
     );
 
     const verifyLink = this.buildFrontendAuthUrl(
-      `auth/verify-email?token=${encodeURIComponent(verificationToken)}`,
+      `verify-email?token=${encodeURIComponent(verificationToken)}`,
     );
     const notificationCompanyId = await this.resolveNotificationCompanyId(user);
 

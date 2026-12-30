@@ -19,6 +19,7 @@ describe('UsersService avatar management', () => {
   let service: UsersService;
   let userRepository: {
     findOne: jest.Mock;
+    createQueryBuilder: jest.Mock;
     manager: {
       getRepository: jest.Mock;
     };
@@ -34,6 +35,7 @@ describe('UsersService avatar management', () => {
   beforeEach(() => {
     userRepository = {
       findOne: jest.fn(),
+      createQueryBuilder: jest.fn(),
       manager: {
         getRepository: jest.fn(),
       },
@@ -58,6 +60,45 @@ describe('UsersService avatar management', () => {
       {} as ConfigService,
       {} as IdentitySyncService,
     );
+  });
+
+  it('stores a layout only for the signed-in user and preserves other card preferences', async () => {
+    const builder = {
+      update: jest.fn().mockReturnThis(),
+      set: jest.fn().mockReturnThis(),
+      setParameter: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      execute: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+    userRepository.createQueryBuilder.mockReturnValue(builder);
+    userRepository.findOne.mockResolvedValue({
+      id: 17,
+      dashboard_card_style: {
+        palette: 'plum',
+        artwork: 'waves',
+        layout: 'split',
+        background: 'lavender',
+      },
+    });
+
+    const saved = await service.updateMyDashboardCardStyle(17, {
+      palette: 'plum',
+      artwork: 'waves',
+      layout: 'split',
+      background: 'lavender',
+    });
+
+    expect(builder.where).toHaveBeenCalledWith('id = :userId', { userId: 17 });
+    expect(builder.setParameter).toHaveBeenCalledWith(
+      'style',
+      JSON.stringify({
+        palette: 'plum',
+        artwork: 'waves',
+        layout: 'split',
+        background: 'lavender',
+      }),
+    );
+    expect(saved).toMatchObject({ layout: 'split', background: 'lavender' });
   });
 
   it('loads role permissions when resolving a user for request authorization', async () => {

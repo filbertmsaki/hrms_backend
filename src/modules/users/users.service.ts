@@ -1027,9 +1027,12 @@ export class UsersService {
     return this.getMyAppearance(userId);
   }
 
-  async getMyDashboardCardStyle(
-    userId: number,
-  ): Promise<{ palette: string; artwork: string }> {
+  async getMyDashboardCardStyle(userId: number): Promise<{
+    palette: string;
+    artwork: string;
+    layout?: string;
+    background?: string;
+  }> {
     const user = await this.userRepository.findOne({
       where: { id: userId },
       select: ['id', 'dashboard_card_style'],
@@ -1044,18 +1047,33 @@ export class UsersService {
   async updateMyDashboardCardStyle(
     userId: number,
     style: UpdateDashboardCardStyleDto,
-  ): Promise<{ palette: string; artwork: string }> {
-    const result = await this.userRepository.update(userId, {
-      dashboard_card_style: {
-        palette: style.palette,
-        artwork: style.artwork,
-      },
-    });
+  ): Promise<{
+    palette: string;
+    artwork: string;
+    layout?: string;
+    background?: string;
+  }> {
+    const patch = {
+      palette: style.palette,
+      artwork: style.artwork,
+      ...(style.layout ? { layout: style.layout } : {}),
+      ...(style.background ? { background: style.background } : {}),
+    };
+    const result = await this.userRepository
+      .createQueryBuilder()
+      .update(User)
+      .set({
+        dashboard_card_style: () =>
+          "COALESCE(dashboard_card_style, '{}'::jsonb) || CAST(:style AS jsonb)",
+      })
+      .setParameter('style', JSON.stringify(patch))
+      .where('id = :userId', { userId })
+      .execute();
     if (!result.affected) {
       throw new NotFoundException(`User with ID ${userId} not found`);
     }
 
-    return { palette: style.palette, artwork: style.artwork };
+    return this.getMyDashboardCardStyle(userId);
   }
 
   async findProfileInCompany(

@@ -7,7 +7,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource, EntityManager, In } from 'typeorm';
 import { Cron } from '@nestjs/schedule';
 import type { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { HrAccessService } from '../shared/hr-access.service';
@@ -59,6 +59,7 @@ import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
 import { hasAnyPermission } from '../../../common/utils/permission.util';
 import { calculateEvaluationResult } from './evaluation-scoring';
 import { TrainingProgram } from '../training/training.entity';
+import { payrollBusinessDate } from '../payroll/services/payroll-setup.helpers';
 import {
   DEFAULT_SCORING_CONFIG,
   validateScoringConfig,
@@ -1112,6 +1113,32 @@ export class EvaluationService {
     return { row, role };
   }
 
+  async developmentPrograms(actor: AuthenticatedUser, id: number, search = '') {
+    const { row, role } = await this.row(actor, id);
+    if (role === 'employee' || row.status !== 'finalized')
+      throw new ForbiddenException(
+        'Only a reviewer of a finalized evaluation can select a training program.',
+      );
+    const term = search.trim();
+    if (term.length > 100)
+      throw new BadRequestException('Search must be 100 characters or less.');
+    return this.db.query<
+      Array<{ id: number; code: string; title: string; revision: number }>
+    >(
+      `WITH current_programs AS (
+         SELECT DISTINCT ON (code) id, code, title, revision
+         FROM training_program_versions
+         WHERE company_id = $1 AND effective_from <= $2::date
+         ORDER BY code, effective_from DESC, revision DESC
+       )
+       SELECT id, code, title, revision FROM current_programs
+       WHERE $3 = '' OR POSITION(LOWER($3) IN LOWER(code)) > 0
+         OR POSITION(LOWER($3) IN LOWER(title)) > 0
+       ORDER BY title, code LIMIT 20`,
+      [row.companyId, payrollBusinessDate(), term],
+    );
+  }
+
   async developmentHistory(actor: AuthenticatedUser, id: number) {
     const { row, role } = await this.row(actor, id);
     const confidential = await this.mayReadHrNotes(actor, row);
@@ -1137,21 +1164,54 @@ export class EvaluationService {
         return releasedPlans.has(eventId);
       return true;
     };
+    const visibleEvents = events
+      .filter(canSee)
+      .sort((left, right) => left.id - right.id);
+    const programIds = [
+      ...new Set(
+        visibleEvents
+          .map(({ details }) => details.trainingProgramId)
+          .filter(
+            (programId): programId is number =>
+              typeof programId === 'number' &&
+              Number.isInteger(programId) &&
+              programId > 0,
+          ),
+      ),
+    ];
+    const programs = programIds.length
+      ? await this.db
+          .getRepository(TrainingProgram)
+          .findBy({ companyId: row.companyId, id: In(programIds) })
+      : [];
+    const programNames = new Map(
+      programs.map(({ id: programId, title, code, revision }) => [
+        programId,
+        `${title} (${code} · v${revision})`,
+      ]),
+    );
     return {
       role,
       canCalibrate: confidential,
       currentCalibrationId: confidential
         ? (currentCalibration(events)?.id ?? null)
         : null,
-      rows: events
-        .filter(canSee)
-        .sort((left, right) => left.id - right.id)
-        .map(({ id, action, details, createdAt }) => ({
-          id,
-          action,
-          details,
-          createdAt,
-        })),
+      rows: visibleEvents.map(({ id, action, details, createdAt }) => ({
+        id,
+        action,
+        details: {
+          ...details,
+          ...(typeof details.trainingProgramId === 'number' &&
+          programNames.has(details.trainingProgramId)
+            ? {
+                trainingProgramName: programNames.get(
+                  details.trainingProgramId,
+                ),
+              }
+            : {}),
+        },
+        createdAt,
+      })),
     };
   }
 

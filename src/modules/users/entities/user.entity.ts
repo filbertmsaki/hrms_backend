@@ -49,7 +49,12 @@ export class User {
   status: string;
 
   @Column({ type: 'jsonb', nullable: true })
-  dashboard_card_style: { palette: string; artwork: string } | null;
+  dashboard_card_style: {
+    palette: string;
+    artwork: string;
+    layout?: string;
+    background?: string;
+  } | null;
 
   @Column({ type: 'jsonb', nullable: true })
   appearance_preferences: {
