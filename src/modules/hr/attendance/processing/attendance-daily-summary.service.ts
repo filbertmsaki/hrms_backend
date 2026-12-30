@@ -2931,28 +2931,14 @@ export class AttendanceDailySummaryService {
       }
     }
 
-    const breakIntervals: AttendanceInterval[] = [];
-    const internalPunches =
-      effectivePunches.length > 2 ? effectivePunches.slice(1, -1) : [];
-
-    for (let index = 0; index + 1 < internalPunches.length; index += 2) {
-      const breakStart = internalPunches[index];
-      const breakEnd = internalPunches[index + 1];
-
-      if (breakEnd.eventTime.getTime() <= breakStart.eventTime.getTime()) {
-        invalidPunches.push(breakStart, breakEnd);
-        continue;
-      }
-
-      breakIntervals.push({
-        startAt: breakStart.eventTime,
-        endAt: breakEnd.eventTime,
-      });
-    }
-
-    if (internalPunches.length % 2 === 1) {
-      invalidPunches.push(internalPunches[internalPunches.length - 1]);
-    }
+    // Readers without a direction cannot tell a break from an ordinary door
+    // scan, so scans between the first and last are not breaks and not errors.
+    // The scheduled break is deducted instead. Explicit break punches count.
+    const breakIntervals = this.getDirectedBreakIntervals(
+      effectivePunches,
+      checkInAt,
+      checkOutAt,
+    );
 
     const missingPunchCount = Number(!checkInAt) + Number(!checkOutAt);
 
