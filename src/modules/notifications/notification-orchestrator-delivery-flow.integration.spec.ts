@@ -5,6 +5,7 @@ import { NotificationDelivery } from './entities/notification-delivery.entity';
 import { NotificationOutboxEvent } from './entities/notification-outbox-event.entity';
 import { NotificationChannelEnum } from './enums/notification-channel.enum';
 import { NotificationDeliveryStatusEnum } from './enums/notification-delivery-status.enum';
+import { NotificationTypeEnum } from './enums/notification-type.enum';
 import { NotificationDeliveryDispatcherService } from './notification-delivery-dispatcher.service';
 import { NotificationOrchestratorService } from './notification-orchestrator.service';
 
@@ -193,6 +194,25 @@ function fixture(canSend = true) {
 }
 
 describe('Notification workflow and provider submission', () => {
+  it('dispatches a company broadcast through email, SMS, and the app inbox', async () => {
+    const system = fixture();
+    const notice = await system.orchestrator.create({
+      ...base,
+      type: NotificationTypeEnum.COMPANY_BROADCAST,
+      channels: [
+        NotificationChannelEnum.IN_APP,
+        NotificationChannelEnum.EMAIL,
+        NotificationChannelEnum.SMS,
+      ],
+    });
+    expect(system.notifications.get(notice!.id)?.in_app_visible).toBe(true);
+    await system.dispatcher.processOutboxEvent(1);
+    expect(system.mail.sendGenericNotificationEmail).toHaveBeenCalledTimes(1);
+    expect(system.sms.sendGenericNotificationSms).toHaveBeenCalledTimes(1);
+    expect(system.gateway.emitToCompanyUser).toHaveBeenCalled();
+    expect(system.outbox.get(1)?.status).toBe('PROCESSED');
+  });
+
   it.each([NotificationChannelEnum.EMAIL, NotificationChannelEnum.SMS])(
     'records %s as accepted and claims only once',
     async (channel) => {

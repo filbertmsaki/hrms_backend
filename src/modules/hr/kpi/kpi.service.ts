@@ -2411,11 +2411,13 @@ export class KpiService {
     let denominator = new Decimal(0);
     for (const row of rows) {
       const reason =
-        row.reportStatus !== 'APPROVED' || row.reviewStatus !== 'APPROVED'
-          ? 'Awaiting or missing manager approval'
-          : row.entryStatus !== 'COMPLETED'
-            ? 'Activity is not completed'
-            : null;
+        row.reportStatus === 'APPROVED' && row.reviewStatus === 'NOT_REQUIRED'
+          ? 'Automatically approved without manager review; enter the KPI result and attach supporting evidence separately.'
+          : row.reportStatus !== 'APPROVED' || row.reviewStatus !== 'APPROVED'
+            ? 'Awaiting or missing manager approval'
+            : row.entryStatus !== 'COMPLETED'
+              ? 'Activity is not completed'
+              : null;
       const measure = row.measurement;
       const valid =
         mode === 'sum'

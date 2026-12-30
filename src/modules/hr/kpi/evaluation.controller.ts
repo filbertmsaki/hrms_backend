@@ -41,6 +41,7 @@ type SessionRequest = Request & { user: AuthenticatedUser };
 const administrators = [P.administer];
 const reviewers = [P.evaluationManagerReview];
 const readers = [
+  P.administer,
   P.selfService,
   P.evaluationManagerReview,
   P.evaluationHrReview,

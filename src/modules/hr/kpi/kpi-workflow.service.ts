@@ -1,4 +1,7 @@
-import { permissionNotBlockedSql } from '../../../common/utils/permission.util';
+import {
+  hasPermission,
+  permissionNotBlockedSql,
+} from '../../../common/utils/permission.util';
 import {
   ConflictException,
   ForbiddenException,
@@ -21,6 +24,7 @@ import { KpiService } from './kpi.service';
 import { ScorecardService } from './scorecard.service';
 import { AchievementService } from './achievement.service';
 import { EvaluationService } from './evaluation.service';
+import { isEvaluationScorecardReady } from './evaluation-scorecard-readiness';
 import { activeRoleAssignmentSql } from '../../../common/utils/access-grants.util';
 import { KPI_PERMISSIONS as P, kpiCan } from './kpi-permissions';
 
@@ -238,7 +242,7 @@ export class KpiWorkflowService {
       where: { companyId: actor.companyId!, sourceKey: In(keys) },
       select: { sourceKey: true, status: true },
     });
-    const needsRecipient = pending.some(
+    const withoutReminder = pending.filter(
       (step) =>
         !items.some(
           (row) =>
@@ -250,35 +254,20 @@ export class KpiWorkflowService {
             ),
         ),
     );
-    const recipient = needsRecipient
-      ? await this.membershipRepository
-          .createQueryBuilder('membership')
-          .innerJoin(
-            'membership.role_assignments',
-            'assignment',
-            activeRoleAssignmentSql('assignment'),
-          )
-          .innerJoin('assignment.role', 'role')
-          .innerJoin('role.permissions', 'reviewPermission')
-          .where('membership.company_id = :companyId', {
-            companyId: actor.companyId,
-          })
-          .andWhere(
-            permissionNotBlockedSql('membership.id', 'reviewPermission.name'),
-          )
-          .andWhere('membership.status = :status', { status: 'active' })
-          .andWhere('reviewPermission.name = :reviewPermission', {
-            reviewPermission: P.evaluationHrReview,
-          })
-          .andWhere(
-            '(role.company_id = :companyId OR role.company_id IS NULL)',
-            { companyId: actor.companyId },
-          )
-          .andWhere('membership.id != :senderId', {
-            senderId: actor.companyMembershipId ?? 0,
-          })
-          .getOne()
-      : true;
+    const recipientKinds = [
+      ...new Set(withoutReminder.map((step) => step.id === 'hr_finalization')),
+    ];
+    const recipients = new Map(
+      await Promise.all(
+        recipientKinds.map(
+          async (finalization) =>
+            [
+              finalization,
+              await this.findReminderRecipient(actor, finalization),
+            ] as const,
+        ),
+      ),
+    );
     return steps.map((step) => {
       if (!step.reminderKey || step.status !== 'pending') return step;
       const item = items.find(
@@ -287,7 +276,7 @@ export class KpiWorkflowService {
           this.issueKey(actor.companyId!, actor.employeeId!, step.reminderKey!),
       );
       if (!item)
-        return recipient
+        return recipients.get(step.id === 'hr_finalization')
           ? { ...step, reminderStatus: 'none' }
           : {
               ...step,
@@ -435,13 +424,73 @@ export class KpiWorkflowService {
               id: 'hr_finalization' as const,
               title: 'HR finalization',
               status: 'pending' as const,
-              owner: 'Authorized HR reviewer',
-              explanation: 'Pending HR Finalization.',
+              owner: 'KPI administrator',
+              explanation:
+                'A KPI administrator must finalize the approved appraisal.',
               reminderKey: `hr_finalization:${hrFinalization.id}`,
             },
           ]
         : []),
     ];
+  }
+
+  private async findReminderRecipient(
+    actor: AuthenticatedUser,
+    finalization: boolean,
+  ) {
+    const recipientQuery = this.membershipRepository
+      .createQueryBuilder('membership')
+      .innerJoin(
+        'membership.role_assignments',
+        'assignment',
+        activeRoleAssignmentSql('assignment'),
+      )
+      .innerJoin('assignment.role', 'role')
+      .innerJoin('role.permissions', 'reviewPermission')
+      .where('membership.company_id = :companyId', {
+        companyId: actor.companyId,
+      })
+      .andWhere(
+        permissionNotBlockedSql('membership.id', 'reviewPermission.name'),
+      )
+      .andWhere('membership.status = :status', { status: 'active' })
+      .andWhere('reviewPermission.name = :reviewPermission', {
+        reviewPermission: finalization ? P.administer : P.evaluationHrReview,
+      })
+      .andWhere('(role.company_id = :companyId OR role.company_id IS NULL)', {
+        companyId: actor.companyId,
+      })
+      .andWhere('membership.id != :senderId', {
+        senderId: actor.companyMembershipId ?? 0,
+      })
+      // Prefer reviewers who cannot override others (HR over company admin).
+      .orderBy(
+        `CASE WHEN EXISTS (
+          SELECT 1 FROM permission_role override_grant
+          INNER JOIN permissions override_permission ON override_permission.id = override_grant."permissionsId"
+          WHERE override_grant."rolesId" = role.id AND override_permission.name = '${P.evaluationHrOverride}'
+        ) THEN 1 ELSE 0 END`,
+        'ASC',
+      )
+      .addOrderBy('membership.id', 'ASC');
+    if (finalization) {
+      recipientQuery
+        .innerJoin(
+          'membership.role_assignments',
+          'scopeAssignment',
+          activeRoleAssignmentSql('scopeAssignment'),
+        )
+        .innerJoin('scopeAssignment.role', 'scopeRole')
+        .innerJoin('scopeRole.permissions', 'scopePermission')
+        .andWhere('scopePermission.name = :companyScope', {
+          companyScope: 'data_scope:company',
+        })
+        .andWhere(
+          permissionNotBlockedSql('membership.id', 'scopePermission.name'),
+        );
+    }
+
+    return recipientQuery.getOne();
   }
 
   async remindHr(actor: AuthenticatedUser, reminderKey: string) {
@@ -503,51 +552,9 @@ export class KpiWorkflowService {
               : 'closed_unresolved',
           actionItemId: existing.id,
         };
-      const assignedReviewerId = reminderKey.startsWith('hr_finalization:')
-        ? evaluations.find(
-            (row) =>
-              row.id === Number(reminderKey.split(':')[1]) &&
-              row.employeeId === actor.employeeId,
-          )?.hrReviewerCompanyUserId
-        : null;
-      const recipientQuery = this.membershipRepository
-        .createQueryBuilder('membership')
-        .innerJoin(
-          'membership.role_assignments',
-          'assignment',
-          activeRoleAssignmentSql('assignment'),
-        )
-        .innerJoin('assignment.role', 'role')
-        .innerJoin('role.permissions', 'reviewPermission')
-        .where('membership.company_id = :companyId', { companyId })
-        .andWhere(
-          permissionNotBlockedSql('membership.id', 'reviewPermission.name'),
-        )
-        .andWhere('membership.status = :status', { status: 'active' })
-        .andWhere('reviewPermission.name = :reviewPermission', {
-          reviewPermission: P.evaluationHrReview,
-        })
-        .andWhere('(role.company_id = :companyId OR role.company_id IS NULL)', {
-          companyId,
-        })
-        .andWhere('membership.id != :senderId', {
-          senderId: actor.companyMembershipId,
-        })
-        // Prefer reviewers who cannot override others (HR over company admin).
-        .orderBy(
-          `CASE WHEN EXISTS (
-            SELECT 1 FROM permission_role override_grant
-            INNER JOIN permissions override_permission ON override_permission.id = override_grant."permissionsId"
-            WHERE override_grant."rolesId" = role.id AND override_permission.name = '${P.evaluationHrOverride}'
-          ) THEN 1 ELSE 0 END`,
-          'ASC',
-        )
-        .addOrderBy('membership.id', 'ASC');
-      if (assignedReviewerId)
-        recipientQuery.andWhere('membership.id = :reviewerId', {
-          reviewerId: assignedReviewerId,
-        });
-      const recipient = await recipientQuery.getOne();
+      const finalization = reminderKey.startsWith('hr_finalization:');
+
+      const recipient = await this.findReminderRecipient(actor, finalization);
       if (!recipient)
         throw new NotFoundException(
           'No authorized HR recipient is configured for your company. Please contact HR directly.',
@@ -638,7 +645,7 @@ export class KpiWorkflowService {
 
   async guidance(actor: AuthenticatedUser) {
     const hr = kpiCan(actor, P.administer);
-    const manager = hr || kpiCan(actor, P.manage);
+    const manager = kpiCan(actor, P.manage);
     const employee = kpiCan(actor, P.selfService) && !!actor.employeeId;
     const management = kpiCan(actor, P.read);
     const actions: WorkflowAction[] = [];
@@ -995,14 +1002,29 @@ export class KpiWorkflowService {
         });
       }
     }
-    if (hr || manager || employee) {
+    if (
+      hr ||
+      manager ||
+      employee ||
+      kpiCan(actor, P.evaluationHrReview) ||
+      kpiCan(actor, P.evaluationManagerReview)
+    ) {
       const evaluations = await this.evaluations.list(actor);
       for (const row of evaluations) {
         const personal = actor.employeeId === row.employeeId;
         const reviewer =
-          actor.employeeId === row.managerEmployeeId && !personal;
+          actor.employeeId === row.managerEmployeeId &&
+          !personal &&
+          kpiCan(actor, P.evaluationManagerReview);
+        const finalization = row.status === 'approved';
+        const companyWide = hasPermission(
+          actor.permissions,
+          'data_scope:company',
+        );
+        const canFinalize = hr && companyWide && !personal;
         const hrReviewer =
-          hr &&
+          companyWide &&
+          kpiCan(actor, P.evaluationHrReview) &&
           !personal &&
           (kpiCan(actor, P.evaluationHrOverride) ||
             !row.hrReviewerCompanyUserId ||
@@ -1037,20 +1059,20 @@ export class KpiWorkflowService {
             recordId: row.id,
           });
         if (
-          hrReviewer &&
-          ['manager_submitted', 'hr_reviewed', 'approved'].includes(row.status)
+          (finalization && canFinalize) ||
+          (hrReviewer &&
+            ['manager_submitted', 'hr_reviewed'].includes(row.status))
         ) {
           const scorecard =
             row.status === 'approved'
-              ? await this.scorecards.get(actor, row.scorecardId)
+              ? await this.scorecards.getForEvaluation(
+                  actor,
+                  row.scorecardId,
+                  row.employeeId,
+                )
               : null;
           const incomplete =
-            !!scorecard &&
-            (!scorecard.currentVersion?.publishedAt ||
-              scorecard.overallScore === null ||
-              scorecard.entries.some(
-                (entry) => entry.required && entry.status !== 'scored',
-              ));
+            !!scorecard && !isEvaluationScorecardReady(scorecard);
           add({
             id: `hr-${row.id}`,
             stage: row.status === 'approved' ? 'close' : 'approve',
@@ -1059,7 +1081,9 @@ export class KpiWorkflowService {
                 ? 'Finalize an approved evaluation'
                 : 'Review an employee evaluation',
             description: `Evaluation #${row.id}. Finalization still requires complete approved KPI results.`,
-            owner: 'Authorized HR reviewer',
+            owner: finalization
+              ? 'KPI administrator'
+              : 'Authorized HR reviewer',
             href,
             recordId: row.id,
             blocked: incomplete,

@@ -22,7 +22,13 @@ export class KpiWorkflowController {
   constructor(private readonly workflow: KpiWorkflowService) {}
 
   @Get('guidance')
-  @KpiPermissions(P.selfService, P.read)
+  @KpiPermissions(
+    P.selfService,
+    P.read,
+    P.administer,
+    P.evaluationHrReview,
+    P.evaluationManagerReview,
+  )
   guidance(@Req() req: Request & { user: AuthenticatedUser }) {
     return this.workflow.guidance(req.user);
   }

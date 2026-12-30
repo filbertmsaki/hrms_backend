@@ -34,6 +34,9 @@ export class EmployeeAsset {
   @Column()
   employee_id: number;
 
+  @Column({ type: 'int', nullable: true })
+  inventory_asset_id: number | null;
+
   @Column({ type: 'varchar', length: 40 })
   asset_type: string;
 

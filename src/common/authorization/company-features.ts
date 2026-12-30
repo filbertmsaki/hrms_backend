@@ -128,7 +128,11 @@ const FEATURE_CONTROLLERS = {
     'MyLeaveSignaturesController',
   ],
   movements: ['EmployeeMovementsController'],
-  notifications: ['AttendanceSyncAlertsController', 'NotificationsController'],
+  notifications: [
+    'AttendanceSyncAlertsController',
+    'NotificationsController',
+    'NotificationBroadcastController',
+  ],
   offboarding: ['OffboardingController'],
   onboarding: [
     'EmployeeInvitationsController',

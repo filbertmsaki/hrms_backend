@@ -15,9 +15,22 @@ import {
 import {
   KpiAssignment,
   KpiDefinitionVersion,
+  KpiPeriod,
   KpiTargetRevision,
 } from './kpi.entities';
-import { ScorecardVersion, ScoringPolicyVersion } from './scorecard.entities';
+import {
+  Scorecard,
+  ScorecardTemplate,
+  ScorecardVersion,
+  ScoringPolicy,
+  ScoringPolicyVersion,
+} from './scorecard.entities';
+import { ScorecardService } from './scorecard.service';
+import { EvaluationService } from './evaluation.service';
+import type { HrAccessService } from '../shared/hr-access.service';
+import { KpiService } from './kpi.service';
+import type { ActionItemsService } from '../action-inbox/action-items.service';
+import type { NotificationsService } from '../../notifications/notifications.service';
 import { DEFAULT_SCORING_CONFIG, scoreMetric } from './scorecard-scoring';
 import { kpiRolePermissions } from './kpi-test-grants';
 
@@ -75,7 +88,7 @@ const disposable =
         [companyId, marker.toUpperCase()],
       );
       const [version] = await db.query(
-        "INSERT INTO phase1a_kpi_definition_versions(company_id,definition_id,version,name,category,measurement_type,direction,frequency,published_at,created_by) VALUES($1,$2,1,'Test KPI','Test','numeric','higher','monthly',now(),1) RETURNING id",
+        "INSERT INTO phase1a_kpi_definition_versions(company_id,definition_id,version,name,category,measurement_type,direction,frequency,activity_aggregation,published_at,created_by) VALUES($1,$2,1,'Test KPI','Test','numeric','higher','monthly','sum',now(),1) RETURNING id",
         [companyId, definition.id],
       );
       const [assignment] = await db.query(
@@ -174,8 +187,41 @@ const disposable =
       }
     });
 
-    it('returns, corrects and approves a result with scoped reviewers', async () => {
-      let result = await service.create(employee, { assignmentId, actual: 10 });
+    it('takes approved activity measurements through achievement review and a frozen appraisal', async () => {
+      const [category] = await db.query(
+        "INSERT INTO activity_categories(company_id,code,name,version) VALUES($1,$2,'Client work',1) RETURNING id",
+        [companyId, marker],
+      );
+      const [report] = await db.query(
+        "INSERT INTO daily_activity_reports(company_id,employee_id,activity_date,status,employee_snapshot,policy_snapshot,version) VALUES($1,$2,'2028-01-10','APPROVED','{}','{}',1) RETURNING id",
+        [companyId, employee.employeeId],
+      );
+      await db.query(
+        "INSERT INTO daily_activity_entries(company_id,daily_activity_report_id,kpi_assignment_id,activity_category_id,title,description,status,review_status,kpi_measurement,version) VALUES($1,$2,$3,$4,'Completed work','Verified progress','COMPLETED','APPROVED',$5,1)",
+        [
+          companyId,
+          report.id,
+          assignmentId,
+          category.id,
+          JSON.stringify({ value: 10 }),
+        ],
+      );
+      const kpi = Object.assign(Object.create(KpiService.prototype), {
+        db,
+        access: { ensureActorCompanyId: () => companyId },
+        assignments: db.getRepository(KpiAssignment),
+        versions: db.getRepository(KpiDefinitionVersion),
+        periods: db.getRepository(KpiPeriod),
+      }) as KpiService;
+      const suggestion = await kpi.activityResultPreview(
+        employee,
+        assignmentId,
+      );
+      expect(suggestion).toMatchObject({ available: true, value: 10 });
+      let result = await service.create(employee, {
+        assignmentId,
+        actual: suggestion.value,
+      });
       result = await service.addActivity(employee, result.id, {
         activityDate: '2028-01-10',
         title: 'Work',
@@ -224,6 +270,190 @@ const disposable =
           DEFAULT_SCORING_CONFIG,
         ).scoredAchievement,
       ).toBe('75');
+
+      await db.query('UPDATE employees SET reports_to=$1 WHERE id=$2', [
+        manager.employeeId,
+        employee.employeeId,
+      ]);
+      const assignment = await db
+        .getRepository(KpiAssignment)
+        .findOneByOrFail({ id: assignmentId });
+      const target = await db
+        .getRepository(KpiTargetRevision)
+        .findOneByOrFail({ assignmentId });
+      const access = {
+        ensureActorCompanyId: (actor: { companyId: number }) => actor.companyId,
+        hasCompanyScope: (actor: { permissions: string[] }) =>
+          actor.permissions.includes('data_scope:company'),
+        assertCanAccessEmployee: jest.fn(),
+      } as unknown as HrAccessService;
+      const cards = new ScorecardService(
+        db,
+        db.getRepository(Scorecard),
+        db.getRepository(ScorecardVersion),
+        db.getRepository(ScoringPolicy),
+        db.getRepository(ScoringPolicyVersion),
+        db.getRepository(ScorecardTemplate),
+        db.getRepository(KpiAssignment),
+        db.getRepository(KpiDefinitionVersion),
+        db.getRepository(KpiTargetRevision),
+        db.getRepository(KpiPeriod),
+        {} as KpiService,
+        access,
+      );
+      const evaluations = new EvaluationService(
+        db,
+        access,
+        cards,
+        {
+          completeAllOpenForEntity: jest.fn(),
+        } as unknown as ActionItemsService,
+        {} as NotificationsService,
+      );
+      const finalizer = {
+        ...hr,
+        id: 105,
+        permissions: ['kpi:administer', 'data_scope:company'],
+      };
+      const reviewer = {
+        ...hr,
+        permissions: ['kpi_evaluations:hr-review', 'data_scope:company'],
+      };
+      const finalIds: number[] = [];
+      for (const mode of ['weighted', 'strategic'] as const) {
+        const [card] = await db.query(
+          "INSERT INTO phase2_scorecards(company_id,code,subject_type,subject_id,period_id,organization_snapshot,status,created_by) VALUES($1,$2,'employee',$3,$4,'{}','published',1) RETURNING id",
+          [
+            companyId,
+            `${marker}_${mode}`,
+            employee.employeeId,
+            assignment.periodId,
+          ],
+        );
+        const entries = [
+          {
+            assignmentId,
+            definitionVersionId: assignment.definitionVersionId,
+            targetRevisionId: target.id,
+            required: true,
+            weight: mode === 'weighted' ? '100' : '0',
+          },
+        ];
+        await db.query(
+          "INSERT INTO phase2_scorecard_versions(company_id,scorecard_id,version,name,mode,entries,published_at,created_by) VALUES($1,$2,1,'Review scorecard',$3,$4,now(),1)",
+          [companyId, card.id, mode, JSON.stringify(entries)],
+        );
+        const [template] = await db.query(
+          'INSERT INTO phase4_evaluation_templates(company_id,code,created_by) VALUES($1,$2,1) RETURNING id',
+          [companyId, `${marker}_${mode}`],
+        );
+        const [version] = await db.query(
+          "INSERT INTO phase4_evaluation_template_versions(company_id,template_id,version,name,config,published_at,created_by) VALUES($1,$2,1,'Review template',$3,now(),1) RETURNING id",
+          [
+            companyId,
+            template.id,
+            JSON.stringify({
+              competencies: [],
+              scale: [
+                { value: 1, label: 'Low' },
+                { value: 2, label: 'High' },
+              ],
+              requireHrReview: false,
+            }),
+          ],
+        );
+        const [cycle] = await db.query(
+          "INSERT INTO phase4_evaluation_cycles(company_id,code,name,frequency,period_id,template_version_id,start_date,end_date,status,created_by) VALUES($1,$2,'Review cycle','monthly',$3,$4,'2028-01-01','2028-01-31','open',1) RETURNING id",
+          [companyId, `${marker}_${mode}`, assignment.periodId, version.id],
+        );
+        const row = await evaluations.enroll(finalizer, Number(cycle.id), {
+          employeeId: employee.employeeId,
+          managerEmployeeId: manager.employeeId,
+          scorecardId: Number(card.id),
+        });
+        const savedSelf = await evaluations.saveSelf(employee, row.id, {
+          rowVersion: row.rowVersion,
+          achievements: 'Resolved requests',
+          challenges: '',
+          observations: '',
+          developmentNeeds: '',
+          futureGoals: '',
+          comments: '',
+        });
+        const submitted = await evaluations.submitSelf(employee, row.id, {
+          rowVersion: savedSelf.rowVersion,
+        });
+        const savedManager = await evaluations.saveManager(manager, row.id, {
+          rowVersion: submitted.rowVersion,
+          competencyRatings: {},
+          strengths: '',
+          developmentNeeds: '',
+          feedback: '',
+          recommendations: '',
+        });
+        const reviewed = await evaluations.managerAction(
+          manager,
+          row.id,
+          'submit',
+          { rowVersion: savedManager.rowVersion },
+        );
+        const approved = await evaluations.hrAction(
+          reviewer,
+          row.id,
+          'approve',
+          { rowVersion: reviewed.rowVersion },
+        );
+        expect(approved).toMatchObject({
+          status: 'approved',
+          canReviewAsHr: true,
+          canAdminister: false,
+        });
+        await expect(
+          evaluations.finalize(reviewer, row.id, {
+            rowVersion: approved.rowVersion,
+          }),
+        ).rejects.toThrow(ForbiddenException);
+        expect(await evaluations.get(finalizer, row.id)).toMatchObject({
+          scorecardReadyForFinalization: true,
+          canReviewAsHr: false,
+          canAdminister: true,
+        });
+        const finished = await evaluations.finalize(finalizer, row.id, {
+          rowVersion: approved.rowVersion,
+        });
+        expect(finished).toMatchObject({
+          status: 'finalized',
+          finalSnapshot: {
+            scorecard: {
+              overallScore: mode === 'weighted' ? '75' : null,
+              entries: [{ actual: 15 }],
+            },
+          },
+        });
+        const acknowledged = await evaluations.acknowledge(employee, row.id, {
+          status: 'acknowledged',
+        });
+        expect(acknowledged.ackStatus).toBe('acknowledged');
+        finalIds.push(row.id);
+      }
+      const correction = await service.correction(hr, result.id);
+      const updated = await service.update(employee, result.id, {
+        rowVersion: correction.current!.rowVersion,
+        actual: 18,
+      });
+      const submitted = await service.submit(
+        employee,
+        result.id,
+        updated.current!.rowVersion,
+      );
+      await service.decide(hr, result.id, 'approved', {
+        rowVersion: submitted.current!.rowVersion,
+      });
+      for (const id of finalIds) {
+        expect(await evaluations.get(employee, id)).toMatchObject({
+          scorecard: { entries: [{ actual: 15 }] },
+        });
+      }
     });
   },
 );

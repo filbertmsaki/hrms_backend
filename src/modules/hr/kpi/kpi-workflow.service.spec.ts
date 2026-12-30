@@ -25,7 +25,10 @@ const actor = (roles: string[], employeeId?: number): AuthenticatedUser => ({
   companyMembershipId: 14,
   employeeId,
   roles,
-  permissions: [...kpiRolePermissions(roles), ...[]],
+  permissions: [
+    ...kpiRolePermissions(roles),
+    ...(roles.includes('HR_ADMIN') ? ['data_scope:company'] : []),
+  ],
 });
 function fixture() {
   const kpis = {
@@ -37,9 +40,10 @@ function fixture() {
   const cards = {
     list: jest.fn().mockResolvedValue([]),
     mine: jest.fn().mockResolvedValue([]),
-    get: jest.fn().mockResolvedValue({
-      currentVersion: { publishedAt: '2026-11-01' },
+    getForEvaluation: jest.fn().mockResolvedValue({
+      currentVersion: { mode: 'weighted', publishedAt: '2026-11-01' },
       overallScore: null,
+      missingAssignmentIds: [],
       entries: [{ required: true, status: 'awaiting_data' }],
     }),
   };
@@ -209,7 +213,7 @@ describe('KPI workflow guidance', () => {
     ]);
   });
   it('shares definition setup but scopes HR finalization to an evaluation', async () => {
-    const { service, evaluations, actionItems } = fixture();
+    const { service, evaluations, actionItems, memberships } = fixture();
     evaluations.list.mockResolvedValue([
       {
         id: 77,
@@ -220,6 +224,16 @@ describe('KPI workflow guidance', () => {
     ]);
     await service.remindHr(actor(['EMPLOYEE'], 31), 'definition');
     await service.remindHr(actor(['EMPLOYEE'], 31), 'hr_finalization:77');
+    const finalizationLookup =
+      memberships.createQueryBuilder.mock.results.at(-1)?.value;
+    expect(finalizationLookup.andWhere).toHaveBeenCalledWith(
+      'reviewPermission.name = :reviewPermission',
+      { reviewPermission: 'kpi:administer' },
+    );
+    expect(finalizationLookup.andWhere).toHaveBeenCalledWith(
+      'scopePermission.name = :companyScope',
+      { companyScope: 'data_scope:company' },
+    );
     expect(
       actionItems.upsertOpen.mock.calls.map((call) => call[0].sourceKey),
     ).toEqual([
@@ -317,6 +331,8 @@ describe('KPI workflow guidance', () => {
       innerJoin: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(),
       getOne: jest.fn().mockResolvedValue(null),
     });
     const result = await service.guidance(actor(['EMPLOYEE'], 31));
@@ -519,14 +535,74 @@ describe('KPI workflow guidance', () => {
       blocked: true,
       resolveHref: '/dashboard/kpi/scorecards/5',
     });
-    cards.get.mockResolvedValue({
-      currentVersion: { publishedAt: '2026-11-01' },
+    cards.getForEvaluation.mockResolvedValue({
+      currentVersion: { mode: 'weighted', publishedAt: '2026-11-01' },
       overallScore: '88',
+      missingAssignmentIds: [],
       entries: [{ required: true, status: 'scored' }],
     });
     const complete = await service.guidance(actor(['HR_ADMIN']));
     expect(
       complete.actions.find((action) => action.id === 'hr-31')?.blocked,
+    ).toBe(false);
+  });
+
+  it('assigns complete strategic scorecards to the finalizer, even with no numerical score', async () => {
+    const { service, cards, evaluations } = fixture();
+    evaluations.list.mockResolvedValue([
+      {
+        id: 31,
+        employeeId: 21,
+        scorecardId: 5,
+        status: 'approved',
+        hrReviewerCompanyUserId: 77,
+      },
+    ]);
+    cards.getForEvaluation.mockResolvedValue({
+      currentVersion: { mode: 'strategic', publishedAt: '2026-11-01' },
+      overallScore: null,
+      missingAssignmentIds: [],
+      entries: [{ required: true, status: 'scored' }],
+    });
+    const admin = {
+      ...actor([]),
+      permissions: ['kpi:administer', 'data_scope:company'],
+    };
+    const reviewer = {
+      ...actor([]),
+      companyMembershipId: 77,
+      permissions: ['kpi_evaluations:hr-review', 'data_scope:company'],
+    };
+    expect(
+      (await service.guidance(admin)).actions.find(
+        (action) => action.id === 'hr-31',
+      ),
+    ).toMatchObject({ blocked: false, owner: 'KPI administrator' });
+    expect(
+      (await service.guidance(reviewer)).actions.some(
+        (action) => action.id === 'hr-31',
+      ),
+    ).toBe(false);
+    expect(cards.getForEvaluation).toHaveBeenCalledWith(admin, 5, 21);
+
+    evaluations.list.mockResolvedValue([
+      {
+        id: 31,
+        employeeId: 21,
+        scorecardId: 5,
+        status: 'manager_submitted',
+        hrReviewerCompanyUserId: 77,
+      },
+    ]);
+    expect(
+      (await service.guidance(reviewer)).actions.find(
+        (action) => action.id === 'hr-31',
+      ),
+    ).toMatchObject({ stage: 'approve', owner: 'Authorized HR reviewer' });
+    expect(
+      (await service.guidance(admin)).actions.some(
+        (action) => action.id === 'hr-31',
+      ),
     ).toBe(false);
   });
 });

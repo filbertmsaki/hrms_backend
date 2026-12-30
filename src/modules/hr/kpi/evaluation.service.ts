@@ -26,6 +26,7 @@ import { ActionItemTypeEnum } from '../action-inbox/enums/action-item-type.enum'
 import { KpiPeriod } from './kpi.entities';
 import { Scorecard } from './scorecard.entities';
 import { ScorecardService } from './scorecard.service';
+import { isEvaluationScorecardReady } from './evaluation-scorecard-readiness';
 import {
   EvaluationActionDto,
   EvaluationAckDto,
@@ -1056,7 +1057,7 @@ export class EvaluationService {
       throw new BadRequestException(
         'Matching published personal scorecard required',
       );
-    await this.scorecards.get(actor, card.id);
+    await this.scorecards.getForEvaluation(actor, card.id, employee.id);
     const enrolled = await this.db.transaction(async (m) => {
       const row = await m.save(
         PerformanceEvaluation,
@@ -1717,7 +1718,11 @@ export class EvaluationService {
       }),
       row.finalSnapshot
         ? Promise.resolve(null)
-        : this.scorecards.get(actor, row.scorecardId),
+        : this.scorecards.getForEvaluation(
+            actor,
+            row.scorecardId,
+            row.employeeId,
+          ),
     ]);
     const history = events.filter(
       ({ action }) =>
@@ -1792,6 +1797,17 @@ export class EvaluationService {
                 : {},
           })),
       scorecard: row.finalSnapshot ? row.finalSnapshot.scorecard : scorecard,
+      scorecardReadyForFinalization:
+        !!scorecard &&
+        !!cycle &&
+        isEvaluationScorecardReady(scorecard, cycle.periodId),
+      canReviewAsHr:
+        role === 'hr' &&
+        kpiCan(actor, P.evaluationHrReview) &&
+        (!row.hrReviewerCompanyUserId ||
+          row.hrReviewerCompanyUserId === actor.companyMembershipId ||
+          kpiCan(actor, P.evaluationHrOverride)),
+      canAdminister: role === 'hr' && kpiCan(actor, P.administer),
     };
   }
   private async locked(
@@ -2107,19 +2123,15 @@ export class EvaluationService {
       throw new ForbiddenException('Self finalization is forbidden');
     if (row.status !== 'approved')
       throw new ConflictException('Approved evaluation required');
-    const live = await this.scorecards.get(actor, row.scorecardId, true);
-    if (
-      !live.currentVersion?.publishedAt ||
-      live.period?.id !==
-        (
-          await this.db
-            .getRepository(EvaluationCycle)
-            .findOneByOrFail({ id: row.cycleId })
-        ).periodId ||
-      (live.currentVersion.mode === 'weighted' && live.overallScore === null) ||
-      live.missingAssignmentIds.length > 0 ||
-      live.entries.some((entry) => entry.required && entry.status !== 'scored')
-    )
+    const live = await this.scorecards.getForEvaluation(
+      actor,
+      row.scorecardId,
+      row.employeeId,
+    );
+    const cycle = await this.db
+      .getRepository(EvaluationCycle)
+      .findOneByOrFail({ id: row.cycleId, companyId: row.companyId });
+    if (!isEvaluationScorecardReady(live, cycle.periodId))
       throw new ConflictException(
         'Approved, complete KPI scorecard required before finalization',
       );
@@ -2131,19 +2143,12 @@ export class EvaluationService {
       async (m, current) => {
         if (current.status !== 'approved')
           throw new ConflictException('Evaluation changed');
-        const fresh = await this.scorecards.get(
+        const fresh = await this.scorecards.getForEvaluation(
           actor,
           current.scorecardId,
-          true,
+          current.employeeId,
         );
-        if (
-          (fresh.currentVersion.mode === 'weighted' &&
-            fresh.overallScore === null) ||
-          fresh.missingAssignmentIds.length > 0 ||
-          fresh.entries.some(
-            (entry) => entry.required && entry.status !== 'scored',
-          )
-        )
+        if (!isEvaluationScorecardReady(fresh, cycle.periodId))
           throw new ConflictException('KPI scorecard became incomplete');
         const template = await m.findOneByOrFail(EvaluationTemplateVersion, {
           id: current.templateVersionId,

@@ -1860,6 +1860,12 @@ export class DailyActivityService {
       const completed = entries.filter(
         (entry) => entry.status === DailyActivityStatusEnum.COMPLETED,
       );
+      // KPI measurements are validated against sum/ratio assignments on write.
+      const managerReviewRequired =
+        policy.manager_review_required !== false ||
+        completed.some(
+          (entry) => entry.kpiAssignmentId && entry.kpiMeasurement,
+        );
 
       if (completed.length + fieldVisits.length < minimumCompleted) {
         throw new BadRequestException(
@@ -1909,18 +1915,16 @@ export class DailyActivityService {
       report.submittedAt = now;
       report.submissionIsLate = delayMinutes > 0;
       report.submissionDelayMinutes = delayMinutes;
-      report.status =
-        policy.manager_review_required === false
-          ? DailyActivityReportStatusEnum.APPROVED
-          : DailyActivityReportStatusEnum.MANAGER_REVIEW_PENDING;
+      report.status = !managerReviewRequired
+        ? DailyActivityReportStatusEnum.APPROVED
+        : DailyActivityReportStatusEnum.MANAGER_REVIEW_PENDING;
       report.clientRequestId = dto.client_request_id;
 
       for (const entry of completed) {
         entry.completionDate ??= now;
-        entry.reviewStatus =
-          policy.manager_review_required === false
-            ? DailyActivityEntryReviewStatusEnum.NOT_REQUIRED
-            : DailyActivityEntryReviewStatusEnum.PENDING;
+        entry.reviewStatus = !managerReviewRequired
+          ? DailyActivityEntryReviewStatusEnum.NOT_REQUIRED
+          : DailyActivityEntryReviewStatusEnum.PENDING;
       }
       await manager.getRepository(DailyActivityEntry).save(completed);
 

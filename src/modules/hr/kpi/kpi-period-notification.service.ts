@@ -10,6 +10,13 @@ import { NotificationPreferencesService } from '../../notifications/notification
 import { NotificationsService } from '../../notifications/notifications.service';
 import { KpiPeriod } from './kpi.entities';
 
+type PeriodBroadcastResult = {
+  selected: number;
+  accepted: number;
+  skipped: number;
+  failed: number;
+};
+
 /** A period announcement is informational; it does not assign a KPI or open an evaluation. */
 @Injectable()
 export class KpiPeriodNotificationService {
@@ -24,6 +31,11 @@ export class KpiPeriodNotificationService {
   ) {}
 
   async broadcast(period: KpiPeriod): Promise<void> {
+    await this.broadcastWithStatus(period);
+  }
+
+  async broadcastWithStatus(period: KpiPeriod): Promise<PeriodBroadcastResult> {
+    const result = { selected: 0, accepted: 0, skipped: 0, failed: 0 };
     let afterId = 0;
     while (true) {
       let batch: Employee[];
@@ -50,24 +62,30 @@ export class KpiPeriodNotificationService {
         this.logger.error(
           `Period ${period.id} recipient lookup failed: ${(error as Error).message}`,
         );
-        return;
+        result.failed += 1;
+        return result;
       }
-      if (!batch.length) return;
+      if (!batch.length) return result;
+      result.selected += batch.length;
 
       for (let offset = 0; offset < batch.length; offset += 20) {
-        await Promise.all(
+        const outcomes = await Promise.all(
           batch
             .slice(offset, offset + 20)
             .map((employee) => this.notifyEmployee(period, employee)),
         );
+        for (const outcome of outcomes) result[outcome] += 1;
       }
       afterId = batch[batch.length - 1].id;
-      if (batch.length < this.batchSize) return;
+      if (batch.length < this.batchSize) return result;
     }
   }
 
-  private async notifyEmployee(period: KpiPeriod, employee: Employee) {
-    if (!employee.company_user_id) return;
+  private async notifyEmployee(
+    period: KpiPeriod,
+    employee: Employee,
+  ): Promise<'accepted' | 'skipped' | 'failed'> {
+    if (!employee.company_user_id) return 'skipped';
     try {
       const selected = await this.preferences.findMine(
         employee.company_user_id,
@@ -75,12 +93,15 @@ export class KpiPeriodNotificationService {
       const periodPreferences = selected.filter(
         (preference) =>
           preference.notificationType ===
-            NotificationTypeEnum.KPI_PERIOD_CREATED && preference.isEnabled,
+          NotificationTypeEnum.KPI_PERIOD_CREATED,
       );
       const channels = periodPreferences.length
-        ? periodPreferences.map((preference) => preference.channel)
+        ? periodPreferences
+            .filter((preference) => preference.isEnabled)
+            .map((preference) => preference.channel)
         : [NotificationChannelEnum.IN_APP];
-      await this.notifications.createAndPush({
+      if (!channels.length) return 'skipped';
+      const created = await this.notifications.createAndPush({
         company_id: period.companyId,
         receiver_company_user_id: employee.company_user_id,
         type: NotificationTypeEnum.KPI_PERIOD_CREATED,
@@ -95,12 +116,14 @@ export class KpiPeriodNotificationService {
         dedupe_key: `kpi:period:created:${period.id}:${employee.company_user_id}`,
         channels,
       });
+      return created ? 'accepted' : 'skipped';
     } catch (error) {
       // The period has already committed. Keep it usable and retain a
       // recipient identifier for operational retry without logging PII.
       this.logger.error(
         `Period ${period.id} notification failed for membership ${employee.company_user_id}: ${(error as Error).message}`,
       );
+      return 'failed';
     }
   }
 }

@@ -440,30 +440,51 @@ export class EmployeesService {
   ) {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-    const assetIdentifier = dto.asset_identifier?.trim() || null;
-    if (assetIdentifier) {
-      const duplicate = await this.employeeAssetRepository.findOne({
-        where: { company_id: companyId, asset_identifier: assetIdentifier },
-      });
-      if (duplicate) {
-        throw new ConflictException(
-          'Asset identifier is already registered for this company',
-        );
-      }
+    if (actor.employeeId === employeeId) {
+      throw new ForbiddenException(
+        'Employees cannot issue assets to themselves',
+      );
     }
-    const asset = this.employeeAssetRepository.create({
-      company_id: companyId,
-      employee_id: employeeId,
-      asset_type: dto.asset_type.trim(),
-      asset_label: dto.asset_label.trim(),
-      asset_identifier: assetIdentifier,
-      issued_at: dto.issued_at ?? formatDateOnly(new Date()),
-      condition_at_issue: dto.condition_at_issue?.trim() || null,
-      issued_by_company_user_id: actor.companyMembershipId ?? null,
-      status: EmployeeAssetStatusEnum.ACTIVE,
-      metadata: dto.metadata ?? null,
+    const assetIdentifier = dto.asset_identifier?.trim() || null;
+    return this.dataSource.transaction(async (manager) => {
+      const assets = manager.getRepository(EmployeeAsset);
+      if (assetIdentifier) {
+        await manager.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
+          companyId,
+          assetIdentifier,
+        ]);
+        const stocked = await manager.query<Array<{ id: number }>>(
+          'SELECT id FROM asset_inventory WHERE company_id = $1 AND tag = $2 LIMIT 1',
+          [companyId, assetIdentifier],
+        );
+        if (stocked.length) {
+          throw new ConflictException(
+            'This asset is in inventory. Issue it from the Assets page.',
+          );
+        }
+        const duplicate = await assets.findOne({
+          where: { company_id: companyId, asset_identifier: assetIdentifier },
+        });
+        if (duplicate) {
+          throw new ConflictException(
+            'Asset identifier is already registered for this company',
+          );
+        }
+      }
+      const asset = assets.create({
+        company_id: companyId,
+        employee_id: employeeId,
+        asset_type: dto.asset_type.trim(),
+        asset_label: dto.asset_label.trim(),
+        asset_identifier: assetIdentifier,
+        issued_at: dto.issued_at ?? formatDateOnly(new Date()),
+        condition_at_issue: dto.condition_at_issue?.trim() || null,
+        issued_by_company_user_id: actor.companyMembershipId ?? null,
+        status: EmployeeAssetStatusEnum.ACTIVE,
+        metadata: dto.metadata ?? null,
+      });
+      return assets.save(asset);
     });
-    return this.employeeAssetRepository.save(asset);
   }
 
   private getEmployeeDepartmentRepository(

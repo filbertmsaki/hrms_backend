@@ -21,6 +21,7 @@ import { OnboardingAuditLog } from './entities/onboarding-audit-log.entity';
 import { OnboardingNumberSequence } from './entities/onboarding-number-sequence.entity';
 import { Document } from '../documents/entities/document.entity';
 import { Employee } from '../employees/entities/employee.entity';
+import { EmployeeAsset } from '../employees/entities/employee-asset.entity';
 import { EmployeeBankAccount } from '../employees/entities/employee-bank-account.entity';
 import { EmployeeBranchAssignment } from '../employees/entities/employee-branch-assignment.entity';
 import { EmployeeIdentification } from '../employees/entities/employee-identification.entity';
@@ -338,6 +339,169 @@ describe('OnboardingService', () => {
     expect(onboardingRequestRepository.findOneOrFail).toHaveBeenCalledWith(
       expect.objectContaining({ lock: { mode: 'pessimistic_write' } }),
     );
+  });
+
+  it('issues an onboarding asset and completes its task in the same transaction', async () => {
+    const task = {
+      id: 2,
+      title: 'Laptop',
+      task_type: 'asset',
+      status: OnboardingTaskStatusEnum.PENDING,
+    };
+    const request = {
+      id: 55,
+      company_id: 10,
+      employee_id: 501,
+      status: OnboardingRequestStatusEnum.IN_PROGRESS,
+      employee: {
+        id: 501,
+        first_name: 'Amina',
+        last_name: 'John',
+        company_user_id: 201,
+      },
+      tasks: [task],
+      approvals: [],
+    };
+    const assetRepository = createRepositoryMock<EmployeeAsset>();
+    assetRepository.findOne.mockResolvedValue(null);
+    assetRepository.save.mockImplementation(async (asset: EmployeeAsset) => ({
+      ...asset,
+      id: 77,
+    }));
+    const query = jest.fn().mockResolvedValue([]);
+    onboardingRequestRepository.findOne.mockResolvedValue(request);
+    onboardingRequestRepository.findOneOrFail.mockResolvedValue(request);
+    onboardingTaskRepository.findOne.mockResolvedValue(task);
+    onboardingTaskRepository.findOneOrFail.mockResolvedValue(task);
+    dataSource.transaction.mockImplementation(async (callback) =>
+      callback({
+        getRepository: (entity: unknown) =>
+          entity === OnboardingRequest
+            ? onboardingRequestRepository
+            : entity === OnboardingTask
+              ? onboardingTaskRepository
+              : entity === EmployeeAsset
+                ? assetRepository
+                : documentRepository,
+        query,
+      }),
+    );
+    Object.assign(service, {
+      assertCanCompleteTask: jest.fn(),
+      updateRequestProgress: jest.fn(),
+      emitNewlyReadyWorkflowActions: jest
+        .fn()
+        .mockResolvedValue({ status: 'pending' }),
+      eventEmitter: { emitAsync: jest.fn().mockResolvedValue([]) },
+    });
+
+    const result = await service.completeTask(
+      10,
+      55,
+      2,
+      {
+        completion_data: {
+          asset_type: 'laptop',
+          asset_identifier: 'LAP-001',
+          condition_at_issue: 'New',
+        },
+      },
+      actor,
+    );
+
+    expect(query).toHaveBeenCalledWith(
+      'SELECT pg_advisory_xact_lock($1, hashtext($2))',
+      [10, 'LAP-001'],
+    );
+    expect(assetRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        company_id: 10,
+        employee_id: 501,
+        asset_identifier: 'LAP-001',
+        status: 'ACTIVE',
+      }),
+    );
+    expect(result.completion_data.employee_asset_id).toBe(77);
+    expect(onboardingTaskRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: OnboardingTaskStatusEnum.COMPLETED,
+        completion_data: expect.objectContaining({ employee_asset_id: 77 }),
+      }),
+    );
+  });
+
+  it('does not issue an asset when its onboarding task was already completed', async () => {
+    const task = {
+      id: 2,
+      title: 'Laptop',
+      task_type: 'asset',
+      status: OnboardingTaskStatusEnum.COMPLETED,
+    };
+    const request = {
+      id: 55,
+      employee: { company_user_id: 201 },
+      tasks: [task],
+      approvals: [],
+    };
+    onboardingRequestRepository.findOne.mockResolvedValue(request);
+    onboardingTaskRepository.findOne.mockResolvedValue(task);
+    await expect(
+      service.completeTask(
+        10,
+        55,
+        2,
+        {
+          completion_data: { asset_type: 'laptop' },
+        },
+        actor,
+      ),
+    ).rejects.toThrow('already completed');
+    expect(dataSource.transaction).not.toHaveBeenCalled();
+  });
+
+  it('does not issue an asset if another completion wins the transaction', async () => {
+    const pendingTask = {
+      id: 2,
+      title: 'Laptop',
+      task_type: 'asset',
+      status: OnboardingTaskStatusEnum.PENDING,
+    };
+    const completedTask = {
+      ...pendingTask,
+      status: OnboardingTaskStatusEnum.COMPLETED,
+    };
+    onboardingRequestRepository.findOne.mockResolvedValue({
+      id: 55,
+      employee: { company_user_id: 201 },
+      tasks: [pendingTask],
+      approvals: [],
+    });
+    onboardingRequestRepository.findOneOrFail.mockResolvedValue({ id: 55 });
+    onboardingTaskRepository.findOne.mockResolvedValue(pendingTask);
+    onboardingTaskRepository.findOneOrFail.mockResolvedValue(completedTask);
+    const assetRepository = createRepositoryMock<EmployeeAsset>();
+    dataSource.transaction.mockImplementation(async (callback) =>
+      callback({
+        getRepository: (entity: unknown) =>
+          entity === OnboardingRequest
+            ? onboardingRequestRepository
+            : entity === OnboardingTask
+              ? onboardingTaskRepository
+              : assetRepository,
+      }),
+    );
+    Object.assign(service, { assertCanCompleteTask: jest.fn() });
+
+    await expect(
+      service.completeTask(
+        10,
+        55,
+        2,
+        { completion_data: { asset_type: 'laptop' } },
+        actor,
+      ),
+    ).rejects.toThrow('no longer available');
+    expect(assetRepository.save).not.toHaveBeenCalled();
   });
 
   it('notifies only the task that becomes ready after the previous step completes', async () => {

@@ -21,6 +21,9 @@ import { ProbationModule } from '../probation/probation.module';
 import { HrSharedModule } from '../shared/hr-shared.module';
 import { HrLaunchReadinessModule } from '../launch-readiness/hr-launch-readiness.module';
 import { EmployeesController } from './employees.controller';
+import { AssetRegisterController } from './asset-register.controller';
+import { AssetRegisterService } from './asset-register.service';
+import { AssetInventoryService } from './asset-inventory.service';
 import { EmployeeImportCleanupService } from './import/employee-import-cleanup.service';
 import { EmployeeImportOutboxDispatcher } from './import/employee-import-outbox.dispatcher';
 import { EmployeeImportProcessor } from './import/employee-import.processor';
@@ -64,6 +67,9 @@ import { EmployeeReportingLine } from './entities/employee-reporting-line.entity
 import { EmployeeRelative } from './entities/employee-relative.entity';
 import { Employee } from './entities/employee.entity';
 import { EmployeeAsset } from './entities/employee-asset.entity';
+import { InventoryAsset } from './entities/inventory-asset.entity';
+import { AssetCategory } from './entities/asset-category.entity';
+import { AssetBatch } from './entities/asset-batch.entity';
 import { LeaveModule } from '../leave/leave.module';
 import { Shift } from '../attendance/shift/shifts/entities/shift.entity';
 import { Timetable } from '../attendance/timetable/timetables/entities/timetable.entity';
@@ -84,6 +90,9 @@ import { ConditionalBullModule } from '../../../infrastructure/queues/conditiona
       Employee,
       EmployeeProfileRecordChange,
       EmployeeAsset,
+      InventoryAsset,
+      AssetCategory,
+      AssetBatch,
       EmployeeDepartment,
       EmployeeDocument,
       EmployeeContact,
@@ -137,12 +146,15 @@ import { ConditionalBullModule } from '../../../infrastructure/queues/conditiona
   ],
   controllers: [
     EmployeesController,
+    AssetRegisterController,
     EmployeeNumberController,
     MyProfileRecordsController,
     HrProfileRecordChangesController,
   ],
   providers: [
     EmployeesService,
+    AssetRegisterService,
+    AssetInventoryService,
     EmployeeAccountAccessService,
     EmploymentClassificationCronService,
     EmploymentClassificationReportService,

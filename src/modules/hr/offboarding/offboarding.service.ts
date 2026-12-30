@@ -51,6 +51,10 @@ import {
   EmployeeAsset,
   EmployeeAssetStatusEnum,
 } from '../employees/entities/employee-asset.entity';
+import {
+  InventoryAsset,
+  InventoryAssetStatus,
+} from '../employees/entities/inventory-asset.entity';
 import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import { AttendanceDailySummary } from '../attendance/processing/entities/attendance-daily-summary.entity';
 import { ShiftAssignment } from '../attendance/shift/shift-assignments/entities/shift-assignment.entity';
@@ -5105,6 +5109,24 @@ export class OffboardingService {
                 ? EmployeeAssetStatusEnum.MISSING
                 : EmployeeAssetStatusEnum.ACTIVE;
           await employeeAssetRepository.save(employeeAsset);
+          if (employeeAsset.inventory_asset_id) {
+            const inventoryRepository = manager.getRepository(InventoryAsset);
+            const inventory = await inventoryRepository.findOne({
+              where: {
+                id: employeeAsset.inventory_asset_id,
+                company_id: companyId,
+              },
+            });
+            if (inventory) {
+              inventory.status =
+                employeeAsset.status === EmployeeAssetStatusEnum.RETURNED
+                  ? InventoryAssetStatus.AVAILABLE
+                  : employeeAsset.status === EmployeeAssetStatusEnum.MISSING
+                    ? InventoryAssetStatus.MISSING
+                    : InventoryAssetStatus.ISSUED;
+              await inventoryRepository.save(inventory);
+            }
+          }
         }
       }
 
