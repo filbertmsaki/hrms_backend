@@ -180,6 +180,8 @@ export class OrganizationWorkforceReportService {
         totals,
       };
     };
-    return snapshot ? read(snapshot) : this.dataSource.transaction('REPEATABLE READ', read);
+    return snapshot
+      ? read(snapshot)
+      : this.dataSource.transaction('REPEATABLE READ', read);
   }
 }

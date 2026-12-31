@@ -222,10 +222,14 @@ export class OrganizationsService {
       await this.authorize(actor, id, 'management', manager);
       const profile = await this.readProfile(manager, id);
       if (dto.version !== profile.version) {
-        throw new ConflictException('The organization has changed. Reload it before saving.');
+        throw new ConflictException(
+          'The organization has changed. Reload it before saving.',
+        );
       }
       if (dto.enabled && status !== 'active') {
-        throw new ForbiddenException('Only an active organization can enable workforce reporting.');
+        throw new ForbiddenException(
+          'Only an active organization can enable workforce reporting.',
+        );
       }
       if (profile.workforce_reporting_enabled === dto.enabled) return profile;
       await manager.query(
@@ -234,18 +238,27 @@ export class OrganizationsService {
             || jsonb_build_object('workforceReportingEnabled', $2::boolean) WHERE id = $1`,
         [id, dto.enabled],
       );
-      await this.securityEvents.log({
-        eventType: SecurityEventType.ORGANIZATION_WORKFORCE_REPORTING_UPDATED,
-        outcome: SecurityEventOutcome.SUCCESS,
-        actor: { ...actor, companyId: undefined, companyMembershipId: undefined },
-        companyId: null,
-        resourceType: 'organization',
-        resourceId: id,
-        oldValues: { workforce_reporting_enabled: profile.workforce_reporting_enabled },
-        newValues: { workforce_reporting_enabled: dto.enabled },
-        metadata: { reason: dto.reason },
-        context,
-      }, manager);
+      await this.securityEvents.log(
+        {
+          eventType: SecurityEventType.ORGANIZATION_WORKFORCE_REPORTING_UPDATED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor: {
+            ...actor,
+            companyId: undefined,
+            companyMembershipId: undefined,
+          },
+          companyId: null,
+          resourceType: 'organization',
+          resourceId: id,
+          oldValues: {
+            workforce_reporting_enabled: profile.workforce_reporting_enabled,
+          },
+          newValues: { workforce_reporting_enabled: dto.enabled },
+          metadata: { reason: dto.reason },
+          context,
+        },
+        manager,
+      );
       return this.readProfile(manager, id);
     });
   }

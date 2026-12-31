@@ -1859,11 +1859,19 @@ export class CompaniesService {
   }
 
   async getSignInBranding(companyId: number) {
-    return this.companyRepository.manager.transaction('REPEATABLE READ', async (manager) => {
-      const company = await manager.findOne(Company, { where: { id: companyId, status: Not('deleted') } });
-      if (!company) throw new NotFoundException('Company not found');
-      return this.signInBranding(company, await this.signInBrandingVersion(manager, companyId));
-    });
+    return this.companyRepository.manager.transaction(
+      'REPEATABLE READ',
+      async (manager) => {
+        const company = await manager.findOne(Company, {
+          where: { id: companyId, status: Not('deleted') },
+        });
+        if (!company) throw new NotFoundException('Company not found');
+        return this.signInBranding(
+          company,
+          await this.signInBrandingVersion(manager, companyId),
+        );
+      },
+    );
   }
 
   private async signInBrandingVersion(manager: EntityManager, id: number) {
@@ -1875,12 +1883,17 @@ export class CompaniesService {
   }
 
   private signInBranding(company: Company, version: string) {
-    const settings = company.metadata?.sign_in_branding as Partial<CompanySignInBrandingDto> | undefined;
+    const settings = company.metadata?.sign_in_branding as
+      | Partial<CompanySignInBrandingDto>
+      | undefined;
     return {
       version,
       enabled: settings?.enabled === true,
       logo_url: typeof settings?.logo_url === 'string' ? settings.logo_url : '',
-      support_email: typeof settings?.support_email === 'string' ? settings.support_email : '',
+      support_email:
+        typeof settings?.support_email === 'string'
+          ? settings.support_email
+          : '',
     };
   }
 
@@ -1892,21 +1905,35 @@ export class CompaniesService {
   ) {
     return this.companyRepository.manager.transaction(async (manager) => {
       const company = await this.findManagedCompany(companyId, manager);
-      const current = this.signInBranding(company, await this.signInBrandingVersion(manager, companyId));
+      const current = this.signInBranding(
+        company,
+        await this.signInBrandingVersion(manager, companyId),
+      );
       if (current.version !== dto.version) {
-        throw new ConflictException('Company settings have changed. Reload them before saving.');
+        throw new ConflictException(
+          'Company settings have changed. Reload them before saving.',
+        );
       }
       const settings = {
         enabled: dto.enabled,
         logo_url: dto.logo_url,
         support_email: dto.support_email,
       };
-      const changedFields = (Object.keys(settings) as (keyof typeof settings)[])
-        .filter((field) => settings[field] !== current[field]);
+      const changedFields = (
+        Object.keys(settings) as (keyof typeof settings)[]
+      ).filter((field) => settings[field] !== current[field]);
       if (!changedFields.length) return current;
-      if (dto.logo_url && changedFields.includes('logo_url') &&
-          (!/^\/uploads\/(?:[\w-]+\/)*[\w.-]+\.(?:png|jpe?g|webp)$/i.test(dto.logo_url) || dto.logo_url.includes('..'))) {
-        throw new BadRequestException('Use a public PNG, JPEG, or WebP path under /uploads/.');
+      if (
+        dto.logo_url &&
+        changedFields.includes('logo_url') &&
+        (!/^\/uploads\/(?:[\w-]+\/)*[\w.-]+\.(?:png|jpe?g|webp)$/i.test(
+          dto.logo_url,
+        ) ||
+          dto.logo_url.includes('..'))
+      ) {
+        throw new BadRequestException(
+          'Use a public PNG, JPEG, or WebP path under /uploads/.',
+        );
       }
       const candidate = publicCompanySignInBrand(company.name, {
         sign_in_branding: { ...settings, enabled: true },
@@ -1921,19 +1948,25 @@ export class CompaniesService {
            WHERE id=$1`,
         [companyId, JSON.stringify(settings)],
       );
-      await this.securityEventsService.log({
-        eventType: SecurityEventType.COMPANY_SIGN_IN_BRANDING_UPDATED,
-        outcome: SecurityEventOutcome.SUCCESS,
-        actor,
-        companyId,
-        resourceType: 'company',
-        resourceId: companyId,
-        oldValues: { enabled: current.enabled },
-        newValues: { enabled: settings.enabled },
-        metadata: { changedFields, reason: dto.reason },
-        context,
-      }, manager);
-      return { ...settings, version: await this.signInBrandingVersion(manager, companyId) };
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.COMPANY_SIGN_IN_BRANDING_UPDATED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          resourceType: 'company',
+          resourceId: companyId,
+          oldValues: { enabled: current.enabled },
+          newValues: { enabled: settings.enabled },
+          metadata: { changedFields, reason: dto.reason },
+          context,
+        },
+        manager,
+      );
+      return {
+        ...settings,
+        version: await this.signInBrandingVersion(manager, companyId),
+      };
     });
   }
 

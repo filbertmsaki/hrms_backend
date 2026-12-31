@@ -12,7 +12,10 @@
  */
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
-import { companyIssuer, embeddedDocumentLogo } from '../../modules/companies/company-issuer';
+import {
+  companyIssuer,
+  embeddedDocumentLogo,
+} from '../../modules/companies/company-issuer';
 
 /** Monochrome design tokens for office printing (same as the leave PDF). */
 export const HR_DOC_TOKENS = {

@@ -40,7 +40,10 @@ import {
   hasPermission,
 } from '../../../common/utils/permission.util';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
-import { companyIssuer, embeddedDocumentLogo } from '../../companies/company-issuer';
+import {
+  companyIssuer,
+  embeddedDocumentLogo,
+} from '../../companies/company-issuer';
 import { Role } from '../../roles/entities/role.entity';
 import { HrAccessService } from '../shared/hr-access.service';
 import { buildPaginationMeta, normalizeDateInput } from '../shared/hr.utils';
@@ -10321,7 +10324,10 @@ export class LeaveService {
           .map(Number),
       ),
     ];
-    const issuer = companyIssuer(leaveRequest.company.name, leaveRequest.company.metadata);
+    const issuer = companyIssuer(
+      leaveRequest.company.name,
+      leaveRequest.company.metadata,
+    );
     const logoUrl = issuer.logoUrl;
     const [
       { yearOf, fiscalYear, balance },
@@ -10354,7 +10360,11 @@ export class LeaveService {
         });
         return { yearOf: mapper, fiscalYear: year, balance: row };
       })(),
-      logoUrl ? (logoUrl.startsWith('data:') ? embeddedDocumentLogo(logoUrl) : this.readCompanyLogoCached(logoUrl)) : null,
+      logoUrl
+        ? logoUrl.startsWith('data:')
+          ? embeddedDocumentLogo(logoUrl)
+          : this.readCompanyLogoCached(logoUrl)
+        : null,
       this.leaveVerificationService.ensureToken(leaveRequest.id),
       delegatorIdsEarly.length
         ? this.companyUserRepository.find({

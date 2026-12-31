@@ -36,10 +36,15 @@ export class EmployeeNumberService {
     private readonly securityEventsService: SecurityEventsService,
   ) {}
 
-  async getConfiguration(companyId: number, draftPrefix?: string, manager?: EntityManager) {
+  async getConfiguration(
+    companyId: number,
+    draftPrefix?: string,
+    manager?: EntityManager,
+  ) {
     const requestedPrefix =
       draftPrefix === undefined ? null : normalizePrefix(draftPrefix);
-    const repository = manager?.getRepository(EmployeeNumberSequence) ?? this.sequences;
+    const repository =
+      manager?.getRepository(EmployeeNumberSequence) ?? this.sequences;
     const settings = await repository.findOneBy({ company_id: companyId });
     const previewPrefix = requestedPrefix ?? settings?.prefix;
     const nextNumber = settings?.next_number ?? '1';
@@ -76,7 +81,9 @@ export class EmployeeNumberService {
         lock: { mode: 'pessimistic_write' },
       });
       if (expectedPrefix !== undefined && settings.prefix !== expectedPrefix) {
-        throw new ConflictException('The employee number prefix has changed. Preview the import again.');
+        throw new ConflictException(
+          'The employee number prefix has changed. Preview the import again.',
+        );
       }
       if (settings.prefix === prefix) {
         return {
@@ -108,7 +115,9 @@ export class EmployeeNumberService {
         preview: formatEmployeeNumber(prefix, saved.next_number),
       };
     };
-    return transaction ? configure(transaction) : this.dataSource.transaction(configure);
+    return transaction
+      ? configure(transaction)
+      : this.dataSource.transaction(configure);
   }
 
   async allocateNext(

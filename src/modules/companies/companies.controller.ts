@@ -300,7 +300,12 @@ export class CompaniesController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @CurrentAuditContext() context: AuditRequestContext,
   ) {
-    return this.companiesService.updateSignInBranding(id, dto, req.user, context);
+    return this.companiesService.updateSignInBranding(
+      id,
+      dto,
+      req.user,
+      context,
+    );
   }
 
   @Get(':id/modules')

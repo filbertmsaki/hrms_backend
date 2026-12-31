@@ -354,9 +354,16 @@ describe('Organization reporting and employee intake (PostgreSQL)', () => {
       .expect(200)
       .expect('Content-Type', /text\/csv/);
     expect(csv.text).toContain('100.00');
-    for (const [format, contentType] of [['xlsx', /spreadsheetml/], ['pdf', /application\/pdf/]] as const) {
-      await api().get(`${root()}/payroll/export`).query({ ...filter, format }).set(auth(ownerToken))
-        .expect(200).expect('Content-Type', contentType)
+    for (const [format, contentType] of [
+      ['xlsx', /spreadsheetml/],
+      ['pdf', /application\/pdf/],
+    ] as const) {
+      await api()
+        .get(`${root()}/payroll/export`)
+        .query({ ...filter, format })
+        .set(auth(ownerToken))
+        .expect(200)
+        .expect('Content-Type', contentType)
         .expect('Content-Disposition', new RegExp(`\\.${format}"$`));
     }
 
@@ -402,14 +409,22 @@ describe('Organization reporting and employee intake (PostgreSQL)', () => {
       .set(auth(recipientToken))
       .expect(200)
       .expect('Cache-Control', 'private, no-store');
-    await api().get(download).query({ format: 'xlsx' }).set(auth(recipientToken))
-      .expect(200).expect('Content-Type', /spreadsheetml/);
+    await api()
+      .get(download)
+      .query({ format: 'xlsx' })
+      .set(auth(recipientToken))
+      .expect(200)
+      .expect('Content-Type', /spreadsheetml/);
     await db.query(
       'UPDATE organization_appointments SET revoked_at=now() WHERE organization_id=$1 AND user_id=$2',
       [group.id, recipient.id],
     );
     await api().get(download).set(auth(recipientToken)).expect(403);
-    await api().get(download).query({ format: 'pdf' }).set(auth(recipientToken)).expect(403);
+    await api()
+      .get(download)
+      .query({ format: 'pdf' })
+      .set(auth(recipientToken))
+      .expect(403);
     await api()
       .put(financeUrl)
       .set(auth(financeB))
@@ -436,7 +451,10 @@ describe('Organization reporting and employee intake (PostgreSQL)', () => {
     const manage = `${configuration}/defaults/manage`;
     const update = {
       revision: 0,
-      settings: { attendance_queue_retention_days: 42, allow_hr_own_leave: true },
+      settings: {
+        attendance_queue_retention_days: 42,
+        allow_hr_own_leave: true,
+      },
       approval_reference: 'UAT-OPERATIONS',
     };
     await api().put(manage).set(auth(ownerToken)).send(update).expect(403);
@@ -447,33 +465,78 @@ describe('Organization reporting and employee intake (PostgreSQL)', () => {
     );
     await api().put(manage).set(auth(financeA)).send(update).expect(200);
     await api().put(manage).set(auth(financeA)).send(update).expect(409);
-    const defaults = await api().get(`${configuration}/defaults`).set(auth(ownerToken)).expect(200);
-    expect(defaults.body).toMatchObject({ revision: 1, settings: update.settings });
-
-    const shared = (company: Company) => ({ company_slug: company.slug, settings: update.settings });
-    const input = { rows: [shared(a), shared(b)], defaults_revision: 1 };
-    const preview = () => api().post(`${configuration}/preview`).set(auth(ownerToken)).send(input).expect(201);
-    const apply = (rows: object[]) => api().post(`${configuration}/apply`).set(auth(ownerToken)).send({
-      defaults_revision: 1, rows, approval_reference: 'UAT-ADOPTION',
+    const defaults = await api()
+      .get(`${configuration}/defaults`)
+      .set(auth(ownerToken))
+      .expect(200);
+    expect(defaults.body).toMatchObject({
+      revision: 1,
+      settings: update.settings,
     });
-    await api().post(`${configuration}/preview`).set(auth(ownerToken)).send({ rows: [shared(outside)] }).expect(403);
-    await api().post(`${configuration}/preview`).set(auth(financeA)).send(input).expect(403);
-    const reviewed = (body: { rows: { company_slug: string; settings: object; expected: object }[] }) =>
-      body.rows.map(({ company_slug, settings, expected }) => ({ company_slug, settings, expected }));
+
+    const shared = (company: Company) => ({
+      company_slug: company.slug,
+      settings: update.settings,
+    });
+    const input = { rows: [shared(a), shared(b)], defaults_revision: 1 };
+    const preview = () =>
+      api()
+        .post(`${configuration}/preview`)
+        .set(auth(ownerToken))
+        .send(input)
+        .expect(201);
+    const apply = (rows: object[]) =>
+      api().post(`${configuration}/apply`).set(auth(ownerToken)).send({
+        defaults_revision: 1,
+        rows,
+        approval_reference: 'UAT-ADOPTION',
+      });
+    await api()
+      .post(`${configuration}/preview`)
+      .set(auth(ownerToken))
+      .send({ rows: [shared(outside)] })
+      .expect(403);
+    await api()
+      .post(`${configuration}/preview`)
+      .set(auth(financeA))
+      .send(input)
+      .expect(403);
+    const reviewed = (body: {
+      rows: { company_slug: string; settings: object; expected: object }[];
+    }) =>
+      body.rows.map(({ company_slug, settings, expected }) => ({
+        company_slug,
+        settings,
+        expected,
+      }));
     const initial = await preview();
-    expect(initial.body.rows[0].expected).toEqual({ attendance_queue_retention_days: 30, allow_hr_own_leave: false });
+    expect(initial.body.rows[0].expected).toEqual({
+      attendance_queue_retention_days: 30,
+      allow_hr_own_leave: false,
+    });
     await db.query(
-      "UPDATE companies SET metadata = '{\"attendance_cleanup\":{\"queueRetentionDays\":34,\"unmatchedLogs\":true}}'::json WHERE id=$1",
+      'UPDATE companies SET metadata = \'{"attendance_cleanup":{"queueRetentionDays":34,"unmatchedLogs":true}}\'::json WHERE id=$1',
       [b.id],
     );
     await apply(reviewed(initial.body)).expect(409);
     const refreshed = await preview();
-    expect(refreshed.body.rows[0].expected).toEqual(initial.body.rows[0].expected);
-    await apply(reviewed(refreshed.body)).expect(201).expect({ changed_companies: 2 });
+    expect(refreshed.body.rows[0].expected).toEqual(
+      initial.body.rows[0].expected,
+    );
+    await apply(reviewed(refreshed.body))
+      .expect(201)
+      .expect({ changed_companies: 2 });
     const after = await preview();
-    expect(after.body.rows.map((row: { expected: object }) => row.expected)).toEqual([update.settings, update.settings]);
-    const companyB = await db.getRepository(Company).findOneByOrFail({ id: b.id });
-    expect(companyB.metadata?.attendance_cleanup).toMatchObject({ unmatchedLogs: true, queueRetentionDays: 42 });
+    expect(
+      after.body.rows.map((row: { expected: object }) => row.expected),
+    ).toEqual([update.settings, update.settings]);
+    const companyB = await db
+      .getRepository(Company)
+      .findOneByOrFail({ id: b.id });
+    expect(companyB.metadata?.attendance_cleanup).toMatchObject({
+      unmatchedLogs: true,
+      queueRetentionDays: 42,
+    });
   }, 80_000);
 
   it('routes a mixed CSV to independent previews, blocks foreign rows and rechecks the local confirmer at execution', async () => {

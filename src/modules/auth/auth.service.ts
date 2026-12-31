@@ -218,7 +218,10 @@ export class AuthService {
     }
 
     const companies = await this.companiesService.listUserCompanies(user.id);
-    if (requestedId !== undefined) return companies.some(({ companyId }) => companyId === requestedId) ? requestedId : null;
+    if (requestedId !== undefined)
+      return companies.some(({ companyId }) => companyId === requestedId)
+        ? requestedId
+        : null;
     if (!companies.length) {
       return null;
     }
@@ -288,8 +291,13 @@ export class AuthService {
     let companyId: number | undefined;
     if (loginDto.company_slug) {
       const approved = await this.approvedSignInCompany(loginDto.company_slug);
-      if (!approved || (await this.resolveNotificationCompanyId(user as User, approved.id)) === null) {
-        throw new ForbiddenException('Company sign-in is unavailable for this account.');
+      if (
+        !approved ||
+        (await this.resolveNotificationCompanyId(user, approved.id)) === null
+      ) {
+        throw new ForbiddenException(
+          'Company sign-in is unavailable for this account.',
+        );
       }
       companyId = approved.id;
     }
@@ -297,7 +305,8 @@ export class AuthService {
   }
 
   private async approvedSignInCompany(slug: string) {
-    if (slug.length > 120 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return null;
+    if (slug.length > 120 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug))
+      return null;
     const company = await this.companiesService.findActiveCompanyBySlug(slug);
     if (!company) return null;
     const branding = publicCompanySignInBrand(company.name, company.metadata);
@@ -306,7 +315,8 @@ export class AuthService {
 
   async signInBrand(slug: string) {
     const company = await this.approvedSignInCompany(slug);
-    if (!company) throw new NotFoundException('Company sign-in branding is unavailable.');
+    if (!company)
+      throw new NotFoundException('Company sign-in branding is unavailable.');
     return company.branding;
   }
 
@@ -1216,13 +1226,27 @@ export class AuthService {
       return { message: 'If the email exists, you will receive a reset link' };
     }
 
-    const signInCompany = dto.company_slug ? await this.approvedSignInCompany(dto.company_slug) : null;
-    const notificationCompanyId = await this.resolveNotificationCompanyId(user, signInCompany?.id);
-    if (dto.company_slug && (!signInCompany || notificationCompanyId === null)) {
+    const signInCompany = dto.company_slug
+      ? await this.approvedSignInCompany(dto.company_slug)
+      : null;
+    const notificationCompanyId = await this.resolveNotificationCompanyId(
+      user,
+      signInCompany?.id,
+    );
+    if (
+      dto.company_slug &&
+      (!signInCompany || notificationCompanyId === null)
+    ) {
       return { message: 'If the email exists, you will receive a reset link' };
     }
     const resetToken = this.jwtService.sign(
-      { sub: user.id, type: 'password_reset', ...(notificationCompanyId !== null && { companyId: notificationCompanyId }) },
+      {
+        sub: user.id,
+        type: 'password_reset',
+        ...(notificationCompanyId !== null && {
+          companyId: notificationCompanyId,
+        }),
+      },
       {
         secret: this.getResetTokenSecret(),
         expiresIn: '60m' as StringValue,
@@ -1235,7 +1259,12 @@ export class AuthService {
 
     void this.notificationQueueService.enqueueMailMethod(
       'sendPasswordResetEmail',
-      [user.email, user.first_name, resetLink, ...(notificationCompanyId === null ? [] : [notificationCompanyId])],
+      [
+        user.email,
+        user.first_name,
+        resetLink,
+        ...(notificationCompanyId === null ? [] : [notificationCompanyId]),
+      ],
       { companyId: notificationCompanyId },
     );
 
@@ -1270,12 +1299,13 @@ export class AuthService {
     context?: AuditRequestContext | null,
   ) {
     try {
-      const payload = this.jwtService.verify<{ type: string; sub: number; companyId?: number }>(
-        dto.token,
-        {
-          secret: this.getResetTokenSecret(),
-        },
-      );
+      const payload = this.jwtService.verify<{
+        type: string;
+        sub: number;
+        companyId?: number;
+      }>(dto.token, {
+        secret: this.getResetTokenSecret(),
+      });
 
       if (payload.type !== 'password_reset') {
         throw new BadRequestException('Invalid reset token');
@@ -1293,11 +1323,17 @@ export class AuthService {
       );
 
       const user = await this.usersService.findById(payload.sub);
-      const notificationCompanyId =
-        await this.resolveNotificationCompanyId(user, payload.companyId);
+      const notificationCompanyId = await this.resolveNotificationCompanyId(
+        user,
+        payload.companyId,
+      );
       void this.notificationQueueService.enqueueMailMethod(
         'sendPasswordChangedSuccessEmail',
-        [user.email, user.first_name, ...(notificationCompanyId === null ? [] : [notificationCompanyId])],
+        [
+          user.email,
+          user.first_name,
+          ...(notificationCompanyId === null ? [] : [notificationCompanyId]),
+        ],
         { companyId: notificationCompanyId },
       );
 
@@ -1350,7 +1386,11 @@ export class AuthService {
 
     void this.notificationQueueService.enqueueMailMethod(
       'sendWelcomeEmailAfterVerification',
-      [user.email, user.first_name || 'User', ...(notificationCompanyId === null ? [] : [notificationCompanyId])],
+      [
+        user.email,
+        user.first_name || 'User',
+        ...(notificationCompanyId === null ? [] : [notificationCompanyId]),
+      ],
       { companyId: notificationCompanyId },
     );
 
@@ -1407,7 +1447,12 @@ export class AuthService {
 
     void this.notificationQueueService.enqueueMailMethod(
       'sendEmailVerification',
-      [user.email, user.first_name || 'User', verifyLink, ...(notificationCompanyId === null ? [] : [notificationCompanyId])],
+      [
+        user.email,
+        user.first_name || 'User',
+        verifyLink,
+        ...(notificationCompanyId === null ? [] : [notificationCompanyId]),
+      ],
       { companyId: notificationCompanyId },
     );
 

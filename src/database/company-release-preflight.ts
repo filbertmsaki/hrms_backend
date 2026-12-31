@@ -158,7 +158,8 @@ export async function checkCompanyRelease(
         (row) => row.timestamp === timestamp || allowedNames.has(row.name),
       );
       if (
-        new Set(sameVersion.map((row) => row.name)).size !== sameVersion.length ||
+        new Set(sameVersion.map((row) => row.name)).size !==
+          sameVersion.length ||
         sameVersion.some(
           (row) => !allowedNames.has(row.name) || row.timestamp !== timestamp,
         )

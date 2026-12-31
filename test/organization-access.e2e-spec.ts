@@ -187,7 +187,10 @@ describe('Organization access and company session isolation (PostgreSQL)', () =>
       const brandPath = `/api/companies/${companyB.id}/sign-in-branding`;
       const platform = await login(owner);
       const regular = await login(multiCompanyUser);
-      const read = await api().get(brandPath).set('Authorization', bearer(platform.access)).expect(200);
+      const read = await api()
+        .get(brandPath)
+        .set('Authorization', bearer(platform.access))
+        .expect(200);
       const branding = {
         version: read.body.version,
         enabled: true,
@@ -196,9 +199,15 @@ describe('Organization access and company session isolation (PostgreSQL)', () =>
         reason: 'Approved sign-in brand',
       };
       const publish = (payload: object, token = platform.access) =>
-        api().patch(brandPath).set('Authorization', bearer(token)).send(payload);
+        api()
+          .patch(brandPath)
+          .set('Authorization', bearer(token))
+          .send(payload);
       await publish(branding, regular.access).expect(403);
-      await publish({ ...branding, logo_url: '//outside.example.test/east.png' }).expect(400);
+      await publish({
+        ...branding,
+        logo_url: '//outside.example.test/east.png',
+      }).expect(400);
       await publish(branding).expect(200);
       await publish(branding).expect(409);
       const response = await api()
@@ -757,14 +766,23 @@ describe('Organization access and company session isolation (PostgreSQL)', () =>
         legal_name: update.legal_name,
       },
     });
-    const pause = { version: updated.version, enabled: false, reason: 'Pause for pilot review' };
+    const pause = {
+      version: updated.version,
+      enabled: false,
+      reason: 'Pause for pilot review',
+    };
     await save(path + '/workforce-settings', pause, hr.access).expect(403);
     await save(outsidePath + '/workforce-settings', pause).expect(403);
     const paused = await save(path + '/workforce-settings', pause).expect(200);
     expect(paused.body.workforce_reporting_enabled).toBe(false);
-    await save(path + '/workforce-settings', { ...pause, enabled: true }).expect(409);
     await save(path + '/workforce-settings', {
-      version: paused.body.version, enabled: true, reason: 'Approval recorded',
+      ...pause,
+      enabled: true,
+    }).expect(409);
+    await save(path + '/workforce-settings', {
+      version: paused.body.version,
+      enabled: true,
+      reason: 'Approval recorded',
     }).expect(200);
 
     await get(path + '/appointment-candidates')

@@ -1,4 +1,8 @@
-import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+} from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import {
   companyPermissionDecision,
@@ -187,39 +191,98 @@ export class CentralHrService {
     });
   }
 
-  report(organizationId: number, actor: AuthenticatedUser, query: CentralHrReportQuery) {
+  report(
+    organizationId: number,
+    actor: AuthenticatedUser,
+    query: CentralHrReportQuery,
+  ) {
     return this.database.transaction('REPEATABLE READ', async (manager) => {
       const page = query.page ?? 1;
-      const rows = await this.reportRows(manager, organizationId, actor, query, pageSize + 1, (page - 1) * pageSize);
-      return { rows: rows.slice(0, pageSize), page, hasMore: rows.length > pageSize };
+      const rows = await this.reportRows(
+        manager,
+        organizationId,
+        actor,
+        query,
+        pageSize + 1,
+        (page - 1) * pageSize,
+      );
+      return {
+        rows: rows.slice(0, pageSize),
+        page,
+        hasMore: rows.length > pageSize,
+      };
     });
   }
 
-  exportReport(organizationId: number, actor: AuthenticatedUser, query: CentralHrReportQuery, context: AuditRequestContext) {
+  exportReport(
+    organizationId: number,
+    actor: AuthenticatedUser,
+    query: CentralHrReportQuery,
+    context: AuditRequestContext,
+  ) {
     return this.database.transaction('REPEATABLE READ', async (manager) => {
       const format = query.format ?? OrganizationWorkforceExportFormat.CSV;
-      const rows = await this.reportRows(manager, organizationId, actor, query, reportExportLimit + 1, 0, true);
+      const rows = await this.reportRows(
+        manager,
+        organizationId,
+        actor,
+        query,
+        reportExportLimit + 1,
+        0,
+        true,
+      );
       if (rows.length > reportExportLimit) {
-        throw new BadRequestException('Narrow the company or date range to export up to 5,000 records.');
+        throw new BadRequestException(
+          'Narrow the company or date range to export up to 5,000 records.',
+        );
       }
-      const [{ name }] = await manager.query<{ name: string }[]>('SELECT name FROM organizations WHERE id = $1', [organizationId]);
-      const file = await exportOrganizationTable({
-        title: reportTitles[query.area],
-        filename: `central-hr-${query.area}-${query.date_from}-${query.date_to}`,
-        metadata: [['Organization', name], ['Created from (UTC)', query.date_from], ['Created through (UTC)', query.date_to], ['Status filter', query.status || 'All']],
-        heading: ['Company', 'Reference', 'Title', 'Status', 'Created (UTC)'],
-        widths: [19, 8, 43, 16, 14],
-        rows: rows.map((row) => [row.company, row.id, row.title, row.status, row.createdOn]),
-      }, format);
-      await this.events.log({
-        eventType: SecurityEventType.ORGANIZATION_REPORT_DOWNLOADED,
-        outcome: SecurityEventOutcome.SUCCESS,
-        actor: { ...actor, companyId: undefined, companyMembershipId: undefined },
-        resourceType: 'central_hr_report',
-        resourceId: organizationId,
-        metadata: { area: query.area, company_id: query.company_id, format, rows: rows.length },
-        context,
-      }, manager);
+      const [{ name }] = await manager.query<{ name: string }[]>(
+        'SELECT name FROM organizations WHERE id = $1',
+        [organizationId],
+      );
+      const file = await exportOrganizationTable(
+        {
+          title: reportTitles[query.area],
+          filename: `central-hr-${query.area}-${query.date_from}-${query.date_to}`,
+          metadata: [
+            ['Organization', name],
+            ['Created from (UTC)', query.date_from],
+            ['Created through (UTC)', query.date_to],
+            ['Status filter', query.status || 'All'],
+          ],
+          heading: ['Company', 'Reference', 'Title', 'Status', 'Created (UTC)'],
+          widths: [19, 8, 43, 16, 14],
+          rows: rows.map((row) => [
+            row.company,
+            row.id,
+            row.title,
+            row.status,
+            row.createdOn,
+          ]),
+        },
+        format,
+      );
+      await this.events.log(
+        {
+          eventType: SecurityEventType.ORGANIZATION_REPORT_DOWNLOADED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor: {
+            ...actor,
+            companyId: undefined,
+            companyMembershipId: undefined,
+          },
+          resourceType: 'central_hr_report',
+          resourceId: organizationId,
+          metadata: {
+            area: query.area,
+            company_id: query.company_id,
+            format,
+            rows: rows.length,
+          },
+          context,
+        },
+        manager,
+      );
       return file;
     });
   }
@@ -234,16 +297,35 @@ export class CentralHrService {
     exporting = false,
   ) {
     if (query.date_from > query.date_to) {
-      throw new BadRequestException('The end date must be on or after the start date.');
+      throw new BadRequestException(
+        'The end date must be on or after the start date.',
+      );
     }
-    const { localActors } = await this.scope(manager, actor, organizationId, query.company_id);
-    const allowed = localActors.filter((local) => hasCompanyWidePermission(local, metricsPermissions[query.area]));
-    if ((query.company_id !== undefined && !allowed.length) ||
-        (exporting && (!allowed.length || allowed.some((local) => !hasCompanyWidePermission(local, reportExportGrants[query.area]))))) {
-      throw new ForbiddenException('The requested companies require company-wide report permissions.');
+    const { localActors } = await this.scope(
+      manager,
+      actor,
+      organizationId,
+      query.company_id,
+    );
+    const allowed = localActors.filter((local) =>
+      hasCompanyWidePermission(local, metricsPermissions[query.area]),
+    );
+    if (
+      (query.company_id !== undefined && !allowed.length) ||
+      (exporting &&
+        (!allowed.length ||
+          allowed.some(
+            (local) =>
+              !hasCompanyWidePermission(local, reportExportGrants[query.area]),
+          )))
+    ) {
+      throw new ForbiddenException(
+        'The requested companies require company-wide report permissions.',
+      );
     }
     await manager.query("SET LOCAL TIME ZONE 'UTC'");
-    return manager.query<ReportRow[]>(`
+    return manager.query<ReportRow[]>(
+      `
       SELECT item.id, item.company_id AS "companyId", company.name AS company,
         item.title, item.status, to_char(item.created_at, 'YYYY-MM-DD') AS "createdOn"
       FROM (${centralHrReportSources[query.area]}) item
@@ -251,7 +333,16 @@ export class CentralHrService {
       WHERE item.created_at >= $2::date AND item.created_at < $3::date + 1
         AND ($4 = '' OR upper(item.status) = upper($4))
       ORDER BY item.created_at DESC, item.company_id, item.id DESC LIMIT $5 OFFSET $6
-    `, [allowed.map((local) => local.companyId), query.date_from, query.date_to, query.status ?? '', limit, offset]);
+    `,
+      [
+        allowed.map((local) => local.companyId),
+        query.date_from,
+        query.date_to,
+        query.status ?? '',
+        limit,
+        offset,
+      ],
+    );
   }
 
   employees(

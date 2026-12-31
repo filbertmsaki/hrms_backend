@@ -391,40 +391,57 @@ export class OrganizationPortfolioReports {
     };
   }
 
-  async exportSnapshot(snapshot: PortfolioSnapshot, format: OrganizationWorkforceExportFormat) {
+  async exportSnapshot(
+    snapshot: PortfolioSnapshot,
+    format: OrganizationWorkforceExportFormat,
+  ) {
     if (snapshot.kind === 'WORKFORCE')
-      return exportOrganizationWorkforceReport(
-        snapshot.data,
-        format,
-      );
+      return exportOrganizationWorkforceReport(snapshot.data, format);
     const report = snapshot.data;
     const heading = [
-      'Company', 'Period start', 'Period end', 'Currency', 'Gross pay',
-      'Deductions', 'Net pay', 'Employer cost', 'Cash due', 'Confirmed cash',
+      'Company',
+      'Period start',
+      'Period end',
+      'Currency',
+      'Gross pay',
+      'Deductions',
+      'Net pay',
+      'Employer cost',
+      'Cash due',
+      'Confirmed cash',
     ];
     if (format !== OrganizationWorkforceExportFormat.CSV) {
-      return exportOrganizationTable({
-        title: 'Group payroll register',
-        filename: `group-payroll-${report.organization.id}-${report.period.from}-${report.period.to}`,
-        metadata: [
-          ['Organization', report.organization.name],
-          ['From', report.period.from],
-          ['Through', report.period.to],
-          ['Generated (UTC)', report.generatedAt],
-        ],
-        heading,
-        widths: [18, 9, 9, 7, 12, 12, 12, 12, 12, 12],
-        rows: [
-          ...report.rows.map((row) => [
-            row.company_name, row.period_start, row.period_end, row.currency,
-            ...payrollColumns.map((column) => row[column]),
-          ]),
-          ...report.totals.map((row) => [
-            'Selected companies total', '', '', row.currency,
-            ...payrollColumns.map((column) => row[column]),
-          ]),
-        ],
-      }, format);
+      return exportOrganizationTable(
+        {
+          title: 'Group payroll register',
+          filename: `group-payroll-${report.organization.id}-${report.period.from}-${report.period.to}`,
+          metadata: [
+            ['Organization', report.organization.name],
+            ['From', report.period.from],
+            ['Through', report.period.to],
+            ['Generated (UTC)', report.generatedAt],
+          ],
+          heading,
+          widths: [18, 9, 9, 7, 12, 12, 12, 12, 12, 12],
+          rows: [
+            ...report.rows.map((row) => [
+              row.company_name,
+              row.period_start,
+              row.period_end,
+              row.currency,
+              ...payrollColumns.map((column) => row[column]),
+            ]),
+            ...report.totals.map((row) => [
+              'Selected companies total',
+              '',
+              '',
+              row.currency,
+              ...payrollColumns.map((column) => row[column]),
+            ]),
+          ],
+        },
+        format,
+      );
     }
     const metadata = [
       report.organization.name,

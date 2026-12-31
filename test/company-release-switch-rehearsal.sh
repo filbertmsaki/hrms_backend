@@ -86,6 +86,10 @@ create_release() {
     "$target/docs/payroll-company-ownership-check.sql" "$target/public/icon.png" "$target/.next/BUILD_ID" \
     "$target/deploy/hrms-$app/ecosystem.config.js" "$target/deploy/hrms-$app/register-src-alias.cjs"
   if [[ "$app" == frontend ]]; then
+    for asset in favicon.ico favicon.svg icon-192.png icon.png apple-icon.png \
+      icon-maskable-192.png icon-maskable-512.png badge-96.png logo.svg; do
+      cp "$repo/public/$asset" "$target/public/$asset"
+    done
     mkdir -p "$target/deploy/hrms-frontend/nginx"
     touch "$target/deploy/hrms-frontend/check-assets.mjs" "$target/deploy/hrms-frontend/stage-release.sh" \
       "$target/deploy/hrms-frontend/rollback.sh" "$target/deploy/hrms-frontend/server-setup.sh" \

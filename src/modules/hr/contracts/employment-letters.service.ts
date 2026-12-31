@@ -418,7 +418,9 @@ export class EmploymentLettersService {
     template: EmploymentLetterTemplate,
   ) {
     const company = await this.companyRepository.findOneBy({ id: companyId });
-    const companyName = company ? companyIssuer(company.name, company.metadata).legalName : '';
+    const companyName = company
+      ? companyIssuer(company.name, company.metadata).legalName
+      : '';
     return {
       template,
       person,

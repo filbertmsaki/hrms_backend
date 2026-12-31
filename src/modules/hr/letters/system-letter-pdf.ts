@@ -82,7 +82,8 @@ export async function renderSystemLetterPdf(
     closing: letter.closing ?? 'Yours sincerely,',
     signatoryName: letter.signatoryName?.trim() || 'Authorised Signatory',
     signatoryTitle:
-      letter.signatoryTitle?.trim() || `For and on behalf of ${brand.companyName}`,
+      letter.signatoryTitle?.trim() ||
+      `For and on behalf of ${brand.companyName}`,
     includeAcknowledgement: letter.includeAcknowledgement ?? false,
     verificationUrl: null,
     final: true,

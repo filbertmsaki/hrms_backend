@@ -35,7 +35,10 @@ import { OrganizationAccessGuard } from '../companies/organization-access.guard'
 import { AuthorizeOrganizationAction } from '../companies/organization-access.policy';
 import { EmployeeImportPreviewRequestDto } from '../hr/employees/import/dto/employee-import-preview-request.dto';
 import { OrganizationEmployeeIntake } from './organization-employee-intake.service';
-import { CompanyOperationalBatchDto, PublishOperationalDefaultsDto } from './organization-operational-settings.dto';
+import {
+  CompanyOperationalBatchDto,
+  PublishOperationalDefaultsDto,
+} from './organization-operational-settings.dto';
 import { OrganizationOperationalSettings } from './organization-operational-settings.service';
 import { financeReportGrants } from './organization-portfolio-access.service';
 import { OrganizationPortfolioReports } from './organization-portfolio-reports.service';
@@ -47,7 +50,9 @@ import { OrganizationReportSchedules } from './organization-report-schedules.ser
 
 type ActorRequest = Request & { user: AuthenticatedUser };
 
-const optionalFormat = new ParseEnumPipe(OrganizationWorkforceExportFormat, { optional: true });
+const optionalFormat = new ParseEnumPipe(OrganizationWorkforceExportFormat, {
+  optional: true,
+});
 
 class GroupPayrollExportDto extends OrganizationWorkforceReportDto {
   @IsOptional()
@@ -109,7 +114,13 @@ export class OrganizationPortfolioController {
     @CurrentAuditContext() context: AuditRequestContext,
   ) {
     return attachment(
-      await this.reports.exportPayroll(id, req.user, query, context, query.format),
+      await this.reports.exportPayroll(
+        id,
+        req.user,
+        query,
+        context,
+        query.format,
+      ),
     );
   }
 
@@ -173,14 +184,20 @@ export class OrganizationPortfolioController {
   @Get('configuration/defaults')
   @Header('Cache-Control', 'private, no-store')
   @AuthorizeOrganizationAction('central-hr')
-  sharedDefaults(@Param('organizationId', ParseIntPipe) id: number, @Req() req: ActorRequest) {
+  sharedDefaults(
+    @Param('organizationId', ParseIntPipe) id: number,
+    @Req() req: ActorRequest,
+  ) {
     return this.operationalSettings.defaults(id, req.user, false);
   }
 
   @Get('configuration/defaults/manage')
   @Header('Cache-Control', 'private, no-store')
   @AuthorizeOrganizationAction('management')
-  manageDefaults(@Param('organizationId', ParseIntPipe) id: number, @Req() req: ActorRequest) {
+  manageDefaults(
+    @Param('organizationId', ParseIntPipe) id: number,
+    @Req() req: ActorRequest,
+  ) {
     return this.operationalSettings.defaults(id, req.user, true);
   }
 

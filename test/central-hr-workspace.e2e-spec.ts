@@ -381,8 +381,14 @@ describe('Central HR workspaces (PostgreSQL)', () => {
     for (const area of ['kpi', 'recruitment', 'training', 'recognition']) {
       const filters = `?area=${area}&date_from=2000-01-01&date_to=2099-12-31`;
       const report = await get(`/report${filters}`).expect(200);
-      expect(report.body.rows.map((row: { companyId: number }) => row.companyId).sort()).toEqual([a.id, b.id].sort());
-      expect(JSON.stringify(report.body)).not.toMatch(/Private financial record|Sensitive leave detail/);
+      expect(
+        report.body.rows
+          .map((row: { companyId: number }) => row.companyId)
+          .sort(),
+      ).toEqual([a.id, b.id].sort());
+      expect(JSON.stringify(report.body)).not.toMatch(
+        /Private financial record|Sensitive leave detail/,
+      );
       await get(`/report${filters}&company_id=${c.id}`).expect(403);
     }
     expect(summary.counts).toEqual(

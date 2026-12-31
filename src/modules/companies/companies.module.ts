@@ -62,6 +62,12 @@ import { CentralHrTemplatesService } from './central-hr-templates.service';
     CentralHrService,
     CentralHrTemplatesService,
   ],
-  exports: [CompaniesService, OrganizationsService, OrganizationAccessGuard, OrganizationWorkforceReportService, TypeOrmModule],
+  exports: [
+    CompaniesService,
+    OrganizationsService,
+    OrganizationAccessGuard,
+    OrganizationWorkforceReportService,
+    TypeOrmModule,
+  ],
 })
 export class CompaniesModule {}
