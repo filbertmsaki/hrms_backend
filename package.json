@@ -67,7 +67,7 @@
     "db:wipe:dry-run": "ts-node -r tsconfig-paths/register src/scripts/backup-and-wipe-database.ts --dry-run"
   },
   "dependencies": {
-    "@nestjs-modules/mailer": "^2.0.2",
+    "@nestjs-modules/mailer": "^4.0.0",
     "@nestjs/bullmq": "^11.0.4",
     "@nestjs/common": "^11.1.10",
     "@nestjs/config": "^4.0.2",
@@ -107,6 +107,7 @@
     "pdf-lib": "^1.17.1",
     "pdfkit": "^0.18.0",
     "pg": "^8.22.0",
+    "pug": "^3.0.4",
     "qrcode": "^1.5.4",
     "redis": "^5.10.0",
     "reflect-metadata": "^0.2.2",
