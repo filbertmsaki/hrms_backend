@@ -405,6 +405,46 @@ describe('AttendanceDailySummaryService', () => {
     }
   });
 
+  it('loads the employee fields leave accrual needs before refreshing balances', async () => {
+    const employee = {
+      id: 501,
+      primary_branch_id: 1,
+      primary_department_id: 2,
+      primary_position_id: 3,
+      hire_date: '2026-11-01',
+      exit_date: null,
+    };
+    employeeRepository.findOne.mockResolvedValue(employee);
+
+    await service['refreshAttendanceAffectedLeaveBalances'](
+      10,
+      501,
+      '2026',
+      'Test',
+    );
+
+    // Without hire_date the leave engine accrues from the leave-year start,
+    // so a mid-year hire would be credited a full year of annual leave.
+    expect(employeeRepository.findOne).toHaveBeenCalledWith({
+      where: { id: 501 },
+      select: expect.objectContaining({
+        hire_date: true,
+        exit_date: true,
+        grade_id: true,
+        employment_type: true,
+        confirmation_status: true,
+        probation_start_date: true,
+        probation_end_date: true,
+        confirmation_due_date: true,
+        confirmation_date: true,
+        gender: true,
+      }) as Record<string, boolean>,
+    });
+    expect(
+      leaveBalanceService.synchronizeAttendanceImpactForEmployeeYear,
+    ).toHaveBeenCalledWith(10, employee, '2026', undefined, 'Test');
+  });
+
   it('persists absences for scheduled no-show days', async () => {
     employeeRepository.findOne.mockResolvedValue({
       employment_status: EmploymentStatusEnum.ACTIVE,
@@ -723,6 +763,60 @@ describe('AttendanceDailySummaryService', () => {
       }),
     );
   });
+
+  it.each([
+    ['an even number of door scans', ['07:19', '08:23', '16:38', '17:16'], []],
+    ['an odd number of door scans', ['07:19', '08:23', '17:16'], []],
+    [
+      'explicit break punches',
+      ['07:19', '12:00', '13:30', '17:16'],
+      ['UNKNOWN', 'BREAK_OUT', 'BREAK_IN', 'UNKNOWN'],
+    ],
+  ])(
+    'counts worked time correctly with %s',
+    async (_label, times, directions) => {
+      employeeRepository.findOne.mockResolvedValue({
+        id: 1,
+        employment_status: EmploymentStatusEnum.ACTIVE,
+        exit_date: null,
+      });
+      dailySummaryRepository.findOne.mockResolvedValue(null);
+      timezoneBuilder.getRawOne.mockResolvedValue(null);
+      scheduleResolver.resolveForDate.mockResolvedValue(
+        buildSchedule({ halfDayWorkMinutes: 240, fullDayWorkMinutes: 300 }),
+      );
+      processedEventBuilder.getMany.mockResolvedValue(
+        times.map((time, index) => ({
+          id: index + 1,
+          rawLogId: index + 100,
+          deviceId: 5,
+          employeeNo: 'EMP-001',
+          direction: directions[index] ?? 'UNKNOWN',
+          eventTime: new Date(`2026-06-12T${time}:00Z`),
+        })),
+      );
+      mobilePunchBuilder.getMany.mockResolvedValue([]);
+      leaveBuilder.getOne.mockResolvedValue(null);
+      tripBuilder.getOne.mockResolvedValue(null);
+      adjustmentRepository.findOne.mockResolvedValue(null);
+      shiftBreakRepository.find.mockResolvedValue([
+        { durationMinutes: 60, isPaid: false },
+      ]);
+
+      await service.recomputeForEmployeeDate(10, 1, '2026-06-12');
+
+      const breakMinutes = directions.length ? 90 : 60;
+      expect(dailySummaryRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attendanceStatus: AttendanceDailyStatusEnum.PRESENT,
+          punchStatus: 'COMPLETE',
+          breakMinutes,
+          // 07:19 to 17:16 less the break, rounded to 5 minutes.
+          workMinutes: 595 - breakMinutes,
+        }),
+      );
+    },
+  );
 
   it('deducts a split-shift gap exactly once and records both working sessions', async () => {
     employeeRepository.findOne.mockResolvedValue({

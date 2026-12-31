@@ -40,9 +40,11 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { PermissionsGuard } from '../src/common/guards/permissions.guard';
 import { TenantGuard } from '../src/common/guards/tenant.guard';
+import { EmployeeAccountAccessService } from '../src/modules/hr/employees/employee-account-access.service';
 import { EmployeesController } from '../src/modules/hr/employees/employees.controller';
 import { EmploymentClassificationReportService } from '../src/modules/hr/employees/employment-classification-report.service';
 import { EmployeeImportService } from '../src/modules/hr/employees/import/employee-import.service';
+import { EmployeeImportSignInSheetService } from '../src/modules/hr/employees/import/employee-import-sign-in-sheet.service';
 import { EmployeePermanentDeletionService } from '../src/modules/hr/employees/employee-permanent-deletion.service';
 import { EmployeesService } from '../src/modules/hr/employees/employees.service';
 import { EmployeeAssignmentService } from '../src/modules/hr/employees/employee-assignment.service';
@@ -141,8 +143,10 @@ describe('Employee Import Endpoints (e2e)', () => {
       controllers: [EmployeesController],
       providers: [
         { provide: EmployeesService, useValue: {} },
+        { provide: EmployeeAccountAccessService, useValue: {} },
         { provide: EmployeeAssignmentService, useValue: {} },
         { provide: EmployeeImportService, useValue: employeeImportService },
+        { provide: EmployeeImportSignInSheetService, useValue: {} },
         { provide: EmployeePermanentDeletionService, useValue: {} },
         { provide: EmploymentClassificationReportService, useValue: {} },
         PermissionsGuard,
@@ -180,6 +184,7 @@ describe('Employee Import Endpoints (e2e)', () => {
     expect(employeeImportService.getPreview).toHaveBeenCalledWith(
       10,
       'IMPORT-20260730-PREVIEW',
+      currentUser,
     );
     expect(response.body).toEqual(
       expect.objectContaining({
@@ -204,6 +209,7 @@ describe('Employee Import Endpoints (e2e)', () => {
     expect(employeeImportService.getResult).toHaveBeenCalledWith(
       10,
       'IMPORT-20260730-RESULT',
+      currentUser,
     );
     expect(body.batchId).toBe('IMPORT-20260730-RESULT');
     expect(body.summary.successfullyImported).toBe(1);
@@ -219,6 +225,7 @@ describe('Employee Import Endpoints (e2e)', () => {
     expect(employeeImportService.downloadResult).toHaveBeenCalledWith(
       10,
       'IMPORT-20260730-RESULT',
+      currentUser,
     );
     expect(response.headers['content-type']).toContain(
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

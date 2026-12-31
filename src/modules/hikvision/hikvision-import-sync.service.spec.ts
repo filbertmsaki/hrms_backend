@@ -213,6 +213,7 @@ describe('HikvisionImportSyncService', () => {
         employeeNo: 'DEV-002',
         device: {
           id: 5,
+          companyId: 10,
           deviceCode: 'DEVICE-HQ-01',
           integrationType: 'hikvision',
           vendorName: 'Hikvision',
@@ -357,6 +358,7 @@ describe('HikvisionImportSyncService', () => {
         employeeNo: 'DEV-002',
         device: {
           id: 5,
+          companyId: 10,
           deviceCode: 'DEVICE-HQ-01',
           integrationType: 'hikvision',
           vendorName: 'Hikvision',
@@ -372,6 +374,7 @@ describe('HikvisionImportSyncService', () => {
         employeeNo: 'DEV-003',
         device: {
           id: 5,
+          companyId: 10,
           deviceCode: 'DEVICE-HQ-01',
           integrationType: 'hikvision',
           vendorName: 'Hikvision',

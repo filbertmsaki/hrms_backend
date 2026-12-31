@@ -18,6 +18,8 @@ import { LeaveOpeningReviewsController } from './leave-opening-reviews.controlle
 import { LeaveReportsController } from './leave-reports.controller';
 import { LeaveVerificationController } from './leave-verification.controller';
 import { LeaveCompOffController } from './leave-comp-off.controller';
+import { LeaveHrRecordSettingsController } from './leave-hr-record-settings.controller';
+import { LeaveHrRecordsController } from './leave-hr-records.controller';
 
 /**
  * Backend enforcement net: every leave route must run PermissionsGuard with
@@ -39,6 +41,8 @@ const controllers = [
   LeaveReportsController,
   LeaveVerificationController,
   LeaveCompOffController,
+  LeaveHrRecordsController,
+  LeaveHrRecordSettingsController,
 ];
 
 function routes() {

@@ -1,3 +1,4 @@
+import { companyPermissionDecision } from '../../../common/authorization/company-action-authorization';
 import {
   Body,
   Controller,
@@ -102,9 +103,23 @@ export class EmploymentContractsController {
     return this.settings.getForActor(req.user);
   }
 
+  @Get('settings/company-profile')
+  @Permissions(MANAGE)
+  async getCompanyProfile(@Req() req: AuthedRequest) {
+    companyPermissionDecision(req.user, [[MANAGE]], 'company');
+    const { company_name, legal, contract_branding } =
+      await this.settings.getForActor(req.user);
+    return { company_name, legal, contract_branding };
+  }
+
   @Put('settings/legal')
   @PermissionsAny(MANAGE, 'companies:update')
   updateLegal(@Req() req: AuthedRequest, @Body() dto: UpdateCompanyLegalDto) {
+    companyPermissionDecision(
+      req.user,
+      [[MANAGE, 'companies:update']],
+      'company',
+    );
     return this.settings.updateLegal(req.user, dto);
   }
 
@@ -114,6 +129,11 @@ export class EmploymentContractsController {
     @Req() req: AuthedRequest,
     @Body() dto: UpdateContractBrandingDto,
   ) {
+    companyPermissionDecision(
+      req.user,
+      [[MANAGE, 'companies:update']],
+      'company',
+    );
     return this.settings.updateBranding(req.user, dto);
   }
 
@@ -123,6 +143,11 @@ export class EmploymentContractsController {
     @Req() req: AuthedRequest,
     @Body() dto: UpdateContractSettingsDto,
   ) {
+    companyPermissionDecision(
+      req.user,
+      [['contract_signatories:manage']],
+      'company',
+    );
     return this.settings.updateContractSettings(req.user, dto as never);
   }
 
@@ -152,6 +177,7 @@ export class EmploymentContractsController {
     @Req() req: AuthedRequest,
     @Body() dto: UpsertContractTemplateDto,
   ) {
+    companyPermissionDecision(req.user, [[MANAGE]], 'company');
     return this.templates.upsert(req.user, dto);
   }
 
@@ -439,6 +465,11 @@ export class ContractSignatoriesController {
   @Post()
   @Permissions('contract_signatories:manage')
   create(@Req() req: AuthedRequest, @Body() dto: CreateSignatoryDto) {
+    companyPermissionDecision(
+      req.user,
+      [['contract_signatories:manage']],
+      'company',
+    );
     return this.service.create(req.user, dto);
   }
 
@@ -449,6 +480,11 @@ export class ContractSignatoriesController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateSignatoryDto,
   ) {
+    companyPermissionDecision(
+      req.user,
+      [['contract_signatories:manage']],
+      'company',
+    );
     return this.service.update(req.user, id, dto);
   }
 
@@ -459,12 +495,22 @@ export class ContractSignatoriesController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: ReasonDto,
   ) {
+    companyPermissionDecision(
+      req.user,
+      [['contract_signatories:manage']],
+      'company',
+    );
     return this.service.revoke(req.user, id, dto.reason);
   }
 
   @Post(':id/reactivate')
   @Permissions('contract_signatories:manage')
   reactivate(@Req() req: AuthedRequest, @Param('id', ParseIntPipe) id: number) {
+    companyPermissionDecision(
+      req.user,
+      [['contract_signatories:manage']],
+      'company',
+    );
     return this.service.reactivate(req.user, id);
   }
 }

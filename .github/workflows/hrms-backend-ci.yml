@@ -229,6 +229,7 @@ jobs:
           bash -n deploy/hrms-backend/stage-release.sh
           bash -n deploy/hrms-backend/rollback.sh
           bash -n deploy/hrms-backend/server-setup.sh
+          bash test/company-release-switch-rehearsal.sh
 
       - name: Validate deploy executable mode
         shell: bash
@@ -560,6 +561,7 @@ jobs:
             "$RELEASE_DIR/dist"
 
           cp docs/kpi-uat-metadata.sql "$RELEASE_DIR/docs/kpi-uat-metadata.sql"
+          cp docs/payroll-company-ownership-check.sql "$RELEASE_DIR/docs/payroll-company-ownership-check.sql"
 
 
           cp \

@@ -18,6 +18,14 @@ import { CompaniesService } from './companies.service';
 import { CompaniesController } from './companies.controller';
 import { DefaultAvatarsModule } from '../hr/default-avatars/default-avatars.module';
 import { ScheduledReportingModule } from '../scheduled-reporting/scheduled-reporting.module';
+import { OrganizationAccessGuard } from './organization-access.guard';
+import { OrganizationWorkforceReportService } from './organization-workforce-report.service';
+import { OrganizationsController } from './organizations.controller';
+import { OrganizationsService } from './organizations.service';
+import { HrSharedModule } from '../hr/shared/hr-shared.module';
+import { CentralHrController } from './central-hr.controller';
+import { CentralHrService } from './central-hr.service';
+import { CentralHrTemplatesService } from './central-hr-templates.service';
 
 @Module({
   imports: [
@@ -37,10 +45,29 @@ import { ScheduledReportingModule } from '../scheduled-reporting/scheduled-repor
       AttendanceDevice,
     ]),
     DefaultAvatarsModule,
+    HrSharedModule,
     ScheduledReportingModule,
   ],
-  controllers: [CompaniesController],
-  providers: [CompaniesService, TenantGuard],
-  exports: [CompaniesService, TypeOrmModule],
+  controllers: [
+    CompaniesController,
+    OrganizationsController,
+    CentralHrController,
+  ],
+  providers: [
+    CompaniesService,
+    TenantGuard,
+    OrganizationsService,
+    OrganizationAccessGuard,
+    OrganizationWorkforceReportService,
+    CentralHrService,
+    CentralHrTemplatesService,
+  ],
+  exports: [
+    CompaniesService,
+    OrganizationsService,
+    OrganizationAccessGuard,
+    OrganizationWorkforceReportService,
+    TypeOrmModule,
+  ],
 })
 export class CompaniesModule {}

@@ -1,11 +1,14 @@
 import {
   BadRequestException,
+  ForbiddenException,
   forwardRef,
   Inject,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Interval } from '@nestjs/schedule';
 import { InjectQueue } from '@nestjs/bullmq';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Queue } from 'bullmq';
@@ -20,6 +23,8 @@ import {
   toObject,
 } from './helpers/hikvision-utils';
 import { HikvisionHelperService } from './helpers/hikvision-helper.service';
+import { HikvisionJobAccessService } from './hikvision-job-access.service';
+import { PostgresAdvisoryLockService } from '../../common/database/postgres-advisory-lock.service';
 import { SortDirection } from '../../common/dto/pagination.dto';
 import { AttendanceDevice } from '../access-control/attendance-devices/entities/attendance-device.entity';
 import { buildAttendanceDeviceSearchId } from '../access-control/attendance-devices/utils/attendance-device-search-id.util';
@@ -207,6 +212,9 @@ export class HikvisionAttendanceSyncService {
     private readonly attendanceEmployeeResolver: AttendanceEmployeeResolverService,
     @Inject(forwardRef(() => AttendanceRecalculationService))
     private readonly attendanceRecalculationService: AttendanceRecalculationService,
+    private readonly config: ConfigService,
+    private readonly jobAccess: HikvisionJobAccessService,
+    private readonly jobLocks: PostgresAdvisoryLockService,
   ) {}
 
   async getAcsEventCapabilities(companyId: number, deviceId: number) {
@@ -466,6 +474,12 @@ export class HikvisionAttendanceSyncService {
       ? this.ensureEmployeeNo(employeeNo)
       : null;
     const activeJobKey = this.buildAttendanceSyncJobKey(companyId, deviceId);
+    const local = !this.config.get<boolean>('USE_REDIS', false);
+    const metadata = {
+      maxResults: normalizedMaxResults,
+      employeeNo: normalizedEmployeeNo,
+      ...(local && { transport: 'local' }),
+    };
 
     const existingActiveJob = await this.findActiveAttendanceSyncJob(
       companyId,
@@ -493,10 +507,7 @@ export class HikvisionAttendanceSyncService {
           requestedByCompanyUserId,
           totalRecordsPulled: 0,
           totalRecordsSaved: 0,
-          metadata: {
-            maxResults: normalizedMaxResults,
-            employeeNo: normalizedEmployeeNo,
-          },
+          metadata,
         }),
       );
     } catch (error) {
@@ -525,15 +536,20 @@ export class HikvisionAttendanceSyncService {
             requestedByCompanyUserId,
             totalRecordsPulled: 0,
             totalRecordsSaved: 0,
-            metadata: {
-              maxResults: normalizedMaxResults,
-              employeeNo: normalizedEmployeeNo,
-            },
+            metadata,
           }),
         );
       } else {
         throw error;
       }
+    }
+
+    if (local) {
+      return {
+        message: 'Attendance sync started successfully',
+        sync_started: true,
+        job: this.mapAttendanceSyncJob(syncJob),
+      };
     }
 
     try {
@@ -572,8 +588,8 @@ export class HikvisionAttendanceSyncService {
         },
       );
 
+      await this.attendanceSyncJobRepository.update(syncJob.id, { queueJobId });
       syncJob.queueJobId = queueJobId;
-      syncJob = await this.attendanceSyncJobRepository.save(syncJob);
     } catch (error) {
       await this.attendanceSyncJobRepository.save({
         id: syncJob.id,
@@ -927,16 +943,79 @@ export class HikvisionAttendanceSyncService {
         'Attendance sync job payload is missing attendanceSyncJobId',
       );
     }
+    const { result } = await this.jobLocks.runWithLock(
+      `hikvision-attendance:${jobData.companyId}:${jobData.attendanceSyncJobId}`,
+      () =>
+        this.executeAttendanceJob(
+          jobData.companyId,
+          jobData.deviceId,
+          jobData.attendanceSyncJobId!,
+          attemptInfo,
+        ),
+    );
+    return result;
+  }
 
+  @Interval(10_000)
+  async dispatchLocalAttendanceJobs() {
+    await this.jobLocks.runWithLock(
+      'hikvision-attendance:local-dispatch',
+      async () => {
+        const jobs = await this.attendanceSyncJobRepository
+          .createQueryBuilder('job')
+          .where("job.metadata->>'transport' = 'local'")
+          .andWhere('job.status IN (:...statuses)', {
+            statuses: [
+              HikvisionAttendanceSyncJobStatusEnum.PENDING,
+              HikvisionAttendanceSyncJobStatusEnum.RUNNING,
+            ],
+          })
+          .orderBy('job.id', 'ASC')
+          .take(10)
+          .getMany();
+        for (const job of jobs) {
+          try {
+            await this.runQueuedAttendanceSync({
+              companyId: job.companyId,
+              deviceId: job.deviceId,
+              attendanceSyncJobId: job.id,
+              requestedByUserId: job.requestedByUserId,
+              requestedByCompanyUserId: job.requestedByCompanyUserId,
+              requestedAt: job.createdAt.toISOString(),
+            });
+          } catch (error) {
+            this.logger.warn(
+              `Local attendance sync ${job.id} for company ${job.companyId} failed`,
+              error instanceof Error ? error.message : undefined,
+            );
+          }
+        }
+      },
+    );
+  }
+
+  private async executeAttendanceJob(
+    companyId: number,
+    deviceId: number,
+    jobId: number,
+    attemptInfo: { attemptsMade: number; attempts: number },
+  ) {
     const syncJob = await this.attendanceSyncJobRepository.findOne({
-      where: { id: jobData.attendanceSyncJobId, companyId: jobData.companyId },
+      where: { id: jobId, companyId, deviceId },
     });
 
     if (!syncJob) {
       throw new NotFoundException('Attendance sync job record not found');
     }
+    if (
+      [
+        HikvisionAttendanceSyncJobStatusEnum.COMPLETED,
+        HikvisionAttendanceSyncJobStatusEnum.FAILED,
+      ].includes(syncJob.status)
+    )
+      return;
 
-    if (!jobData.attendanceStartTime || !jobData.attendanceEndTime) {
+    if (!syncJob.syncStartTime || !syncJob.syncEndTime) {
       await this.failAttendanceSyncJob(
         syncJob.id,
         'Attendance sync range is missing',
@@ -952,13 +1031,15 @@ export class HikvisionAttendanceSyncService {
     });
 
     try {
+      await this.jobAccess.requireRequester(syncJob);
+      const metadata = toObject(syncJob.metadata);
       const result = await this.syncAttendance(
-        jobData.companyId,
-        jobData.deviceId,
-        jobData.attendanceStartTime,
-        jobData.attendanceEndTime,
-        jobData.attendanceEmployeeNo,
-        jobData.attendanceMaxResults ?? this.defaultAttendancePageSize,
+        companyId,
+        deviceId,
+        syncJob.syncStartTime,
+        syncJob.syncEndTime,
+        toNullableString(metadata.employeeNo) ?? undefined,
+        toNullableNumber(metadata.maxResults) ?? this.defaultAttendancePageSize,
         syncJob.requestedByCompanyUserId,
       );
 
@@ -1026,6 +1107,7 @@ export class HikvisionAttendanceSyncService {
     } catch (error) {
       const errorMessage = (error as Error).message;
       const hasRetryRemaining =
+        !(error instanceof ForbiddenException) &&
         attemptInfo.attemptsMade + 1 < attemptInfo.attempts;
       if (hasRetryRemaining) {
         await this.attendanceSyncJobRepository.save({
@@ -2687,7 +2769,10 @@ export class HikvisionAttendanceSyncService {
       return syncJob;
     }
 
+    if (toObject(syncJob.metadata).transport === 'local') return syncJob;
+
     if (!syncJob.queueJobId) {
+      if (Date.now() - syncJob.createdAt?.getTime() < 30_000) return syncJob;
       return this.releaseStaleAttendanceSyncJob(
         syncJob,
         'Attendance sync job had no queue reference and was released as stale',

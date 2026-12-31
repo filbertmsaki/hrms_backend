@@ -56,7 +56,6 @@ describe('ReportSmtpService', () => {
     configService = {
       get: jest.fn((key: string) => {
         const values: Record<string, unknown> = {
-          APP_NAME: 'Alliance HRMS',
           APP_ENV: 'production',
           NODE_ENV: 'production',
           APP_KEY: 'test-app-key',
@@ -85,7 +84,7 @@ describe('ReportSmtpService', () => {
         securityType: ReportSmtpSecurityTypeEnum.STARTTLS,
         username: 'mailer@example.com',
         password: 'secret',
-        senderName: 'Alliance HRMS',
+        senderName: 'Umoja HRMS',
         senderEmail: 'sender@example.com',
         replyToEmail: 'reply@example.com',
         connectionTimeoutMs: 5000,
@@ -152,7 +151,7 @@ describe('ReportSmtpService', () => {
         securityType: ReportSmtpSecurityTypeEnum.STARTTLS,
         username: 'mailer@example.com',
         password: 'secret',
-        senderName: 'Alliance HRMS',
+        senderName: 'Umoja HRMS',
         senderEmail: 'sender@example.com',
         replyToEmail: 'reply@example.com',
         connectionTimeoutMs: 5000,
@@ -169,7 +168,7 @@ describe('ReportSmtpService', () => {
         securityType: ReportSmtpSecurityTypeEnum.STARTTLS,
         username: 'mailer@example.com',
         password: 'secret',
-        senderName: 'Alliance HRMS',
+        senderName: 'Umoja HRMS',
         senderEmail: 'sender@example.com',
         replyToEmail: 'reply@example.com',
         connectionTimeoutMs: 5000,

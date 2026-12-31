@@ -285,6 +285,7 @@ export class MyPayslipPdfService {
         phone: brand.phone,
         email: brand.email,
         website: brand.website,
+        identifiers: brand.identifiers,
       },
       logo,
       timezone: brand.timezone || DEFAULT_TIMEZONE,

@@ -12,6 +12,7 @@ import {
 import { Repository } from 'typeorm';
 import { SortDirection } from '../../../../common/dto/pagination.dto';
 import { buildPaginationMeta } from '../../../hr/shared/hr.utils';
+import { containsPattern } from '../../../../common/utils/like-pattern.util';
 import { HikvisionAccessControlService } from '../../../hikvision/hikvision-access-control.service';
 import { AttendanceDevice } from '../../../access-control/attendance-devices/entities/attendance-device.entity';
 import { AccessWeekPlan } from '../../access-week-plans/entity/access-week-plan.entity';
@@ -118,10 +119,8 @@ export class AccessScheduleTemplatesService {
 
     if (search?.trim()) {
       qb.andWhere(
-        '(template.template_name LIKE :term OR template.hikvision_template_no LIKE :term)',
-        {
-          term: `%${search.trim()}%`,
-        },
+        '(template.template_name ILIKE :term OR template.hikvision_template_no ILIKE :term)',
+        { term: containsPattern(search) },
       );
     }
 

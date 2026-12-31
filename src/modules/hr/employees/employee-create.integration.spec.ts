@@ -12,8 +12,10 @@ import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { TenantGuard } from '../../../common/guards/tenant.guard';
 import { EmployeesController } from './employees.controller';
 import { EmployeesService } from './employees.service';
+import { EmployeeAccountAccessService } from './employee-account-access.service';
 import { EmployeeAssignmentService } from './employee-assignment.service';
 import { EmployeeImportService } from './import/employee-import.service';
+import { EmployeeImportSignInSheetService } from './import/employee-import-sign-in-sheet.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
 import { EmploymentClassificationReportService } from './employment-classification-report.service';
 import { Employee } from './entities/employee.entity';
@@ -243,10 +245,12 @@ describe('Employee and onboarding creation HTTP contract', () => {
       controllers: [EmployeesController, OnboardingController],
       providers: [
         { provide: EmployeesService, useValue: employees },
+        { provide: EmployeeAccountAccessService, useValue: {} },
         { provide: OnboardingService, useValue: onboarding },
         { provide: OnboardingWorkspaceService, useValue: {} },
         { provide: EmployeeAssignmentService, useValue: {} },
         { provide: EmployeeImportService, useValue: {} },
+        { provide: EmployeeImportSignInSheetService, useValue: {} },
         { provide: EmployeePermanentDeletionService, useValue: {} },
         { provide: EmploymentClassificationReportService, useValue: {} },
       ],

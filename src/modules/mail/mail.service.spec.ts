@@ -1,6 +1,7 @@
 import { MailerService } from '@nestjs-modules/mailer';
 import { ConfigService } from '@nestjs/config';
 import { MailService, withoutPlaceholderRecipients } from './mail.service';
+import type { DataSource } from 'typeorm';
 import {
   LeaveApprovedEvent,
   OffboardingAssetOverdueEvent,
@@ -21,7 +22,6 @@ describe('MailService', () => {
     configService = {
       get: jest.fn((key: string) => {
         const values: Record<string, string> = {
-          APP_NAME: 'HRMS',
           SUPPORT_EMAIL: 'support@example.com',
           APP_FRONTEND_URL: 'http://localhost:5173',
         };
@@ -32,6 +32,40 @@ describe('MailService', () => {
     service = new MailService(
       mailerService as unknown as MailerService,
       configService as unknown as ConfigService,
+    );
+  });
+
+  it('renders account messages with the company issuer from the queued context', async () => {
+    const findOneBy = jest.fn().mockResolvedValue({
+      name: 'East office',
+      metadata: {
+        legal: {
+          legal_name: 'East Services Limited',
+          email: 'hr-east@example.com',
+        },
+      },
+    });
+    const brandedMail = new MailService(
+      mailerService as unknown as MailerService,
+      configService as unknown as ConfigService,
+      { getRepository: () => ({ findOneBy }) } as unknown as DataSource,
+    );
+    await brandedMail.sendPasswordResetEmail(
+      'staff@example.com',
+      'Amina',
+      'https://example.com/reset',
+      24,
+    );
+    expect(findOneBy).toHaveBeenCalledWith({ id: 24 });
+    expect(mailerService.sendMail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        template: 'forgot-password',
+        context: expect.objectContaining({
+          appName: 'Umoja HRMS',
+          issuerName: 'East Services Limited',
+          supportEmail: 'hr-east@example.com',
+        }),
+      }),
     );
   });
 
@@ -85,7 +119,7 @@ describe('MailService', () => {
     expect(mailerService.sendMail).toHaveBeenCalledWith(
       expect.objectContaining({
         to: 'filbert@alliance.co.tz, inocent@alliance.co.tz',
-        subject: 'HRMS support ticket IT-TEST',
+        subject: 'Umoja HRMS support ticket IT-TEST',
         mailSafetyContext: {
           sourceModule: 'Support.escalate',
         },
@@ -121,7 +155,7 @@ describe('MailService', () => {
           employeeName: 'Amina John',
           leaveTypeName: 'Annual Leave',
           dashboardUrl: 'http://localhost:5173/leave/12',
-          appName: 'HRMS',
+          appName: 'Umoja HRMS',
         }) as unknown,
       }),
     );

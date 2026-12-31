@@ -35,9 +35,13 @@ import { NotificationOrchestratorService } from './notification-orchestrator.ser
 import { NotificationChannelManagementService } from './notification-channel-management.service';
 import { NotificationPreferencesService } from './notification-preferences.service';
 import { NotificationsController } from './notifications.controller';
+import { HrBroadcastController } from './hr-broadcast.controller';
+import { HrBroadcastService } from './hr-broadcast.service';
+import { Employee } from '../hr/employees/entities/employee.entity';
 import { NotificationsGateway } from './notifications.gateway';
 import { NotificationsService } from './notifications.service';
 import { ConditionalBullModule } from '../../infrastructure/queues/conditional-bull.module';
+import { Company } from '../companies/entities/company.entity';
 import { NotificationAutomationController } from './automation/notification-automation.controller';
 import { NotificationAutomationService } from './automation/notification-automation.service';
 import { NotificationAutomationSettingsService } from './automation/notification-automation-settings.service';
@@ -54,12 +58,15 @@ import { NotificationReportService } from './automation/notification-report.serv
 import { NotificationQueueMonitorService } from './automation/notification-queue-monitor.service';
 import { FilesModule } from '../files/files.module';
 import { NotificationEmployeeAttachmentsService } from './notification-employee-attachments.service';
+import { NotificationBroadcastController } from './notification-broadcast.controller';
+import { NotificationBroadcastService } from './notification-broadcast.service';
 
 @Global()
 @Module({
   imports: [
     TypeOrmModule.forFeature([
       AppNotification,
+      Company,
       CompanyUser,
       User,
       NotificationChannelGlobalSetting,
@@ -69,6 +76,7 @@ import { NotificationEmployeeAttachmentsService } from './notification-employee-
       NotificationMailLog,
       NotificationOutboxEvent,
       NotificationPreference,
+      Employee,
       NotificationRule,
       NotificationTemplate,
       PushDevice,
@@ -97,13 +105,17 @@ import { NotificationEmployeeAttachmentsService } from './notification-employee-
   ],
   controllers: [
     NotificationsController,
+    HrBroadcastController,
+    NotificationBroadcastController,
     NotificationAutomationController,
     NotificationProviderReceiptsController,
     NotificationGroupsController,
   ],
   providers: [
     NotificationsGateway,
+    NotificationBroadcastService,
     NotificationsService,
+    HrBroadcastService,
     NotificationOrchestratorService,
     NotificationConfigurationService,
     NotificationChannelManagementService,

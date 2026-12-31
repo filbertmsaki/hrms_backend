@@ -18,6 +18,7 @@ import { ReportSmtpSecurityTypeEnum } from '../enums/report-smtp-security-type.e
 import { ReportSmtpTestStatusEnum } from '../enums/report-smtp-test-status.enum';
 import { ReportSmtpConfiguration } from '../entities/report-smtp-configuration.entity';
 import { decryptReportSmtpSecret } from '../utils/report-smtp-secret.util';
+import { APP_NAME } from '../../../config/app-brand';
 
 type SmtpDraftInput = {
   name: string;
@@ -254,7 +255,7 @@ export class ReportSmtpService {
           text: [
             'SMTP Configuration Test Successful',
             '',
-            `Application: ${this.configService.get<string>('APP_NAME') ?? 'HRMS'}`,
+            `Application: ${APP_NAME}`,
             `Environment: ${this.configService.get<string>('APP_ENV') ?? this.configService.get<string>('NODE_ENV') ?? 'unknown'}`,
             `Tested By: ${testedByLabel}`,
             `Tested At: ${testedAt.toISOString()}`,

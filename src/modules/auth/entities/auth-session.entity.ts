@@ -27,6 +27,9 @@ export class AuthSession {
   @Column({ type: 'int', nullable: true })
   company_id: number | null;
 
+  @Column({ type: 'int', default: 0 })
+  company_context_version: number;
+
   @Column({ type: 'varchar', length: 20 })
   scope: AuthScope;
 

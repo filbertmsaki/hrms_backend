@@ -14,6 +14,12 @@ import { SecurityEventType } from '../enums/security-event-type.enum';
 @Index('IDX_security_event_target', ['target_user_id'])
 @Index('IDX_security_event_type', ['event_type'])
 @Index('IDX_security_event_occurred', ['occurred_at'])
+@Index('IDX_security_event_membership_history', [
+  'company_id',
+  'target_company_user_id',
+  'occurred_at',
+  'id',
+])
 export class SecurityEvent {
   @PrimaryGeneratedColumn()
   id: number;

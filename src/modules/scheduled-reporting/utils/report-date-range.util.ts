@@ -169,11 +169,8 @@ export function resolveReportDateRange(
     case ReportTemplateDateRangeStrategyEnum.CURRENT_MONTH:
       return periodBounds(today, 'MONTH');
     case ReportTemplateDateRangeStrategyEnum.PREVIOUS_MONTH: {
-      const [year, month] = today.split('-').map(Number);
-      const daysInCurrentMonth = new Date(
-        Date.UTC(year, month, 0),
-      ).getUTCDate();
-      return periodBounds(shiftDate(today, -daysInCurrentMonth), 'MONTH');
+      const dayOfMonth = Number(today.slice(8, 10));
+      return periodBounds(shiftDate(today, -dayOfMonth), 'MONTH');
     }
     case ReportTemplateDateRangeStrategyEnum.CURRENT_QUARTER:
       return periodBounds(today, 'QUARTER');

@@ -6,6 +6,7 @@ import { effectivePermissions, hasPermission } from './permission.util';
 
 export type RoleAssignmentScope =
   | 'self'
+  | 'direct_reports'
   | 'team'
   | 'department'
   | 'branch'
@@ -15,6 +16,7 @@ export const DATA_SCOPE_PREFIX = 'data_scope:';
 
 const SCOPE_ORDER: RoleAssignmentScope[] = [
   'self',
+  'direct_reports',
   'team',
   'department',
   'branch',
@@ -44,9 +46,12 @@ export function isAssignmentActive(
  * role or role permission, so expired assignments never act as approvers or
  * notification recipients.
  */
-export function activeRoleAssignmentSql(alias: string): string {
+export function activeRoleAssignmentSql(
+  alias: string,
+  effectiveDate = 'CURRENT_DATE',
+): string {
   const a = alias.includes('"') ? alias : `"${alias}"`;
-  return `((${a}."valid_from" IS NULL OR ${a}."valid_from" <= CURRENT_DATE) AND (${a}."valid_to" IS NULL OR ${a}."valid_to" >= CURRENT_DATE))`;
+  return `((${a}."valid_from" IS NULL OR ${a}."valid_from" <= ${effectiveDate}) AND (${a}."valid_to" IS NULL OR ${a}."valid_to" >= ${effectiveDate}))`;
 }
 
 export function companyWideRoleAssignmentSql(

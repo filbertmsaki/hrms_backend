@@ -10,6 +10,7 @@ import { SortDirection } from '../../../../common/dto/pagination.dto';
 import { Branch } from '../../../hr/branches/entities/branch.entity';
 import { AttendanceDevice } from '../../../access-control/attendance-devices/entities/attendance-device.entity';
 import { buildPaginationMeta } from '../../../hr/shared/hr.utils';
+import { containsPattern } from '../../../../common/utils/like-pattern.util';
 import { HikvisionDoorSyncService } from '../../../hikvision/hikvision-door.service';
 import { AccessDoorSyncStatusEnum } from '../enum/access-door-sync-status.enum';
 import { AccessDoor } from '../entity/access-door.entity';
@@ -97,9 +98,11 @@ export class AccessDoorsService {
       });
     }
     if (search?.trim()) {
-      qb.andWhere('(door.door_name LIKE :term OR door.door_no LIKE :term)', {
-        term: `%${search.trim()}%`,
-      });
+      // door_no is an integer column, so it is cast before the text match.
+      qb.andWhere(
+        '(door.door_name ILIKE :term OR CAST(door.door_no AS TEXT) ILIKE :term)',
+        { term: containsPattern(search) },
+      );
     }
 
     const allowedSortFields = [

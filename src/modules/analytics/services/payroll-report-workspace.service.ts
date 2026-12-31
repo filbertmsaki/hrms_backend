@@ -79,6 +79,7 @@ export class PayrollReportWorkspaceService {
         company: true,
         role_assignments: { role: { permissions: true } },
         permission_assignments: { permission: true },
+        permission_denies: { permission: true },
       },
       relationLoadStrategy: 'query',
     });

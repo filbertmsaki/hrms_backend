@@ -658,6 +658,22 @@ export class ScorecardService {
       preferPublished,
     );
   }
+
+  // Callers authorize access to the evaluation before resolving its scorecard.
+  async getForEvaluation(
+    actor: AuthenticatedUser,
+    id: number,
+    employeeId: number,
+  ) {
+    const row = await this.scorecards.findOneBy({
+      id,
+      companyId: this.company(actor),
+      subjectType: 'employee',
+      subjectId: employeeId,
+    });
+    if (!row) throw new NotFoundException('Evaluation scorecard not found');
+    return this.decorate(actor, row, true);
+  }
   async mine(actor: AuthenticatedUser) {
     this.role(actor, [P.selfService, ...readers]);
     if (!actor.employeeId)

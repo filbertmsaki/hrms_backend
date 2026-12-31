@@ -106,7 +106,8 @@ The import calculates the current available balance, then records the difference
   The preview warns: "No Email: the employee is imported, but cannot sign in until HR adds their email on the
   employee profile."
 - When HR adds the real email on the profile, identity sync replaces the placeholder on the user, the same way the
-  `+999…` placeholder phone is already replaced. The employee can then reset their password.
+  `+999…` placeholder phone is already replaced. HR then downloads the import's sign-in sheet again (section 6)
+  to give the employee a temporary password, or the employee resets their password.
 - The mail service drops placeholder recipients and skips a message that has none left.
 - Two phone-only rows with the same number (last 9 digits) are flagged as duplicates.
 
@@ -180,3 +181,28 @@ header, and the device summary under each name is replaced by the annual leave d
   they may commit even if a later step of the same row fails. This was already the case before this change.
 - Placeholder addresses are visible in user administration until HR adds the real email.
 - The policy’s maximum accumulation is checked when posting the applicable leave balance credits.
+
+## 6. First sign-in: sign-in sheet and temporary passwords
+
+Imported employees get **no verification email**. Their accounts carry
+`users.email_verification_exempt_reason = 'EMPLOYEE_IMPORT'`, so sign-in does not ask for one;
+`is_email_verified` stays false because the employee never proved the address. Accounts created any other way keep
+the verification rule.
+
+- The import stores only a random, never-shown password. After the import, HR opens the batch (result panel or
+  import history) and downloads the **sign-in sheet**: one row per employee with their email and a unique 12-character
+  temporary password. `GET/POST /api/employees/import/:batchId/sign-in-sheet`, permission `employee_import:execute`.
+- Passwords are generated at download, exist in plain text only in that response, are stored only as bcrypt hashes and
+  are never logged. The security event `EMPLOYEE_IMPORT_SIGN_IN_SHEET_ISSUED` records who issued it and the user ids.
+- A sheet covers the batch's accounts that the batch created, are active, have a real email, have **never signed in**
+  (no last login, no session ever) and still have `must_set_password`. Accounts in use, or whose holder set their own
+  password, are never touched. HR scoped to some branches only gets their own employees.
+- Downloading again issues new passwords to those still waiting; the earlier sheet stops working for them. This is
+  also how HR recovers a lost sheet.
+- At first sign-in the employee must set a new password (same rule as password reset, different from the temporary
+  one). Until then the API answers only change-password, logout, refresh and the read-only session calls; every other
+  route returns 401. After the change, other sessions end and the employee continues with a new session.
+- Re-importing an existing employee never resets their password or the change-password flag.
+- An imported employee who completes "Forgot password" also gets the exemption (the reset link proved the mailbox).
+- `EMPLOYEE_IMPORT_DEFAULT_PASSWORD` is no longer used by the import (HR registration of a single employee still uses
+  it).

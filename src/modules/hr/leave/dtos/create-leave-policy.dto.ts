@@ -18,6 +18,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { LeaveAccrualMethodEnum } from '../enums/leave-accrual-method.enum';
+import { LeaveDayCountingMethod } from '../enums/leave-day-counting-method.enum';
 import { LeaveDayTreatmentEnum } from '../enums/leave-day-treatment.enum';
 import { LeaveRecordStatusEnum } from '../enums/leave-record-status.enum';
 import { LeavePolicyTypeInputDto } from './leave-policy-type-input.dto';
@@ -95,6 +96,11 @@ export class CreateLeavePolicyDto {
   @IsBoolean()
   @IsOptional()
   allow_negative_balance?: boolean;
+
+  @ApiPropertyOptional({ enum: LeaveDayCountingMethod })
+  @IsEnum(LeaveDayCountingMethod)
+  @IsOptional()
+  day_counting_method?: LeaveDayCountingMethod;
 
   @ApiPropertyOptional({
     enum: LeaveDayTreatmentEnum,

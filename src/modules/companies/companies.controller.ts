@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   ParseIntPipe,
   Patch,
@@ -32,6 +33,7 @@ import {
   EditCompanyUserRolesDto,
 } from './dtos/assign-company-user-role.dto';
 import { CreateCompanyDto } from './dtos/create-company.dto';
+import { CompanySignInBrandingDto } from './dtos/company-sign-in-branding.dto';
 import { UpdateCompanyModulesDto } from './dtos/update-company-modules.dto';
 import { UpdateCompanyDto } from './dtos/update-company.dto';
 import { CompaniesService } from './companies.service';
@@ -280,6 +282,31 @@ export class CompaniesController {
   }
 
   // ─── Platform owner routes (/:id must come after /current and /my) ────────
+
+  @Get(':id/sign-in-branding')
+  @Header('Cache-Control', 'private, no-store')
+  @UseGuards(PlatformGuard, PermissionsGuard)
+  @Permissions('companies:read')
+  getSignInBranding(@Param('id', ParseIntPipe) id: number) {
+    return this.companiesService.getSignInBranding(id);
+  }
+
+  @Patch(':id/sign-in-branding')
+  @UseGuards(PlatformGuard, PermissionsGuard)
+  @Permissions('companies:update')
+  updateSignInBranding(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CompanySignInBrandingDto,
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @CurrentAuditContext() context: AuditRequestContext,
+  ) {
+    return this.companiesService.updateSignInBranding(
+      id,
+      dto,
+      req.user,
+      context,
+    );
+  }
 
   @Get(':id/modules')
   @UseGuards(PlatformGuard, PermissionsGuard)

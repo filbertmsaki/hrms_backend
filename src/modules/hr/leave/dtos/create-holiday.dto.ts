@@ -50,6 +50,34 @@ class ReviewedHolidayDto {
   @IsDateString({ strict: true })
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   holiday_date: string;
+
+  @IsOptional()
+  @IsIn(['PUBLIC', 'RELIGIOUS'])
+  type?: 'PUBLIC' | 'RELIGIOUS';
+
+  /** Moon-based or announced date that may still move. */
+  @IsOptional()
+  @IsBoolean()
+  is_provisional?: boolean;
+}
+
+export class HolidayCatalogQueryDto {
+  @IsIn([...holidayImportCountries])
+  country: HolidayImportCountry;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1970)
+  @Max(2100)
+  year: number;
+}
+
+export class HolidayAutoLoadSettingsDto {
+  @IsBoolean()
+  enabled: boolean;
+
+  @IsIn([...holidayImportCountries])
+  country: HolidayImportCountry;
 }
 
 export class ImportReviewedHolidaysDto {

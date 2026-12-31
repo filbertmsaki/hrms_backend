@@ -109,6 +109,11 @@ describe('WorkActivityReminderService', () => {
       reportRepository as never,
       visitRepository as never,
       followUpRepository as never,
+      {
+        activeClocks: jest
+          .fn()
+          .mockResolvedValue([{ companyId: 3 }, { companyId: 4 }]),
+      } as never,
     );
   });
 

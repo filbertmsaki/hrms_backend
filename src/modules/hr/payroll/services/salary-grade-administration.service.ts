@@ -31,6 +31,10 @@ import {
 import { PayrollAuditService } from './payroll-audit.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
 import {
+  assertPayrollSetupReviewPermission,
+  payrollSetupSelfApprovalAllowed,
+} from './payroll-self-approval';
+import {
   GradeBand,
   GradeCatalog,
   GradeMapping,
@@ -460,6 +464,7 @@ export class SalaryGradeAdministrationService {
     dto: ReviewGradeChangeDto,
   ) {
     const companyId = this.access.ensureActorCompanyId(actor);
+    assertPayrollSetupReviewPermission(actor, 'payroll:structure-approve');
     return this.db.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, companyId);
       const [revision] = await manager.query<GradeRevision[]>(
@@ -467,7 +472,12 @@ export class SalaryGradeAdministrationService {
         WHERE company_id = $1 AND id = $2 FOR UPDATE`,
         [companyId, revisionId],
       );
-      this.assertReview(actor, revision, dto);
+      this.assertReview(
+        actor,
+        revision,
+        dto,
+        await payrollSetupSelfApprovalAllowed(manager, companyId, actor),
+      );
       if (dto.approve) {
         this.assertEffectiveDate(revision.effectiveFrom);
         await this.assertLinkedStructures(
@@ -513,6 +523,7 @@ export class SalaryGradeAdministrationService {
     dto: ReviewGradeChangeDto,
   ) {
     const companyId = this.access.ensureActorCompanyId(actor);
+    assertPayrollSetupReviewPermission(actor, 'payroll:structure-approve');
     return this.db.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, companyId);
       const [mapping] = await manager.query<GradeMapping[]>(
@@ -520,7 +531,12 @@ export class SalaryGradeAdministrationService {
         WHERE company_id = $1 AND id = $2 FOR UPDATE`,
         [companyId, mappingId],
       );
-      this.assertReview(actor, mapping, dto);
+      this.assertReview(
+        actor,
+        mapping,
+        dto,
+        await payrollSetupSelfApprovalAllowed(manager, companyId, actor),
+      );
       if (dto.approve) {
         this.assertEffectiveDate(mapping.effectiveFrom);
         await this.target(
@@ -1063,13 +1079,14 @@ export class SalaryGradeAdministrationService {
     actor: AuthenticatedUser,
     item: GradeRevision | GradeMapping | undefined,
     dto: ReviewGradeChangeDto,
+    allowSelfApproval: boolean,
   ) {
     if (!item) throw new NotFoundException('Payroll grade change not found.');
     if (item.state !== 'PENDING')
       throw new ConflictException('This change has already been reviewed.');
     if (
       !actor.companyMembershipId ||
-      item.preparedBy === actor.companyMembershipId
+      (!allowSelfApproval && item.preparedBy === actor.companyMembershipId)
     )
       throw new ForbiddenException(
         'A different payroll approver must review this change.',

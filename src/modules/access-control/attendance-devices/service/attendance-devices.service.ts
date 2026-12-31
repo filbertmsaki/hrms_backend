@@ -13,6 +13,7 @@ import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { HikvisionService as DeviceManagementHikvisionService } from '../../../hikvision/hikvision.service';
 import { Branch } from '../../../hr/branches/entities/branch.entity';
 import { buildPaginationMeta } from '../../../hr/shared/hr.utils';
+import { containsPattern } from '../../../../common/utils/like-pattern.util';
 import { Employee } from '../../../hr/employees/entities/employee.entity';
 import { EmployeeDeviceAssignment } from '../../employee-device-assignments/entity/employee-device-assignment.entity';
 import { EmployeeDeviceAssignmentMatchQueryDto } from '../dto/employee-device-assignment-match-query.dto';
@@ -158,8 +159,8 @@ export class AccessControlAttendanceDevicesService {
 
     if (search?.trim()) {
       qb.andWhere(
-        '(attendanceDevice.device_name LIKE :term OR attendanceDevice.device_code LIKE :term OR attendanceDevice.device_serial_number LIKE :term)',
-        { term: `%${search.trim()}%` },
+        '(attendanceDevice.device_name ILIKE :term OR attendanceDevice.device_code ILIKE :term OR attendanceDevice.device_serial_number ILIKE :term)',
+        { term: containsPattern(search) },
       );
     }
 

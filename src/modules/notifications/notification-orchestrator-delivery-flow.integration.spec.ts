@@ -5,6 +5,7 @@ import { NotificationDelivery } from './entities/notification-delivery.entity';
 import { NotificationOutboxEvent } from './entities/notification-outbox-event.entity';
 import { NotificationChannelEnum } from './enums/notification-channel.enum';
 import { NotificationDeliveryStatusEnum } from './enums/notification-delivery-status.enum';
+import { NotificationTypeEnum } from './enums/notification-type.enum';
 import { NotificationDeliveryDispatcherService } from './notification-delivery-dispatcher.service';
 import { NotificationOrchestratorService } from './notification-orchestrator.service';
 
@@ -16,6 +17,7 @@ const receiver = {
     email: 'staff@example.test',
     phone: '+255712345678',
     status: 'active',
+    is_email_verified: true,
   },
 };
 const base = {
@@ -25,7 +27,7 @@ const base = {
   message: 'Open HRMS for details.',
 };
 
-function fixture(canSend = true) {
+function fixture(canSend = true, companyStatus = 'active') {
   const notifications = new Map<number, AppNotification>();
   const deliveries = new Map<number, NotificationDelivery>();
   const outbox = new Map<number, NotificationOutboxEvent>();
@@ -37,6 +39,7 @@ function fixture(canSend = true) {
   }
   const packet = (id: number) => ({
     ...notifications.get(id)!,
+    company: { id: receiver.company_id, status: companyStatus },
     receiver_company_user: receiver,
   });
   const notificationRepository = {
@@ -193,6 +196,25 @@ function fixture(canSend = true) {
 }
 
 describe('Notification workflow and provider submission', () => {
+  it('dispatches a company broadcast through email, SMS, and the app inbox', async () => {
+    const system = fixture();
+    const notice = await system.orchestrator.create({
+      ...base,
+      type: NotificationTypeEnum.COMPANY_BROADCAST,
+      channels: [
+        NotificationChannelEnum.IN_APP,
+        NotificationChannelEnum.EMAIL,
+        NotificationChannelEnum.SMS,
+      ],
+    });
+    expect(system.notifications.get(notice!.id)?.in_app_visible).toBe(true);
+    await system.dispatcher.processOutboxEvent(1);
+    expect(system.mail.sendGenericNotificationEmail).toHaveBeenCalledTimes(1);
+    expect(system.sms.sendGenericNotificationSms).toHaveBeenCalledTimes(1);
+    expect(system.gateway.emitToCompanyUser).toHaveBeenCalled();
+    expect(system.outbox.get(1)?.status).toBe('PROCESSED');
+  });
+
   it.each([NotificationChannelEnum.EMAIL, NotificationChannelEnum.SMS])(
     'records %s as accepted and claims only once',
     async (channel) => {
@@ -245,6 +267,19 @@ describe('Notification workflow and provider submission', () => {
     });
     await system.dispatcher.processOutboxEvent(1);
     expect(system.eligibility.isCurrent).toHaveBeenCalled();
+    expect(system.mail.sendGenericNotificationEmail).not.toHaveBeenCalled();
+    expect(system.deliveries.get(1)?.status).toBe(
+      NotificationDeliveryStatusEnum.CANCELLED,
+    );
+  });
+
+  it('cancels queued mail for a suspended company before contacting a provider', async () => {
+    const system = fixture(true, 'suspended');
+    await system.orchestrator.create({
+      ...base,
+      channels: [NotificationChannelEnum.EMAIL],
+    });
+    await system.dispatcher.processOutboxEvent(1);
     expect(system.mail.sendGenericNotificationEmail).not.toHaveBeenCalled();
     expect(system.deliveries.get(1)?.status).toBe(
       NotificationDeliveryStatusEnum.CANCELLED,

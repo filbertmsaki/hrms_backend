@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { SortDirection } from '../../../common/dto/pagination.dto';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import type { AuditRequestContext } from '../../../common/interfaces/audit-request-context.interface';
@@ -701,10 +701,18 @@ export class DepartmentsService {
     userId: number,
     actor: AuthenticatedUser,
     context?: AuditRequestContext | null,
-  ) {
+    manager?: EntityManager,
+  ): Promise<CompanyUserDepartmentAccess> {
+    if (!manager)
+      return this.departmentAccessRepository.manager.transaction((tx) =>
+        this.grantAccess(companyId, departmentId, userId, actor, context, tx),
+      );
+    const departmentAccessRepository = manager.getRepository(
+      CompanyUserDepartmentAccess,
+    );
     await this.findDepartmentOrFail(companyId, departmentId);
 
-    const membership = await this.companyUserRepository.findOne({
+    const membership = await manager.getRepository(CompanyUser).findOne({
       where: {
         company_id: companyId,
         user_id: userId,
@@ -719,7 +727,7 @@ export class DepartmentsService {
       throw new NotFoundException('Company user not found');
     }
 
-    let assignment = await this.departmentAccessRepository.findOne({
+    let assignment = await departmentAccessRepository.findOne({
       where: {
         company_user_id: membership.id,
         department_id: departmentId,
@@ -732,15 +740,15 @@ export class DepartmentsService {
     });
 
     if (!assignment) {
-      assignment = await this.departmentAccessRepository.save(
-        this.departmentAccessRepository.create({
+      assignment = await departmentAccessRepository.save(
+        departmentAccessRepository.create({
           company_user_id: membership.id,
           department_id: departmentId,
           granted_by_company_user_id: actor.companyMembershipId ?? null,
         }),
       );
 
-      assignment = await this.departmentAccessRepository.findOneOrFail({
+      assignment = await departmentAccessRepository.findOneOrFail({
         where: { id: assignment.id },
         relations: {
           company_user: {
@@ -749,21 +757,25 @@ export class DepartmentsService {
         },
       });
 
-      await this.securityEventsService.log({
-        eventType: SecurityEventType.DEPARTMENT_ACCESS_GRANTED,
-        outcome: SecurityEventOutcome.SUCCESS,
-        actor,
-        companyId,
-        targetUserId: userId,
-        targetCompanyUserId: membership.id,
-        resourceType: 'company_user_department_access',
-        resourceId: assignment.id,
-        newValues: {
-          department_id: departmentId,
-          company_user_id: membership.id,
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.DEPARTMENT_ACCESS_GRANTED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetUserId: userId,
+          targetCompanyUserId: membership.id,
+          reason: 'Department access granted',
+          resourceType: 'company_user_department_access',
+          resourceId: assignment.id,
+          newValues: {
+            department_id: departmentId,
+            company_user_id: membership.id,
+          },
+          context,
         },
-        context,
-      });
+        manager,
+      );
     }
 
     return assignment;
@@ -775,10 +787,16 @@ export class DepartmentsService {
     userId: number,
     actor?: AuthenticatedUser | null,
     context?: AuditRequestContext | null,
+    manager?: EntityManager,
   ): Promise<{ message: string }> {
+    if (!manager)
+      return this.departmentAccessRepository.manager.transaction((tx) =>
+        this.revokeAccess(companyId, departmentId, userId, actor, context, tx),
+      );
+    const accessRepository = manager.getRepository(CompanyUserDepartmentAccess);
     await this.findDepartmentOrFail(companyId, departmentId);
 
-    const membership = await this.companyUserRepository.findOne({
+    const membership = await manager.getRepository(CompanyUser).findOne({
       where: {
         company_id: companyId,
         user_id: userId,
@@ -790,7 +808,7 @@ export class DepartmentsService {
       throw new NotFoundException('Company user not found');
     }
 
-    const assignment = await this.departmentAccessRepository.findOne({
+    const assignment = await accessRepository.findOne({
       where: {
         company_user_id: membership.id,
         department_id: departmentId,
@@ -798,27 +816,31 @@ export class DepartmentsService {
       select: ['id'],
     });
 
-    await this.departmentAccessRepository.delete({
+    await accessRepository.delete({
       company_user_id: membership.id,
       department_id: departmentId,
     });
 
-    if (assignment && actor) {
-      await this.securityEventsService.log({
-        eventType: SecurityEventType.DEPARTMENT_ACCESS_REVOKED,
-        outcome: SecurityEventOutcome.SUCCESS,
-        actor,
-        companyId,
-        targetUserId: userId,
-        targetCompanyUserId: membership.id,
-        resourceType: 'company_user_department_access',
-        resourceId: assignment.id,
-        oldValues: {
-          department_id: departmentId,
-          company_user_id: membership.id,
+    if (assignment) {
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.DEPARTMENT_ACCESS_REVOKED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetUserId: userId,
+          targetCompanyUserId: membership.id,
+          reason: 'Department access revoked',
+          resourceType: 'company_user_department_access',
+          resourceId: assignment.id,
+          oldValues: {
+            department_id: departmentId,
+            company_user_id: membership.id,
+          },
+          context,
         },
-        context,
-      });
+        manager,
+      );
     }
 
     return { message: 'Department access revoked successfully' };

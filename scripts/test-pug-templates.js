@@ -11,7 +11,8 @@ const fs = require('fs');
 const TEMPLATES_DIR = path.join(__dirname, '..', 'src', 'modules', 'mail', 'templates');
 
 const BASE_CTX = {
-  appName: 'HRMS',
+  appName: 'Umoja HRMS',
+  appNameHtml: '<span style="font-weight:800;">Umoja</span> <span style="font-weight:400;">HRMS</span>',
   supportEmail: 'support@alliance.co.tz',
   year: 2026,
 };

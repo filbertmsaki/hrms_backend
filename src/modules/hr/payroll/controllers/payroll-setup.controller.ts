@@ -62,6 +62,7 @@ import { PayrollAccountingService } from '../services/payroll-accounting.service
 import { PayrollAuditService } from '../services/payroll-audit.service';
 import { SalaryGradeAdministrationService } from '../services/salary-grade-administration.service';
 import { PayrollSettingsService } from '../services/payroll-settings.service';
+import { PAYROLL_SETUP_APPROVE } from '../services/payroll-self-approval';
 import { PayrollSetupStatusService } from '../services/payroll-setup-status.service';
 import { SalaryCatalogService } from '../services/salary-catalog.service';
 import { SalaryStructuresService } from '../services/salary-structures.service';
@@ -319,7 +320,7 @@ export class PayrollSetupController {
   }
 
   @Post('statutory/versions/:id/approve')
-  @Permissions('payroll:statutory-approve')
+  @PermissionsAny('payroll:statutory-approve', PAYROLL_SETUP_APPROVE)
   approveVersion(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
@@ -329,7 +330,7 @@ export class PayrollSetupController {
   }
 
   @Post('statutory/versions/:id/reject')
-  @Permissions('payroll:statutory-approve')
+  @PermissionsAny('payroll:statutory-approve', PAYROLL_SETUP_APPROVE)
   rejectVersion(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
@@ -390,7 +391,7 @@ export class PayrollSetupController {
   }
 
   @Post('components/:id/rules/:ruleId/:decision')
-  @PermissionsAny(WRITE, 'payroll:structure-approve')
+  @PermissionsAny(WRITE, 'payroll:structure-approve', PAYROLL_SETUP_APPROVE)
   reviewEarningRule(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
@@ -518,7 +519,7 @@ export class PayrollSetupController {
   }
 
   @Post('grades/versions/:id/review')
-  @Permissions('payroll:structure-approve')
+  @PermissionsAny('payroll:structure-approve', PAYROLL_SETUP_APPROVE)
   reviewGrade(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
@@ -528,7 +529,7 @@ export class PayrollSetupController {
   }
 
   @Post('grades/mappings/:id/review')
-  @Permissions('payroll:structure-approve')
+  @PermissionsAny('payroll:structure-approve', PAYROLL_SETUP_APPROVE)
   reviewGradeMapping(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
@@ -666,7 +667,7 @@ export class PayrollSetupController {
   }
 
   @Post('salary-structures/:id/approve')
-  @Permissions('payroll:structure-approve')
+  @PermissionsAny('payroll:structure-approve', PAYROLL_SETUP_APPROVE)
   approveStructure(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
@@ -685,7 +686,7 @@ export class PayrollSetupController {
   }
 
   @Post('salary-structures/:id/reject')
-  @Permissions('payroll:structure-approve')
+  @PermissionsAny('payroll:structure-approve', PAYROLL_SETUP_APPROVE)
   rejectStructure(
     @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,

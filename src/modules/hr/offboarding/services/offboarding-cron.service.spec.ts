@@ -174,6 +174,11 @@ describe('OffboardingCronService', () => {
       eventEmitter,
       configService,
       advisoryLockService,
+      {
+        activeClocks: jest
+          .fn()
+          .mockResolvedValue([{ companyId: 10, time: '08:00' }]),
+      } as never,
     );
 
     await service.handleOffboardingEscalations();

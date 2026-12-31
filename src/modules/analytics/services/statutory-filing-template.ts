@@ -2,6 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import ExcelJS from 'exceljs';
 import { join } from 'node:path';
 import type { StatutoryFundRegistrationDto } from '../dto/analytics.dto';
+import { APP_NAME } from '../../../config/app-brand';
 
 export type FilingRegistration = Omit<
   StatutoryFundRegistrationDto,
@@ -95,7 +96,7 @@ export async function createFilingTemplateWorkbook({
     registration ? 'Fund members' : 'PAYE employees',
   )!;
   const guide = workbook.getWorksheet('Field guide')!;
-  workbook.creator = 'HRMS';
+  workbook.creator = APP_NAME;
   workbook.calcProperties.fullCalcOnLoad = true;
 
   cover.getCell('C7').value = employer.name;

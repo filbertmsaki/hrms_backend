@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Param,
   ParseIntPipe,
   Post,
@@ -42,6 +43,7 @@ const decisions = [
   'CONFIRM_FINANCE',
   'COMPLETE',
   'CANCEL',
+  'DECLINE_RECEIVING',
 ] as const;
 
 export class SubmitIntercompanyHandoffDto {
@@ -52,11 +54,22 @@ export class SubmitIntercompanyHandoffDto {
   @IsOptional() @IsDateString({ strict: true }) end_date?: string;
   @IsString() @IsNotEmpty() @MaxLength(200) legal_employer_reference: string;
   @IsString() @IsNotEmpty() @MaxLength(1000) evidence_reference: string;
+  @IsString() @IsNotEmpty() @MaxLength(500) reason: string;
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  evidence_document_id?: number;
 }
 
 export class DecideIntercompanyHandoffDto {
   @IsIn(decisions) action: (typeof decisions)[number];
   @IsString() @IsNotEmpty() @MaxLength(1000) evidence_reference: string;
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  evidence_document_id?: number;
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -69,6 +82,20 @@ export class DecideIntercompanyHandoffDto {
   @IsInt()
   @Min(1)
   source_offboarding_id?: number;
+  @IsOptional() @IsBoolean() verified_same_person?: boolean;
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  receiving_contract_id?: number;
+  @IsOptional() @IsString() @MaxLength(500) leave_disposition?: string;
+  @IsOptional() @IsString() @MaxLength(500) loan_advance_disposition?: string;
+  @IsOptional() @IsString() @MaxLength(500) wage_hold_disposition?: string;
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  final_settlement_disposition?: string;
+  @IsOptional() @IsString() @MaxLength(500) payroll_disposition?: string;
 }
 
 @Controller('intercompany-employment-handoffs')
@@ -83,6 +110,22 @@ export class IntercompanyEmploymentController {
   )
   list(@Req() req: { user: AuthenticatedUser }) {
     return this.service.list(req.user);
+  }
+
+  @Get('receiving-companies')
+  @Permissions('employee_movements:intercompany-review')
+  receivingCompanies(@Req() req: { user: AuthenticatedUser }) {
+    return this.service.receivingCompanies(req.user);
+  }
+
+  @Get(':id/workflows')
+  @Header('Cache-Control', 'private, no-store')
+  @Permissions('employee_movements:intercompany-finance')
+  workflows(
+    @Req() req: { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.service.workflows(req.user, id);
   }
 
   @Post()

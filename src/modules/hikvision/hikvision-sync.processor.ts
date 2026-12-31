@@ -4,6 +4,7 @@ import type { Job } from 'bullmq';
 import { HikvisionAttendanceSyncService } from './hikvision-attendance-sync.service';
 import { HikvisionImportSyncService } from './hikvision-import-sync.service';
 import { HikvisionPeopleCredentialSyncService } from './hikvision-people-credential-sync.service';
+import { HikvisionJobAccessService } from './hikvision-job-access.service';
 import {
   HIKVISION_SYNC_QUEUE,
   HikvisionSyncJobData,
@@ -18,6 +19,7 @@ export class HikvisionSyncProcessor extends WorkerHost {
     private readonly attendanceSyncService: HikvisionAttendanceSyncService,
     private readonly peopleCredentialSyncService: HikvisionPeopleCredentialSyncService,
     private readonly hikvisionImportSyncService: HikvisionImportSyncService,
+    private readonly jobAccess: HikvisionJobAccessService,
   ) {
     super();
   }
@@ -27,6 +29,7 @@ export class HikvisionSyncProcessor extends WorkerHost {
 
     switch (job.name as HikvisionSyncJobName) {
       case HikvisionSyncJobName.SYNC_ALL: {
+        await this.jobAccess.requireRequester(job.data);
         const result =
           await this.peopleCredentialSyncService.syncUsersFingerprintsAndCards(
             job.data.companyId,
@@ -49,6 +52,7 @@ export class HikvisionSyncProcessor extends WorkerHost {
       }
 
       case HikvisionSyncJobName.SYNC_USERS: {
+        await this.jobAccess.requireRequester(job.data);
         const result = await this.peopleCredentialSyncService.syncUsers(
           job.data.companyId,
           job.data.deviceId,
@@ -58,6 +62,7 @@ export class HikvisionSyncProcessor extends WorkerHost {
       }
 
       case HikvisionSyncJobName.SYNC_FINGERPRINTS: {
+        await this.jobAccess.requireRequester(job.data);
         const result =
           await this.peopleCredentialSyncService.syncAllFingerprintsForSyncedUsers(
             job.data.companyId,
@@ -68,6 +73,10 @@ export class HikvisionSyncProcessor extends WorkerHost {
       }
 
       case HikvisionSyncJobName.SYNC_IMPORTED_EMPLOYEES: {
+        await this.jobAccess.requireRequester(
+          job.data,
+          'employee_import:execute',
+        );
         const result =
           await this.hikvisionImportSyncService.runQueuedImportedEmployeesSync(
             job.data,

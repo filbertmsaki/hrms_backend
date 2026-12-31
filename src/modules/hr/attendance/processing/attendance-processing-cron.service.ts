@@ -13,6 +13,7 @@ import {
   AttendanceCleanupSettings,
 } from './attendance-cleanup-settings.service';
 import { addDaysToDateOnly, formatDateInTimeZone } from '../../shared/hr.utils';
+import { CompanyOperationsService } from '../../shared/company-operations.service';
 import { AttendanceProcessingJobStatusEnum } from './enums/attendance-processing-job-status.enum';
 import { AttendanceDailySummaryService } from './attendance-daily-summary.service';
 import { AttendanceEventIngestionService } from './attendance-event-ingestion.service';
@@ -35,6 +36,7 @@ export class AttendanceProcessingCronService {
     private readonly cleanupMonitor: AttendanceCleanupMonitorService,
     private readonly configurationVersions: WorkforceConfigurationVersionsService,
     private readonly devicePull: HikvisionAttendancePullService,
+    private readonly operations: CompanyOperationsService,
   ) {}
 
   @Cron(process.env.ATTENDANCE_INCREMENTAL_CRON || '*/2 * * * *', {
@@ -79,7 +81,6 @@ export class AttendanceProcessingCronService {
     }
   }
 
-  @Cron('0 59 23 * * *', { timeZone: 'Africa/Dar_es_Salaam' })
   async cleanUpRecalculationJobs() {
     await this.runCompanyCleanup('recalculationJobs', (companyId) =>
       this.recalculationService.deletePreviousDaySuccessfulJobs(companyId),
@@ -98,14 +99,12 @@ export class AttendanceProcessingCronService {
     );
   }
 
-  @Cron('0 59 23 * * *', { timeZone: 'Africa/Dar_es_Salaam' })
   async cleanUpUnmatchedLogs() {
     await this.runCompanyCleanup('unmatchedLogs', (companyId) =>
       this.dailySummaryService.deletePreviousDayUnmatchedLogs(companyId),
     );
   }
 
-  @Cron('0 59 23 * * *', { timeZone: 'Africa/Dar_es_Salaam' })
   async cleanUpAuxiliaryRecords() {
     await this.runCompanyCleanup('expiredSignInRequests', (companyId) =>
       this.auxiliaryCleanup.deleteExpiredSignInRequests(companyId),
@@ -124,7 +123,7 @@ export class AttendanceProcessingCronService {
     );
   }
 
-  @Cron('0 */15 * * * *', { timeZone: 'Africa/Dar_es_Salaam' })
+  @Cron('*/15 * * * *', { waitForCompletion: true })
   async recoverMissedCleanups() {
     await this.runCompanyCleanup(
       'recalculationJobs',
@@ -172,24 +171,22 @@ export class AttendanceProcessingCronService {
     ) => Promise<number>,
     recovery = false,
   ) {
-    const localDate = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Africa/Dar_es_Salaam',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
-    const dueDate = recovery
-      ? new Date(new Date(`${localDate}T00:00:00Z`).getTime() - 86400000)
-          .toISOString()
-          .slice(0, 10)
-      : localDate;
     const execution = await this.advisoryLockService.runWithLock(
       'attendance:cleanup:' + key,
       async () => {
         await this.cleanupMonitor.assertReady();
+        const companyDates = new Map(
+          (await this.operations.activeClocks()).map(({ companyId, date }) => [
+            companyId,
+            date,
+          ]),
+        );
         for (const companyId of await this.cleanupSettings.enabledCompanies(
           key,
         )) {
+          const date = companyDates.get(companyId);
+          if (!date) continue;
+          const dueDate = recovery ? addDaysToDateOnly(date, -1) : date;
           try {
             const settings = await this.cleanupSettings.get(companyId);
             if (!settings[key]) continue;
@@ -297,11 +294,12 @@ export class AttendanceProcessingCronService {
       AttendanceRawLogProcessingStatusEnum.FAILED,
     ];
     const outstanding = [
-      { processingStatus: In(statuses) },
+      { processingStatus: In(statuses), company: { status: 'active' } },
       {
         processingStatus:
           AttendanceRawLogProcessingStatusEnum.UNMATCHED_EMPLOYEE,
         processedAt: IsNull(),
+        company: { status: 'active' },
       },
     ];
     let cursor = 0;

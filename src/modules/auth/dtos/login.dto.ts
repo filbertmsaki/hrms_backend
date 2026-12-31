@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
 import { ApiHideProperty, ApiProperty } from '@nestjs/swagger';
+import { CompanySignInHintDto } from './company-sign-in-hint.dto';
 import {
   IsEmail,
   IsInt,
@@ -9,7 +10,7 @@ import {
   MinLength,
 } from 'class-validator';
 
-export class LoginDto {
+export class LoginDto extends CompanySignInHintDto {
   @ApiProperty({
     description: 'Email used to sign in.',
     example: 'amina.moshi@acme.co.tz',

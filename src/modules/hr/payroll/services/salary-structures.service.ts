@@ -56,6 +56,11 @@ import { earningAttendanceMetric } from '../earning-attendance-source';
 import { earningsRounding } from './payroll-period-settings';
 import { lockPayrollLifecycle } from './payroll-change-window';
 import {
+  assertPayrollSetupReviewPermission,
+  hasPayrollSetupApproval,
+  payrollSetupSelfApprovalAllowed,
+} from './payroll-self-approval';
+import {
   assertExpectedVersion,
   cleanText,
   compareMoney,
@@ -425,7 +430,15 @@ export class SalaryStructuresService {
             structure.effectiveFrom,
           )
         : null,
-      can_approve: canApproveStructure(actor, structure),
+      can_approve: canApproveStructure(
+        actor,
+        structure,
+        await payrollSetupSelfApprovalAllowed(
+          this.dataSource.manager,
+          companyId,
+          actor,
+        ),
+      ),
       lines: resolved.lines,
       versions,
       employee_count: Number(employees?.count ?? 0),
@@ -722,7 +735,13 @@ export class SalaryStructuresService {
           'Only a structure pending approval can be approved.',
         );
       assertCompanyApprover(actor);
-      if (!canApproveStructure(actor, structure))
+      if (
+        !canApproveStructure(
+          actor,
+          structure,
+          await payrollSetupSelfApprovalAllowed(manager, companyId, actor),
+        )
+      )
         throw new ForbiddenException(
           'An authorized reviewer who did not create or submit this version must approve it.',
         );
@@ -738,6 +757,7 @@ export class SalaryStructuresService {
 
   async reject(actor: AuthenticatedUser, id: number, reason: string) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
+    assertPayrollSetupReviewPermission(actor, 'payroll:structure-approve');
     return this.dataSource.transaction(async (manager) => {
       const structure = await this.lock(manager, companyId, id);
       if (structure.status !== SalaryStructureStatusEnum.PENDING_APPROVAL)
@@ -1367,16 +1387,23 @@ function assertCompanyApprover(actor: AuthenticatedUser) {
     );
 }
 
+/**
+ * The approver needs the permission and, unless allowed to self-approve,
+ * must not have created or submitted the version.
+ */
 function canApproveStructure(
   actor: AuthenticatedUser,
   structure: SalaryStructure,
+  allowSelfApproval: boolean,
 ) {
   const membershipId = actor.companyMembershipId;
   return (
     !!membershipId &&
-    hasPermission(actor.permissions, 'payroll:structure-approve') &&
-    membershipId !== structure.createdByCompanyUserId &&
-    membershipId !== structure.submittedByCompanyUserId
+    (hasPayrollSetupApproval(actor) ||
+      hasPermission(actor.permissions, 'payroll:structure-approve')) &&
+    (allowSelfApproval ||
+      (membershipId !== structure.createdByCompanyUserId &&
+        membershipId !== structure.submittedByCompanyUserId))
   );
 }
 

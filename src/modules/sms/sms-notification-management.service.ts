@@ -31,6 +31,7 @@ import { SendTestSmsDto } from './dto/sms-test.dto';
 import { UpdateSmsNotificationRegistryDto } from './dto/sms-notification-registry.dto';
 import { SmsLogQueryDto } from './dto/sms-log-query.dto';
 import { SmsService } from './sms.service';
+import { APP_NAME } from '../../config/app-brand';
 
 // Employee contact verification is not enforced yet because the backend does
 // not have a complete phone-verification workflow.
@@ -764,7 +765,7 @@ export class SmsNotificationManagementService implements OnModuleInit {
     variables: Record<string, unknown>,
   ): string {
     const runtimeVariables: Record<string, unknown> = {
-      app_name: this.configService.get<string>('APP_NAME', 'HRMS'),
+      app_name: APP_NAME,
       support_email: this.configService.get<string>('SUPPORT_EMAIL', ''),
       ...variables,
     };

@@ -87,6 +87,7 @@ import {
   NormalizedAttendanceSummaryQuery,
   normalizeAttendanceSummaryQuery,
 } from './attendance-summary-query.util';
+import { attendanceCleanupBoundary } from './attendance-cleanup-boundary';
 import { HrAccessService } from '../../shared/hr-access.service';
 import { AttendanceReportRow } from './reports/attendance-report.types';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
@@ -617,26 +618,24 @@ export class AttendanceDailySummaryService {
         plannedSnapshot,
       );
     }
-    const [processedEvents, mobilePunches, activeAdjustment] =
-      await Promise.all([
-        this.findProcessedEventsForSchedule(
-          companyId,
-          employeeId,
-          normalizedAttendanceDate,
-          baseSchedule,
-        ),
-        this.findMobilePunchesForSchedule(
-          companyId,
-          employeeId,
-          normalizedAttendanceDate,
-          baseSchedule,
-        ),
-        this.findActiveAdjustment(
-          companyId,
-          employeeId,
-          normalizedAttendanceDate,
-        ),
-      ]);
+    // These repositories share the transaction's PostgreSQL connection.
+    const processedEvents = await this.findProcessedEventsForSchedule(
+      companyId,
+      employeeId,
+      normalizedAttendanceDate,
+      baseSchedule,
+    );
+    const mobilePunches = await this.findMobilePunchesForSchedule(
+      companyId,
+      employeeId,
+      normalizedAttendanceDate,
+      baseSchedule,
+    );
+    const activeAdjustment = await this.findActiveAdjustment(
+      companyId,
+      employeeId,
+      normalizedAttendanceDate,
+    );
 
     const events = [
       ...processedEvents.map((event) => ({
@@ -1963,25 +1962,19 @@ export class AttendanceDailySummaryService {
     companyId: number,
     scheduledDate?: string,
   ): Promise<number> {
-    const cutoff = scheduledDate
-      ? `((CAST(:scheduledDate AS date)::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam') AT TIME ZONE current_setting('TimeZone'))`
-      : `((date_trunc('day', now() AT TIME ZONE 'Africa/Dar_es_Salaam') AT TIME ZONE 'Africa/Dar_es_Salaam') AT TIME ZONE current_setting('TimeZone'))`;
+    const cutoff = attendanceCleanupBoundary(scheduledDate);
     const result = await this.processedEventRepository
       .createQueryBuilder()
       .delete()
       .from(AttendanceProcessedEvent)
       .where('company_id = :companyId', { companyId })
+      .andWhere(
+        "EXISTS (SELECT 1 FROM companies WHERE id = :companyId AND status = 'active')",
+      )
       .andWhere('employee_id IS NULL')
       .andWhere('raw_log_id IS NOT NULL')
-      .andWhere(
-        `created_at < ${cutoff}`,
-        scheduledDate ? { scheduledDate } : {},
-      )
-      .andWhere(
-        scheduledDate
-          ? `attendance_date < CAST(:scheduledDate AS date)`
-          : `attendance_date < (now() AT TIME ZONE 'Africa/Dar_es_Salaam')::date`,
-      )
+      .andWhere(`created_at < ${cutoff.timestamp}`, cutoff.parameters)
+      .andWhere(`attendance_date < ${cutoff.date}`)
       .execute();
     return result.affected ?? 0;
   }
@@ -2933,28 +2926,14 @@ export class AttendanceDailySummaryService {
       }
     }
 
-    const breakIntervals: AttendanceInterval[] = [];
-    const internalPunches =
-      effectivePunches.length > 2 ? effectivePunches.slice(1, -1) : [];
-
-    for (let index = 0; index + 1 < internalPunches.length; index += 2) {
-      const breakStart = internalPunches[index];
-      const breakEnd = internalPunches[index + 1];
-
-      if (breakEnd.eventTime.getTime() <= breakStart.eventTime.getTime()) {
-        invalidPunches.push(breakStart, breakEnd);
-        continue;
-      }
-
-      breakIntervals.push({
-        startAt: breakStart.eventTime,
-        endAt: breakEnd.eventTime,
-      });
-    }
-
-    if (internalPunches.length % 2 === 1) {
-      invalidPunches.push(internalPunches[internalPunches.length - 1]);
-    }
+    // Readers without a direction cannot tell a break from an ordinary door
+    // scan, so scans between the first and last are not breaks and not errors.
+    // The scheduled break is deducted instead. Explicit break punches count.
+    const breakIntervals = this.getDirectedBreakIntervals(
+      effectivePunches,
+      checkInAt,
+      checkOutAt,
+    );
 
     const missingPunchCount = Number(!checkInAt) + Number(!checkOutAt);
 
@@ -3718,16 +3697,22 @@ export class AttendanceDailySummaryService {
     date: string,
     schedule: ResolvedAttendanceSchedule,
   ) {
-    return Promise.all([
-      this.resolveApprovedLeave(companyId, employeeId, date),
-      findApprovedFullDayDuty(
-        this.officialDutyRepository,
-        companyId,
-        employeeId,
-        date,
-      ),
-      this.resolveScheduledBreakMinutes(schedule, date),
-    ] as const);
+    const approvedLeave = await this.resolveApprovedLeave(
+      companyId,
+      employeeId,
+      date,
+    );
+    const approvedDuty = await findApprovedFullDayDuty(
+      this.officialDutyRepository,
+      companyId,
+      employeeId,
+      date,
+    );
+    const scheduledBreakMinutes = await this.resolveScheduledBreakMinutes(
+      schedule,
+      date,
+    );
+    return [approvedLeave, approvedDuty, scheduledBreakMinutes] as const;
   }
 
   private async resolvePlanObligation(
@@ -4315,6 +4300,9 @@ export class AttendanceDailySummaryService {
     fiscalYear: string,
     reason: string,
   ): Promise<void> {
+    // The balance refresh recomputes accrual, so it needs every field the
+    // leave engine reads. Without hire_date it accrues from the leave-year
+    // start, crediting mid-year hires a full year of leave.
     const employee = await this.employeeRepository.findOne({
       where: { id: employeeId },
       select: {
@@ -4322,6 +4310,16 @@ export class AttendanceDailySummaryService {
         primary_branch_id: true,
         primary_department_id: true,
         primary_position_id: true,
+        grade_id: true,
+        employment_type: true,
+        confirmation_status: true,
+        hire_date: true,
+        exit_date: true,
+        probation_start_date: true,
+        probation_end_date: true,
+        confirmation_due_date: true,
+        confirmation_date: true,
+        gender: true,
       },
     });
 

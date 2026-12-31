@@ -43,6 +43,8 @@ describe('EmployeePermanentDeletionService', () => {
     const query = jest.fn(async () => []);
     const manager = {
       getRepository: jest.fn(() => ({
+        find: jest.fn().mockResolvedValue([]),
+        findOneOrFail: jest.fn().mockResolvedValue({ id: 7 }),
         createQueryBuilder: jest.fn(() => ({
           setLock: jest.fn().mockReturnThis(),
           where: jest.fn().mockReturnThis(),
@@ -58,7 +60,7 @@ describe('EmployeePermanentDeletionService', () => {
     };
     const hrAccessService = { assertCanAccessEmployee: jest.fn() };
     const filesService = { removeManagedFile: jest.fn() };
-    const securityEventsService = { logBestEffort: jest.fn() };
+    const securityEventsService = { log: jest.fn() };
     const service = new EmployeePermanentDeletionService(
       dataSource as never,
       hrAccessService as never,
@@ -100,12 +102,13 @@ describe('EmployeePermanentDeletionService', () => {
       'DELETE FROM "employees" WHERE "id" = $1',
       [42],
     );
-    expect(securityEventsService.logBestEffort).toHaveBeenCalledWith(
+    expect(securityEventsService.log).toHaveBeenCalledWith(
       expect.objectContaining({
         metadata: expect.objectContaining({
           action: 'employee_permanently_deleted',
         }),
       }),
+      manager,
     );
   });
 });

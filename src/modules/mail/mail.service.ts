@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { MailerService } from '@nestjs-modules/mailer';
 import type { ISendMailOptions } from '@nestjs-modules/mailer';
@@ -35,6 +35,10 @@ import {
 import type { SafeSendMailOptions } from './mail-recipient-safety.util';
 import type { MailSendResult } from './mail-send-result.interface';
 import { isEmployeeImportPlaceholderEmail } from '../users/employee-import-placeholder-email.util';
+import { DataSource } from 'typeorm';
+import { Company } from '../companies/entities/company.entity';
+import { companyIssuer } from '../companies/company-issuer';
+import { APP_NAME, APP_NAME_HTML } from '../../config/app-brand';
 
 type MailRecipients = ISendMailOptions['to'];
 type MailRecipient = string | { name?: string; address: string };
@@ -75,12 +79,14 @@ export class MailService {
   constructor(
     private readonly mailerService: MailerService,
     private readonly configService: ConfigService,
+    @Optional() private readonly dataSource?: DataSource,
   ) {}
 
   async sendPasswordResetEmail(
     to: string,
     name: string,
     resetLink: string,
+    companyId?: number | null,
   ): Promise<MailSendResult> {
     return this.sendMail(
       {
@@ -90,7 +96,8 @@ export class MailService {
         context: {
           name: name || 'User',
           resetLink,
-          appName: this.configService.get<string>('APP_NAME') ?? 'Your App',
+          companyId,
+          appName: APP_NAME,
           year: new Date().getFullYear(),
         },
       },
@@ -101,6 +108,7 @@ export class MailService {
   async sendPasswordChangedSuccessEmail(
     to: string,
     name: string,
+    companyId?: number | null,
   ): Promise<MailSendResult> {
     return this.sendMail(
       {
@@ -110,7 +118,8 @@ export class MailService {
         context: {
           name: name || 'User',
           changedAt: new Date().toLocaleString(),
-          appName: this.configService.get<string>('APP_NAME') ?? 'Your App',
+          companyId,
+          appName: APP_NAME,
           year: new Date().getFullYear(),
         },
       },
@@ -122,6 +131,7 @@ export class MailService {
     to: string,
     name: string,
     verificationLink: string,
+    companyId?: number | null,
   ): Promise<MailSendResult> {
     return this.sendMail(
       {
@@ -131,7 +141,8 @@ export class MailService {
         context: {
           name: name || 'User',
           verificationLink,
-          appName: this.configService.get<string>('APP_NAME') ?? 'Your App',
+          companyId,
+          appName: APP_NAME,
           supportEmail:
             this.configService.get<string>('SUPPORT_EMAIL') ??
             'support@yourapp.co.tz',
@@ -145,16 +156,18 @@ export class MailService {
   async sendWelcomeEmailAfterVerification(
     to: string,
     name: string,
+    companyId?: number | null,
   ): Promise<MailSendResult> {
     try {
       return await this.sendMail(
         {
           to,
-          subject: 'Welcome to Your App!',
+          subject: `Welcome to ${APP_NAME}`,
           template: 'welcome-after-verification',
           context: {
             name: name || 'User',
-            appName: this.configService.get<string>('APP_NAME') ?? 'Your App',
+            companyId,
+            appName: APP_NAME,
             year: new Date().getFullYear(),
             loginUrl: `${this.configService.get<string>(
               'APP_FRONTEND_URL',
@@ -706,7 +719,7 @@ export class MailService {
     const textBody = [
       'System SMTP Configuration Test Successful',
       '',
-      `Application: ${this.configService.get<string>('APP_NAME') ?? 'HRMS'}`,
+      `Application: ${APP_NAME}`,
       `Environment: ${this.configService.get<string>('APP_ENV') ?? this.configService.get<string>('NODE_ENV') ?? 'unknown'}`,
       `Tested By: ${testedByLabel}`,
       `Tested At: ${testedAt.toISOString()}`,
@@ -802,8 +815,8 @@ export class MailService {
     requesterName?: string | null;
   }): Promise<MailSendResult> {
     const requester =
-      options.requesterName || options.requesterEmail || 'An HRMS user';
-    const subject = `HRMS support ticket ${options.ticketId}`;
+      options.requesterName || options.requesterEmail || `${APP_NAME} user`;
+    const subject = `${APP_NAME} support ticket ${options.ticketId}`;
     const text = [
       `Ticket: ${options.ticketId}`,
       `From: ${requester}${options.requesterEmail ? ` <${options.requesterEmail}>` : ''}`,
@@ -980,9 +993,29 @@ export class MailService {
       );
       return { messageId: null, response: null };
     }
+    const context: Record<string, unknown> | undefined = options.context;
+    const companyId = context?.companyId;
+    const company =
+      typeof companyId === 'number' && this.dataSource && options.template
+        ? await this.dataSource
+            .getRepository(Company)
+            .findOneBy({ id: companyId })
+        : null;
+    const issuer = company
+      ? companyIssuer(company.name, company.metadata)
+      : null;
     const safeOptions: SafeSendMailOptions = {
       ...(options as SafeSendMailOptions),
       ...recipients,
+      ...(context && {
+        context: {
+          ...context,
+          issuerName: issuer?.legalName ?? APP_NAME,
+          appName: APP_NAME,
+          appNameHtml: APP_NAME_HTML,
+          ...(issuer?.email && { supportEmail: issuer.email }),
+        },
+      }),
       mailSafetyContext: {
         sourceModule,
       },
@@ -1006,7 +1039,7 @@ export class MailService {
 
   private baseCtx() {
     return {
-      appName: this.configService.get<string>('APP_NAME') ?? 'HRMS',
+      appName: APP_NAME,
       supportEmail:
         this.configService.get<string>('SUPPORT_EMAIL') ??
         'support@alliance.co.tz',

@@ -168,6 +168,7 @@ export class HikvisionImportSyncService {
 
     const employees = await this.employeeRepository.find({
       where: {
+        company_id: jobData.companyId,
         id: In(candidates.map((candidate) => candidate.employeeId)),
       },
       select: ['id', 'employee_no', 'first_name', 'middle_name', 'last_name'],
@@ -201,10 +202,11 @@ export class HikvisionImportSyncService {
     const deviceTargets = new Map<number, DeviceSyncTarget>();
 
     for (const candidate of candidates) {
-      const employee = employeeById.get(candidate.employeeId) ?? null;
+      const employee = employeeById.get(candidate.employeeId);
+      if (!employee) continue;
       const employeeNumber =
         candidate.employeeNumber?.trim() ||
-        employee?.employee_no?.trim() ||
+        employee.employee_no?.trim() ||
         null;
       const displayIdentifier =
         employeeNumber ?? `employee:${candidate.employeeId}`;
@@ -222,8 +224,10 @@ export class HikvisionImportSyncService {
       const employeeAssignments =
         assignmentsByEmployeeId
           .get(candidate.employeeId)
-          ?.filter((assignment) =>
-            this.isEligibleHikvisionDevice(assignment.device),
+          ?.filter(
+            (assignment) =>
+              assignment.device?.companyId === jobData.companyId &&
+              this.isEligibleHikvisionDevice(assignment.device),
           ) ?? [];
 
       if (!employeeAssignments.length) {

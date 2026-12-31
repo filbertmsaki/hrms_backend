@@ -36,10 +36,16 @@ export class EmployeeNumberService {
     private readonly securityEventsService: SecurityEventsService,
   ) {}
 
-  async getConfiguration(companyId: number, draftPrefix?: string) {
+  async getConfiguration(
+    companyId: number,
+    draftPrefix?: string,
+    manager?: EntityManager,
+  ) {
     const requestedPrefix =
       draftPrefix === undefined ? null : normalizePrefix(draftPrefix);
-    const settings = await this.sequences.findOneBy({ company_id: companyId });
+    const repository =
+      manager?.getRepository(EmployeeNumberSequence) ?? this.sequences;
+    const settings = await repository.findOneBy({ company_id: companyId });
     const previewPrefix = requestedPrefix ?? settings?.prefix;
     const nextNumber = settings?.next_number ?? '1';
     return {
@@ -59,9 +65,11 @@ export class EmployeeNumberService {
     dto: ConfigureEmployeeNumberDto,
     actor: AuthenticatedUser,
     context: AuditRequestContext,
+    transaction?: EntityManager,
+    expectedPrefix?: string | null,
   ) {
     const prefix = normalizePrefix(dto.prefix);
-    return this.dataSource.transaction(async (manager) => {
+    const configure = async (manager: EntityManager) => {
       const repository = manager.getRepository(EmployeeNumberSequence);
       await manager.query(
         `INSERT INTO employee_number_sequences (company_id) VALUES ($1)
@@ -72,6 +80,11 @@ export class EmployeeNumberService {
         where: { company_id: companyId },
         lock: { mode: 'pessimistic_write' },
       });
+      if (expectedPrefix !== undefined && settings.prefix !== expectedPrefix) {
+        throw new ConflictException(
+          'The employee number prefix has changed. Preview the import again.',
+        );
+      }
       if (settings.prefix === prefix) {
         return {
           ...settings,
@@ -101,7 +114,10 @@ export class EmployeeNumberService {
         ...saved,
         preview: formatEmployeeNumber(prefix, saved.next_number),
       };
-    });
+    };
+    return transaction
+      ? configure(transaction)
+      : this.dataSource.transaction(configure);
   }
 
   async allocateNext(

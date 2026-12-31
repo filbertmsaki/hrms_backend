@@ -1115,6 +1115,43 @@ describe('EmployeeImportService', () => {
     expect(membership.userAction).toBe('REUSE_EXISTING_LINKED_USER');
   });
 
+  it('asks only an account the import created to change its temporary password', () => {
+    const build = (
+      service as unknown as {
+        buildEmployeeCreateDto: (
+          data: Record<string, unknown>,
+          batch: unknown,
+          accountCreated: boolean,
+        ) => { metadata: Record<string, Record<string, unknown>> };
+      }
+    ).buildEmployeeCreateDto.bind(service);
+    const data = {
+      first_name: 'Api',
+      last_name: 'Import',
+      gender: 'female',
+      email: 'api.import@example.com',
+    };
+
+    expect(
+      build(data, { metadata: {} }, true).metadata.employee_import_account,
+    ).toEqual(
+      expect.objectContaining({
+        provisioned: true,
+        requires_password_change: true,
+      }),
+    );
+    // An existing, possibly in-use, account linked to the new employee keeps
+    // its password and is not forced to change it.
+    expect(
+      build(data, { metadata: {} }, false).metadata.employee_import_account,
+    ).toEqual(
+      expect.objectContaining({
+        provisioned: false,
+        requires_password_change: false,
+      }),
+    );
+  });
+
   it('reuses the existing linked membership for update rows', async () => {
     const companyUserRepository = (
       service as unknown as {

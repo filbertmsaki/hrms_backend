@@ -7,6 +7,7 @@ import { MailService } from './mail.service';
 import { MailOverrideWarningService } from './mail-override-warning.service';
 import { PugAdapter } from './pug-adapter.loader';
 import { SafeMailerTransportFactory } from './safe-mailer-transport.factory';
+import { APP_NAME } from '../../config/app-brand';
 
 @Module({
   imports: [
@@ -24,7 +25,7 @@ import { SafeMailerTransportFactory } from './safe-mailer-transport.factory';
           },
         },
         defaults: {
-          from: `"${config.get<string>('APP_NAME')}" <${config.get<string>('MAIL_FROM')}>`,
+          from: `"${APP_NAME}" <${config.get<string>('MAIL_FROM')}>`,
         },
         template: {
           dir: join(__dirname, 'templates'),

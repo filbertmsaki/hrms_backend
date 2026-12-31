@@ -53,6 +53,7 @@ export type CompanyLetterContext = {
   phone: string | null;
   email: string | null;
   website: string | null;
+  identifiers?: string | null;
 };
 
 export type ResolvedRecipient = {
@@ -168,13 +169,14 @@ export class LetterPlaceholdersService {
     const brand = brandingFromCompanyMetadata(company.name, company.metadata);
     return {
       companyId,
-      companyName: company.name,
+      companyName: brand.companyName,
       timezone: brand.timezone || DEFAULT_LETTER_TIMEZONE,
       logoUrl: brand.logoUrl,
       address: brand.address ?? null,
       phone: brand.phone ?? null,
       email: brand.email ?? null,
       website: brand.website ?? null,
+      identifiers: brand.identifiers,
     };
   }
 

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Repository } from 'typeorm';
 import { SmsGlobalSetting } from './entities/sms-global-setting.entity';
 import { SecurityEventsService } from '../security/security-events.service';
+import { APP_NAME } from '../../config/app-brand';
 import {
   GLOBAL_SMS_SETTING_KEY,
   SmsSettingsService,
@@ -135,7 +136,7 @@ describe('SmsService', () => {
         expect.objectContaining({
           params: expect.objectContaining({
             msisdn: '255755000001',
-            message: '[TEST] HRMS SMS routing test',
+            message: `[TEST] ${APP_NAME} SMS routing test`,
           }),
         }),
       );

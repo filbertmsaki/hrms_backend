@@ -23,6 +23,7 @@ import { SmsNotificationManagementService } from '../../sms/sms-notification-man
 import { UsersService } from '../../users/users.service';
 import { UserTwoFactorAuditService } from '../../users/services/user-two-factor-audit.service';
 import { decryptTwoFactorSecret } from './utils/two-factor-secret.util';
+import { APP_NAME } from '../../../config/app-brand';
 
 type AuditContext = {
   ipAddress?: string | null;
@@ -107,9 +108,8 @@ export class TwoFaService {
     }
 
     const secret: string = generateSecret({ length: 32 });
-    const serviceName = this.configService.get<string>('APP_NAME') || 'YourApp';
     const otpAuthUrl: string = generateURI({
-      issuer: serviceName,
+      issuer: APP_NAME,
       label: user.email,
       secret,
     });

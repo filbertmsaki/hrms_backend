@@ -1,5 +1,10 @@
 import { CompaniesModule } from '../../companies/companies.module';
 import { LeaveOperationsController } from './leave-operations.controller';
+import { LeaveHrRecordSettingsController } from './leave-hr-record-settings.controller';
+import { LeaveHrRecordsController } from './leave-hr-records.controller';
+import { LeaveHrRecordingSettings } from './entities/leave-hr-recording-settings.entity';
+import { LeaveHrRecordingService } from './services/leave-hr-recording.service';
+import { LeaveHrRecordingSettingsService } from './services/leave-hr-recording-settings.service';
 import {
   LeaveSignaturesController,
   MyLeaveSignaturesController,
@@ -37,6 +42,9 @@ import { AttendanceHoliday } from '../attendance/holidays/entities/holiday.entit
 import { HolidayGroup } from '../attendance/holidays/entities/holiday-group.entity';
 import { LeaveController } from './leave.controller';
 import { LeaveService } from './leave.service';
+import { HolidayCatalogService } from './holiday-catalog/holiday-catalog.service';
+import { HolidayAutoLoadService } from './holiday-catalog/holiday-auto-load.service';
+import { HolidayAutoLoadSetting } from './holiday-catalog/holiday-auto-load-setting.entity';
 import { LeaveManagementRulesController } from './leave-management-rules.controller';
 import { LeaveManagementRuleService } from './services/leave-management-rule.service';
 import { LeaveCarryForwardController } from './leave-carry-forward.controller';
@@ -147,11 +155,13 @@ import { LeaveExitHistoryService } from './services/leave-exit-history.service';
       AttendanceRecalculationJob,
       AttendanceHoliday,
       HolidayGroup,
+      HolidayAutoLoadSetting,
       LeaveRolloverRun,
       LeaveRolloverLine,
       LeaveStatutoryRuleSet,
       LeaveStatutoryRule,
       LeaveStatutoryCompanySettings,
+      LeaveHrRecordingSettings,
     ]),
     FilesModule,
     NotificationsModule,
@@ -176,9 +186,15 @@ import { LeaveExitHistoryService } from './services/leave-exit-history.service';
     LeaveSignaturesController,
     MyLeaveSignaturesController,
     LeaveOperationsController,
+    LeaveHrRecordsController,
+    LeaveHrRecordSettingsController,
   ],
   providers: [
     LeaveService,
+    LeaveHrRecordingService,
+    LeaveHrRecordingSettingsService,
+    HolidayCatalogService,
+    HolidayAutoLoadService,
     LeaveVerificationService,
     LeaveEvidenceCronService,
     LeaveReturnReminderService,
@@ -212,6 +228,7 @@ import { LeaveExitHistoryService } from './services/leave-exit-history.service';
     LeaveSignatureService,
   ],
   exports: [
+    LeaveHrRecordingSettingsService,
     LeaveService,
     LeaveBalanceLedgerService,
     LeaveBalanceService,

@@ -16,6 +16,7 @@ import { RolesModule } from './modules/roles/roles.module';
 import { PermissionsModule } from './modules/permissions/permissions.module';
 import { MailModule } from './modules/mail/mail.module';
 import { CompaniesModule } from './modules/companies/companies.module';
+import { OrganizationPortfolioModule } from './modules/organization-portfolio/organization-portfolio.module';
 import { HrModule } from './modules/hr/hr.module';
 import { HikvisionModule } from './modules/hikvision/hikvision.module';
 import { AccessControlModule } from './modules/access-control/access-control.module';
@@ -74,6 +75,7 @@ import { UserAwareThrottlerGuard } from './common/guards/user-aware-throttler.gu
     AuthModule,
     UsersModule,
     CompaniesModule,
+    OrganizationPortfolioModule,
     RolesModule,
     PermissionsModule,
     MailModule,

@@ -274,11 +274,23 @@ export class BranchesService {
     userId: number,
     actorOrManager?: AuthenticatedUser | EntityManager,
     context?: AuditRequestContext | null,
+    transaction?: EntityManager,
   ): Promise<ReturnType<BranchesService['mapBranchAccess']>> {
     const manager =
-      actorOrManager instanceof EntityManager ? actorOrManager : undefined;
+      actorOrManager instanceof EntityManager ? actorOrManager : transaction;
     const actor =
       actorOrManager instanceof EntityManager ? null : (actorOrManager ?? null);
+    if (!manager)
+      return this.branchAccessRepository.manager.transaction((tx) =>
+        this.grantAccess(
+          companyId,
+          branchId,
+          userId,
+          actorOrManager,
+          context,
+          tx,
+        ),
+      );
     const companyUserRepository =
       manager?.getRepository(CompanyUser) ?? this.companyUserRepository;
     const branchAccessRepository =
@@ -334,26 +346,25 @@ export class BranchesService {
         },
       });
 
-      if (actor) {
-        await this.securityEventsService.log(
-          {
-            eventType: SecurityEventType.BRANCH_ACCESS_GRANTED,
-            outcome: SecurityEventOutcome.SUCCESS,
-            actor,
-            companyId,
-            targetUserId: userId,
-            targetCompanyUserId: membership.id,
-            resourceType: 'company_user_branch_access',
-            resourceId: assignment.id,
-            newValues: {
-              branch_id: branchId,
-              company_user_id: membership.id,
-            },
-            context,
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.BRANCH_ACCESS_GRANTED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetUserId: userId,
+          targetCompanyUserId: membership.id,
+          reason: 'Branch access granted',
+          resourceType: 'company_user_branch_access',
+          resourceId: assignment.id,
+          newValues: {
+            branch_id: branchId,
+            company_user_id: membership.id,
           },
-          manager,
-        );
-      }
+          context,
+        },
+        manager,
+      );
     }
 
     return this.mapBranchAccess(assignment);
@@ -365,10 +376,16 @@ export class BranchesService {
     userId: number,
     actor?: AuthenticatedUser | null,
     context?: AuditRequestContext | null,
+    manager?: EntityManager,
   ): Promise<{ message: string }> {
+    if (!manager)
+      return this.branchAccessRepository.manager.transaction((tx) =>
+        this.revokeAccess(companyId, branchId, userId, actor, context, tx),
+      );
+    const accessRepository = manager.getRepository(CompanyUserBranchAccess);
     await this.findBranchOrFail(companyId, branchId);
 
-    const membership = await this.companyUserRepository.findOne({
+    const membership = await manager.getRepository(CompanyUser).findOne({
       where: {
         company_id: companyId,
         user_id: userId,
@@ -380,7 +397,7 @@ export class BranchesService {
       throw new NotFoundException('Company user not found');
     }
 
-    const assignment = await this.branchAccessRepository.findOne({
+    const assignment = await accessRepository.findOne({
       where: {
         company_user_id: membership.id,
         branch_id: branchId,
@@ -388,27 +405,31 @@ export class BranchesService {
       select: ['id'],
     });
 
-    await this.branchAccessRepository.delete({
+    await accessRepository.delete({
       company_user_id: membership.id,
       branch_id: branchId,
     });
 
-    if (assignment && actor) {
-      await this.securityEventsService.log({
-        eventType: SecurityEventType.BRANCH_ACCESS_REVOKED,
-        outcome: SecurityEventOutcome.SUCCESS,
-        actor,
-        companyId,
-        targetUserId: userId,
-        targetCompanyUserId: membership.id,
-        resourceType: 'company_user_branch_access',
-        resourceId: assignment.id,
-        oldValues: {
-          branch_id: branchId,
-          company_user_id: membership.id,
+    if (assignment) {
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.BRANCH_ACCESS_REVOKED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetUserId: userId,
+          targetCompanyUserId: membership.id,
+          reason: 'Branch access revoked',
+          resourceType: 'company_user_branch_access',
+          resourceId: assignment.id,
+          oldValues: {
+            branch_id: branchId,
+            company_user_id: membership.id,
+          },
+          context,
         },
-        context,
-      });
+        manager,
+      );
     }
 
     return { message: 'Branch access revoked successfully' };

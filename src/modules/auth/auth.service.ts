@@ -25,6 +25,7 @@ import { AuditRequestContext } from '../../common/interfaces/audit-request-conte
 import { comparePasswords, hashPassword } from '../../common/utils/hash.util';
 import { hasPermission } from '../../common/utils/permission.util';
 import { CompaniesService } from '../companies/companies.service';
+import { publicCompanySignInBrand } from '../companies/company-issuer';
 import {
   CompanyMembershipContext,
   CompanySummary,
@@ -32,6 +33,7 @@ import {
 import { MailService } from '../mail/mail.service';
 import { User } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
+import { isEmailVerificationExempt } from '../users/email-verification-exemption';
 import { TwoFaService } from './2fa/2fa.service';
 import { SecurityEventOutcome } from '../security/enums/security-event-outcome.enum';
 import { SecurityEventType } from '../security/enums/security-event-type.enum';
@@ -73,6 +75,7 @@ type AccessTokenPayload = {
   iss: string;
   aud: string;
   sessionId: string;
+  companyContextVersion?: number;
   device: string;
   tokenVersion: number;
   twoFactorVerified?: boolean;
@@ -85,6 +88,7 @@ type RefreshTokenPayload = {
   companyId?: number;
   membershipId?: number;
   sessionId?: string;
+  companyContextVersion?: number;
   type: 'refresh';
   jti?: string;
   tokenVersion: number;
@@ -113,6 +117,7 @@ type PlatformAccessContext = {
 type DashboardType = 'admin' | 'employee';
 type SessionTokenContext = {
   sessionId: string;
+  companyContextVersion?: number;
   device: string;
   refreshTokenId: string;
   policy: SessionPolicyDto;
@@ -206,12 +211,17 @@ export class AuthService {
 
   private async resolveNotificationCompanyId(
     user: Pick<User, 'id' | 'user_type'>,
+    requestedId?: number,
   ): Promise<number | null> {
     if (this.isOwnerUser(user)) {
       return null;
     }
 
     const companies = await this.companiesService.listUserCompanies(user.id);
+    if (requestedId !== undefined)
+      return companies.some(({ companyId }) => companyId === requestedId)
+        ? requestedId
+        : null;
     if (!companies.length) {
       return null;
     }
@@ -278,7 +288,36 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    return this.finishVerifiedLogin(user as User, context);
+    let companyId: number | undefined;
+    if (loginDto.company_slug) {
+      const approved = await this.approvedSignInCompany(loginDto.company_slug);
+      if (
+        !approved ||
+        (await this.resolveNotificationCompanyId(user, approved.id)) === null
+      ) {
+        throw new ForbiddenException(
+          'Company sign-in is unavailable for this account.',
+        );
+      }
+      companyId = approved.id;
+    }
+    return this.finishVerifiedLogin(user as User, context, companyId);
+  }
+
+  private async approvedSignInCompany(slug: string) {
+    if (slug.length > 120 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug))
+      return null;
+    const company = await this.companiesService.findActiveCompanyBySlug(slug);
+    if (!company) return null;
+    const branding = publicCompanySignInBrand(company.name, company.metadata);
+    return branding && { id: company.id, branding };
+  }
+
+  async signInBrand(slug: string) {
+    const company = await this.approvedSignInCompany(slug);
+    if (!company)
+      throw new NotFoundException('Company sign-in branding is unavailable.');
+    return company.branding;
   }
 
   async loginWithLinkedIdentity(
@@ -319,7 +358,13 @@ export class AuthService {
       'ENABLE_EMAIL_VERIFICATION',
       true,
     );
-    if (isVerificationEnabled && !user.is_email_verified) {
+    // Accounts from the employee import never get a verification email; HR
+    // gives them a temporary password that must be changed at first sign-in.
+    if (
+      isVerificationEnabled &&
+      !user.is_email_verified &&
+      !isEmailVerificationExempt(user)
+    ) {
       await this.logSecurityEvent(
         SecurityEventType.LOGIN_BLOCKED,
         SecurityEventOutcome.DENIED,
@@ -737,23 +782,12 @@ export class AuthService {
     );
     const companies = await this.companiesService.listUserCompanies(userId);
 
-    await this.logSecurityEvent(
-      SecurityEventType.COMPANY_SWITCHED,
-      SecurityEventOutcome.SUCCESS,
-      {
-        authenticatedUser: user,
-        companyId: companyContext.companyId,
-        context,
-        metadata: {
-          company_slug: companyContext.companySlug,
-        },
-      },
-    );
-
+    const previousVersion = actor?.companyContextVersion ?? 0;
     const sessionContext = await this.buildSessionTokenContext(
       context,
       actor?.sessionId,
       actor?.twoFactorVerified ?? false,
+      actor?.sessionId ? previousVersion + 1 : 0,
     );
     const response = this.generateCompanyAuthResponse(
       user,
@@ -769,6 +803,11 @@ export class AuthService {
         response.refresh_expires_at,
         context,
         companyContext.companyId,
+        {
+          scope: actor.scope,
+          companyId: actor.companyId ?? null,
+          version: previousVersion,
+        },
       );
     } else {
       await this.persistNewSession(
@@ -782,7 +821,37 @@ export class AuthService {
       );
     }
 
+    await this.logSecurityEvent(
+      SecurityEventType.COMPANY_SWITCHED,
+      SecurityEventOutcome.SUCCESS,
+      {
+        authenticatedUser: user,
+        companyId: companyContext.companyId,
+        context,
+        metadata: { company_slug: companyContext.companySlug },
+      },
+    );
     return response;
+  }
+
+  async listCompanyChoices(actor: AuthenticatedUser) {
+    if (actor.scope !== 'company') return [];
+    const companies = await this.companiesService.listUserCompanies(actor.id);
+    return companies.map(({ companyId, companyName, isDefault }) => ({
+      id: companyId,
+      name: companyName,
+      is_default: isDefault,
+    }));
+  }
+
+  setCompanyPreference(
+    actor: AuthenticatedUser,
+    companyId: number,
+    context: AuditRequestContext,
+  ) {
+    if (actor.scope !== 'company')
+      throw new ForbiddenException('A company account is required.');
+    return this.companiesService.setPreferredCompany(actor, companyId, context);
   }
 
   async refreshTokens(
@@ -930,6 +999,15 @@ export class AuthService {
         payload.sub,
         payload.companyId,
       );
+      if (
+        payload.membershipId !== undefined &&
+        payload.membershipId !== companyContext.membershipId
+      ) {
+        throw new UnauthorizedException(
+          'Company access is no longer available',
+        );
+      }
+      const companyContextVersion = payload.companyContextVersion ?? 0;
 
       if (payload.sessionId) {
         const activeSession = await this.authSessionsService.findActiveSession(
@@ -956,6 +1034,12 @@ export class AuthService {
             'Refresh token session has been revoked',
           );
         }
+        if (
+          activeSession.scope !== 'company' ||
+          activeSession.company_id !== payload.companyId ||
+          (activeSession.company_context_version ?? 0) !== companyContextVersion
+        )
+          throw new UnauthorizedException('The active company changed.');
       }
 
       await this.tokenBlacklistService.addToBlacklist(
@@ -967,6 +1051,7 @@ export class AuthService {
         context,
         payload.sessionId,
         payload.twoFactorVerified ?? false,
+        companyContextVersion,
       );
       const response = this.generateCompanyAuthResponse(
         user,
@@ -1141,8 +1226,27 @@ export class AuthService {
       return { message: 'If the email exists, you will receive a reset link' };
     }
 
+    const signInCompany = dto.company_slug
+      ? await this.approvedSignInCompany(dto.company_slug)
+      : null;
+    const notificationCompanyId = await this.resolveNotificationCompanyId(
+      user,
+      signInCompany?.id,
+    );
+    if (
+      dto.company_slug &&
+      (!signInCompany || notificationCompanyId === null)
+    ) {
+      return { message: 'If the email exists, you will receive a reset link' };
+    }
     const resetToken = this.jwtService.sign(
-      { sub: user.id, type: 'password_reset' },
+      {
+        sub: user.id,
+        type: 'password_reset',
+        ...(notificationCompanyId !== null && {
+          companyId: notificationCompanyId,
+        }),
+      },
       {
         secret: this.getResetTokenSecret(),
         expiresIn: '60m' as StringValue,
@@ -1150,13 +1254,17 @@ export class AuthService {
     );
 
     const resetLink = this.buildFrontendAuthUrl(
-      `auth/reset-password?token=${encodeURIComponent(resetToken)}`,
+      `auth/reset-password?token=${encodeURIComponent(resetToken)}${dto.company_slug ? `&company=${encodeURIComponent(dto.company_slug)}` : ''}`,
     );
-    const notificationCompanyId = await this.resolveNotificationCompanyId(user);
 
     void this.notificationQueueService.enqueueMailMethod(
       'sendPasswordResetEmail',
-      [user.email, user.first_name, resetLink],
+      [
+        user.email,
+        user.first_name,
+        resetLink,
+        ...(notificationCompanyId === null ? [] : [notificationCompanyId]),
+      ],
       { companyId: notificationCompanyId },
     );
 
@@ -1191,12 +1299,13 @@ export class AuthService {
     context?: AuditRequestContext | null,
   ) {
     try {
-      const payload = this.jwtService.verify<{ type: string; sub: number }>(
-        dto.token,
-        {
-          secret: this.getResetTokenSecret(),
-        },
-      );
+      const payload = this.jwtService.verify<{
+        type: string;
+        sub: number;
+        companyId?: number;
+      }>(dto.token, {
+        secret: this.getResetTokenSecret(),
+      });
 
       if (payload.type !== 'password_reset') {
         throw new BadRequestException('Invalid reset token');
@@ -1207,13 +1316,24 @@ export class AuthService {
         payload.sub,
         hashed,
       );
+      // The reset link proved the employee reads this mailbox, so an imported
+      // account no longer waits for the verification email it never got.
+      await this.usersService.exemptImportedAccountFromEmailVerification(
+        payload.sub,
+      );
 
       const user = await this.usersService.findById(payload.sub);
-      const notificationCompanyId =
-        await this.resolveNotificationCompanyId(user);
+      const notificationCompanyId = await this.resolveNotificationCompanyId(
+        user,
+        payload.companyId,
+      );
       void this.notificationQueueService.enqueueMailMethod(
         'sendPasswordChangedSuccessEmail',
-        [user.email, user.first_name],
+        [
+          user.email,
+          user.first_name,
+          ...(notificationCompanyId === null ? [] : [notificationCompanyId]),
+        ],
         { companyId: notificationCompanyId },
       );
 
@@ -1266,7 +1386,11 @@ export class AuthService {
 
     void this.notificationQueueService.enqueueMailMethod(
       'sendWelcomeEmailAfterVerification',
-      [user.email, user.first_name || 'User'],
+      [
+        user.email,
+        user.first_name || 'User',
+        ...(notificationCompanyId === null ? [] : [notificationCompanyId]),
+      ],
       { companyId: notificationCompanyId },
     );
 
@@ -1317,13 +1441,18 @@ export class AuthService {
     );
 
     const verifyLink = this.buildFrontendAuthUrl(
-      `auth/verify-email?token=${encodeURIComponent(verificationToken)}`,
+      `verify-email?token=${encodeURIComponent(verificationToken)}`,
     );
     const notificationCompanyId = await this.resolveNotificationCompanyId(user);
 
     void this.notificationQueueService.enqueueMailMethod(
       'sendEmailVerification',
-      [user.email, user.first_name || 'User', verifyLink],
+      [
+        user.email,
+        user.first_name || 'User',
+        verifyLink,
+        ...(notificationCompanyId === null ? [] : [notificationCompanyId]),
+      ],
       { companyId: notificationCompanyId },
     );
 
@@ -1360,6 +1489,7 @@ export class AuthService {
     context?: AuditRequestContext | null,
     sessionId?: string,
     twoFactorVerified = false,
+    companyContextVersion = 0,
   ): Promise<SessionTokenContext> {
     const descriptor = this.authSessionsService.buildSessionDescriptor({
       userAgent: context?.userAgent ?? null,
@@ -1367,6 +1497,7 @@ export class AuthService {
 
     return {
       sessionId: sessionId?.trim().length ? sessionId : randomUUID(),
+      companyContextVersion,
       device: descriptor.deviceName,
       refreshTokenId: randomUUID(),
       policy: await this.authSessionsService.getPolicy(sessionId),
@@ -1509,6 +1640,7 @@ export class AuthService {
       companySlug: companyContext.companySlug,
       companyName: companyContext.companyName,
       membershipId: companyContext.membershipId,
+      companyContextVersion: sessionContext.companyContextVersion,
       employeeId: companyContext.employeeId ?? undefined,
       employeeNo: companyContext.employeeNo ?? undefined,
       type: 'access',
@@ -1566,6 +1698,7 @@ export class AuthService {
         userType: this.resolveAuthUserType(user),
         companyId: companyContext.companyId,
         membershipId: companyContext.membershipId,
+        companyContextVersion: sessionContext.companyContextVersion,
         sessionId: sessionContext.sessionId,
         type: 'refresh',
         jti: sessionContext.refreshTokenId,
@@ -1652,14 +1785,18 @@ export class AuthService {
     userId: number,
     sessionContext: SessionTokenContext,
     refreshExpiresAt: number,
-    context?: AuditRequestContext | null,
-    companyId?: number | null,
+    context: AuditRequestContext | null | undefined,
+    companyId: number,
+    previous: { scope: AuthScope; companyId: number | null; version: number },
   ): Promise<void> {
     const touchedSession = await this.authSessionsService.touchSession(
       userId,
       sessionContext.sessionId,
       {
         companyId,
+        expectedScope: previous.scope,
+        expectedCompanyId: previous.companyId,
+        expectedCompanyContextVersion: previous.version,
         refreshExpiresAt: new Date(refreshExpiresAt),
         refreshTokenId: sessionContext.refreshTokenId,
         context,
@@ -1667,7 +1804,9 @@ export class AuthService {
     );
 
     if (!touchedSession) {
-      throw new UnauthorizedException('Session has been revoked');
+      throw new UnauthorizedException(
+        'The active company changed or the session ended.',
+      );
     }
   }
 
@@ -1685,12 +1824,33 @@ export class AuthService {
       sessionContext.refreshTokenId,
       new Date(refreshExpiresAt),
       companyId,
+      sessionContext.companyContextVersion ?? 0,
     );
     if (!rotated) {
+      if (companyId !== undefined) {
+        const current = await this.authSessionsService.findActiveSession(
+          userId,
+          sessionContext.sessionId,
+        );
+        if (
+          current &&
+          (current.company_id !== companyId ||
+            (current.company_context_version ?? 0) !==
+              (sessionContext.companyContextVersion ?? 0))
+        )
+          throw new UnauthorizedException('The active company changed.');
+      }
       await this.authSessionsService.revokeSession(
         userId,
         sessionContext.sessionId,
         'refresh_token_reuse',
+        undefined,
+        companyId === undefined
+          ? undefined
+          : {
+              companyId,
+              version: sessionContext.companyContextVersion ?? 0,
+            },
       );
       throw new UnauthorizedException('Session ended; please sign in again');
     }

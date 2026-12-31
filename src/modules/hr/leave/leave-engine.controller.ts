@@ -60,11 +60,6 @@ class ApprovePolicyVersionDto {
   @IsString()
   @MaxLength(2000)
   change_reason?: string;
-
-  /** Required to back-date a version (retroactive correction). */
-  @IsOptional()
-  @IsBoolean()
-  allow_retroactive?: boolean;
 }
 
 class ReasonDto {
@@ -276,6 +271,19 @@ export class LeaveEngineController {
   @ApiOperation({ summary: 'All versions of a leave policy, newest first' })
   listVersions(@Req() req: Req, @Param('id', ParseIntPipe) id: number) {
     return this.leaveService.listPolicyVersions(req.user.companyId!, id);
+  }
+
+  @Get('policies/:id/history')
+  @Permissions('leave_policies:read')
+  @ApiOperation({
+    summary: 'Audit events and approved leave usage for a policy version',
+  })
+  policyVersionHistory(@Req() req: Req, @Param('id', ParseIntPipe) id: number) {
+    return this.leaveService.getPolicyVersionHistory(
+      req.user.companyId!,
+      id,
+      req.user,
+    );
   }
 
   @Post('policies/:id/versions')

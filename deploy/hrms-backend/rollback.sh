@@ -15,15 +15,17 @@ RELEASES_DIR="$BASE_DIR/releases"
 SHARED_DIR="$BASE_DIR/shared"
 CURRENT_LINK="$BASE_DIR/current"
 PREVIOUS_RELEASE_FILE="$SHARED_DIR/previous-release"
-LOCK_FILE="$SHARED_DIR/deploy.lock"
+LOCK_FILE="${DEPLOY_LOCK_FILE:-$SHARED_DIR/deploy.lock}"
 
 log() {
   printf '[%s] %s\n' "$(date '+%F %T')" "$*"
 }
 
 health_check() {
+  local attempt code
   for attempt in {1..30}; do
-    if curl --fail --silent --show-error --max-time 5 "$HEALTH_URL" >/dev/null; then
+    code="$(curl --silent --show-error --max-time 5 -o /dev/null -w '%{http_code}' "$HEALTH_URL" || true)"
+    if [[ "$code" == 200 ]]; then
       return 0
     fi
 
@@ -41,12 +43,24 @@ for command in curl flock pm2 readlink mv; do
   }
 done
 
+exec 9>"$LOCK_FILE"
+flock -n 9 || {
+  echo 'Another deployment or rollback is running.' >&2
+  exit 1
+}
+
 [[ -L "$CURRENT_LINK" ]] || {
   echo 'No active release exists to roll back.' >&2
   exit 1
 }
 
 CURRENT_RELEASE="$(readlink -f "$CURRENT_LINK")"
+RELEASES_ROOT="$(readlink -f "$RELEASES_DIR")"
+
+if [[ "$CURRENT_RELEASE" != "$RELEASES_ROOT"/* || ! -f "$CURRENT_RELEASE/dist/main.js" ]]; then
+  echo 'Current release is not a usable backend release in this environment.' >&2
+  exit 1
+fi
 
 if [[ -z "$TARGET_ID" ]]; then
   [[ -f "$PREVIOUS_RELEASE_FILE" ]] || {
@@ -76,14 +90,8 @@ TARGET_RELEASE="$(readlink -f "$TARGET_RELEASE")"
   exit 0
 }
 
-[[ "$TARGET_RELEASE" == "$RELEASES_DIR"/* ]] || {
+[[ "$TARGET_RELEASE" == "$RELEASES_ROOT"/* ]] || {
   echo 'Rollback target must be inside the environment releases directory.' >&2
-  exit 1
-}
-
-exec 9>"$LOCK_FILE"
-flock -n 9 || {
-  echo 'Another deployment or rollback is running.' >&2
   exit 1
 }
 
@@ -93,17 +101,22 @@ ln -sfn "$TARGET_RELEASE" "$CURRENT_LINK.next"
 mv -Tf "$CURRENT_LINK.next" "$CURRENT_LINK"
 
 export BASE_DIR PM2_APP_NAME APP_ENV APP_HOST APP_PORT
-pm2 startOrReload "$SHARED_DIR/ecosystem.config.js" --only "$PM2_APP_NAME" --update-env
+reload_release() {
+  pm2 startOrReload "$SHARED_DIR/ecosystem.config.js" --only "$PM2_APP_NAME" --update-env &&
+    health_check &&
+    pm2 save
+}
 
-if ! health_check; then
-  log 'Rollback target failed health checks. Restoring the original release.'
+if ! reload_release ||
+  ! printf '%s\n' "$CURRENT_RELEASE" > "$PREVIOUS_RELEASE_FILE.next" ||
+  ! mv -f -- "$PREVIOUS_RELEASE_FILE.next" "$PREVIOUS_RELEASE_FILE"; then
+  log 'Rollback could not finish. Restoring the original release.'
   ln -sfn "$CURRENT_RELEASE" "$CURRENT_LINK.next"
   mv -Tf "$CURRENT_LINK.next" "$CURRENT_LINK"
-  pm2 startOrReload "$SHARED_DIR/ecosystem.config.js" --only "$PM2_APP_NAME" --update-env || true
+  if ! reload_release; then
+    log 'Original release could not be recovered automatically. Check service health.'
+  fi
   exit 1
 fi
-
-printf '%s\n' "$CURRENT_RELEASE" > "$PREVIOUS_RELEASE_FILE"
-pm2 save
 
 log "Rollback completed successfully: $(basename "$TARGET_RELEASE")"

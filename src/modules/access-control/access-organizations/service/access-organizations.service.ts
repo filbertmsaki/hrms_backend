@@ -7,6 +7,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { SortDirection } from '../../../../common/dto/pagination.dto';
 import { buildPaginationMeta } from '../../../hr/shared/hr.utils';
+import { containsPattern } from '../../../../common/utils/like-pattern.util';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { AttendanceDevice } from '../../../access-control/attendance-devices/entities/attendance-device.entity';
 import { Branch } from '../../../hr/branches/entities/branch.entity';
@@ -21,6 +22,7 @@ import { AccessGroup } from '../../access-groups/entity/access-group.entity';
 import { AccessControlSyncService } from '../../service/access-control-sync.service';
 import { EmployeeDeviceAssignmentsService } from '../../employee-device-assignments/service/employee-device-assignments.service';
 import { AssignAccessOrganizationEmployeesDto } from '../dto/assign-access-organization-employees.dto';
+import { OrganizationEmployeeQueryDto } from '../dto/organization-employee-query.dto';
 import { CreateAccessOrganizationDto } from '../dto/create-access-organization.dto';
 import { SyncAccessOrganizationDto } from '../dto/sync-access-organization.dto';
 import { UpdateAccessOrganizationDto } from '../dto/update-access-organization.dto';
@@ -231,26 +233,59 @@ export class AccessOrganizationsService {
     return { message: 'Access organization deleted successfully' };
   }
 
-  async listEmployees(companyId: number, organizationId: number) {
+  async listEmployees(
+    companyId: number,
+    organizationId: number,
+    query: OrganizationEmployeeQueryDto = {},
+  ) {
     await this.findOrFail(companyId, organizationId);
-    const rows = await this.organizationEmployeeRepository.find({
-      where: { organizationId },
-      relations: ['employee'],
-      order: { createdAt: 'ASC', id: 'ASC' },
+    const toRow = (row: AccessOrganizationEmployee) => ({
+      id: row.id,
+      organization_id: row.organizationId,
+      employee_id: row.employeeId,
+      employee_no: row.employeeNo,
+      employee_name: row.employeeName,
+      metadata: row.metadata,
+      created_at: row.createdAt,
+      updated_at: row.updatedAt,
     });
+
+    // Without search or paging, callers get every member, as before.
+    if (
+      query.search === undefined &&
+      query.page === undefined &&
+      query.limit === undefined
+    ) {
+      const rows = await this.organizationEmployeeRepository.find({
+        where: { organizationId },
+        relations: ['employee'],
+        order: { createdAt: 'ASC', id: 'ASC' },
+      });
+      return { organization_id: organizationId, data: rows.map(toRow) };
+    }
+
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const qb = this.organizationEmployeeRepository
+      .createQueryBuilder('member')
+      .where('member.organization_id = :organizationId', { organizationId });
+    if (query.search) {
+      qb.andWhere(
+        '(member.employee_name ILIKE :term OR member.employee_no ILIKE :term)',
+        { term: containsPattern(query.search) },
+      );
+    }
+    const [rows, total] = await qb
+      .orderBy('member.employeeName', 'ASC')
+      .addOrderBy('member.id', 'ASC')
+      .skip((page - 1) * limit)
+      .take(limit)
+      .getManyAndCount();
 
     return {
       organization_id: organizationId,
-      data: rows.map((row) => ({
-        id: row.id,
-        organization_id: row.organizationId,
-        employee_id: row.employeeId,
-        employee_no: row.employeeNo,
-        employee_name: row.employeeName,
-        metadata: row.metadata,
-        created_at: row.createdAt,
-        updated_at: row.updatedAt,
-      })),
+      data: rows.map(toRow),
+      meta: buildPaginationMeta(total, rows.length, limit, page),
     };
   }
 

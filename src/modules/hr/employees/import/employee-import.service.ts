@@ -33,6 +33,8 @@ import {
 import { EmployeeConfirmationStatusEnum } from '../enums/employee-confirmation-status.enum';
 import type { AuditRequestContext } from '../../../../common/interfaces/audit-request-context.interface';
 import { hasPermission } from '../../../../common/utils/permission.util';
+import { narrowActorToPermissions } from '../../../../common/utils/access-grants.util';
+import { companyPermissionDecision } from '../../../../common/authorization/company-action-authorization';
 import { CompaniesService } from '../../../companies/companies.service';
 import { CompanyUser } from '../../../companies/entities/company-user.entity';
 import { FilesService } from '../../../files/files.service';
@@ -84,6 +86,14 @@ type UploadedExcelFile = {
   mimetype: string;
   size: number;
   buffer: Buffer;
+};
+
+type RoutedPreview = {
+  manager: EntityManager;
+  sourcePaths: string[];
+  organizationId: number;
+  intakeId: string;
+  requestHash: string;
 };
 
 type PreviewRecordStatus =
@@ -217,6 +227,7 @@ type ReferenceData = {
 
 const EMPLOYEE_SHEET = 'Employees';
 const INSTRUCTIONS_SHEET = 'Instructions';
+const IMPORT_COMPANY_SHEET = 'Import company';
 const LISTS_SHEET = 'Lists';
 const EMPLOYEE_IMPORT_SCHEMA_VERSION = '4.0';
 const XLSX_MIME_TYPE =
@@ -706,6 +717,10 @@ export class EmployeeImportService {
       };
     }
     const instructionsSheet = workbook.addWorksheet(INSTRUCTIONS_SHEET);
+    const companySheet = workbook.addWorksheet(IMPORT_COMPANY_SHEET);
+    companySheet.columns = [{ width: 23 }, { width: 48 }];
+    companySheet.addRow(['Company ID', companyId]);
+    if (actor.companyName) companySheet.addRow(['Company', actor.companyName]);
     const references = await this.loadReferenceData(companyId);
     const branchById = new Map(
       references.branches.map((branch) => [branch.id, branch]),
@@ -1021,6 +1036,7 @@ export class EmployeeImportService {
     file: UploadedExcelFile,
     dto: EmployeeImportPreviewRequestDto,
     actor: AuthenticatedUser,
+    routed?: RoutedPreview,
   ) {
     this.assertPhaseThreeImportPermissions(actor, dto);
     this.assertSupportedFile(file);
@@ -1028,7 +1044,29 @@ export class EmployeeImportService {
       file.buffer,
       file.originalname.toLowerCase().endsWith('.csv'),
     );
+    const issuer = workbook.getWorksheet(IMPORT_COMPANY_SHEET);
+    if (
+      issuer &&
+      (issuer.getCell('A1').value !== 'Company ID' ||
+        issuer.getCell('B1').value !== companyId)
+    ) {
+      throw new BadRequestException(
+        'This employee workbook was issued for another company or has invalid company details. Download a template from the selected company.',
+      );
+    }
     const employeeSheet = this.resolveEmployeeWorksheet(workbook);
+    const headers = employeeSheet.getRow(1).values as unknown[];
+    if (
+      headers.some(
+        (value) =>
+          typeof value === 'string' &&
+          value.trim().toLowerCase().replace(/[ -]+/g, '_') === 'company_slug',
+      )
+    ) {
+      throw new BadRequestException(
+        'Upload files with a company_slug column through Group reporting and imports.',
+      );
+    }
     const {
       columns,
       errors: headerErrors,
@@ -1094,6 +1132,7 @@ export class EmployeeImportService {
       actor,
       rows,
       fileWarnings,
+      routed,
     );
     const persistedBatch =
       'batch' in persistedPreview
@@ -1232,6 +1271,15 @@ export class EmployeeImportService {
       if (batch.schemaVersion !== EMPLOYEE_IMPORT_SCHEMA_VERSION) {
         throw new BadRequestException(
           'This preview was made before the employee import was updated. Upload the file again to preview it with the new template rules.',
+        );
+      }
+
+      await this.assertRoutedCompany(manager, batch);
+      if (batch.metadata?.organization_intake) {
+        companyPermissionDecision(
+          actor,
+          [['employee_import:execute']],
+          'company',
         );
       }
 
@@ -1558,13 +1606,12 @@ export class EmployeeImportService {
       return;
     }
 
-    const actor = this.buildImportActorFromBatch(batch, jobData);
     const context = this.buildAuditContextFromBatch(batch);
     const previewDto = this.buildPreviewRequestDtoFromBatch(batch);
     const processValidRowsOnly =
       (batch.metadata?.process_valid_rows_only as boolean | undefined) ?? true;
 
-    await this.dataSource.transaction(async (manager) => {
+    const actor = await this.dataSource.transaction(async (manager) => {
       const lockedBatch = await manager
         .getRepository(EmployeeImportBatch)
         .createQueryBuilder('batch')
@@ -1575,6 +1622,63 @@ export class EmployeeImportService {
       if (!lockedBatch) {
         throw new NotFoundException('Employee import batch not found');
       }
+      if (
+        ![
+          EmployeeImportBatchStatusEnum.QUEUED,
+          EmployeeImportBatchStatusEnum.IMPORTING,
+        ].includes(lockedBatch.status)
+      )
+        return null;
+
+      let current = this.buildImportActorFromBatch(lockedBatch, jobData);
+      if (lockedBatch.metadata?.organization_intake) {
+        try {
+          await this.assertRoutedCompany(manager, lockedBatch);
+          const active = await this.companiesService.getMembershipContext(
+            current.id,
+            lockedBatch.companyId,
+            manager,
+          );
+          if (active.membershipId !== lockedBatch.confirmedByCompanyUserId) {
+            throw new ForbiddenException('The confirming membership changed.');
+          }
+          current = {
+            ...current,
+            companyId: active.companyId,
+            companyMembershipId: active.membershipId,
+            employeeId: active.employeeId ?? undefined,
+            roles: active.roles,
+            permissions: active.permissions,
+            grants: active.grants,
+            companyModules: active.modules,
+            scopeOverrides: undefined,
+            permissionScopeGroups: undefined,
+          };
+          companyPermissionDecision(
+            current,
+            [['employee_import:execute']],
+            'company',
+          );
+          current = narrowActorToPermissions(current, [
+            'employee_import:execute',
+          ]);
+          this.assertPhaseThreeImportPermissions(current, previewDto);
+        } catch (error) {
+          if (
+            !(
+              error instanceof ForbiddenException ||
+              error instanceof NotFoundException
+            )
+          )
+            throw error;
+          lockedBatch.status = EmployeeImportBatchStatusEnum.FAILED;
+          lockedBatch.failureReason =
+            'The routed company or confirming employee import permissions changed. Review a new preview.';
+          lockedBatch.completedAt = new Date();
+          await manager.getRepository(EmployeeImportBatch).save(lockedBatch);
+          return null;
+        }
+      }
 
       lockedBatch.status = EmployeeImportBatchStatusEnum.IMPORTING;
       lockedBatch.startedAt = lockedBatch.startedAt ?? new Date();
@@ -1582,9 +1686,17 @@ export class EmployeeImportService {
       lockedBatch.workerId = workerId;
       lockedBatch.attemptCount += 1;
       await manager.getRepository(EmployeeImportBatch).save(lockedBatch);
+      return current;
     });
+    if (!actor) return;
 
     const references = await this.loadReferenceData(jobData.companyId);
+    if (batch.metadata?.organization_intake)
+      await this.applyActorBranchValidation(
+        jobData.companyId,
+        actor,
+        references.branches,
+      );
     const previewRows = batch.rows.map((row) =>
       this.validatePreviewRow(
         jobData.companyId,
@@ -1736,7 +1848,11 @@ export class EmployeeImportService {
             const creation = await this.employeesService.createForCompanyUser(
               jobData.companyId,
               account.membership.id,
-              this.buildEmployeeCreateDto(normalizedData, batch),
+              this.buildEmployeeCreateDto(
+                normalizedData,
+                batch,
+                account.userAction === 'CREATE_NEW_USER',
+              ),
               actor,
               manager,
               previewRow.employeeNumber,
@@ -2043,7 +2159,11 @@ export class EmployeeImportService {
     };
   }
 
-  async getPreview(companyId: number, batchId: string) {
+  async getPreview(
+    companyId: number,
+    batchId: string,
+    actor?: AuthenticatedUser,
+  ) {
     const batch = await this.batchRepository.findOne({
       where: { companyId, batchId },
       relations: { rows: true },
@@ -2051,6 +2171,13 @@ export class EmployeeImportService {
 
     if (!batch) {
       throw new NotFoundException('Employee import batch not found');
+    }
+    if (batch.metadata?.organization_intake) {
+      companyPermissionDecision(
+        actor,
+        [['employee_import:read-history']],
+        'company',
+      );
     }
 
     const rows = [...(batch.rows ?? [])]
@@ -2101,7 +2228,11 @@ export class EmployeeImportService {
     };
   }
 
-  async getResult(companyId: number, batchId: string) {
+  async getResult(
+    companyId: number,
+    batchId: string,
+    actor?: AuthenticatedUser,
+  ) {
     const batch = await this.batchRepository.findOne({
       where: { companyId, batchId },
       relations: { rows: true },
@@ -2109,6 +2240,13 @@ export class EmployeeImportService {
 
     if (!batch) {
       throw new NotFoundException('Employee import batch not found');
+    }
+    if (actor && batch.metadata?.organization_intake) {
+      companyPermissionDecision(
+        actor,
+        [['employee_import:download-result']],
+        'company',
+      );
     }
 
     const rows = [...(batch.rows ?? [])]
@@ -2140,6 +2278,7 @@ export class EmployeeImportService {
   async downloadResult(
     companyId: number,
     batchId: string,
+    actor?: AuthenticatedUser,
   ): Promise<{ buffer: Buffer; fileName: string }> {
     const batch = await this.batchRepository.findOne({
       where: { companyId, batchId },
@@ -2148,6 +2287,13 @@ export class EmployeeImportService {
 
     if (!batch) {
       throw new NotFoundException('Employee import batch not found');
+    }
+    if (batch.metadata?.organization_intake) {
+      companyPermissionDecision(
+        actor,
+        [['employee_import:download-result']],
+        'company',
+      );
     }
 
     return this.buildResultWorkbook(batch);
@@ -2160,6 +2306,7 @@ export class EmployeeImportService {
     actor: AuthenticatedUser,
     rows: PreviewRow[],
     fileWarnings: string[] = [],
+    routed?: RoutedPreview,
   ): Promise<{ batch: EmployeeImportBatch; previewToken: string }> {
     const batchId = this.generateBatchId();
     const previewToken = crypto.randomBytes(24).toString('hex');
@@ -2188,8 +2335,14 @@ export class EmployeeImportService {
     const duplicateRows = rows.filter((row) =>
       row.errors.some((error) => error.toLowerCase().includes('duplicate')),
     ).length;
+    routed?.sourcePaths.push(storedSourceFile.publicPath);
+    const batchRepository =
+      routed?.manager.getRepository(EmployeeImportBatch) ??
+      this.batchRepository;
+    const rowRepository =
+      routed?.manager.getRepository(EmployeeImportRow) ?? this.rowRepository;
 
-    const batch = this.batchRepository.create({
+    const batch = batchRepository.create({
       batchId,
       companyId,
       schemaVersion: EMPLOYEE_IMPORT_SCHEMA_VERSION,
@@ -2218,12 +2371,20 @@ export class EmployeeImportService {
           EmployeeImportActivationModeEnum.CREATE_ONBOARDING,
         import_reason: this.optionalString(dto.import_reason) ?? null,
         file_warnings: fileWarnings,
+        ...(routed && {
+          organization_intake: {
+            organization_id: routed.organizationId,
+            intake_id: routed.intakeId,
+            uploader_id: actor.id,
+            request_hash: routed.requestHash,
+          },
+        }),
       },
     });
 
-    const savedBatch = await this.batchRepository.save(batch);
+    const savedBatch = await batchRepository.save(batch);
     const rowEntities = rows.map((row) =>
-      this.rowRepository.create({
+      rowRepository.create({
         batchId: savedBatch.id,
         rowNumber: row.rowNumber,
         rowKey: this.createRowKey(batchId, row.rowNumber, row.normalizedData),
@@ -2250,12 +2411,31 @@ export class EmployeeImportService {
         },
       }),
     );
-    await this.rowRepository.save(rowEntities);
+    await rowRepository.save(rowEntities);
     savedBatch.rows = rowEntities;
     return {
       batch: savedBatch,
       previewToken,
     };
+  }
+
+  private async assertRoutedCompany(
+    manager: EntityManager,
+    batch: EmployeeImportBatch,
+  ) {
+    const routing = batch.metadata?.organization_intake as
+      | { organization_id?: number }
+      | undefined;
+    if (!routing) return;
+    const [company] = await manager.query<{ id: number }[]>(
+      `SELECT c.id FROM companies c JOIN organizations o ON o.id=c.organization_id AND o.status='active'
+       WHERE c.id=$1 AND c.organization_id=$2 AND c.status='active' FOR SHARE OF c, o`,
+      [batch.companyId, routing.organization_id],
+    );
+    if (!company)
+      throw new ForbiddenException(
+        'The routed company is outside the original organization.',
+      );
   }
 
   private validatePreviewRow(
@@ -2939,6 +3119,7 @@ export class EmployeeImportService {
   private buildEmployeeCreateDto(
     normalizedData: Record<string, unknown>,
     batch: EmployeeImportBatch,
+    accountCreated = true,
   ): CreateEmployeeDto {
     const contacts: EmployeeContactInputDto[] = [];
     if (this.optionalString(normalizedData.email)) {
@@ -3003,8 +3184,10 @@ export class EmployeeImportService {
       hire_date: hireDate,
       metadata: {
         employee_import_account: {
-          provisioned: true,
-          requires_password_change: true,
+          // Only an account this import created has a temporary password.
+          // An existing user linked to the new employee keeps theirs.
+          provisioned: accountCreated,
+          requires_password_change: accountCreated,
           activation_mode: activationMode,
           provisioned_at: new Date().toISOString(),
         },
@@ -3322,7 +3505,7 @@ export class EmployeeImportService {
       userStatus: 'active',
       existingUserId: null,
       message:
-        'A new active system user will be created with the default employee import password and must change it on first login.',
+        'A new active system user will be created. After the import, download the sign-in sheet to give the employee a temporary password; they must change it on first login.',
       passwordChangeRequiredOnFirstLogin: true,
       limitation,
     };

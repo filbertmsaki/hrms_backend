@@ -107,7 +107,7 @@ export class UsersController {
   @Get('me/dashboard-card-style')
   @ApiOperationSummary(
     'Get my dashboard card style',
-    'Returns the signed-in user’s shared dashboard card doodle and color preference.',
+    'Returns the signed-in user’s dashboard layout, background, doodle and color preferences.',
     'Users_getMyDashboardCardStyle',
   )
   @ApiAuthRequired()
@@ -121,7 +121,7 @@ export class UsersController {
   @Patch('me/dashboard-card-style')
   @ApiOperationSummary(
     'Update my dashboard card style',
-    'Updates the signed-in user’s shared dashboard card doodle and color preference.',
+    'Updates the signed-in user’s dashboard layout, background, doodle and color preferences.',
     'Users_updateMyDashboardCardStyle',
   )
   @ApiAuthRequired()
@@ -485,8 +485,14 @@ export class UsersController {
   remove(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
+    @CurrentAuditContext() context: AuditRequestContext,
   ) {
-    return this.usersService.removeFromCompany(req.user.companyId!, id);
+    return this.usersService.removeFromCompany(
+      req.user.companyId!,
+      id,
+      req.user,
+      context,
+    );
   }
 
   @Post(':userId/roles/:roleId')
@@ -528,12 +534,14 @@ export class UsersController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('userId', ParseIntPipe) userId: number,
     @Param('roleId', ParseIntPipe) roleId: number,
+    @CurrentAuditContext() context: AuditRequestContext,
   ) {
     return this.usersService.revokeRoleInCompany(
       req.user.companyId!,
       userId,
       roleId,
       req.user,
+      context,
     );
   }
 

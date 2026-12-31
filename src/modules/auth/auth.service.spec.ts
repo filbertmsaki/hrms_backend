@@ -24,6 +24,8 @@ describe('AuthService', () => {
   let service: AuthService;
   let usersService: {
     findById: jest.Mock;
+    findByEmail: jest.Mock;
+    updateVerificationToken: jest.Mock;
     updateLastLogin: jest.Mock;
     hasPendingImportedPasswordChange: jest.Mock;
   };
@@ -35,6 +37,7 @@ describe('AuthService', () => {
   let companiesService: {
     listUserCompanies: jest.Mock;
     setActiveMembership: jest.Mock;
+    findActiveCompanyBySlug: jest.Mock;
   };
   let twoFaService: {
     getTwoFactorStatus: jest.Mock;
@@ -60,10 +63,16 @@ describe('AuthService', () => {
     findActiveSession: jest.Mock;
     getPolicy: jest.Mock;
   };
+  let notificationQueueService: {
+    enqueueMailMethod: jest.Mock;
+    enqueueSmsConfiguredNotification: jest.Mock;
+  };
 
   beforeEach(() => {
     usersService = {
       findById: jest.fn(),
+      findByEmail: jest.fn(),
+      updateVerificationToken: jest.fn(),
       updateLastLogin: jest.fn(),
       hasPendingImportedPasswordChange: jest.fn().mockResolvedValue(false),
     };
@@ -81,6 +90,7 @@ describe('AuthService', () => {
     companiesService = {
       listUserCompanies: jest.fn(),
       setActiveMembership: jest.fn(),
+      findActiveCompanyBySlug: jest.fn(),
     };
     twoFaService = {
       getTwoFactorStatus: jest.fn(),
@@ -121,6 +131,10 @@ describe('AuthService', () => {
         max_sessions: 5,
       }),
     };
+    notificationQueueService = {
+      enqueueMailMethod: jest.fn().mockResolvedValue(undefined),
+      enqueueSmsConfiguredNotification: jest.fn().mockResolvedValue(undefined),
+    };
 
     service = new AuthService(
       usersService as unknown as UsersService,
@@ -130,6 +144,8 @@ describe('AuthService', () => {
           switch (key) {
             case 'ENABLE_EMAIL_VERIFICATION':
               return true;
+            case 'APP_FRONTEND_URL':
+              return 'http://localhost:3000';
             case 'JWT_ACCESS_EXPIRATION':
               return '15m';
             case 'JWT_REFRESH_EXPIRATION':
@@ -154,8 +170,129 @@ describe('AuthService', () => {
       securityEventsService as unknown as SecurityEventsService,
       twoFactorPolicyService as unknown as TwoFactorPolicyService,
       smsNotificationManagementService as unknown as SmsNotificationManagementService,
-      {} as never,
+      notificationQueueService as never,
       authSessionsService as unknown as AuthSessionsService,
+    );
+  });
+
+  it('publishes approved sign-in branding and keeps the target company through two-factor sign-in', async () => {
+    const company = {
+      id: 24,
+      name: 'East office',
+      metadata: {
+        legal: { legal_name: 'East Services Limited', tin: 'PRIVATE-TIN' },
+        sign_in_branding: {
+          enabled: true,
+          logo_url: '/uploads/companies/east.png',
+        },
+      },
+    };
+    companiesService.findActiveCompanyBySlug
+      .mockResolvedValueOnce({ ...company, metadata: {} })
+      .mockResolvedValue(company);
+    await expect(service.signInBrand('east')).rejects.toMatchObject({
+      status: 404,
+    });
+    await expect(service.signInBrand('east')).resolves.toEqual({
+      name: 'East office',
+      legalName: 'East Services Limited',
+      logoUrl: '/uploads/companies/east.png',
+      supportEmail: null,
+    });
+
+    jest.spyOn(service, 'validateUser').mockResolvedValue({
+      id: 9,
+      email: 'staff@example.com',
+      status: 'active',
+      user_type: 'COMPANY_USER',
+      is_email_verified: true,
+    } as never);
+    companiesService.listUserCompanies.mockResolvedValue([
+      { companyId: 12, isDefault: true },
+    ]);
+    const credentials = {
+      email: 'staff@example.com',
+      password: 'fixture-password',
+      company_slug: 'east',
+    };
+    await expect(service.login(credentials)).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(jwtService.sign).not.toHaveBeenCalled();
+
+    companiesService.listUserCompanies.mockResolvedValue([
+      { companyId: 12, isDefault: true },
+      { companyId: 24 },
+    ]);
+    twoFaService.getTwoFactorStatus.mockResolvedValue({
+      fullyConfigured: true,
+    });
+    await expect(service.login(credentials)).resolves.toMatchObject({
+      requires2FA: true,
+    });
+    expect(jwtService.sign).toHaveBeenCalledWith(
+      expect.objectContaining({ companyId: 24, type: '2fa-temp' }),
+      expect.any(Object),
+    );
+  });
+
+  it('attributes branded password recovery only to a company the account can enter', async () => {
+    usersService.findByEmail.mockResolvedValue({
+      id: 9,
+      email: 'staff@example.com',
+      first_name: 'Amina',
+      user_type: 'COMPANY_USER',
+    });
+    companiesService.findActiveCompanyBySlug.mockResolvedValue({
+      id: 24,
+      name: 'East office',
+      metadata: { sign_in_branding: { enabled: true } },
+    });
+    companiesService.listUserCompanies.mockResolvedValue([
+      { companyId: 12, isDefault: true },
+    ]);
+    const request = { email: 'staff@example.com', company_slug: 'east' };
+    const reply = await service.forgotPassword(request);
+    expect(notificationQueueService.enqueueMailMethod).not.toHaveBeenCalled();
+
+    companiesService.listUserCompanies.mockResolvedValue([
+      { companyId: 12, isDefault: true },
+      { companyId: 24 },
+    ]);
+    await expect(service.forgotPassword(request)).resolves.toEqual(reply);
+    expect(notificationQueueService.enqueueMailMethod).toHaveBeenCalledWith(
+      'sendPasswordResetEmail',
+      [
+        'staff@example.com',
+        'Amina',
+        expect.stringMatching(/&company=east$/),
+        24,
+      ],
+      { companyId: 24 },
+    );
+  });
+
+  it('sends verification emails to the frontend verification page', async () => {
+    usersService.findByEmail.mockResolvedValue({
+      id: 9,
+      email: 'staff@example.com',
+      first_name: 'Amina',
+      user_type: 'OWNER',
+      is_email_verified: false,
+    });
+
+    await service.resendVerificationEmail('staff@example.com');
+
+    expect(notificationQueueService.enqueueMailMethod).toHaveBeenCalledWith(
+      'sendEmailVerification',
+      [
+        'staff@example.com',
+        'Amina',
+        expect.stringMatching(
+          /^http:\/\/localhost:3000\/verify-email\?token=[^/]+$/,
+        ),
+      ],
+      { companyId: null },
     );
   });
 
@@ -423,6 +560,87 @@ describe('AuthService', () => {
       'attendance_mobile_punches:create',
     ]);
     expect(result.user.dashboard_type).toBe('employee');
+  });
+
+  describe('first sign-in of imported employees', () => {
+    const companyContext = {
+      companyId: 12,
+      companyName: 'Acme HR',
+      companySlug: 'acme-hr',
+      membershipId: 54,
+      employeeId: 91,
+      employeeNo: '00091',
+      isDefault: true,
+      modules: { roles: true, permissions: true },
+      roles: ['EMPLOYEE'],
+      permissions: ['data_scope:self'],
+    };
+    const unverifiedUser = (overrides: Record<string, unknown>) =>
+      ({
+        id: 19,
+        email: 'employee@example.com',
+        first_name: 'Grace',
+        last_name: 'Mrema',
+        status: 'active',
+        user_type: 'COMPANY_USER',
+        is_email_verified: false,
+        email_verification_exempt_reason: null,
+        must_set_password: true,
+        is_two_factor_enabled: false,
+        two_factor_setup_required: false,
+        ...overrides,
+      }) as never;
+
+    beforeEach(() => {
+      companiesService.listUserCompanies.mockResolvedValue([companyContext]);
+      companiesService.setActiveMembership.mockResolvedValue({
+        ...companyContext,
+        status: 'active',
+      });
+      twoFaService.getTwoFactorStatus.mockResolvedValue({
+        enabled: false,
+        setupRequired: false,
+        fullyConfigured: false,
+      });
+    });
+
+    it('signs an imported employee in with the temporary password and requires a new password, without email verification', async () => {
+      jest.spyOn(service, 'validateUser').mockResolvedValue(
+        unverifiedUser({
+          email_verification_exempt_reason: 'EMPLOYEE_IMPORT',
+        }),
+      );
+
+      const result = (await service.login(
+        { email: 'employee@example.com', password: 'Tmp#Pass9word' },
+        { ipAddress: '197.250.10.22', userAgent: null, requestId: null },
+      )) as Record<string, unknown> & { user: Record<string, unknown> };
+
+      expect(result.requiresEmailVerification).toBeUndefined();
+      expect(result.access_token).toBe('access-token');
+      expect(result.requiresPasswordChange).toBe(true);
+      expect(result.user.requiresPasswordChange).toBe(true);
+      expect(result.message).toBe(
+        'You must change your temporary password before continuing.',
+      );
+    });
+
+    it('still requires email verification for an unverified account that the import did not create', async () => {
+      jest.spyOn(service, 'validateUser').mockResolvedValue(unverifiedUser({}));
+
+      const result = (await service.login(
+        { email: 'employee@example.com', password: 'Tmp#Pass9word' },
+        { ipAddress: '197.250.10.22', userAgent: null, requestId: null },
+      )) as Record<string, unknown>;
+
+      expect(result).toEqual({
+        requiresEmailVerification: true,
+        message: 'Please verify your email address before continuing.',
+        userId: 19,
+        email: 'employee@example.com',
+      });
+      expect(usersService.updateLastLogin).not.toHaveBeenCalled();
+    });
   });
 
   it('requires a 2FA challenge when the user has fully configured 2FA', async () => {

@@ -1,3 +1,4 @@
+import { permissionNotBlockedSql } from '../../../common/utils/permission.util';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -188,6 +189,7 @@ export class AttendanceSyncFailureAlertService {
       .andWhere('companyUser.status = :activeStatus', {
         activeStatus: 'active',
       })
+      .andWhere(permissionNotBlockedSql('companyUser.id', ':permissionName'))
       .andWhere(
         '(directPermission.name = :permissionName OR rolePermission.name = :permissionName)',
         { permissionName: 'access_control_sync:execute' },

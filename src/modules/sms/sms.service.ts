@@ -4,6 +4,7 @@ import axios from 'axios';
 import { XMLParser } from 'fast-xml-parser';
 import Decimal from 'decimal.js';
 import { normalizeTanzaniaPhone } from '../../common/utils/tanzania-phone.util';
+import { APP_NAME } from '../../config/app-brand';
 
 export type SmsSendResult = {
   reference: string;
@@ -69,7 +70,9 @@ export class SmsService {
       );
     }
     const gatewayMsisdn = (testRecipient ?? normalizedPhone).slice(1);
-    const content = testRecipient ? '[TEST] HRMS SMS routing test' : smsMessage;
+    const content = testRecipient
+      ? `[TEST] ${APP_NAME} SMS routing test`
+      : smsMessage;
     const segmentCount = smsSegmentCount(content);
     if (segmentCount > 6) {
       throw Object.assign(new Error('SMS exceeds six message segments'), {

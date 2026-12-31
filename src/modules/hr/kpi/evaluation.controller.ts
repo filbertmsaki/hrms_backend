@@ -7,6 +7,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -40,6 +41,7 @@ type SessionRequest = Request & { user: AuthenticatedUser };
 const administrators = [P.administer];
 const reviewers = [P.evaluationManagerReview];
 const readers = [
+  P.administer,
   P.selfService,
   P.evaluationManagerReview,
   P.evaluationHrReview,
@@ -175,6 +177,15 @@ export class EvaluationController {
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.service.developmentHistory(req.user, id);
+  }
+  @Get(':id/development/programs')
+  @KpiPermissions(...readers)
+  developmentPrograms(
+    @Req() req: SessionRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Query('search') search = '',
+  ) {
+    return this.service.developmentPrograms(req.user, id, search);
   }
   @Post(':id/development')
   @KpiPermissions(...readers)

@@ -14,6 +14,7 @@ import { User } from '../../users/entities/user.entity';
 import { Company } from './company.entity';
 import { CompanyUserRole } from './company-user-role.entity';
 import { CompanyUserPermission } from './company-user-permission.entity';
+import { CompanyUserPermissionDeny } from './company-user-permission-deny.entity';
 import { CompanyUserBranchAccess } from '../../hr/branches/entities/company-user-branch-access.entity';
 import { CompanyUserDepartmentAccess } from '../../hr/departments/entities/company-user-department-access.entity';
 import { Employee } from '../../hr/employees/entities/employee.entity';
@@ -77,6 +78,9 @@ export class CompanyUser {
     },
   )
   permission_assignments: CompanyUserPermission[];
+
+  @OneToMany(() => CompanyUserPermissionDeny, (deny) => deny.company_user)
+  permission_denies: CompanyUserPermissionDeny[];
 
   @OneToMany(
     () => CompanyUserBranchAccess,

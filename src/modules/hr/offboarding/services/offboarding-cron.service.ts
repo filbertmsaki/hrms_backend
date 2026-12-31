@@ -1,11 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Cron, CronExpression } from '@nestjs/schedule';
+import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ConfigService } from '@nestjs/config';
 import { PostgresAdvisoryLockService } from '../../../../common/database/postgres-advisory-lock.service';
+import { CompanyOperationsService } from '../../shared/company-operations.service';
 import { OffboardingApprovalStatusEnum } from '../enums/offboarding-approval-status.enum';
 import { OffboardingClearanceStatusEnum } from '../enums/offboarding-clearance-status.enum';
 import { OffboardingRequestStatusEnum } from '../enums/offboarding-request-status.enum';
@@ -45,20 +46,29 @@ export class OffboardingCronService {
     private readonly eventEmitter: EventEmitter2,
     private readonly configService: ConfigService,
     private readonly advisoryLockService: PostgresAdvisoryLockService,
+    private readonly operations: CompanyOperationsService,
   ) {}
 
-  @Cron(CronExpression.EVERY_DAY_AT_8AM)
-  async handleOffboardingEscalations() {
+  @Cron('*/15 * * * *', { waitForCompletion: true })
+  async dispatchOffboardingEscalations() {
+    await this.handleOffboardingEscalations('08:');
+  }
+
+  async handleOffboardingEscalations(localHour?: string) {
+    const companies = (await this.operations.activeClocks())
+      .filter(({ time }) => !localHour || time.startsWith(localHour))
+      .map(({ companyId }) => companyId);
+    if (!companies.length) return;
     const { acquired } = await this.advisoryLockService.runWithLock(
       OFFBOARDING_REMINDERS_LOCK_KEY,
       async () => {
         this.logger.log('Running offboarding SLA and escalation check');
         await Promise.allSettled([
-          this.notifyOverdueTasks(),
-          this.notifyOverdueClearances(),
-          this.notifyStaleApprovals(),
-          this.notifyOverdueAssets(),
-          this.notifyOverdueSettlements(),
+          this.notifyOverdueTasks(companies),
+          this.notifyOverdueClearances(companies),
+          this.notifyStaleApprovals(companies),
+          this.notifyOverdueAssets(companies),
+          this.notifyOverdueSettlements(companies),
         ]);
       },
     );
@@ -71,9 +81,7 @@ export class OffboardingCronService {
   }
 
   private reminderCutoff(hours: number): Date {
-    const cutoff = new Date();
-    cutoff.setHours(cutoff.getHours() - hours);
-    return cutoff;
+    return new Date(Date.now() - hours * 3_600_000);
   }
 
   /**
@@ -112,7 +120,7 @@ export class OffboardingCronService {
     ];
   }
 
-  private async notifyOverdueTasks() {
+  private async notifyOverdueTasks(companyIds: number[]) {
     const frontendUrl = this.configService.get<string>('APP_FRONTEND_URL')!;
     const reminderCutoff = this.reminderCutoff(
       this.configService.get<number>('OFFBOARDING_TASK_REMINDER_HOURS', 24),
@@ -132,6 +140,10 @@ export class OffboardingCronService {
       })
       .andWhere('task.due_date IS NOT NULL')
       .andWhere('task.due_date < NOW()')
+      .andWhere('req.company_id IN (:...companyIds)', { companyIds })
+      .andWhere(
+        "assignedMembership.company_id = req.company_id AND assignedMembership.status = 'active' AND assignedUser.status = 'active'",
+      )
       .andWhere('req.status IN (:...reqStatuses)', {
         reqStatuses: this.getActiveRequestStatuses(),
       })
@@ -185,7 +197,7 @@ export class OffboardingCronService {
     );
   }
 
-  private async notifyOverdueClearances() {
+  private async notifyOverdueClearances(companyIds: number[]) {
     const frontendUrl = this.configService.get<string>('APP_FRONTEND_URL')!;
     const reminderCutoff = this.reminderCutoff(
       this.configService.get<number>(
@@ -205,6 +217,10 @@ export class OffboardingCronService {
       })
       .andWhere('clearance.due_date IS NOT NULL')
       .andWhere('clearance.due_date < NOW()')
+      .andWhere('req.company_id IN (:...companyIds)', { companyIds })
+      .andWhere(
+        "ownerMembership.company_id = req.company_id AND ownerMembership.status = 'active' AND ownerUser.status = 'active'",
+      )
       .andWhere('req.status IN (:...reqStatuses)', {
         reqStatuses: this.getActiveRequestStatuses(),
       })
@@ -258,14 +274,13 @@ export class OffboardingCronService {
     );
   }
 
-  private async notifyStaleApprovals() {
+  private async notifyStaleApprovals(companyIds: number[]) {
     const reminderDays = this.configService.get<number>(
       'OFFBOARDING_APPROVAL_REMINDER_DAYS',
       2,
     );
 
-    const cutoff = new Date();
-    cutoff.setDate(cutoff.getDate() - reminderDays);
+    const cutoff = this.reminderCutoff(reminderDays * 24);
     const reminderCutoff = this.reminderCutoff(
       this.configService.get<number>('OFFBOARDING_APPROVAL_REMINDER_HOURS', 24),
     );
@@ -286,6 +301,10 @@ export class OffboardingCronService {
       .andWhere('req.status IN (:...reqStatuses)', {
         reqStatuses: this.getActiveRequestStatuses(),
       })
+      .andWhere('req.company_id IN (:...companyIds)', { companyIds })
+      .andWhere(
+        "approverMembership.company_id = req.company_id AND approverMembership.status = 'active' AND approverUser.status = 'active'",
+      )
       .getMany();
 
     let notified = 0;
@@ -335,7 +354,7 @@ export class OffboardingCronService {
     );
   }
 
-  private async notifyOverdueAssets() {
+  private async notifyOverdueAssets(companyIds: number[]) {
     const frontendUrl = this.configService.get<string>('APP_FRONTEND_URL')!;
     const reminderCutoff = this.reminderCutoff(
       this.configService.get<number>('OFFBOARDING_ASSET_REMINDER_HOURS', 24),
@@ -356,6 +375,10 @@ export class OffboardingCronService {
       .andWhere('req.status IN (:...reqStatuses)', {
         reqStatuses: this.getActiveRequestStatuses(),
       })
+      .andWhere('req.company_id IN (:...companyIds)', { companyIds })
+      .andWhere(
+        "ownerMembership.company_id = req.company_id AND ownerMembership.status = 'active' AND ownerUser.status = 'active'",
+      )
       .getMany();
 
     let notified = 0;
@@ -406,7 +429,7 @@ export class OffboardingCronService {
     );
   }
 
-  private async notifyOverdueSettlements() {
+  private async notifyOverdueSettlements(companyIds: number[]) {
     const frontendUrl = this.configService.get<string>('APP_FRONTEND_URL')!;
     const reminderCutoff = this.reminderCutoff(
       this.configService.get<number>(
@@ -433,6 +456,10 @@ export class OffboardingCronService {
       .andWhere('req.status IN (:...reqStatuses)', {
         reqStatuses: this.getActiveRequestStatuses(),
       })
+      .andWhere('req.company_id IN (:...companyIds)', { companyIds })
+      .andWhere(
+        "ownerMembership.company_id = req.company_id AND ownerMembership.status = 'active' AND ownerUser.status = 'active'",
+      )
       .getMany();
 
     let notified = 0;

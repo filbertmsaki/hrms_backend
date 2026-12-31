@@ -30,6 +30,7 @@ type NotificationSocketPayload = {
   type: string;
   scope: 'platform' | 'company';
   companyId?: number;
+  companyContextVersion?: number;
   membershipId?: number;
   tokenVersion?: number;
   iat?: number;
@@ -274,6 +275,8 @@ export class NotificationsGateway
       if (
         !membership ||
         session?.company_id !== membership.company_id ||
+        (session.company_context_version ?? 0) !==
+          (payload.companyContextVersion ?? 0) ||
         !this.notificationsEnabled(membership)
       ) {
         client.emit('notification:error', {
@@ -521,6 +524,8 @@ export class NotificationsGateway
       revoked ||
       !membership ||
       session?.company_id !== membership.company_id ||
+      (session.company_context_version ?? 0) !==
+        (payload.companyContextVersion ?? 0) ||
       !this.notificationsEnabled(membership)
     )
       return false;

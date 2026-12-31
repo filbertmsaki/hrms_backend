@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Not, Repository } from 'typeorm';
+import nodemailer from 'nodemailer';
+import { Repository } from 'typeorm';
 import { PostgresAdvisoryLockService } from '../../../common/database/postgres-advisory-lock.service';
 import {
   applyMailRecipientSafety,
@@ -26,6 +27,7 @@ import { ReportSmtpSecurityTypeEnum } from '../enums/report-smtp-security-type.e
 import { decryptReportSmtpSecret } from '../utils/report-smtp-secret.util';
 import { ReportRegistryService } from './report-registry.service';
 import { ReportAccessService } from './report-access.service';
+import { APP_NAME, APP_NAME_HTML } from '../../../config/app-brand';
 
 export const REPORT_EXECUTION_WORKER_LOCK_KEY = 'scheduled-reporting:worker';
 
@@ -56,9 +58,7 @@ type NodemailerModule = {
   }): NodemailerTransporter;
 };
 
-async function loadNodemailer(): Promise<NodemailerModule> {
-  return (await import('nodemailer')) as unknown as NodemailerModule;
-}
+const typedNodemailer = nodemailer as unknown as NodemailerModule;
 
 @Injectable()
 export class ReportExecutionWorkerService {
@@ -95,7 +95,7 @@ export class ReportExecutionWorkerService {
     const executions = await this.executionRepository.find({
       where: {
         status: ReportExecutionStatusEnum.PENDING,
-        company: { status: Not('deleted') },
+        company: { status: 'active' },
       },
       order: { id: 'ASC' },
       take: 10,
@@ -108,7 +108,7 @@ export class ReportExecutionWorkerService {
 
   private async runOne(executionId: number): Promise<void> {
     const execution = await this.executionRepository.findOne({
-      where: { id: executionId, company: { status: Not('deleted') } },
+      where: { id: executionId, company: { status: 'active' } },
     });
 
     if (!execution || execution.status !== ReportExecutionStatusEnum.PENDING) {
@@ -166,6 +166,11 @@ export class ReportExecutionWorkerService {
         dateTo: execution.reportDateTo,
       });
 
+      await this.reportAccess.requireMember(
+        execution.companyId,
+        execution.triggeredByCompanyUserId,
+        reportDefinition.reportCode,
+      );
       const stored = await this.filesService.savePrivateBufferFile({
         buffer: result.buffer,
         fileName: result.filename,
@@ -258,15 +263,18 @@ export class ReportExecutionWorkerService {
       return;
     }
 
-    const smtpConfiguration = template.smtpConfigurationId
-      ? await this.smtpConfigurationRepository.findOne({
-          where: {
-            id: template.smtpConfigurationId,
-            companyId: execution.companyId,
-            isActive: true,
-          },
-        })
-      : null;
+    // Default reports are created before the company has set up email, so a
+    // template without a configuration uses the company's default one.
+    const smtpConfiguration = await this.smtpConfigurationRepository.findOne({
+      where: {
+        ...(template.smtpConfigurationId
+          ? { id: template.smtpConfigurationId }
+          : {}),
+        companyId: execution.companyId,
+        isActive: true,
+      },
+      order: { isDefault: 'DESC', id: 'ASC' },
+    });
 
     if (!smtpConfiguration) {
       const errorMessage =
@@ -291,6 +299,7 @@ export class ReportExecutionWorkerService {
       return;
     }
 
+    execution.smtpConfigurationId = smtpConfiguration.id;
     const smtpPassword = decryptReportSmtpSecret(
       smtpConfiguration.encryptedPassword,
     );
@@ -302,7 +311,10 @@ export class ReportExecutionWorkerService {
     const html = this.renderTemplateString(
       template.emailBodyTemplate ??
         '<p>Please find the attached scheduled report.</p>',
-      { reportDate: execution.reportDateTo ?? execution.reportDateFrom ?? '' },
+      {
+        appName: APP_NAME_HTML,
+        reportDate: execution.reportDateTo ?? execution.reportDateFrom ?? '',
+      },
     );
 
     let sentCount = 0;
@@ -310,8 +322,30 @@ export class ReportExecutionWorkerService {
 
     for (const recipient of recipients) {
       try {
-        const nodemailerModule = await loadNodemailer();
-        const transporter = nodemailerModule.createTransport({
+        await this.reportAccess.requireMember(
+          execution.companyId,
+          execution.triggeredByCompanyUserId,
+          reportCode,
+        );
+        const actualRecipients = safety.overrideEnabled
+          ? redirected
+          : [recipient.email];
+        const current = await this.reportAccess.eligibleRecipientAddresses(
+          execution.companyId,
+          [recipient.email, ...actualRecipients],
+          reportCode,
+        );
+        if (
+          !current.has(recipient.email.toLowerCase()) ||
+          actualRecipients.some(
+            (address) => !current.has(address.toLowerCase()),
+          )
+        ) {
+          throw new Error(
+            'A report recipient no longer has access in this company',
+          );
+        }
+        const transporter = typedNodemailer.createTransport({
           host: smtpConfiguration.host,
           port: smtpConfiguration.port,
           secure:
@@ -327,7 +361,7 @@ export class ReportExecutionWorkerService {
         });
 
         const mailOptions: SafeSendMailOptions = {
-          from: `"${smtpConfiguration.senderName || 'HRMS Reports'}" <${smtpConfiguration.senderEmail}>`,
+          from: `"${smtpConfiguration.senderName || `${APP_NAME} Reports`}" <${smtpConfiguration.senderEmail}>`,
           to: recipient.email,
           subject,
           html,

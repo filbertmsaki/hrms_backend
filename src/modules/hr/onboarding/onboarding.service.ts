@@ -58,6 +58,11 @@ import { DocumentModuleEnum } from '../documents/enums/document-module.enum';
 import { Department } from '../departments/entities/department.entity';
 import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import { Employee } from '../employees/entities/employee.entity';
+import {
+  EmployeeAsset,
+  EmployeeAssetStatusEnum,
+} from '../employees/entities/employee-asset.entity';
+import { OffboardingAssetTypeEnum } from '../offboarding/enums/offboarding-asset-type.enum';
 import { FamilyContactsService } from '../employees/family-contacts.service';
 import {
   contactDesignations,
@@ -5567,6 +5572,15 @@ export class OnboardingService {
       task,
       request.employee.company_user_id,
     );
+    if (
+      task.task_type === OnboardingTaskTypeEnum.ASSET &&
+      request.employee.company_user_id &&
+      actor.companyMembershipId === request.employee.company_user_id
+    ) {
+      throw new ForbiddenException(
+        'Employees cannot issue assets to themselves',
+      );
+    }
 
     if (
       task.task_type === OnboardingTaskTypeEnum.DOCUMENT ||
@@ -5597,6 +5611,14 @@ export class OnboardingService {
         where: { id: taskId, onboarding_request_id: onboardingRequestId },
         relations: { workflow_step: true },
       });
+      if (
+        currentTask.status !== OnboardingTaskStatusEnum.PENDING &&
+        currentTask.status !== OnboardingTaskStatusEnum.IN_PROGRESS
+      ) {
+        throw new BadRequestException(
+          'Task is no longer available for completion',
+        );
+      }
 
       if (!isOnboardingTaskReady(execution, currentTask)) {
         throw new BadRequestException(
@@ -5647,6 +5669,83 @@ export class OnboardingService {
         }
       }
 
+      if (currentTask.task_type === OnboardingTaskTypeEnum.ASSET) {
+        const details = recordValue(dto.completion_data);
+        const assetType =
+          typeof details.asset_type === 'string'
+            ? details.asset_type.trim().toLowerCase()
+            : '';
+        const identifier =
+          typeof details.asset_identifier === 'string'
+            ? details.asset_identifier.trim()
+            : '';
+        const condition =
+          typeof details.condition_at_issue === 'string'
+            ? details.condition_at_issue.trim()
+            : '';
+        const label = currentTask.title.trim();
+        if (
+          !Object.values(OffboardingAssetTypeEnum).includes(
+            assetType as OffboardingAssetTypeEnum,
+          )
+        ) {
+          throw new BadRequestException(
+            'Select a valid asset type before marking the item as given',
+          );
+        }
+        if (
+          !label ||
+          label.length > 180 ||
+          identifier.length > 120 ||
+          condition.length > 50
+        ) {
+          throw new BadRequestException(
+            'Asset label, identifier, or condition exceeds the supported length',
+          );
+        }
+        const assetRepository = manager.getRepository(EmployeeAsset);
+        if (identifier) {
+          await manager.query(
+            'SELECT pg_advisory_xact_lock($1, hashtext($2))',
+            [companyId, identifier],
+          );
+          const duplicate = await assetRepository.findOne({
+            where: { company_id: companyId, asset_identifier: identifier },
+          });
+          if (duplicate) {
+            throw new ConflictException(
+              'Asset identifier is already registered for this company',
+            );
+          }
+        }
+        const issued = await assetRepository.save(
+          assetRepository.create({
+            company_id: companyId,
+            employee_id: execution.employee_id,
+            asset_type: assetType,
+            asset_label: label,
+            asset_identifier: identifier || null,
+            issued_at: formatDateOnly(new Date()),
+            condition_at_issue: condition || null,
+            issued_by_company_user_id: actor.companyMembershipId ?? null,
+            status: EmployeeAssetStatusEnum.ACTIVE,
+            metadata: {
+              source: 'ONBOARDING_TASK',
+              onboarding_request_id: onboardingRequestId,
+              onboarding_task_id: currentTask.id,
+            },
+          }),
+        );
+        currentTask.completion_data = {
+          employee_asset_id: issued.id,
+          asset_type: issued.asset_type,
+          asset_identifier: issued.asset_identifier,
+          condition_at_issue: issued.condition_at_issue,
+        };
+      } else {
+        currentTask.completion_data = dto.completion_data ?? null;
+      }
+
       currentTask.status = OnboardingTaskStatusEnum.COMPLETED;
       currentTask.started_at = currentTask.started_at ?? new Date();
       currentTask.completed_at = new Date();
@@ -5654,7 +5753,6 @@ export class OnboardingService {
         actor.companyMembershipId ?? null;
       currentTask.completion_notes = dto.completion_notes?.trim() || null;
       currentTask.evidence_document_id = dto.evidence_document_id ?? null;
-      currentTask.completion_data = dto.completion_data ?? null;
       await taskRepository.save(currentTask);
 
       const currentRequest = await requestRepository.findOneOrFail({
@@ -5673,6 +5771,17 @@ export class OnboardingService {
       entity_id: updated.id,
       actor,
     });
+    const issuedAssetId = updated.completion_data?.employee_asset_id;
+    if (typeof issuedAssetId === 'number') {
+      await this.onboardingAuditService.log({
+        company_id: companyId,
+        onboarding_request_id: onboardingRequestId,
+        action: 'onboarding_asset.issued',
+        entity_name: 'employee_asset',
+        entity_id: issuedAssetId,
+        actor,
+      });
+    }
 
     await this.eventEmitter.emitAsync(
       OnboardingTaskCompletedEvent.EVENT,

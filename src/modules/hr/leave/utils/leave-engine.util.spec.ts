@@ -270,10 +270,15 @@ describe('policy versions', () => {
         {
           field: 'leave_type_removed',
           leave_type_id: 2,
-          before: 7,
+          before: expect.objectContaining({ annual_quota_days: 7 }),
           after: null,
         },
-        { field: 'leave_type_added', leave_type_id: 3, before: null, after: 3 },
+        {
+          field: 'leave_type_added',
+          leave_type_id: 3,
+          before: null,
+          after: expect.objectContaining({ annual_quota_days: 3 }),
+        },
       ]),
     );
     expect(

@@ -12,6 +12,8 @@ import { CodeGeneratorService } from './code-generator.service';
 import { PositionAvailabilityService } from './position-availability.service';
 import { HrEvidenceController } from './hr-evidence.controller';
 import { HrEvidenceService } from './hr-evidence.service';
+import { CompanyOperationsService } from './company-operations.service';
+import { PostgresAdvisoryLockService } from '../../../common/database/postgres-advisory-lock.service';
 
 @Module({
   imports: [
@@ -27,6 +29,8 @@ import { HrEvidenceService } from './hr-evidence.service';
   controllers: [HrEvidenceController],
   providers: [
     HrEvidenceService,
+    CompanyOperationsService,
+    PostgresAdvisoryLockService,
     HrAccessService,
     TenantGuard,
     CodeGeneratorService,
@@ -34,6 +38,7 @@ import { HrEvidenceService } from './hr-evidence.service';
   ],
   exports: [
     HrEvidenceService,
+    CompanyOperationsService,
     HrAccessService,
     TenantGuard,
     CodeGeneratorService,

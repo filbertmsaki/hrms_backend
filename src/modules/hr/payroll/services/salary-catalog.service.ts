@@ -32,6 +32,10 @@ import {
 import { PayrollAuditService } from './payroll-audit.service';
 import { lockPayrollLifecycle } from './payroll-change-window';
 import {
+  assertPayrollSetupReviewPermission,
+  payrollSetupSelfApprovalAllowed,
+} from './payroll-self-approval';
+import {
   assertExpectedVersion,
   cleanText,
   money,
@@ -510,6 +514,11 @@ export class SalaryCatalogService {
   ) {
     const companyId = this.hrAccessService.ensureActorCompanyId(actor);
     const reviewer = this.hrAccessService.ensureActorMembershipId(actor);
+    assertPayrollSetupReviewPermission(
+      actor,
+      'payroll:config',
+      'payroll:structure-approve',
+    );
     return this.dataSource.transaction(async (manager) => {
       await lockPayrollLifecycle(manager, companyId);
       const component = await manager.getRepository(SalaryComponent).findOne({
@@ -531,7 +540,11 @@ export class SalaryCatalogService {
         throw new ConflictException(
           'This earning rule has already been reviewed.',
         );
-      if (approved && rule.preparedBy === reviewer)
+      if (
+        approved &&
+        rule.preparedBy === reviewer &&
+        !(await payrollSetupSelfApprovalAllowed(manager, companyId, actor))
+      )
         throw new ForbiddenException(
           'A different payroll administrator must approve this earning rule.',
         );

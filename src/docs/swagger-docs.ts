@@ -2,6 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import { DocumentBuilder, OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
 import { Response } from 'express';
 import { organizeOpenApiDocument } from './openapi-organizer';
+import { APP_NAME } from '../config/app-brand';
 
 export const SWAGGER_DOCS_PATH = 'api-swagger-documentation';
 export const OPENAPI_JSON_PATH = '/openapi.json';
@@ -90,7 +91,7 @@ const API_TAGS = [
 
 export function buildSwaggerConfig(): Omit<OpenAPIObject, 'paths'> {
   const builder = new DocumentBuilder()
-    .setTitle('HRMS Backend API')
+    .setTitle(`${APP_NAME} Backend API`)
     .setDescription(
       [
         '# Enterprise Human Resource Management System API',
@@ -119,7 +120,7 @@ export function buildSwaggerConfig(): Omit<OpenAPIObject, 'paths'> {
     )
     .setVersion('1.0')
     .setContact(
-      'HRMS Support Team',
+      `${APP_NAME} Support Team`,
       'https://example.com',
       'support@example.com',
     )
@@ -163,7 +164,7 @@ export function setupSwaggerDocumentation(
   document: OpenAPIObject,
 ): void {
   SwaggerModule.setup(SWAGGER_DOCS_PATH, app, document, {
-    customSiteTitle: 'HRMS API Documentation | Enterprise HRMS',
+    customSiteTitle: `API Documentation | ${APP_NAME}`,
     customfavIcon: '',
     swaggerOptions: {
       persistAuthorization: true,

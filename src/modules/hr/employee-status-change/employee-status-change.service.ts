@@ -20,6 +20,10 @@ import { NotificationsService } from '../../notifications/notifications.service'
 import { SecurityEventOutcome } from '../../security/enums/security-event-outcome.enum';
 import { SecurityEventType } from '../../security/enums/security-event-type.enum';
 import { SecurityEventsService } from '../../security/security-events.service';
+import {
+  assertReplacementAdministrator,
+  lockCompanyAccess,
+} from '../../companies/company-administrator-protection';
 import { AttendancePolicy } from '../attendance/policies/entities/attendance-policy.entity';
 import { ShiftAssignmentsService } from '../attendance/shift/shift-assignments/shift-assignments.service';
 import { ShiftAssignment } from '../attendance/shift/shift-assignments/entities/shift-assignment.entity';
@@ -931,6 +935,14 @@ export class EmployeeStatusChangeService {
     };
 
     await this.dataSource.transaction(async (manager) => {
+      if (
+        (target === EmploymentStatusEnum.SUSPENDED &&
+          dto.suspension?.disable_login !== false) ||
+        (target === EmploymentStatusEnum.ACTIVE &&
+          current === EmploymentStatusEnum.SUSPENDED)
+      ) {
+        await lockCompanyAccess(manager, companyId);
+      }
       const before = await manager.getRepository(Employee).findOneOrFail({
         where: { id: employeeId, company_id: companyId },
       });
@@ -1009,6 +1021,8 @@ export class EmployeeStatusChangeService {
             manager,
             companyId,
             before,
+            actor,
+            context,
           );
         }
         await this.employeesService.applyStatusChangeInTransaction(
@@ -1037,6 +1051,8 @@ export class EmployeeStatusChangeService {
           companyId,
           employeeId,
           suspension,
+          actor,
+          context,
         );
         outcome.notifyManager = Boolean(suspension.notify_manager);
       } else if (exitThroughOffboarding && dto.exit) {
@@ -1400,12 +1416,15 @@ export class EmployeeStatusChangeService {
     companyId: number,
     employeeId: number,
     suspension: ReturnType<EmployeeStatusChangeService['normalizeSuspension']>,
+    actor: AuthenticatedUser,
+    context: AuditRequestContext,
   ) {
     const employeeRepository = manager.getRepository(Employee);
     const employee = await employeeRepository.findOneOrFail({
       where: { id: employeeId, company_id: companyId },
     });
     let loginPreviousStatus: string | null = null;
+    let suspendedMembership: { id: number; changed_at: string } | null = null;
 
     if (suspension.pause_attendance) {
       employee.attendance_exempt_from = suspension.start_date;
@@ -1422,13 +1441,45 @@ export class EmployeeStatusChangeService {
       if (membership) {
         loginPreviousStatus = membership.status;
         if (membership.status === 'active') {
+          if (membership.user_id === actor.id)
+            throw new ForbiddenException(
+              'You cannot disable your own company login.',
+            );
+          await assertReplacementAdministrator(
+            manager,
+            companyId,
+            membership.id,
+          );
           membership.status = 'inactive';
-          await membershipRepository.save(membership);
+          const saved = await membershipRepository.save(membership);
+          suspendedMembership = {
+            id: saved.id,
+            changed_at: saved.updated_at.toISOString(),
+          };
+          await this.securityEventsService.log(
+            {
+              eventType: SecurityEventType.COMPANY_MEMBERSHIP_REMOVED,
+              outcome: SecurityEventOutcome.SUCCESS,
+              actor,
+              companyId,
+              targetUserId: membership.user_id,
+              targetCompanyUserId: membership.id,
+              reason: 'Login disabled during employee suspension',
+              oldValues: { status: loginPreviousStatus },
+              newValues: { status: saved.status },
+              context,
+            },
+            manager,
+          );
         }
       }
     }
 
-    return { ...suspension, login_previous_status: loginPreviousStatus };
+    return {
+      ...suspension,
+      login_previous_status: loginPreviousStatus,
+      suspended_membership: suspendedMembership,
+    };
   }
 
   /** Reverses what applySuspensionEffects did for the latest suspension. */
@@ -1436,6 +1487,8 @@ export class EmployeeStatusChangeService {
     manager: EntityManager,
     companyId: number,
     employee: Employee,
+    actor: AuthenticatedUser,
+    context: AuditRequestContext,
   ) {
     const lifted = { attendance_resumed: false, login_restored: false };
     const employeeRepository = manager.getRepository(Employee);
@@ -1465,20 +1518,49 @@ export class EmployeeStatusChangeService {
       .orderBy('event.id', 'DESC')
       .getOne();
     const suspension = lastSuspension?.new_values?.suspension as
-      | { disable_login?: boolean; login_previous_status?: string | null }
+      | {
+          disable_login?: boolean;
+          login_previous_status?: string | null;
+          suspended_membership?: { id: number; changed_at: string } | null;
+        }
       | undefined;
     if (
       suspension?.disable_login &&
       suspension.login_previous_status === 'active' &&
-      employee.company_user_id
+      suspension.suspended_membership &&
+      employee.company_user_id === suspension.suspended_membership.id
     ) {
       const membershipRepository = manager.getRepository(CompanyUser);
       const membership = await membershipRepository.findOne({
         where: { id: employee.company_user_id, company_id: companyId },
       });
-      if (membership && membership.status === 'inactive') {
+      if (
+        membership &&
+        membership.status === 'inactive' &&
+        membership.updated_at.toISOString() ===
+          suspension.suspended_membership.changed_at
+      ) {
+        if (membership.user_id === actor.id)
+          throw new ForbiddenException(
+            'You cannot restore your own company login.',
+          );
         membership.status = 'active';
         await membershipRepository.save(membership);
+        await this.securityEventsService.log(
+          {
+            eventType: SecurityEventType.COMPANY_MEMBERSHIP_ADDED,
+            outcome: SecurityEventOutcome.SUCCESS,
+            actor,
+            companyId,
+            targetUserId: membership.user_id,
+            targetCompanyUserId: membership.id,
+            reason: 'Login restored following employee reinstatement',
+            oldValues: { status: 'inactive' },
+            newValues: { status: 'active' },
+            context,
+          },
+          manager,
+        );
         lifted.login_restored = true;
       }
     }

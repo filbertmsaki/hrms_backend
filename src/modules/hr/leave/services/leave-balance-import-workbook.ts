@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import ExcelJS from 'exceljs';
+import { APP_NAME } from '../../../../config/app-brand';
 
 export const LEAVE_BALANCE_TEMPLATE_VERSION = '1.0';
 export const LEAVE_BALANCE_DATA_SHEET = 'Leave Balances';
@@ -566,7 +567,7 @@ export async function buildLeaveBalanceReportWorkbook(params: {
 
 function createWorkbook(createdAt: Date): ExcelJS.Workbook {
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'HRMS';
+  workbook.creator = APP_NAME;
   workbook.created = createdAt;
   return workbook;
 }

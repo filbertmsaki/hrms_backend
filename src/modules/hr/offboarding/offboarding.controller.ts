@@ -1,3 +1,4 @@
+import { companyPermissionDecision } from '../../../common/authorization/company-action-authorization';
 import {
   Body,
   Controller,
@@ -86,6 +87,11 @@ export class OffboardingController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Body() dto: UpsertOffboardingNoticePolicyDto,
   ) {
+    companyPermissionDecision(
+      req.user,
+      [['offboarding_requests:update']],
+      'company',
+    );
     return this.noticeService.createPolicy(req.user.companyId!, dto);
   }
 
@@ -97,6 +103,11 @@ export class OffboardingController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpsertOffboardingNoticePolicyDto,
   ) {
+    companyPermissionDecision(
+      req.user,
+      [['offboarding_requests:update']],
+      'company',
+    );
     return this.noticeService.updatePolicy(req.user.companyId!, id, dto);
   }
 
@@ -107,6 +118,11 @@ export class OffboardingController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
   ) {
+    companyPermissionDecision(
+      req.user,
+      [['offboarding_requests:update']],
+      'company',
+    );
     return this.noticeService.deletePolicy(req.user.companyId!, id);
   }
 
@@ -129,6 +145,11 @@ export class OffboardingController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Body() dto: CreateOffboardingWorkflowDto,
   ) {
+    companyPermissionDecision(
+      req.user,
+      [['offboarding_workflows:create']],
+      'company',
+    );
     return this.offboardingService.createOffboardingWorkflow(
       req.user.companyId!,
       dto,
@@ -173,6 +194,11 @@ export class OffboardingController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateOffboardingWorkflowDto,
   ) {
+    companyPermissionDecision(
+      req.user,
+      [['offboarding_workflows:update']],
+      'company',
+    );
     return this.offboardingService.updateOffboardingWorkflow(
       req.user.companyId!,
       id,
@@ -190,6 +216,11 @@ export class OffboardingController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CreateOffboardingWorkflowStepDto,
   ) {
+    companyPermissionDecision(
+      req.user,
+      [['offboarding_workflows:update']],
+      'company',
+    );
     return this.offboardingService.createOffboardingWorkflowStep(
       req.user.companyId!,
       id,
@@ -208,6 +239,11 @@ export class OffboardingController {
     @Param('stepId', ParseIntPipe) stepId: number,
     @Body() dto: UpdateOffboardingWorkflowStepDto,
   ) {
+    companyPermissionDecision(
+      req.user,
+      [['offboarding_workflows:update']],
+      'company',
+    );
     return this.offboardingService.updateOffboardingWorkflowStep(
       req.user.companyId!,
       id,
@@ -226,6 +262,11 @@ export class OffboardingController {
     @Param('id', ParseIntPipe) id: number,
     @Param('stepId', ParseIntPipe) stepId: number,
   ) {
+    companyPermissionDecision(
+      req.user,
+      [['offboarding_workflows:update']],
+      'company',
+    );
     return this.offboardingService.removeOffboardingWorkflowStep(
       req.user.companyId!,
       id,
@@ -242,6 +283,11 @@ export class OffboardingController {
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('id', ParseIntPipe) id: number,
   ) {
+    companyPermissionDecision(
+      req.user,
+      [['offboarding_workflows:delete']],
+      'company',
+    );
     return this.offboardingService.removeOffboardingWorkflow(
       req.user.companyId!,
       id,

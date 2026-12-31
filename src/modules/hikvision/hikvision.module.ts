@@ -48,6 +48,8 @@ import { HikvisionSyncProcessor } from './hikvision-sync.processor';
 import { ConditionalBullModule } from '../../infrastructure/queues/conditional-bull.module';
 import { DeviceAccessWriteLockService } from './device-access-write-lock.service';
 import { AttendanceDeviceIdentityReviewService } from './attendance-device-identity-review.service';
+import { HikvisionJobAccessService } from './hikvision-job-access.service';
+import { PostgresAdvisoryLockService } from '../../common/database/postgres-advisory-lock.service';
 
 @Module({
   imports: [
@@ -104,6 +106,8 @@ import { AttendanceDeviceIdentityReviewService } from './attendance-device-ident
     HikvisionImportSyncService,
     HikvisionSyncJobsService,
     HikvisionSyncProcessor,
+    HikvisionJobAccessService,
+    PostgresAdvisoryLockService,
   ],
   exports: [
     DeviceAccessWriteLockService,

@@ -1,3 +1,4 @@
+import { permissionNotBlockedSql } from '../../common/utils/permission.util';
 import {
   BadRequestException,
   ConflictException,
@@ -196,6 +197,7 @@ export class DataProtectionService {
        JOIN permission_role link ON link."rolesId"=role.id
        JOIN permissions permission ON permission.id=link."permissionsId" AND permission.name='privacy_requests:manage'
        WHERE membership.company_id=$1 AND membership.status='active' AND ($2::integer IS NULL OR membership.id=$2)
+         AND ${permissionNotBlockedSql('membership.id', 'permission.name')}
          AND ${activeRoleAssignmentSql('assignment')}
          AND ${companyWideRoleAssignmentSql('assignment', 'role')}
        ORDER BY label, membership.id`,

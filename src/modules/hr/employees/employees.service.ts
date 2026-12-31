@@ -160,7 +160,16 @@ import { EmployeeAssignmentService } from './employee-assignment.service';
 import { EmployeeLifecycleService } from './employee-lifecycle.service';
 import { EmployeeNumberService } from './employee-number.service';
 import { employeeNumberMatches } from './employee-number-lookup';
-import { looksMasked } from '../../../common/crypto/field-encryption';
+import { EMPLOYEE_SENSITIVE_PERMISSIONS } from './employee-sensitive-permissions';
+import { maskAccountNumber } from '../../../common/crypto/field-encryption';
+import {
+  maskEmployeeNumber,
+  updatedEmployeeNumber,
+} from './employee-sensitive-number';
+import {
+  assertCompanyAccessEditor,
+  lockCompanyAccess,
+} from '../../companies/company-administrator-protection';
 
 type EmployeeMutationDto = CreateEmployeeDto | UpdateEmployeeDto;
 const EMPTY_AUDIT_CONTEXT: AuditRequestContext = {
@@ -431,30 +440,51 @@ export class EmployeesService {
   ) {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-    const assetIdentifier = dto.asset_identifier?.trim() || null;
-    if (assetIdentifier) {
-      const duplicate = await this.employeeAssetRepository.findOne({
-        where: { company_id: companyId, asset_identifier: assetIdentifier },
-      });
-      if (duplicate) {
-        throw new ConflictException(
-          'Asset identifier is already registered for this company',
-        );
-      }
+    if (actor.employeeId === employeeId) {
+      throw new ForbiddenException(
+        'Employees cannot issue assets to themselves',
+      );
     }
-    const asset = this.employeeAssetRepository.create({
-      company_id: companyId,
-      employee_id: employeeId,
-      asset_type: dto.asset_type.trim(),
-      asset_label: dto.asset_label.trim(),
-      asset_identifier: assetIdentifier,
-      issued_at: dto.issued_at ?? formatDateOnly(new Date()),
-      condition_at_issue: dto.condition_at_issue?.trim() || null,
-      issued_by_company_user_id: actor.companyMembershipId ?? null,
-      status: EmployeeAssetStatusEnum.ACTIVE,
-      metadata: dto.metadata ?? null,
+    const assetIdentifier = dto.asset_identifier?.trim() || null;
+    return this.dataSource.transaction(async (manager) => {
+      const assets = manager.getRepository(EmployeeAsset);
+      if (assetIdentifier) {
+        await manager.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
+          companyId,
+          assetIdentifier,
+        ]);
+        const stocked = await manager.query<Array<{ id: number }>>(
+          'SELECT id FROM asset_inventory WHERE company_id = $1 AND tag = $2 LIMIT 1',
+          [companyId, assetIdentifier],
+        );
+        if (stocked.length) {
+          throw new ConflictException(
+            'This asset is in inventory. Issue it from the Assets page.',
+          );
+        }
+        const duplicate = await assets.findOne({
+          where: { company_id: companyId, asset_identifier: assetIdentifier },
+        });
+        if (duplicate) {
+          throw new ConflictException(
+            'Asset identifier is already registered for this company',
+          );
+        }
+      }
+      const asset = assets.create({
+        company_id: companyId,
+        employee_id: employeeId,
+        asset_type: dto.asset_type.trim(),
+        asset_label: dto.asset_label.trim(),
+        asset_identifier: assetIdentifier,
+        issued_at: dto.issued_at ?? formatDateOnly(new Date()),
+        condition_at_issue: dto.condition_at_issue?.trim() || null,
+        issued_by_company_user_id: actor.companyMembershipId ?? null,
+        status: EmployeeAssetStatusEnum.ACTIVE,
+        metadata: dto.metadata ?? null,
+      });
+      return assets.save(asset);
     });
-    return this.employeeAssetRepository.save(asset);
   }
 
   private getEmployeeDepartmentRepository(
@@ -897,9 +927,78 @@ export class EmployeesService {
     };
   }
 
+  private resolveBulkEmployeeNumber(value: string, existing: string[]) {
+    const matches = existing.filter(
+      (number) =>
+        maskEmployeeNumber(number) === value.trim() ||
+        maskAccountNumber(number) === value.trim(),
+    );
+    return updatedEmployeeNumber(
+      value,
+      matches.length === 1 ? matches[0] : undefined,
+    );
+  }
+
+  private async canViewSensitiveEmployeeRecord(
+    actor: AuthenticatedUser,
+    employee: Employee,
+    permission: string,
+  ) {
+    if (
+      actor.companyId === employee.company_id &&
+      actor.employeeId === employee.id
+    )
+      return true;
+    return this.hrAccessService.canAccessEmployeeWithPermission(
+      actor,
+      employee,
+      permission,
+    );
+  }
+
+  private async mapIdentificationForActor(
+    identification: EmployeeIdentification,
+    employee: Employee,
+    actor: AuthenticatedUser,
+  ) {
+    const [showNumber, showCopy] = await Promise.all([
+      this.canViewSensitiveEmployeeRecord(
+        actor,
+        employee,
+        EMPLOYEE_SENSITIVE_PERMISSIONS.identificationNumber,
+      ),
+      this.canViewSensitiveEmployeeRecord(
+        actor,
+        employee,
+        EMPLOYEE_SENSITIVE_PERMISSIONS.identificationCopy,
+      ),
+    ]);
+    return this.mapIdentification(
+      identification,
+      employee.company_id,
+      showNumber,
+      showCopy,
+    );
+  }
+
+  private async mapBankAccountForActor(
+    bankAccount: EmployeeBankAccount,
+    employee: Employee,
+    actor: AuthenticatedUser,
+  ) {
+    const showNumber = await this.canViewSensitiveEmployeeRecord(
+      actor,
+      employee,
+      EMPLOYEE_SENSITIVE_PERMISSIONS.bankNumber,
+    );
+    return this.mapBankAccount(bankAccount, showNumber);
+  }
+
   private mapIdentification(
     identification: EmployeeIdentification,
     companyId: number,
+    showNumber = false,
+    showCopy = false,
   ) {
     const hasPdfCopy = isIdentificationCopyPath(
       identification.document_url,
@@ -910,12 +1009,16 @@ export class EmployeesService {
       id: identification.id,
       employee_id: identification.employee_id,
       identification_type: identification.identification_type,
-      identification_number: identification.identification_number,
+      identification_number: showNumber
+        ? identification.identification_number
+        : maskEmployeeNumber(identification.identification_number),
+      identification_number_masked: !showNumber,
       issued_country: identification.issued_country,
       issue_date: identification.issue_date,
       issuing_authority: identification.issuing_authority,
-      document_url: hasPdfCopy ? null : identification.document_url,
-      has_pdf_copy: hasPdfCopy,
+      document_url:
+        showCopy && !hasPdfCopy ? identification.document_url : null,
+      has_pdf_copy: showCopy && hasPdfCopy,
       expiry_date: identification.expiry_date,
       is_primary: identification.is_primary,
       is_verified: identification.is_verified,
@@ -926,13 +1029,16 @@ export class EmployeesService {
     };
   }
 
-  private mapBankAccount(bankAccount: EmployeeBankAccount) {
+  private mapBankAccount(bankAccount: EmployeeBankAccount, showNumber = false) {
     return {
       id: bankAccount.id,
       employee_id: bankAccount.employee_id,
       bank_name: bankAccount.bank_name,
       account_name: bankAccount.account_name,
-      account_number: bankAccount.account_number,
+      account_number: showNumber
+        ? bankAccount.account_number
+        : maskEmployeeNumber(bankAccount.account_number),
+      account_number_masked: !showNumber,
       branch_name: bankAccount.branch_name,
       bank_code: bankAccount.bank_code,
       bank_branch_code: bankAccount.bank_branch_code,
@@ -1134,6 +1240,11 @@ export class EmployeesService {
     employee: Employee,
     includeDocuments = false,
     includeFamilyContacts = false,
+    visibility = {
+      bankNumber: false,
+      identificationNumber: false,
+      identificationCopy: false,
+    },
   ) {
     const contactPolicy = includeFamilyContacts
       ? await this.familyContacts.policy(employee.company_id)
@@ -1276,13 +1387,20 @@ export class EmployeesService {
           (identification) => !this.isArchivedIdentification(identification),
         ),
       ).map((identification) =>
-        this.mapIdentification(identification, employee.company_id),
+        this.mapIdentification(
+          identification,
+          employee.company_id,
+          visibility.identificationNumber,
+          visibility.identificationCopy,
+        ),
       ),
       bank_accounts: this.sortPrimaryFirst(
         employee.bank_accounts.filter(
           (bankAccount) => !this.isArchivedBankAccount(bankAccount),
         ),
-      ).map((bankAccount) => this.mapBankAccount(bankAccount)),
+      ).map((bankAccount) =>
+        this.mapBankAccount(bankAccount, visibility.bankNumber),
+      ),
       academic_qualifications:
         employee.academic_qualifications
           ?.filter(
@@ -1606,8 +1724,9 @@ export class EmployeesService {
   private async findEmployeeByIdOrFail(
     companyId: number,
     employeeId: number,
+    manager?: EntityManager,
   ): Promise<Employee> {
-    const employee = await this.employeeRepository.findOne({
+    const employee = await this.getEmployeeRepository(manager).findOne({
       where: {
         id: employeeId,
         company_id: companyId,
@@ -1801,10 +1920,20 @@ export class EmployeesService {
 
   private normalizeIdentificationInputs(
     identifications: EmployeeIdentificationInputDto[],
+    existing: EmployeeIdentification[] = [],
   ): EmployeeIdentificationInputDto[] {
     const normalized = identifications.map((identification) => ({
       identification_type: identification.identification_type,
-      identification_number: identification.identification_number.trim(),
+      identification_number: this.resolveBulkEmployeeNumber(
+        identification.identification_number,
+        existing
+          .filter(
+            (item) =>
+              !this.isArchivedIdentification(item) &&
+              item.identification_type === identification.identification_type,
+          )
+          .map((item) => item.identification_number),
+      ),
       issued_country:
         this.normalizeOptionalString(identification.issued_country) ??
         undefined,
@@ -1846,6 +1975,7 @@ export class EmployeesService {
   private normalizeBankAccountInputs(
     bankAccounts: EmployeeBankAccountInputDto[],
     employee: Pick<Employee, 'first_name' | 'middle_name' | 'last_name'>,
+    existing: EmployeeBankAccount[] = [],
   ): EmployeeBankAccountInputDto[] {
     const employeeName = this.buildEmployeeDisplayName(employee);
     const normalized = bankAccounts.map((bankAccount) => ({
@@ -1854,7 +1984,12 @@ export class EmployeesService {
       account_name:
         this.normalizeOptionalString(bankAccount.account_name) ??
         (employeeName || undefined),
-      account_number: bankAccount.account_number.trim(),
+      account_number: this.resolveBulkEmployeeNumber(
+        bankAccount.account_number,
+        existing
+          .filter((item) => !this.isArchivedBankAccount(item))
+          .map((item) => item.account_number),
+      ),
       branch_name:
         this.normalizeOptionalString(bankAccount.branch_name) ?? undefined,
       bank_code:
@@ -3170,11 +3305,18 @@ export class EmployeesService {
         : undefined;
     const normalizedIdentifications =
       'identifications' in dto && dto.identifications !== undefined
-        ? this.normalizeIdentificationInputs(dto.identifications)
+        ? this.normalizeIdentificationInputs(
+            dto.identifications,
+            employee.identifications,
+          )
         : undefined;
     const normalizedBankAccounts =
       'bank_accounts' in dto && dto.bank_accounts !== undefined
-        ? this.normalizeBankAccountInputs(dto.bank_accounts, employee)
+        ? this.normalizeBankAccountInputs(
+            dto.bank_accounts,
+            employee,
+            employee.bank_accounts,
+          )
         : undefined;
     const normalizedAcademicQualifications =
       'academic_qualifications' in dto &&
@@ -3768,6 +3910,24 @@ export class EmployeesService {
       },
       manager,
     );
+    await this.securityEventsService.log(
+      {
+        eventType: SecurityEventType.EMPLOYEE_UPDATED,
+        outcome: SecurityEventOutcome.SUCCESS,
+        actor,
+        companyId,
+        targetUserId: membership.user_id,
+        targetCompanyUserId: membership.id,
+        resourceType: 'employee',
+        resourceId: savedEmployee.id,
+        reason: 'Employee profile linked to company login',
+        oldValues: { company_user_id: null },
+        newValues: { company_user_id: membership.id },
+        metadata: { action: 'employee_account_linked' },
+        context,
+      },
+      manager,
+    );
 
     return {
       employeeId: savedEmployee.id,
@@ -3804,7 +3964,11 @@ export class EmployeesService {
       employeeMembership.id,
     );
 
-    const mapped = await this.mapEmployee(employee, true, true);
+    const mapped = await this.mapEmployee(employee, true, true, {
+      bankNumber: true,
+      identificationNumber: true,
+      identificationCopy: true,
+    });
     // Self view: point document links at the self-service download route,
     // not the HR route (which needs employees:read).
     return {
@@ -4612,6 +4776,24 @@ export class EmployeesService {
             [companyId, employeeId],
           )
         : [];
+    const [bankNumber, identificationNumber, identificationCopy] =
+      await Promise.all([
+        this.canViewSensitiveEmployeeRecord(
+          actor,
+          employee,
+          EMPLOYEE_SENSITIVE_PERMISSIONS.bankNumber,
+        ),
+        this.canViewSensitiveEmployeeRecord(
+          actor,
+          employee,
+          EMPLOYEE_SENSITIVE_PERMISSIONS.identificationNumber,
+        ),
+        this.canViewSensitiveEmployeeRecord(
+          actor,
+          employee,
+          EMPLOYEE_SENSITIVE_PERMISSIONS.identificationCopy,
+        ),
+      ]);
     const profile = await this.mapEmployee(
       employee,
       true,
@@ -4620,9 +4802,26 @@ export class EmployeesService {
         employee,
         FAMILY_CONTACT_PERMISSIONS.read,
       ),
+      { bankNumber, identificationNumber, identificationCopy },
     );
     return {
       ...profile,
+      account_actions: employee.company_user
+        ? {
+            can_unlink:
+              await this.hrAccessService.canAccessEmployeeWithPermission(
+                actor,
+                employee,
+                'employees:update',
+              ),
+            can_deactivate:
+              await this.companiesService.canDeactivateCompanyMembership(
+                actor,
+                companyId,
+                employee.company_user.user_id,
+              ),
+          }
+        : null,
       proposed_contract_type: contract
         ? null
         : (employee.proposed_contract_type ??
@@ -5434,8 +5633,17 @@ export class EmployeesService {
               })
             : null;
         if (membership) {
+          await lockCompanyAccess(manager, companyId);
+          const currentMembership = await membershipRepository.findOneByOrFail({
+            id: membership.id,
+            company_id: companyId,
+          });
+          const user = await userRepository.findOne({
+            where: { id: currentMembership.user_id },
+            lock: { mode: 'pessimistic_write' },
+          });
           const memberships = await membershipRepository.find({
-            where: { user_id: membership.user_id },
+            where: { user_id: currentMembership.user_id },
           });
           if (memberships.some((entry) => entry.id !== membership.id)) {
             throw new ConflictException(
@@ -5443,12 +5651,6 @@ export class EmployeesService {
             );
           }
 
-          const user =
-            matchedUser?.id === membership.user_id
-              ? matchedUser
-              : await userRepository.findOne({
-                  where: { id: membership.user_id },
-                });
           if (user) {
             if (
               removedEmail &&
@@ -5463,12 +5665,37 @@ export class EmployeesService {
               identityReleased = true;
             }
             if (identityReleased) {
+              assertCompanyAccessEditor(actor, companyId, membership.user_id);
+              if (currentMembership.status === 'active') {
+                await this.companiesService.removeUserFromCompany(
+                  companyId,
+                  membership.user_id,
+                  actor,
+                  resolveAuditContext(),
+                  manager,
+                );
+              }
+              const previousStatus = user.status;
               user.status = 'inactive';
               user.auth_token_version = (user.auth_token_version ?? 0) + 1;
               user.auth_token_invalid_before = new Date();
-              membership.status = 'inactive';
               await userRepository.save(user);
-              await membershipRepository.save(membership);
+              await this.securityEventsService.log(
+                {
+                  eventType: SecurityEventType.USER_STATUS_CHANGED,
+                  outcome: SecurityEventOutcome.SUCCESS,
+                  actor,
+                  companyId,
+                  targetUserId: user.id,
+                  targetCompanyUserId: membership.id,
+                  reason:
+                    'Exited employee login deactivated during contact release',
+                  oldValues: { status: previousStatus },
+                  newValues: { status: user.status },
+                  context: resolveAuditContext(),
+                },
+                manager,
+              );
             }
           }
         }
@@ -5700,6 +5927,16 @@ export class EmployeesService {
   ) {
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+    if (
+      !(await this.canViewSensitiveEmployeeRecord(
+        actor,
+        employee,
+        EMPLOYEE_SENSITIVE_PERMISSIONS.identificationCopy,
+      ))
+    )
+      throw new ForbiddenException(
+        'Permission to download identification copies is required for this employee.',
+      );
     const identification =
       await this.getEmployeeIdentificationRepository().findOneBy({
         id: identificationId,
@@ -5744,6 +5981,7 @@ export class EmployeesService {
     dto: CreateEmployeeIdentificationDto,
     actor: AuthenticatedUser,
   ) {
+    const number = updatedEmployeeNumber(dto.identification_number);
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
@@ -5751,7 +5989,7 @@ export class EmployeesService {
       companyId,
       employee.id,
       dto.identification_type,
-      dto.identification_number,
+      number,
     );
 
     const uploadedCopy = dto.file
@@ -5763,7 +6001,7 @@ export class EmployeesService {
         repository.create({
           employee_id: employee.id,
           identification_type: dto.identification_type,
-          identification_number: dto.identification_number.trim(),
+          identification_number: number,
           issued_country: this.normalizeOptionalString(dto.issued_country),
           issue_date: dto.issue_date ?? null,
           issuing_authority: this.normalizeOptionalString(
@@ -5801,7 +6039,7 @@ export class EmployeesService {
       },
       context: resolveAuditContext(),
     });
-    return this.mapIdentification(identification, companyId);
+    return this.mapIdentificationForActor(identification, employee, actor);
   }
 
   async updateIdentification(
@@ -5862,18 +6100,24 @@ export class EmployeesService {
         (field) => identification[field],
       );
       const previousDocumentUrl = identification.document_url;
+      const nextNumber =
+        dto.identification_number === undefined
+          ? identification.identification_number
+          : updatedEmployeeNumber(
+              dto.identification_number,
+              identification.identification_number,
+            );
       await this.assertIdentifierAvailable(
         companyId,
         employee.id,
         dto.identification_type ?? identification.identification_type,
-        dto.identification_number ?? identification.identification_number,
+        nextNumber,
         manager,
       );
 
       if (dto.identification_type !== undefined)
         identification.identification_type = dto.identification_type;
-      if (dto.identification_number !== undefined)
-        identification.identification_number = dto.identification_number.trim();
+      identification.identification_number = nextNumber;
       if (dto.issued_country !== undefined)
         identification.issued_country = this.normalizeOptionalString(
           dto.issued_country,
@@ -5944,7 +6188,7 @@ export class EmployeesService {
     ) {
       await this.removeIdentificationCopy(previousDocumentUrl);
     }
-    return this.mapIdentification(saved, companyId);
+    return this.mapIdentificationForActor(saved, employee, actor);
   }
 
   async verifyTaxIdentification(
@@ -6006,7 +6250,7 @@ export class EmployeesService {
           'Attach the permit or exemption and record its valid issue and expiry dates before verification.',
         );
       if (identification.is_verified)
-        return this.mapIdentification(identification, companyId);
+        return this.mapIdentificationForActor(identification, employee, actor);
 
       identification.is_verified = true;
       identification.verified_at = new Date();
@@ -6028,7 +6272,7 @@ export class EmployeesService {
         },
         manager,
       );
-      return this.mapIdentification(saved, companyId);
+      return this.mapIdentificationForActor(saved, employee, actor);
     });
   }
 
@@ -6085,6 +6329,7 @@ export class EmployeesService {
     dto: CreateEmployeeBankAccountDto,
     actor: AuthenticatedUser,
   ) {
+    const number = updatedEmployeeNumber(dto.account_number);
     const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
 
@@ -6096,7 +6341,7 @@ export class EmployeesService {
         bank_name: this.normalizeOptionalString(dto.bank_name),
         account_name:
           this.normalizeOptionalString(dto.account_name) ?? employeeName,
-        account_number: dto.account_number.trim(),
+        account_number: number,
         branch_name: this.normalizeOptionalString(dto.branch_name),
         bank_code:
           this.normalizeOptionalString(dto.bank_code)?.toUpperCase() ?? null,
@@ -6130,7 +6375,7 @@ export class EmployeesService {
       context: resolveAuditContext(),
     });
 
-    return this.mapBankAccount(bankAccount);
+    return this.mapBankAccountForActor(bankAccount, employee, actor);
   }
 
   async updateBankAccount(
@@ -6180,15 +6425,11 @@ export class EmployeesService {
         bankAccount.account_name = this.normalizeOptionalString(
           dto.account_name,
         );
-      if (
-        dto.account_number !== undefined &&
-        // The API returns masked numbers; a masked value sent back unchanged
-        // must not overwrite the real account number.
-        !looksMasked(dto.account_number) &&
-        dto.account_number.trim() !== bankAccount.account_number
-      ) {
-        bankAccount.account_number = dto.account_number.trim();
-      }
+      if (dto.account_number !== undefined)
+        bankAccount.account_number = updatedEmployeeNumber(
+          dto.account_number,
+          bankAccount.account_number,
+        );
       if (dto.branch_name !== undefined)
         bankAccount.branch_name = this.normalizeOptionalString(dto.branch_name);
       if (dto.bank_code !== undefined)
@@ -6294,7 +6535,7 @@ export class EmployeesService {
         },
         manager,
       );
-      return this.mapBankAccount(saved);
+      return this.mapBankAccountForActor(saved, employee, actor);
     });
   }
 
@@ -6349,7 +6590,7 @@ export class EmployeesService {
         },
         manager,
       );
-      return this.mapBankAccount(saved);
+      return this.mapBankAccountForActor(saved, employee, actor);
     });
   }
 
@@ -6950,66 +7191,76 @@ export class EmployeesService {
     unlinked_company_user_id: number | null;
     account_deactivated: boolean;
   }> {
-    const employee = await this.findEmployeeByIdOrFail(companyId, employeeId);
-    await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+    return this.dataSource.transaction(async (manager) => {
+      await lockCompanyAccess(manager, companyId);
+      const repository = manager.getRepository(Employee);
+      const lockedEmployee = await repository.findOne({
+        where: { id: employeeId, company_id: companyId },
+        select: { id: true },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!lockedEmployee) throw new NotFoundException('Employee not found');
+      const employee = await this.findEmployeeByIdOrFail(
+        companyId,
+        employeeId,
+        manager,
+      );
+      await this.hrAccessService.assertCanAccessEmployee(actor, employee);
+      const membership = employee.company_user;
+      const companyUserId = employee.company_user_id;
+      if (!membership || companyUserId === null) {
+        return {
+          message: 'Employee does not have a linked user account',
+          unlinked_company_user_id: null,
+          account_deactivated: false,
+        };
+      }
 
-    const membership = employee.company_user;
-    const companyUserId = employee.company_user_id;
-    if (!membership || companyUserId === null) {
-      return {
-        message: 'Employee does not have a linked user account',
-        unlinked_company_user_id: null,
-        account_deactivated: false,
-      };
-    }
-
-    employee.company_user_id = null;
-    employee.company_user = null;
-    await this.employeeRepository.save(employee);
-
-    let accountDeactivated = membership.status !== 'active';
-    if (deactivateAccount && !accountDeactivated) {
-      try {
+      if (deactivateAccount) {
         await this.companiesService.removeUserFromCompany(
           companyId,
           membership.user_id,
           actor,
           context,
+          manager,
         );
-        accountDeactivated = true;
-      } catch (error) {
-        employee.company_user_id = companyUserId;
-        employee.company_user = membership;
-        await this.employeeRepository.save(employee);
-        throw error;
       }
-    }
+      employee.company_user_id = null;
+      employee.company_user = null;
+      await repository.save(employee);
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.EMPLOYEE_UPDATED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          targetUserId: membership.user_id,
+          targetCompanyUserId: companyUserId,
+          resourceType: 'employee',
+          resourceId: employee.id,
+          reason: deactivateAccount
+            ? 'Employee login deactivated and unlinked'
+            : 'Employee login unlinked',
+          oldValues: { company_user_id: companyUserId },
+          newValues: { company_user_id: null },
+          context,
+          metadata: {
+            action: deactivateAccount
+              ? 'employee_account_unlinked_and_deactivated'
+              : 'employee_account_unlinked',
+          },
+        },
+        manager,
+      );
 
-    await this.securityEventsService.logBestEffort({
-      eventType: SecurityEventType.EMPLOYEE_UPDATED,
-      outcome: SecurityEventOutcome.SUCCESS,
-      actor,
-      companyId,
-      targetUserId: membership.user_id,
-      targetCompanyUserId: companyUserId,
-      resourceType: 'employee',
-      resourceId: employee.id,
-      oldValues: { company_user_id: companyUserId },
-      newValues: { company_user_id: null },
-      context,
-      metadata: {
-        action: deactivateAccount
-          ? 'employee_account_unlinked_and_deactivated'
-          : 'employee_account_unlinked',
-      },
+      return {
+        message: deactivateAccount
+          ? 'Linked account access removed successfully'
+          : 'User account unlinked from employee successfully',
+        unlinked_company_user_id: companyUserId,
+        account_deactivated:
+          deactivateAccount || membership.status !== 'active',
+      };
     });
-
-    return {
-      message: deactivateAccount
-        ? 'Linked account access removed successfully'
-        : 'User account unlinked from employee successfully',
-      unlinked_company_user_id: companyUserId,
-      account_deactivated: accountDeactivated,
-    };
   }
 }

@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { ISendMailOptions } from '@nestjs-modules/mailer';
 import addressParser from 'nodemailer/lib/addressparser';
+import { APP_NAME } from '../../config/app-brand';
 
 type ParsedAddress = {
   address: string;
@@ -132,7 +133,7 @@ export function resolveMailRecipientSafetyConfig(
   return {
     environment,
     rawEnvironment,
-    appName: config.appName?.trim() || 'Your App',
+    appName: config.appName?.trim() || APP_NAME,
     overrideEnabled: config.overrideEnabled,
     testTo: parsedTestTo.valid,
     testCc: parsedTestCc.valid,
@@ -151,7 +152,7 @@ export function resolveMailRecipientSafetyConfigFromConfigService(
   return resolveMailRecipientSafetyConfig({
     appEnv: configService.get<string>('APP_ENV'),
     nodeEnv: configService.get<string>('NODE_ENV'),
-    appName: configService.get<string>('APP_NAME'),
+    appName: APP_NAME,
     overrideEnabled:
       configService.get<boolean>('MAIL_OVERRIDE_ENABLED') === true,
     testTo: configService.get<string>('MAIL_TEST_TO'),
@@ -171,7 +172,7 @@ export function resolveMailRecipientSafetyConfigFromEnv(
   return resolveMailRecipientSafetyConfig({
     appEnv: env.APP_ENV,
     nodeEnv: env.NODE_ENV,
-    appName: env.APP_NAME,
+    appName: APP_NAME,
     overrideEnabled:
       env.MAIL_OVERRIDE_ENABLED === 'true' || env.MAIL_OVERRIDE_ENABLED === '1',
     testTo: env.MAIL_TEST_TO,

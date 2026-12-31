@@ -19,7 +19,7 @@ import {
  * remittances, journals) is dropped. Back up the database first; to go back,
  * restore that backup.
  */
-const LEGACY_TABLES = [
+export const LEGACY_PAYROLL_TABLES = [
   'payroll_variance_results',
   'payroll_result_adjustments',
   'employee_payroll_line_items',
@@ -156,7 +156,7 @@ export class ReplacePayrollWithConfigurationSetup1798660000000 implements Migrat
       WHERE "status" IN ('OPEN', 'RESERVED', 'LOCKED', 'SHORTFALL')
     `);
 
-    for (const table of LEGACY_TABLES)
+    for (const table of LEGACY_PAYROLL_TABLES)
       await queryRunner.query(`DROP TABLE IF EXISTS "${table}" CASCADE`);
     for (const type of LEGACY_ENUM_TYPES)
       await queryRunner.query(`DROP TYPE IF EXISTS "${type}"`);

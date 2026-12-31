@@ -68,6 +68,51 @@ export const STATUTORY_SEEDS: StatutorySeed[] = [
     ],
   },
   {
+    code: 'PAYE_SECONDARY',
+    name: 'PAYE – Secondary employment',
+    schemeType: StatutorySchemeTypeEnum.INCOME_TAX,
+    employeeComponentCode: 'PAYE',
+    employerComponentCode: null,
+    calculationMethod: StatutoryCalculationMethodEnum.PROGRESSIVE,
+    calculationBase: StatutoryCalculationBaseEnum.TAXABLE_INCOME,
+    employeeRate: null,
+    employerRate: null,
+    applicability: StatutoryApplicabilityEnum.ALL_EMPLOYEES,
+    eligibilityRules: {
+      tax_residency_codes: ['RESIDENT'],
+      employment_tax_categories: ['SECONDARY_EMPLOYMENT'],
+    },
+    deductBeforePaye: false,
+    membershipNumberRequired: false,
+    legalReference:
+      'Income Tax Act Cap. 332 – secondary employment withheld at 30%',
+    // Flat rate: one band from zero with no upper limit.
+    bands: [['0', null, '0', '30']],
+  },
+  {
+    code: 'PAYE_NONRES',
+    name: 'PAYE – Non-resident employees',
+    schemeType: StatutorySchemeTypeEnum.INCOME_TAX,
+    employeeComponentCode: 'PAYE',
+    employerComponentCode: null,
+    calculationMethod: StatutoryCalculationMethodEnum.PROGRESSIVE,
+    calculationBase: StatutoryCalculationBaseEnum.TAXABLE_INCOME,
+    employeeRate: null,
+    employerRate: null,
+    applicability: StatutoryApplicabilityEnum.ALL_EMPLOYEES,
+    // Confirm with the tax adviser whether a non-resident's secondary
+    // employment is 15% or the 30% secondary rate before approval.
+    eligibilityRules: {
+      tax_residency_codes: ['NON_RESIDENT'],
+      employment_tax_categories: ['PRIMARY_EMPLOYMENT', 'SECONDARY_EMPLOYMENT'],
+    },
+    deductBeforePaye: false,
+    membershipNumberRequired: false,
+    legalReference:
+      'Income Tax Act Cap. 332 – employment income of a non-resident employee of a resident employer, 15% final withholding',
+    bands: [['0', null, '0', '15']],
+  },
+  {
     code: 'NSSF',
     name: 'National Social Security Fund',
     schemeType: StatutorySchemeTypeEnum.PENSION,

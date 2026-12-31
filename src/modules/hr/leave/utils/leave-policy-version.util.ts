@@ -45,6 +45,7 @@ export const VERSIONED_POLICY_FIELDS = [
   'min_service_months',
   'allow_during_probation',
   'allow_negative_balance',
+  'day_counting_method',
   'weekly_off_treatment',
   'holiday_treatment',
   'allow_half_day',
@@ -65,6 +66,7 @@ export const VERSIONED_POLICY_FIELDS = [
   'leave_year_start_month',
   'leave_year_start_day',
   'rollover_execution_mode',
+  'status',
 ] as const;
 
 /** Per-leave-type fields compared and copied between versions. */
@@ -106,16 +108,20 @@ export type PolicyFieldChange = {
   after: unknown;
 };
 
-function normalize(value: unknown): unknown {
+function normalize(field: string, value: unknown): unknown {
   if (value === undefined || value === '') return null;
-  if (typeof value === 'string' && /^-?\d+(\.\d+)?$/.test(value)) {
+  if (
+    /_(days|rate|divisor|percentage)$/.test(field) &&
+    typeof value === 'string' &&
+    /^-?\d+(\.\d+)?$/.test(value)
+  ) {
     return Number(value);
   }
   return value;
 }
 
-function same(a: unknown, b: unknown): boolean {
-  return JSON.stringify(normalize(a)) === JSON.stringify(normalize(b));
+function same(field: string, a: unknown, b: unknown): boolean {
+  return normalize(field, a) === normalize(field, b);
 }
 
 /**
@@ -131,11 +137,11 @@ export function comparePolicyVersions(
     [a, b] as const;
   const [left, right] = record(before, after);
   for (const field of VERSIONED_POLICY_FIELDS) {
-    if (!same(left[field], right[field])) {
+    if (!same(field, left[field], right[field])) {
       changes.push({
         field,
-        before: normalize(left[field]),
-        after: normalize(right[field]),
+        before: normalize(field, left[field]),
+        after: normalize(field, right[field]),
       });
     }
   }
@@ -150,21 +156,30 @@ export function comparePolicyVersions(
       changes.push({
         field: oldRow ? 'leave_type_removed' : 'leave_type_added',
         leave_type_id: typeId,
-        before: oldRow ? normalize(oldRow.annual_quota_days) : null,
-        after: newRow ? normalize(newRow.annual_quota_days) : null,
+        before: oldRow ? policyTypeValues(oldRow) : null,
+        after: newRow ? policyTypeValues(newRow) : null,
       });
       continue;
     }
     for (const field of VERSIONED_POLICY_TYPE_FIELDS) {
-      if (!same(oldRow[field], newRow[field])) {
+      if (!same(field, oldRow[field], newRow[field])) {
         changes.push({
           field,
           leave_type_id: typeId,
-          before: normalize(oldRow[field]),
-          after: normalize(newRow[field]),
+          before: normalize(field, oldRow[field]),
+          after: normalize(field, newRow[field]),
         });
       }
     }
   }
   return changes;
+}
+
+function policyTypeValues(row: Record<string, unknown>) {
+  return Object.fromEntries(
+    VERSIONED_POLICY_TYPE_FIELDS.map((field) => [
+      field,
+      normalize(field, row[field]),
+    ]),
+  );
 }

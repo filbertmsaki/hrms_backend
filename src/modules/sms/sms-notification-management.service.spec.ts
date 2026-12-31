@@ -110,13 +110,9 @@ describe('SmsNotificationManagementService', () => {
       }),
     };
     configService = {
-      get: jest.fn((key: string, defaultValue?: string) => {
-        if (key === 'APP_NAME') {
-          return 'HRMS';
-        }
-
-        return defaultValue ?? null;
-      }),
+      get: jest.fn(
+        (_key: string, defaultValue?: string) => defaultValue ?? null,
+      ),
     };
     securityEventsService = {
       logBestEffort: jest.fn(),

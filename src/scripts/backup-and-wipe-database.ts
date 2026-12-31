@@ -1,8 +1,14 @@
 import * as dotenv from 'dotenv';
 import { spawn } from 'child_process';
-import { mkdir, writeFile } from 'fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, open, realpath, rename, unlink, writeFile } from 'fs/promises';
 import * as path from 'path';
 import { AppDataSource } from '../database/data-source';
+import {
+  backupFilePrefix,
+  backupIntegrity,
+  databaseBackupDirectory,
+} from './database-backup-integrity';
 
 dotenv.config();
 
@@ -85,10 +91,6 @@ function formatTimestamp(date: Date): string {
   return `${year}${month}${day}-${hours}${minutes}${seconds}`;
 }
 
-function sanitizeFileSegment(value: string): string {
-  return value.replace(/[^A-Za-z0-9._-]+/g, '-');
-}
-
 function getDatabaseName(): string {
   return process.env.DB_NAME?.trim() || 'hrms_db';
 }
@@ -105,18 +107,16 @@ function getBackupFormat(): 'plain' | 'custom' {
 
 function buildBackupPlan(): BackupPlan {
   const database = getDatabaseName();
-  const backupDir = path.resolve(
-    process.cwd(),
-    process.env.DB_BACKUP_DIR?.trim() || 'backups/database',
-  );
   const format = getBackupFormat();
   const extension = format === 'plain' ? 'sql' : 'dump';
-  const fileName = `${sanitizeFileSegment(database)}-${formatTimestamp(new Date())}.${extension}`;
+  const now = new Date();
+  const milliseconds = String(now.getMilliseconds()).padStart(3, '0');
+  const fileName = `${backupFilePrefix(database)}${formatTimestamp(now)}-${milliseconds}-${randomUUID()}.${extension}`;
 
   return {
     command: process.env.DB_BACKUP_COMMAND?.trim() || 'pg_dump',
     format,
-    filePath: path.join(backupDir, fileName),
+    filePath: path.join(databaseBackupDirectory(), fileName),
     database,
   };
 }
@@ -169,9 +169,10 @@ async function runProcess(
   });
 }
 
-async function createBackup(plan: BackupPlan): Promise<void> {
-  await mkdir(path.dirname(plan.filePath), { recursive: true });
-
+async function createBackup(
+  plan: BackupPlan,
+  destination: string,
+): Promise<void> {
   const args = [
     '--host',
     process.env.DB_HOST?.trim() || 'localhost',
@@ -182,7 +183,7 @@ async function createBackup(plan: BackupPlan): Promise<void> {
     '--dbname',
     plan.database,
     '--file',
-    plan.filePath,
+    destination,
     '--format',
     plan.format === 'plain' ? 'plain' : 'custom',
     '--no-owner',
@@ -247,8 +248,9 @@ async function writeMetadataFile(
   details: Record<string, unknown>,
 ): Promise<void> {
   const metadataPath = `${plan.filePath}.json`;
+  const pending = `${metadataPath}.partial`;
   await writeFile(
-    metadataPath,
+    pending,
     JSON.stringify(
       {
         generatedAt: new Date().toISOString(),
@@ -261,8 +263,9 @@ async function writeMetadataFile(
       null,
       2,
     ),
-    'utf8',
+    { encoding: 'utf8', mode: 0o600, flag: 'wx' },
   );
+  await rename(pending, metadataPath);
 }
 
 async function wipeTables(tables: UserTable[]): Promise<void> {
@@ -322,13 +325,46 @@ async function main() {
     return;
   }
 
-  await createBackup(plan);
-  await writeMetadataFile(plan, {
-    operation: options.backupOnly ? 'backup-only' : 'backup-and-wipe',
-    status: options.backupOnly
-      ? 'backup-complete'
-      : 'backup-complete-pending-wipe',
-  });
+  const directory = path.dirname(plan.filePath);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const releases = process.env.DB_BACKUP_RELEASES_DIR?.trim();
+  if (releases) {
+    const relative = path.relative(
+      await realpath(releases),
+      await realpath(directory),
+    );
+    if (
+      relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative)
+    )
+      throw new Error(
+        'Database backups must be kept outside the release retention directory.',
+      );
+  }
+  const partial = `${plan.filePath}.partial`;
+  const file = await open(partial, 'wx', 0o600);
+  await file.close();
+  let integrity: Awaited<ReturnType<typeof backupIntegrity>>;
+  try {
+    await createBackup(plan, partial);
+    integrity = await backupIntegrity(partial);
+    await writeMetadataFile(plan, {
+      operation: options.backupOnly ? 'backup-only' : 'backup-and-wipe',
+      status: options.backupOnly
+        ? 'backup-complete'
+        : 'backup-complete-pending-wipe',
+      integrity,
+    });
+    await rename(partial, plan.filePath);
+  } catch (error) {
+    await Promise.allSettled(
+      [partial, `${plan.filePath}.json.partial`, `${plan.filePath}.json`].map(
+        (fileName) => unlink(fileName),
+      ),
+    );
+    throw error;
+  }
 
   if (options.backupOnly) {
     console.log(`[db:wipe] Backup completed successfully: "${plan.filePath}"`);
@@ -349,6 +385,7 @@ async function main() {
     await writeMetadataFile(plan, {
       operation: 'backup-and-wipe',
       status: 'completed',
+      integrity,
       wipedTables: summary.tableCount,
       schemaBreakdown: summary.schemas,
     });

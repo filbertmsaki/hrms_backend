@@ -4,6 +4,7 @@ import { ReportExecution } from '../entities/report-execution.entity';
 import { ReportSchedule } from '../entities/report-schedule.entity';
 import { ReportTemplate } from '../entities/report-template.entity';
 import { ReportScheduleTypeEnum } from '../enums/report-schedule-type.enum';
+import { ReportAccessService } from './report-access.service';
 import { ReportScheduleDispatcherService } from './report-schedule-dispatcher.service';
 
 describe('ReportScheduleDispatcherService', () => {
@@ -19,6 +20,7 @@ describe('ReportScheduleDispatcherService', () => {
     create: jest.Mock;
   };
   let advisoryLockService: { runWithLock: jest.Mock };
+  let reportAccess: { findAuthorizedMemberId: jest.Mock };
 
   beforeEach(() => {
     scheduleRepository = {
@@ -40,11 +42,14 @@ describe('ReportScheduleDispatcherService', () => {
       ),
     };
 
+    reportAccess = { findAuthorizedMemberId: jest.fn().mockResolvedValue(77) };
+
     service = new ReportScheduleDispatcherService(
       scheduleRepository as unknown as Repository<ReportSchedule>,
       templateRepository as unknown as Repository<ReportTemplate>,
       executionRepository as unknown as Repository<ReportExecution>,
       advisoryLockService as unknown as PostgresAdvisoryLockService,
+      reportAccess as unknown as ReportAccessService,
     );
   });
 
@@ -92,6 +97,41 @@ describe('ReportScheduleDispatcherService', () => {
     expect(executionRepository.save).not.toHaveBeenCalled();
     expect(schedule.nextRunAt?.toISOString()).toBe('2999-01-01T06:00:00.000Z');
   });
+
+  it.each([
+    ['MORNING_ATTENDANCE', null, 77],
+    ['END_OF_DAY_ATTENDANCE', null, 77],
+    ['MORNING_ATTENDANCE', 12, 12],
+    ['EMPLOYEE_DIRECTORY', null, null],
+  ])(
+    'runs %s with owner %s as member %s',
+    async (reportCode, ownerId, expected) => {
+      scheduleRepository.find.mockResolvedValue([
+        {
+          id: 3,
+          companyId: 4,
+          templateId: 10,
+          scheduleType: ReportScheduleTypeEnum.DAILY,
+          nextRunAt: new Date('2026-08-19T06:00:00Z'),
+          createdByCompanyUserId: ownerId,
+          updatedByCompanyUserId: null,
+        },
+      ]);
+      templateRepository.findOne.mockResolvedValue({
+        id: 10,
+        companyId: 4,
+        isActive: true,
+        reportDefinition: { reportCode },
+      });
+      executionRepository.findOne.mockResolvedValue(null);
+
+      await service.dispatch();
+
+      expect(executionRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({ triggeredByCompanyUserId: expected }),
+      );
+    },
+  );
 
   it('creates exactly one PENDING execution per scheduled occurrence', async () => {
     const schedule: Partial<ReportSchedule> = {

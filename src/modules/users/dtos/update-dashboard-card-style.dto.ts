@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsIn, IsNotEmpty, IsString } from 'class-validator';
+import { IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator';
 
 export class UpdateDashboardCardStyleDto {
   @ApiProperty({
@@ -49,4 +49,23 @@ export class UpdateDashboardCardStyleDto {
   @IsNotEmpty()
   @IsIn(['none', 'orbit', 'waves', 'confetti', 'arches', 'sprigs'])
   artwork: string;
+
+  @ApiProperty({ enum: ['classic', 'split', 'minimal'], required: false })
+  @IsOptional()
+  @IsIn(['classic', 'split', 'minimal'])
+  layout?: 'classic' | 'split' | 'minimal';
+
+  @ApiProperty({
+    enum: ['reference', 'aurora', 'geometric', 'glow', 'lavender', 'original'],
+    required: false,
+  })
+  @IsOptional()
+  @IsIn(['reference', 'aurora', 'geometric', 'glow', 'lavender', 'original'])
+  background?:
+    | 'reference'
+    | 'aurora'
+    | 'geometric'
+    | 'glow'
+    | 'lavender'
+    | 'original';
 }

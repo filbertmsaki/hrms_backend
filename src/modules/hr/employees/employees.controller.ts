@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Headers,
   Param,
   ParseIntPipe,
@@ -67,7 +68,14 @@ import { EmployeeImportConfirmDto } from './import/dto/employee-import-confirm.d
 import { EmployeeImportHistoryQueryDto } from './import/dto/employee-import-history-query.dto';
 import { EmployeeImportPreviewRequestDto } from './import/dto/employee-import-preview-request.dto';
 import { EmployeeAssignmentService } from './employee-assignment.service';
+import {
+  EditEmployeeAccountRolesDto,
+  EditEmployeePermissionBlockDto,
+  EmployeeAccountAccessService,
+  QueryEmployeeAccessHistoryDto,
+} from './employee-account-access.service';
 import { EmployeeImportService } from './import/employee-import.service';
+import { EmployeeImportSignInSheetService } from './import/employee-import-sign-in-sheet.service';
 import { EmployeePermanentDeletionService } from './employee-permanent-deletion.service';
 import { EmployeesService } from './employees.service';
 import {
@@ -96,8 +104,10 @@ import {
 export class EmployeesController {
   constructor(
     private readonly employeesService: EmployeesService,
+    private readonly employeeAccountAccess: EmployeeAccountAccessService,
     private readonly employeeAssignmentService: EmployeeAssignmentService,
     private readonly employeeImportService: EmployeeImportService,
+    private readonly employeeImportSignInSheetService: EmployeeImportSignInSheetService,
     private readonly permanentDeletionService: EmployeePermanentDeletionService,
     private readonly classificationReport: EmploymentClassificationReportService,
   ) {}
@@ -285,23 +295,33 @@ export class EmployeesController {
   }
 
   @Get('import/:batchId/preview')
+  @Header('Cache-Control', 'private, no-store')
   @UseGuards(PermissionsGuard)
   @Permissions('employee_import:read-history')
   getImportPreview(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('batchId') batchId: string,
   ) {
-    return this.employeeImportService.getPreview(req.user.companyId!, batchId);
+    return this.employeeImportService.getPreview(
+      req.user.companyId!,
+      batchId,
+      req.user,
+    );
   }
 
   @Get('import/:batchId/result')
+  @Header('Cache-Control', 'private, no-store')
   @UseGuards(PermissionsGuard)
   @Permissions('employee_import:download-result')
   getImportResult(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('batchId') batchId: string,
   ) {
-    return this.employeeImportService.getResult(req.user.companyId!, batchId);
+    return this.employeeImportService.getResult(
+      req.user.companyId!,
+      batchId,
+      req.user,
+    );
   }
 
   @Get('import/:batchId/errors/download')
@@ -315,6 +335,7 @@ export class EmployeesController {
     const result = await this.employeeImportService.downloadResult(
       req.user.companyId!,
       batchId,
+      req.user,
     );
 
     res.setHeader(
@@ -325,7 +346,58 @@ export class EmployeesController {
       'Content-Disposition',
       `attachment; filename=${result.fileName}`,
     );
+    res.setHeader('Cache-Control', 'private, no-store');
     res.send(result.buffer);
+  }
+
+  @Get('import/:batchId/sign-in-sheet')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employee_import:execute')
+  @ApiOperationSummary(
+    'Sign-in sheet status of an employee import',
+    'How many employees of the batch would get a temporary password, and when sheets were issued before. No passwords are returned.',
+  )
+  getImportSignInSheetStatus(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('batchId') batchId: string,
+  ) {
+    return this.employeeImportSignInSheetService.getStatus(
+      req.user.companyId!,
+      batchId,
+      req.user,
+    );
+  }
+
+  @Post('import/:batchId/sign-in-sheet')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employee_import:execute')
+  @ApiOperationSummary(
+    'Download the sign-in sheet of an employee import',
+    'Gives every employee of the batch who has not signed in yet a new temporary password and returns them in an Excel workbook. Earlier sheets stop working for those employees.',
+  )
+  async downloadImportSignInSheet(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @CurrentAuditContext() context: AuditRequestContext,
+    @Param('batchId') batchId: string,
+    @Res() res: Response,
+  ) {
+    const sheet = await this.employeeImportSignInSheetService.issue(
+      req.user.companyId!,
+      batchId,
+      req.user,
+      context,
+    );
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename=${sheet.fileName}`,
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(sheet.buffer);
   }
 
   @Get('me')
@@ -764,6 +836,58 @@ export class EmployeesController {
     };
   }
 
+  @Get(':id/account-access')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:read', 'company_users:read')
+  async getAccountAccess(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return { account: await this.employeeAccountAccess.summary(req.user, id) };
+  }
+
+  @Patch(':id/account-access/roles')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:read', 'company_users:read', 'company_users:update')
+  editAccountRoles(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: EditEmployeeAccountRolesDto,
+    @CurrentAuditContext() context: AuditRequestContext,
+  ) {
+    return this.employeeAccountAccess.editRoles(req.user, id, dto, context);
+  }
+
+  @Get(':id/account-access/history')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:read', 'company_users:read', 'security_events:read')
+  getAccountAccessHistory(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Query() pagination: QueryEmployeeAccessHistoryDto,
+  ) {
+    return this.employeeAccountAccess.history(req.user, id, pagination);
+  }
+
+  @Patch(':id/account-access/permissions/:permissionId/block')
+  @UseGuards(PermissionsGuard)
+  @Permissions('employees:read', 'company_users:read', 'company_users:update')
+  editAccountPermissionBlock(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Param('id', ParseIntPipe) id: number,
+    @Param('permissionId', ParseIntPipe) permissionId: number,
+    @Body() dto: EditEmployeePermissionBlockDto,
+    @CurrentAuditContext() context: AuditRequestContext,
+  ) {
+    return this.employeeAccountAccess.editBlock(
+      req.user,
+      id,
+      permissionId,
+      dto,
+      context,
+    );
+  }
+
   @Patch(':id')
   @UseGuards(PermissionsGuard)
   @Permissions('employees:update')
@@ -889,7 +1013,7 @@ export class EmployeesController {
 
   @Delete(':id/company-user/account')
   @UseGuards(PermissionsGuard)
-  @Permissions('users:delete')
+  @Permissions('company_users:update')
   @ApiOperationSummary(
     'Remove an employee linked account',
     'Detaches the login from an employee and deactivates that company membership while retaining audit history.',

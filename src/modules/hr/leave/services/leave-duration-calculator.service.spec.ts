@@ -1,6 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import { LeaveDurationTypeEnum } from '../enums/leave-duration-type.enum';
 import { LeaveDayTreatmentEnum } from '../enums/leave-day-treatment.enum';
+import { LeaveDayCountingMethod } from '../enums/leave-day-counting-method.enum';
+import { AttendanceHolidayTypeEnum } from '../../attendance/holidays/enums/attendance-holiday-type.enum';
 import { LeaveDurationCalculatorService } from './leave-duration-calculator.service';
 
 describe('LeaveDurationCalculatorService', () => {
@@ -127,6 +129,43 @@ describe('LeaveDurationCalculatorService', () => {
         policy: { allow_half_day: false } as never,
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('applies the counting method to partial leave on a public holiday', async () => {
+    holidayRepository.find.mockResolvedValue([
+      {
+        date: '2026-10-12',
+        type: AttendanceHolidayTypeEnum.PUBLIC,
+        countsAsWorkingDay: true,
+      },
+    ]);
+    const policy = {
+      allow_half_day: true,
+      day_counting_method: LeaveDayCountingMethod.WORKING_DAYS,
+    };
+    const input = {
+      companyId: 1,
+      employee,
+      policy: policy as never,
+      durationType: LeaveDurationTypeEnum.HALF_DAY,
+      startDate: '2026-10-12',
+      endDate: '2026-10-12',
+    };
+    await expect(service.calculate(input)).resolves.toMatchObject({
+      totalDays: 0,
+      snapshot: {
+        excluded_dates: [{ date: input.startDate, reason: 'holiday' }],
+      },
+    });
+    await expect(
+      service.calculate({
+        ...input,
+        policy: {
+          ...policy,
+          day_counting_method: LeaveDayCountingMethod.CALENDAR_DAYS,
+        } as never,
+      }),
+    ).resolves.toMatchObject({ totalDays: 0.5 });
   });
 
   it('records requested minutes and workday basis in short-leave snapshots', async () => {

@@ -22,6 +22,7 @@ import {
 } from './dtos/refresh-attendance-daily-summaries.dto';
 import { AttendanceProcessingService } from './attendance-processing.service';
 import { AttendanceDailySummaryService } from './attendance-daily-summary.service';
+import { attendanceCleanupBoundary } from './attendance-cleanup-boundary';
 import { normalizeDateInput } from '../../shared/hr.utils';
 import { HikvisionAttendanceSyncService } from '../../../hikvision/hikvision-attendance-sync.service';
 
@@ -70,11 +71,7 @@ export class AttendanceRecalculationService {
     companyId: number,
     scheduledDate?: string,
   ): Promise<number> {
-    // The columns are timestamps without time zone, stored in the database
-    // session's time zone. Convert Dar es Salaam midnight to that same zone.
-    const cutoff = scheduledDate
-      ? `((CAST(:scheduledDate AS date)::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam') AT TIME ZONE current_setting('TimeZone'))`
-      : `((date_trunc('day', now() AT TIME ZONE 'Africa/Dar_es_Salaam') AT TIME ZONE 'Africa/Dar_es_Salaam') AT TIME ZONE current_setting('TimeZone'))`;
+    const cutoff = attendanceCleanupBoundary(scheduledDate);
     const result = await this.jobRepository
       .createQueryBuilder()
       .delete()
@@ -84,10 +81,10 @@ export class AttendanceRecalculationService {
       })
       .andWhere('company_id = :companyId', { companyId })
       .andWhere(
-        `created_at < ${cutoff}`,
-        scheduledDate ? { scheduledDate } : {},
+        "EXISTS (SELECT 1 FROM companies WHERE id = :companyId AND status = 'active')",
       )
-      .andWhere(`processed_at < ${cutoff}`)
+      .andWhere(`created_at < ${cutoff.timestamp}`, cutoff.parameters)
+      .andWhere(`processed_at < ${cutoff.timestamp}`)
       .execute();
     return result.affected ?? 0;
   }
@@ -162,7 +159,9 @@ export class AttendanceRecalculationService {
   }
 
   private async executeClaimedJob(jobId: number) {
-    const previous = await this.jobRepository.findOne({ where: { id: jobId } });
+    const previous = await this.jobRepository.findOne({
+      where: { id: jobId, company: { status: 'active' } },
+    });
     if (!previous) throw new BadRequestException('Recalculation job not found');
     if (previous.status === AttendanceProcessingJobStatusEnum.PROCESSING) {
       if (
@@ -301,6 +300,7 @@ export class AttendanceRecalculationService {
     scope?: { companyId: number; employeeIds: number[] | null },
   ) {
     const allowedEmployees = {
+      company: { status: 'active' },
       ...(scope && { companyId: scope.companyId }),
       ...(scope?.employeeIds && { employeeId: In(scope.employeeIds) }),
     };

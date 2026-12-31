@@ -167,7 +167,11 @@ export class RecruitmentService {
       throw new BadRequestException(
         'Active position and linked manager are required',
       );
-    if (actor.employeeId !== manager.id && !this.canManage(actor))
+    if (
+      !this.canManage(actor) &&
+      (actor.employeeId !== manager.id ||
+        !actor.permissions.includes('recruitment:request'))
+    )
       throw new ForbiddenException('Only the manager or HR may request hiring');
     if (!position.branch_id || !position.department_id)
       throw new BadRequestException(

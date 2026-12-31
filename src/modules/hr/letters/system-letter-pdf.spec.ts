@@ -41,6 +41,29 @@ const company = {
 const samples: Record<string, Buffer> = {};
 
 describe('System letters on the shared letter layout', () => {
+  it('prints the issuing company’s legal name, registered address and registration number', async () => {
+    const pdf = await renderSystemLetterPdf({
+      company: {
+        name: 'East office',
+        metadata: {
+          legal: {
+            legal_name: 'East Services Limited',
+            address: '14 East Road',
+            registration_number: 'E-110',
+          },
+        },
+      },
+      referenceNo: 'EAST-1',
+      letterTypeLabel: 'Test',
+      recipient: { name: 'Amina' },
+      subject: 'Issuer check',
+      body: 'Body text.',
+    });
+    const text = pdfText(pdf);
+    expect(text).toContain('EAST SERVICES LIMITED');
+    expect(text).toContain('14 East Road');
+    expect(text).toContain('Registration No. E-110');
+  });
   it('prints as final: no draft marks, standard footer', async () => {
     const pdf = await renderSystemLetterPdf({
       company,

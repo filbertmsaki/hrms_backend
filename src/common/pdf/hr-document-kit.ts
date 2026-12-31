@@ -12,6 +12,10 @@
  */
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
+import {
+  companyIssuer,
+  embeddedDocumentLogo,
+} from '../../modules/companies/company-issuer';
 
 /** Monochrome design tokens for office printing (same as the leave PDF). */
 export const HR_DOC_TOKENS = {
@@ -82,22 +86,16 @@ export function brandingFromCompanyMetadata(
   logoUrl: string | null;
   timezone: string | null;
 } {
-  const meta = metadata ?? {};
-  const pick = (...keys: string[]) => {
-    for (const key of keys) {
-      const value = meta[key];
-      if (typeof value === 'string' && value.trim()) return value.trim();
-    }
-    return null;
-  };
+  const issuer = companyIssuer(companyName, metadata);
   return {
-    companyName,
-    address: pick('address', 'company_address'),
-    phone: pick('phone', 'company_phone'),
-    email: pick('email', 'company_email'),
-    website: pick('website'),
-    logoUrl: pick('logo_url'),
-    timezone: pick('timezone'),
+    companyName: issuer.legalName,
+    address: issuer.address,
+    phone: issuer.phone,
+    email: issuer.email,
+    website: issuer.website,
+    logoUrl: issuer.logoUrl,
+    timezone: issuer.timezone,
+    identifiers: issuer.identifiers,
   };
 }
 
@@ -118,7 +116,9 @@ export async function loadHrDocLogo(
   url: string | null | undefined,
   read: ((url: string) => Promise<Buffer | null>) | null | undefined,
 ): Promise<Buffer | null> {
-  if (!url || !read) return null;
+  if (!url) return null;
+  if (url.startsWith('data:')) return embeddedDocumentLogo(url);
+  if (!read) return null;
   const hit = logoCache.get(url);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.data;
   let data: Buffer | null = null;

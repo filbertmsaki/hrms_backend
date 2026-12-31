@@ -1,3 +1,4 @@
+import { permissionNotBlockedSql } from '../../../../common/utils/permission.util';
 import { resolveReportingManager } from '../../shared/reporting-manager';
 import {
   BadRequestException,
@@ -294,12 +295,14 @@ export class EmployeeFinancePermissionDirectoryService {
         FROM "company_users" membership
         WHERE membership."company_id" = $1
           AND membership."status" = 'active'
+          AND ${permissionNotBlockedSql('membership.id', '$2')}
           AND (
             EXISTS (
               SELECT 1 FROM "company_user_permissions" direct_grant
               JOIN "permissions" permission ON permission."id" = direct_grant."permission_id"
               WHERE direct_grant."company_user_id" = membership."id"
                 AND permission."name" = $2
+                AND ${activeRoleAssignmentSql('direct_grant')}
             )
             OR EXISTS (
               SELECT 1 FROM "company_user_roles" assignment
@@ -325,8 +328,10 @@ export class EmployeeFinancePermissionDirectoryService {
         SELECT permission."name"
         FROM "company_users" membership
         JOIN "company_user_permissions" direct_grant ON direct_grant."company_user_id" = membership."id"
+          AND ${activeRoleAssignmentSql('direct_grant')}
         JOIN "permissions" permission ON permission."id" = direct_grant."permission_id"
         WHERE membership."id" = $2 AND membership."company_id" = $1 AND membership."status" = 'active'
+          AND ${permissionNotBlockedSql('membership.id', 'permission.name')}
         UNION
         SELECT permission."name"
         FROM "company_users" membership
@@ -335,6 +340,7 @@ export class EmployeeFinancePermissionDirectoryService {
         JOIN "permission_role" role_grant ON role_grant."rolesId" = assignment."role_id"
         JOIN "permissions" permission ON permission."id" = role_grant."permissionsId"
         WHERE membership."id" = $2 AND membership."company_id" = $1 AND membership."status" = 'active'
+          AND ${permissionNotBlockedSql('membership.id', 'permission.name')}
         UNION
         SELECT 'data_scope:' || COALESCE(assignment."scope_type", role."default_scope_type") AS "name"
         FROM "company_users" membership

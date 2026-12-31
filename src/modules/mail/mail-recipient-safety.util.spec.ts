@@ -31,7 +31,7 @@ describe('mail-recipient-safety.util', () => {
     const config = resolveMailRecipientSafetyConfig({
       appEnv: 'development',
       nodeEnv: 'development',
-      appName: 'Alliance HRMS',
+      appName: 'Umoja HRMS',
       overrideEnabled: true,
       testTo: 'test@example.com',
       testCc: 'developer@example.com',
@@ -45,7 +45,7 @@ describe('mail-recipient-safety.util', () => {
     expect(options.cc).toEqual(['developer@example.com']);
     expect(options.bcc).toEqual(['qa@example.com']);
     expect(options.html).toContain('TEST EMAIL - RECIPIENT OVERRIDE ENABLED');
-    expect(options.html).toContain('Alliance HRMS');
+    expect(options.html).toContain('Umoja HRMS');
     expect(options.html).toContain('Original To');
     expect(options.html).toContain('Original Cc');
     expect(options.html).toContain('Original Bcc');
@@ -239,7 +239,7 @@ describe('mail-recipient-safety.util', () => {
     const config = resolveMailRecipientSafetyConfig({
       appEnv: 'production',
       nodeEnv: 'production',
-      appName: 'Alliance HRMS',
+      appName: 'Umoja HRMS',
       overrideEnabled: true,
       testTo: 'hidden-audit@example.com',
       addOriginalRecipientsToBody: false,
@@ -248,7 +248,7 @@ describe('mail-recipient-safety.util', () => {
     applyMailRecipientSafety(options, config);
 
     expect(options.html).toContain('TEST EMAIL - RECIPIENT OVERRIDE ENABLED');
-    expect(options.html).toContain('Alliance HRMS');
+    expect(options.html).toContain('Umoja HRMS');
     expect(options.html).not.toContain('Original To');
     expect(options.text).not.toContain('Original To:');
   });

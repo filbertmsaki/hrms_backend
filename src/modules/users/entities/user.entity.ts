@@ -1,4 +1,5 @@
 import {
+  Check,
   Entity,
   PrimaryGeneratedColumn,
   Column,
@@ -9,8 +10,13 @@ import {
 } from 'typeorm';
 import { Role } from '../../roles/entities/role.entity';
 import { Permission } from '../../permissions/entities/permission.entity';
+import type { EmailVerificationExemptReason } from '../email-verification-exemption';
 
 @Entity('users')
+@Check(
+  'CHK_users_email_verification_exempt_reason',
+  `"email_verification_exempt_reason" IN ('EMPLOYEE_IMPORT')`,
+)
 export class User {
   @PrimaryGeneratedColumn()
   id: number;
@@ -43,7 +49,12 @@ export class User {
   status: string;
 
   @Column({ type: 'jsonb', nullable: true })
-  dashboard_card_style: { palette: string; artwork: string } | null;
+  dashboard_card_style: {
+    palette: string;
+    artwork: string;
+    layout?: string;
+    background?: string;
+  } | null;
 
   @Column({ type: 'jsonb', nullable: true })
   appearance_preferences: {
@@ -58,6 +69,13 @@ export class User {
 
   @Column({ default: false })
   is_email_verified: boolean;
+
+  /**
+   * Why the user may sign in without verifying their email (see
+   * email-verification-exemption.ts). Never implies the email is verified.
+   */
+  @Column({ type: 'varchar', length: 40, nullable: true })
+  email_verification_exempt_reason: EmailVerificationExemptReason | null;
 
   @Column({ default: false })
   must_set_password: boolean;

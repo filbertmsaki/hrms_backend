@@ -2,6 +2,7 @@ import { UpdateAppearanceDto } from './dtos/update-appearance.dto';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   forwardRef,
   Inject,
   Injectable,
@@ -20,6 +21,15 @@ import { normalizeTanzaniaOrUgandaPhone } from '../../common/utils/tanzania-phon
 import { CompaniesService } from '../companies/companies.service';
 import { roleAssignmentScopesById } from '../companies/role-assignment-scope';
 import { CompanyUser } from '../companies/entities/company-user.entity';
+import {
+  assertCompanyAccessEditor,
+  assertReplacementAdministrator,
+  lockCompanyAccess,
+} from '../companies/company-administrator-protection';
+import { SecurityEvent } from '../security/entities/security-event.entity';
+import { SecurityEventsService } from '../security/security-events.service';
+import { SecurityEventOutcome } from '../security/enums/security-event-outcome.enum';
+import { SecurityEventType } from '../security/enums/security-event-type.enum';
 import { AuthSessionsService } from '../auth/auth-sessions.service';
 import { AuthService } from '../auth/auth.service';
 import { Permission } from '../permissions/entities/permission.entity';
@@ -45,6 +55,7 @@ import {
 } from '../identity-sync/identity-sync.service';
 import { IdentityChangeSource } from '../identity-sync/entities/identity-change-audit.entity';
 import { isAssignmentActive } from '../../common/utils/access-grants.util';
+import { EMAIL_VERIFICATION_EXEMPT_EMPLOYEE_IMPORT } from './email-verification-exemption';
 
 type UploadedAccountProfilePhoto = {
   originalname: string;
@@ -513,12 +524,13 @@ export class UsersService {
     }
 
     if (!user) {
-      // Without an email nobody can sign in, so the password is random and
-      // never shown; the employee sets one after HR adds their real email.
+      // The password is random and never shown or stored in plain text. HR
+      // gives the employee a temporary password by downloading the import's
+      // sign-in sheet, which replaces this one (see
+      // EmployeeImportSignInSheetService). Employees without an email cannot
+      // sign in until HR adds it.
       const hashedPassword = await hashPassword(
-        realEmail
-          ? this.resolveEmployeeInitialPassword()
-          : randomBytes(24).toString('base64url'),
+        randomBytes(24).toString('base64url'),
       );
       user = await repository.save(
         repository.create({
@@ -531,6 +543,8 @@ export class UsersService {
           status: 'active',
           user_type: 'COMPANY_USER',
           is_email_verified: false,
+          email_verification_exempt_reason:
+            EMAIL_VERIFICATION_EXEMPT_EMPLOYEE_IMPORT,
           must_set_password: true,
           activated_at: new Date(),
           account_provisioning_status: 'active',
@@ -569,6 +583,26 @@ export class UsersService {
       action,
       ...(input.employeeNumber !== undefined ? { previousUserNumber } : {}),
     };
+  }
+
+  /**
+   * An employee import created this account, and its holder has just proved
+   * control of the email by completing a password reset from the emailed
+   * link: they may sign in without the verification email the import never
+   * sent. Other accounts are left unchanged.
+   */
+  async exemptImportedAccountFromEmailVerification(
+    userId: number,
+  ): Promise<boolean> {
+    const result: unknown = await this.userRepository.query(
+      `UPDATE users SET email_verification_exempt_reason = $2
+        WHERE id = $1
+          AND email_verification_exempt_reason IS NULL
+          AND EXISTS (SELECT 1 FROM employee_import_rows r WHERE r.created_user_id = users.id)`,
+      [userId, EMAIL_VERIFICATION_EXEMPT_EMPLOYEE_IMPORT],
+    );
+    // pg returns [rows, affectedCount] for UPDATE through TypeORM.
+    return Array.isArray(result) && Number(result[1]) > 0;
   }
 
   async hasPendingImportedPasswordChange(
@@ -729,6 +763,7 @@ export class UsersService {
         'last_login_at',
         'last_login_ip',
         'is_email_verified',
+        'email_verification_exempt_reason',
         'must_set_password',
         'is_two_factor_enabled',
         'two_factor_setup_required',
@@ -992,9 +1027,12 @@ export class UsersService {
     return this.getMyAppearance(userId);
   }
 
-  async getMyDashboardCardStyle(
-    userId: number,
-  ): Promise<{ palette: string; artwork: string }> {
+  async getMyDashboardCardStyle(userId: number): Promise<{
+    palette: string;
+    artwork: string;
+    layout?: string;
+    background?: string;
+  }> {
     const user = await this.userRepository.findOne({
       where: { id: userId },
       select: ['id', 'dashboard_card_style'],
@@ -1009,18 +1047,33 @@ export class UsersService {
   async updateMyDashboardCardStyle(
     userId: number,
     style: UpdateDashboardCardStyleDto,
-  ): Promise<{ palette: string; artwork: string }> {
-    const result = await this.userRepository.update(userId, {
-      dashboard_card_style: {
-        palette: style.palette,
-        artwork: style.artwork,
-      },
-    });
+  ): Promise<{
+    palette: string;
+    artwork: string;
+    layout?: string;
+    background?: string;
+  }> {
+    const patch = {
+      palette: style.palette,
+      artwork: style.artwork,
+      ...(style.layout ? { layout: style.layout } : {}),
+      ...(style.background ? { background: style.background } : {}),
+    };
+    const result = await this.userRepository
+      .createQueryBuilder()
+      .update(User)
+      .set({
+        dashboard_card_style: () =>
+          "COALESCE(dashboard_card_style, '{}'::jsonb) || CAST(:style AS jsonb)",
+      })
+      .setParameter('style', JSON.stringify(patch))
+      .where('id = :userId', { userId })
+      .execute();
     if (!result.affected) {
       throw new NotFoundException(`User with ID ${userId} not found`);
     }
 
-    return { palette: style.palette, artwork: style.artwork };
+    return this.getMyDashboardCardStyle(userId);
   }
 
   async findProfileInCompany(
@@ -1360,7 +1413,13 @@ export class UsersService {
         .set({
           password: hashedPassword,
           must_set_password: false,
-          auth_token_invalid_before: new Date(),
+          // Tokens carry whole-second iat. A cutoff of "now" would also reject
+          // the tokens issued right after this change (same second), signing
+          // the user out. Old tokens stay rejected by the version bump below
+          // and the session revocation.
+          auth_token_invalid_before: new Date(
+            Math.floor(Date.now() / 1000) * 1000 - 1,
+          ),
           auth_token_version: () => '"auth_token_version" + 1',
         })
         .where('id = :userId', {
@@ -1417,6 +1476,74 @@ export class UsersService {
       const repository = manager.getRepository(User);
       if (Object.keys(otherFields).length) {
         const user = await repository.findOneByOrFail({ id });
+        const previousStatus = user.status;
+        if (
+          otherFields.status !== undefined &&
+          otherFields.status !== previousStatus
+        ) {
+          const memberships = await manager.getRepository(CompanyUser).find({
+            where: { user_id: id, status: 'active' },
+            order: { company_id: 'ASC' },
+          });
+          if (audit?.actor.id === id)
+            throw new ForbiddenException(
+              'You cannot change your own account status.',
+            );
+          if (audit?.actor.scope === 'company') {
+            const companyId = audit.actor.companyId!;
+            assertCompanyAccessEditor(audit.actor, companyId, id);
+            if (
+              memberships.some(
+                (membership) => membership.company_id !== companyId,
+              )
+            )
+              throw new ForbiddenException(
+                'Use company access deactivation for a login shared by multiple companies.',
+              );
+            if (
+              !(await this.companiesService.canDeactivateCompanyMembership(
+                audit.actor,
+                companyId,
+                id,
+              ))
+            )
+              throw new ForbiddenException(
+                'You cannot change access for this account.',
+              );
+          }
+          for (const membership of memberships)
+            await lockCompanyAccess(manager, membership.company_id);
+          if (previousStatus === 'active') {
+            for (const membership of memberships) {
+              await assertReplacementAdministrator(
+                manager,
+                membership.company_id,
+                membership.id,
+              );
+            }
+          }
+          const events = new SecurityEventsService(
+            manager.getRepository(SecurityEvent),
+            repository,
+          );
+          const targets = memberships.length ? memberships : [null];
+          for (const membership of targets)
+            await events.log(
+              {
+                eventType: SecurityEventType.USER_STATUS_CHANGED,
+                outcome: SecurityEventOutcome.SUCCESS,
+                actor: audit?.actor,
+                companyId: membership?.company_id ?? audit?.companyId,
+                targetUserId: id,
+                targetCompanyUserId: membership?.id,
+                reason: 'Login account status changed',
+                oldValues: { status: previousStatus },
+                newValues: { status: otherFields.status },
+                context: audit?.context,
+              },
+              manager,
+            );
+        }
         Object.assign(user, otherFields);
         await repository.save(user);
       }
@@ -1728,15 +1855,29 @@ export class UsersService {
     userId: number,
     roleId: number,
     actor: AuthenticatedUser,
+    context?: AuditRequestContext,
   ): Promise<UserProfileDto> {
-    await this.companiesService.revokeRole(companyId, userId, roleId, actor);
+    await this.companiesService.revokeRole(
+      companyId,
+      userId,
+      roleId,
+      actor,
+      context,
+    );
     return this.findProfileInCompany(userId, companyId);
   }
 
   async removeFromCompany(
     companyId: number,
     userId: number,
+    actor: AuthenticatedUser,
+    context?: AuditRequestContext,
   ): Promise<{ message: string }> {
-    return this.companiesService.removeUserFromCompany(companyId, userId);
+    return this.companiesService.removeUserFromCompany(
+      companyId,
+      userId,
+      actor,
+      context,
+    );
   }
 }

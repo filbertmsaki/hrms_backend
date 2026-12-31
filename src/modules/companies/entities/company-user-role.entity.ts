@@ -12,6 +12,7 @@ import { CompanyUser } from './company-user.entity';
 
 export const ROLE_ASSIGNMENT_SCOPE_TYPES = [
   'self',
+  'direct_reports',
   'team',
   'department',
   'branch',

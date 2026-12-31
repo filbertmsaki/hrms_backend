@@ -1,3 +1,4 @@
+import { permissionNotBlockedSql } from '../../../common/utils/permission.util';
 import { Injectable } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -126,6 +127,7 @@ export class TrainingActionQueueService {
       LEFT JOIN employees worker ON worker.company_id = cu.company_id AND worker.company_user_id = cu.id
       WHERE subject.company_id = $1 AND subject.id = $2 AND subject.employment_status = 'active'
         AND cu.id IS DISTINCT FROM subject.company_user_id AND cu.id IS DISTINCT FROM $3::int AND permission.name = $4
+        AND ${permissionNotBlockedSql('cu.id', 'permission.name')}
         AND ${activeRoleAssignmentSql('ar')} AND (${companyWideRoleAssignmentSql('ar', 'r')}
           OR (ar.scope_type = 'branch' AND subject.primary_branch_id = ANY(ar.scope_ids))
           OR (ar.scope_type = 'department' AND subject.primary_department_id = ANY(ar.scope_ids))

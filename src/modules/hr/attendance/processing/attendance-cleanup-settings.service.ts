@@ -65,6 +65,7 @@ export class AttendanceCleanupSettingsService {
         `company.metadata::jsonb -> 'attendance_cleanup' -> :key = 'true'::jsonb`,
         { key },
       )
+      .andWhere("company.status = 'active'")
       .getRawMany<{ id: number }>();
     return rows.map((row) => Number(row.id));
   }

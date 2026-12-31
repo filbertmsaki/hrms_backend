@@ -1,5 +1,6 @@
 import { PermissionScope } from './enums/permission-scope.enum';
 import { FAMILY_CONTACT_PERMISSION_DEFINITIONS } from '../hr/employees/family-contact-permissions';
+import { EMPLOYEE_SENSITIVE_PERMISSIONS } from '../hr/employees/employee-sensitive-permissions';
 
 type PermissionSeed = {
   name: string;
@@ -8,6 +9,7 @@ type PermissionSeed = {
 };
 
 const PLATFORM_PERMISSION_NAMES = new Set<string>([
+  'organizations:manage-access',
   'company_administrators:create',
   'companies:create',
   'companies:update',
@@ -79,6 +81,12 @@ export function resolvePermissionScope(name: string): PermissionScope {
 }
 
 export const PERMISSION_SEEDS: PermissionSeed[] = [
+  {
+    name: 'organizations:manage-access',
+    displayName: 'Manage organization access',
+    description:
+      'Appoint organization administrators and inspect organization access.',
+  },
   {
     name: 'company_users:manage-salary-approvers',
     displayName: 'Manage salary approver assignments',
@@ -603,6 +611,21 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     description: 'Allow listing and viewing employee profiles',
   },
   {
+    name: EMPLOYEE_SENSITIVE_PERMISSIONS.bankNumber,
+    displayName: 'Read full employee bank account numbers',
+    description: 'View full bank account numbers within employee scope.',
+  },
+  {
+    name: EMPLOYEE_SENSITIVE_PERMISSIONS.identificationNumber,
+    displayName: 'Read full employee identification numbers',
+    description: 'View full identification numbers within employee scope.',
+  },
+  {
+    name: EMPLOYEE_SENSITIVE_PERMISSIONS.identificationCopy,
+    displayName: 'Download employee identification copies',
+    description: 'Download identification copies within employee scope.',
+  },
+  {
     name: 'employees:create',
     displayName: 'Create employees',
     description: 'Allow creating employee profiles for existing company users',
@@ -988,6 +1011,18 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     displayName: 'Act in place of the manager on leave requests',
     description:
       'Allow HR to approve, reject or return a leave request at the manager stage when the manager is unavailable (reason required, audited)',
+  },
+  {
+    name: 'leave_requests:hr_record',
+    displayName: 'Record leave on behalf of employees',
+    description:
+      'Record, activate, edit and cancel leave for employees without the approval workflow, including past dates, balance overrides (reason required) and dates with clock-ins. Every change is audited.',
+  },
+  {
+    name: 'leave_requests:hr_record_settings',
+    displayName: 'Manage HR leave recording settings',
+    description:
+      'Decide whether HR may record their own leave without approval, and be notified each time they do.',
   },
   {
     name: 'leave_operations:read',
@@ -1518,6 +1553,12 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     name: 'notifications:mail-logs-retry',
     displayName: 'Retry notification mail logs',
     description: 'Allow retrying failed queued notification emails',
+  },
+  {
+    name: 'notifications:broadcast',
+    displayName: 'Send company broadcasts',
+    description:
+      'Queue announcements for active employees across the active company using enabled notification channels.',
   },
   {
     name: 'notifications:settings-read',
@@ -2775,6 +2816,12 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     displayName: 'Read payroll configuration',
     description:
       'Allow viewing payroll components, structures, calendars, and statutory rules',
+  },
+  {
+    name: 'payroll:setup-approve',
+    displayName: 'Approve payroll setup changes',
+    description:
+      'Approve payroll setup changes across the company, including changes you prepared or submitted',
   },
   {
     name: 'payroll:statutory-approve',

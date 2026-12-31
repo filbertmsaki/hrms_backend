@@ -9,6 +9,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -45,6 +46,8 @@ import { LeaveBalanceImportTemplateQueryDto } from './dtos/leave-balance-import-
 import { UploadLeaveBalanceImportDto } from './dtos/upload-leave-balance-import.dto';
 import {
   CreateHolidayDto,
+  HolidayAutoLoadSettingsDto,
+  HolidayCatalogQueryDto,
   ImportReviewedHolidaysDto,
 } from './dtos/create-holiday.dto';
 import { CreateLeavePolicyDto } from './dtos/create-leave-policy.dto';
@@ -88,6 +91,8 @@ import { UpdateLeaveWorkflowDto } from './dtos/update-leave-workflow.dto';
 import { UpdateLeaveWorkflowStepDto } from './dtos/update-leave-workflow-step.dto';
 import { UpsertLeaveMedicalDetailDto } from './dtos/upsert-leave-medical-detail.dto';
 import { LeaveService } from './leave.service';
+import { HolidayCatalogService } from './holiday-catalog/holiday-catalog.service';
+import { HolidayAutoLoadService } from './holiday-catalog/holiday-auto-load.service';
 import { LeaveImportService } from './services/leave-import.service';
 import { LeaveBalanceImportService } from './services/leave-balance-import.service';
 import { createDownloadStream } from '../../files/file-download.util';
@@ -100,6 +105,8 @@ export class LeaveController {
   constructor(
     private readonly leaveService: LeaveService,
     private readonly leaveImportService: LeaveImportService,
+    private readonly holidayCatalogService: HolidayCatalogService,
+    private readonly holidayAutoLoadService: HolidayAutoLoadService,
     @Optional()
     private readonly leaveBalanceImportService?: LeaveBalanceImportService,
   ) {}
@@ -551,6 +558,50 @@ export class LeaveController {
     @Body() dto: CreateHolidayDto,
   ) {
     return this.leaveService.createHoliday(req.user.companyId!, dto, req.user);
+  }
+
+  @Get('holidays/catalog')
+  @UseGuards(PermissionsGuard)
+  @PermissionsAny('holidays:create', 'attendance_holidays:create')
+  @ApiOperation({
+    summary:
+      'Public and religious holidays for a country and year (Google calendar, offline fallback), checked against the company calendar',
+  })
+  holidayCatalog(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Query() query: HolidayCatalogQueryDto,
+  ) {
+    return this.holidayCatalogService.catalog(
+      req.user.companyId!,
+      query.country,
+      query.year,
+    );
+  }
+
+  @Get('holidays/auto-load')
+  @UseGuards(PermissionsGuard)
+  @PermissionsAny('holidays:create', 'attendance_holidays:create')
+  @ApiOperation({
+    summary:
+      'Automatic public-holiday load: yearly on 1 January, estimated dates checked weekly',
+  })
+  getHolidayAutoLoad(@Req() req: ExpressRequest & { user: AuthenticatedUser }) {
+    return this.holidayAutoLoadService.getSettings(req.user.companyId!);
+  }
+
+  @Put('holidays/auto-load')
+  @UseGuards(PermissionsGuard)
+  @PermissionsAny('holidays:create', 'attendance_holidays:create')
+  @ApiOperation({ summary: 'Turn the automatic public-holiday load on or off' })
+  updateHolidayAutoLoad(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Body() dto: HolidayAutoLoadSettingsDto,
+  ) {
+    return this.holidayAutoLoadService.updateSettings(
+      req.user.companyId!,
+      dto,
+      req.user,
+    );
   }
 
   @Post('holidays/reviewed-import')

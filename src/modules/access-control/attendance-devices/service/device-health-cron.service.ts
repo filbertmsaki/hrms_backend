@@ -1,3 +1,4 @@
+import { permissionNotBlockedSql } from '../../../../common/utils/permission.util';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -95,6 +96,7 @@ export class DeviceHealthCronService {
       .andWhere('companyUser.status = :activeStatus', {
         activeStatus: 'active',
       })
+      .andWhere(permissionNotBlockedSql('companyUser.id', ':permissionName'))
       .andWhere(
         '(directPermission.name = :permissionName OR rolePermission.name = :permissionName)',
         { permissionName: 'attendance_devices:update' },

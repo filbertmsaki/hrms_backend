@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Company } from '../companies/entities/company.entity';
+import { CompaniesModule } from '../companies/companies.module';
 import { CompanyUser } from '../companies/entities/company-user.entity';
 import { CompanyUserRole } from '../companies/entities/company-user-role.entity';
 import { CompanyModuleGuard } from '../../common/guards/company-module.guard';
@@ -27,6 +28,7 @@ import { AccessReviewService } from './access-review.service';
     ]),
     DefaultAvatarsModule,
     HrSharedModule,
+    CompaniesModule,
   ],
   controllers: [RolesController, AccessReviewController],
   providers: [

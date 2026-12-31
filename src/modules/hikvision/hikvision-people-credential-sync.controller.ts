@@ -132,6 +132,11 @@ export class HikvisionPeopleCredentialSyncController {
           deviceId,
           true,
         );
+        if (!this.config.get<boolean>('USE_REDIS', false))
+          return this.peopleCredentialSyncService.syncUsers(
+            companyId,
+            deviceId,
+          );
         return this.hikvisionSyncJobsService.enqueueUsersSync(
           companyId,
           deviceId,
@@ -145,6 +150,11 @@ export class HikvisionPeopleCredentialSyncController {
           deviceId,
           true,
         );
+        if (!this.config.get<boolean>('USE_REDIS', false))
+          return this.peopleCredentialSyncService.syncAllFingerprintsForSyncedUsers(
+            companyId,
+            deviceId,
+          );
         return this.hikvisionSyncJobsService.enqueueFingerprintsSync(
           companyId,
           deviceId,

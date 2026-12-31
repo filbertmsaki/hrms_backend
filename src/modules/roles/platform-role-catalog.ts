@@ -12,6 +12,7 @@ export const PLATFORM_ROLE_SEEDS: RoleSeed[] = [
     description:
       'Full access to platform administration, tenant provisioning, permissions, and scoped RBAC management.',
     permissionNames: [
+      'organizations:manage-access',
       'companies:create',
       'companies:read',
       'companies:update',

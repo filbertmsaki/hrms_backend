@@ -1,4 +1,5 @@
 import { FAMILY_CONTACT_ROLE_GRANTS } from '../hr/employees/family-contact-permissions';
+import { EMPLOYEE_SENSITIVE_ROLE_GRANTS } from '../hr/employees/employee-sensitive-permissions';
 
 export type CompanyRoleSeed = {
   name: string;
@@ -222,6 +223,7 @@ export const PAYROLL_APPROVE_PERMISSIONS = [
 export const HR_PAYROLL_WORKFLOW_PERMISSIONS = [
   ...PAYROLL_READ_PERMISSIONS,
   'payroll:config',
+  'payroll:setup-approve',
   'payroll:inputs',
   'payroll:periods',
   'payroll:profiles',
@@ -422,6 +424,9 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'leave_requests:update',
       'leave_requests:approve',
       'leave_requests:override',
+      'leave_requests:hr_record',
+      // Company administrators only: HR must not switch on their own exception.
+      'leave_requests:hr_record_settings',
       'leave_balances:override_cap',
       'leave_operations:read',
       'leave_operations:execute',
@@ -961,6 +966,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'leave_requests:update',
       'leave_requests:approve',
       'leave_requests:override',
+      'leave_requests:hr_record',
       'leave_balances:override_cap',
       'leave_operations:read',
       'leave_operations:execute',
@@ -1213,6 +1219,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'leave_requests:update',
       'leave_requests:approve',
       // leave_requests:override (policy exceptions) is HR manager only.
+      'leave_requests:hr_record',
       'leave_operations:read',
       'leave_balance_recalculation:preview',
       'leave_balance_recalculation:employee',
@@ -1539,6 +1546,7 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
       'leave_requests:update',
       'leave_requests:approve',
       'leave_requests:override',
+      'leave_requests:hr_record',
       'leave_operations:read',
       'leave_balance_recalculation:preview',
       'leave_balance_recalculation:history',
@@ -1722,6 +1730,7 @@ export const COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = RAW_COMPANY_ROLE_SEEDS.map(
       new Set([
         ...role.permissionNames,
         ...(FAMILY_CONTACT_ROLE_GRANTS[role.name] ?? []),
+        ...(EMPLOYEE_SENSITIVE_ROLE_GRANTS[role.name] ?? []),
         ...(leaveGovernanceGrants[role.name] ?? []),
         ...(performanceRecordGrants[role.name] ?? []),
         ...(engagementRoleGrants[role.name] ?? []),
