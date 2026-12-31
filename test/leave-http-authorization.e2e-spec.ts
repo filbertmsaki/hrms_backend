@@ -12,6 +12,7 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { DataSource } from 'typeorm';
 import { hashPassword } from '../src/common/utils/hash.util';
+import { sha256Json } from '../src/modules/hr/contracts/contract-live-values';
 import * as payrollDates from '../src/modules/hr/payroll/services/payroll-setup.helpers';
 import { addDaysToDateOnly } from '../src/modules/hr/shared/hr.utils';
 import { createE2eApp } from './helpers/create-e2e-app';
@@ -66,6 +67,8 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
   let sickRequest: number;
   let coType: number;
   let overtimeId: number;
+  let organization: number;
+  let outsideOrganization: number;
   const id = async (sql: string, p: unknown[]) =>
     (await ds.query(sql, p))[0].id;
   const as = (who: string) => ({
@@ -84,6 +87,7 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
     company: string,
     permissions: string[],
     reportsTo?: string,
+    companyWidePermissions: string[] = [],
   ) {
     seq += 1;
     const email = `${key}-${suffix}@example.test`;
@@ -119,8 +123,12 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
         [name],
       );
       await ds.query(
-        `INSERT INTO company_user_permissions (company_user_id, permission_id) SELECT $1, id FROM permissions WHERE name=$2`,
-        [cu[key], name],
+        `INSERT INTO company_user_permissions (company_user_id, permission_id, scope_type) SELECT $1, id, $3 FROM permissions WHERE name=$2`,
+        [
+          cu[key],
+          name,
+          companyWidePermissions.includes(name) ? 'company' : null,
+        ],
       );
     }
     const res = await http.post('/api/auth/login').send({ email, password });
@@ -135,18 +143,48 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
     app = await createE2eApp();
     ds = app.get(DataSource);
     http = request(app.getHttpServer() as App);
-    for (const k of ['A', 'B']) {
+    organization = await id(
+      'INSERT INTO organizations (name,slug) VALUES ($1,$1) RETURNING id',
+      [`handoff-${suffix}`],
+    );
+    outsideOrganization = await id(
+      'INSERT INTO organizations (name,slug) VALUES ($1,$1) RETURNING id',
+      [`outside-${suffix}`],
+    );
+    for (const k of ['A', 'B', 'C']) {
       co[k] = await id(
-        `INSERT INTO companies (name, slug, status) VALUES ($1,$2,'active') RETURNING id`,
-        [`Http ${k} ${suffix}`, `http-${k.toLowerCase()}-${suffix}`],
+        `INSERT INTO companies (name, slug, status, organization_id, metadata) VALUES ($1,$2,'active',$3,$4::json) RETURNING id`,
+        [
+          `Http ${k} ${suffix}`,
+          `http-${k.toLowerCase()}-${suffix}`,
+          k === 'C' ? outsideOrganization : organization,
+          JSON.stringify({
+            legal: {
+              legal_name: `Employer ${k}`,
+              registration_number: `${k}-REGISTRAR`,
+            },
+          }),
+        ],
       );
     }
     await person('mgr', 'A', MANAGER);
     await person('emp', 'A', EMPLOYEE, 'mgr');
     await person('peer', 'A', EMPLOYEE, 'mgr');
     await person('hr', 'A', HR);
-    await person('hr2', 'A', HR);
+    await person(
+      'hr2',
+      'A',
+      [...HR, 'employment_contracts:manage'],
+      undefined,
+      ['employment_contracts:manage'],
+    );
     await person('hrB', 'B', HR);
+    const finance = [
+      'employee_movements:intercompany-finance',
+      'data_scope:company',
+    ];
+    await person('financeA', 'A', finance);
+    await person('financeB', 'B', finance);
 
     const sick = await id(
       `INSERT INTO leave_types (company_id, name, code) VALUES ($1,'Sick Leave','SL') RETURNING id`,
@@ -185,6 +223,41 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
         [[co.A, co.B]],
       );
       await ds.query(
+        'DELETE FROM organization_person_employments WHERE organization_id = $1',
+        [organization],
+      );
+      await ds.query(
+        'DELETE FROM organization_people WHERE organization_id = $1',
+        [organization],
+      );
+      await ds.query(
+        'DELETE FROM employment_contracts WHERE company_id = ANY($1::int[])',
+        [[co.A, co.B]],
+      );
+      await ds.query(
+        'DELETE FROM employee_payroll_enrollments WHERE company_id = ANY($1::int[])',
+        [[co.A, co.B]],
+      );
+      for (const table of [
+        'payroll_exit_settlements',
+        'payroll_exit_settlement_policies',
+        'payroll_wage_adjustments',
+        'employee_finance_exit_recoveries',
+        'employee_finance_accounts',
+        'employee_finance_applications',
+        'employee_finance_products',
+        'leave_exit_settlements',
+      ]) {
+        await ds.query(
+          `DELETE FROM ${table} WHERE company_id = ANY($1::int[])`,
+          [[co.A, co.B]],
+        );
+      }
+      await ds.query(
+        'DELETE FROM payroll_calendars WHERE company_id = ANY($1::int[])',
+        [[co.A, co.B]],
+      );
+      await ds.query(
         `DELETE FROM employee_employment_events WHERE company_id = ANY($1)`,
         [[co.A, co.B]],
       );
@@ -211,7 +284,10 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
           [co.A, co.B],
         ]);
       await ds.query(`DELETE FROM companies WHERE id = ANY($1)`, [
-        [co.A, co.B],
+        [co.A, co.B, co.C],
+      ]);
+      await ds.query('DELETE FROM organizations WHERE id = ANY($1::int[])', [
+        [organization, outsideOrganization],
       ]);
     }
     await app?.close();
@@ -503,13 +579,20 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
     expect(audit.payload).toMatchObject({ previous: cu.mgr, next: cu.hr2 });
   });
 
+  it('restricts company profile reads to authorized users in the active company', async () => {
+    const path = '/api/employment-contracts/settings/company-profile';
+    await as('hrB').get(path).expect(403);
+    const result = await as('hr2')
+      .get(`${path}?company_id=${co.B}`)
+      .expect(200);
+    expect(result.body).toMatchObject({
+      company_name: `Http A ${suffix}`,
+      legal: { registration_number: 'A-REGISTRAR' },
+    });
+    expect(result.body).not.toHaveProperty('contract_settings');
+  });
+
   it('requires independent company and Finance decisions for a secondment handoff', async () => {
-    const finance = [
-      'employee_movements:intercompany-finance',
-      'data_scope:company',
-    ];
-    await person('financeA', 'A', finance);
-    await person('financeB', 'B', finance);
     const receivingEmployee = await id(
       `INSERT INTO employees(company_id, employee_no, first_name, last_name, gender,
       version, hire_date, employment_status, employment_type) VALUES($1,$2,'Host','Worker','female',1,'2020-01-01','active','full_time') RETURNING id`,
@@ -517,15 +600,30 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
     );
     const day = addDaysToDateOnly(payrollDates.payrollBusinessDate(), 1);
     const endpoint = '/api/intercompany-employment-handoffs';
-    const created = await as('hr').post(endpoint, {
+    const submission = {
       source_employee_id: emp.emp,
       receiving_company_id: co.B,
       mode: 'SECONDMENT',
       effective_date: day,
       end_date: day,
-      legal_employer_reference: 'SOURCE-REGISTRAR',
+      legal_employer_reference: 'A-REGISTRAR',
+      reason: 'Temporary staffing assignment',
       evidence_reference: 'PRIVATE SOURCE AGREEMENT',
-    });
+    };
+    const options = await as('hr')
+      .get(`${endpoint}/receiving-companies`)
+      .expect(200);
+    expect(options.body).toEqual([{ id: co.B, name: `Http B ${suffix}` }]);
+    await as('hr')
+      .post(endpoint, { ...submission, receiving_company_id: co.C })
+      .expect(404);
+    await as('hr')
+      .post(endpoint, {
+        ...submission,
+        legal_employer_reference: 'B-REGISTRAR',
+      })
+      .expect(409);
+    const created = await as('hr').post(endpoint, submission);
     expect(created.status).toBe(201);
     const handoff = created.body.data ?? created.body;
     const decision = (action: string) => ({
@@ -553,15 +651,23 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
     expect(JSON.stringify(inbox.body)).not.toContain(
       'PRIVATE SOURCE AGREEMENT',
     );
-    expect(
-      (
-        await as('hrB').post(`${endpoint}/${handoff.id}/decisions`, {
-          ...decision('ACCEPT_RECEIVING'),
-          receiving_employee_id: receivingEmployee,
-          legal_employer_reference: 'HOST-REGISTRAR',
-        })
-      ).status,
-    ).toBe(201);
+    const acceptance = {
+      ...decision('ACCEPT_RECEIVING'),
+      receiving_employee_id: receivingEmployee,
+      legal_employer_reference: 'B-REGISTRAR',
+    };
+    await as('hrB')
+      .post(`${endpoint}/${handoff.id}/decisions`, acceptance)
+      .expect(409);
+    await as('hrB')
+      .post(`${endpoint}/${handoff.id}/decisions`, {
+        ...acceptance,
+        verified_same_person: true,
+      })
+      .expect(201);
+    await as('hrB')
+      .post(`${endpoint}/${handoff.id}/decisions`, acceptance)
+      .expect(409);
     expect(
       (
         await as('financeA').post(
@@ -573,10 +679,13 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
     for (const who of ['financeA', 'financeB'])
       expect(
         (
-          await as(who).post(
-            `${endpoint}/${handoff.id}/decisions`,
-            decision('CONFIRM_FINANCE'),
-          )
+          await as(who).post(`${endpoint}/${handoff.id}/decisions`, {
+            ...decision('CONFIRM_FINANCE'),
+            leave_disposition: 'Retained by source',
+            loan_advance_disposition: 'No host obligations',
+            wage_hold_disposition: 'Existing source policy',
+            payroll_disposition: 'Source remains payroll employer',
+          })
         ).status,
       ).toBe(201);
     const complete = () =>
@@ -593,6 +702,28 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
       .spyOn(payrollDates, 'payrollBusinessDate')
       .mockReturnValue(day);
     try {
+      const calendar = await id(
+        `INSERT INTO payroll_calendars(company_id,code,name,start_date,end_date,payment_day,cutoff_day,version)
+         VALUES($1,'HOST-SECONDMENT','Host payroll',$2,$2,20,15,1) RETURNING id`,
+        [co.B, day],
+      );
+      const hostEnrollment = await id(
+        `INSERT INTO employee_payroll_enrollments(company_id,employee_id,calendar_id,salary_structure_code,payment_method,effective_from,status,version)
+         VALUES($1,$2,$3,'HOST','BANK',$4,'APPROVED',1) RETURNING id`,
+        [co.B, receivingEmployee, calendar, day],
+      );
+      const workflowPath = `${endpoint}/${handoff.id}/workflows`;
+      const blocked = await as('financeA').get(workflowPath).expect(200);
+      expect(blocked.body).toMatchObject({
+        can_complete: false,
+        blockers: [{ side: 'RECEIVING', kind: 'payroll' }],
+      });
+      expect(JSON.stringify(blocked.body)).not.toContain('Host payroll');
+      await complete().then((response) => expect(response.status).toBe(409));
+      await ds.query(
+        `UPDATE employee_payroll_enrollments SET status = 'CANCELLED' WHERE id = $1`,
+        [hostEnrollment],
+      );
       const completed = await complete();
       expect(completed.status).toBe(201);
       expect(completed.body.data ?? completed.body).toMatchObject({
@@ -603,6 +734,15 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
       expect(replay.body.data ?? replay.body).toEqual(
         completed.body.data ?? completed.body,
       );
+      const recorded = await as('financeA').get(workflowPath).expect(200);
+      expect(recorded.body).toMatchObject({
+        archived: true,
+        snapshot: { side: 'SOURCE', company_id: co.A, employee_id: emp.emp },
+      });
+      expect(recorded.body.snapshot.items).toContainEqual(
+        expect.objectContaining({ kind: 'payroll', status: 'RETAINED' }),
+      );
+      await as('hrB').get(workflowPath).expect(403);
     } finally {
       cutover.mockRestore();
     }
@@ -611,7 +751,360 @@ describe('Leave HTTP authorization (real login, guards and Postgres)', () => {
       [handoff.id],
     );
     expect(events.count).toBe(2);
+    const links = await ds.query<{ person_id: string; employee_id: number }[]>(
+      `SELECT person_id, employee_id FROM organization_person_employments WHERE organization_id = $1 ORDER BY employee_id`,
+      [organization],
+    );
+    expect(links.map(({ employee_id }) => employee_id)).toEqual([
+      emp.emp,
+      receivingEmployee,
+    ]);
+    expect(links[0].person_id).toBe(links[1].person_id);
   });
+
+  it.each([
+    'SAME_EMPLOYER',
+    'EMPLOYER_CHANGE',
+    'SEPARATION_AND_REHIRE',
+  ] as const)(
+    'preserves each company record when completing %s',
+    async (mode) => {
+      const day = payrollDates.payrollBusinessDate();
+      const priorDay = addDaysToDateOnly(day, -1);
+      const requiresNewEmployment = mode !== 'SAME_EMPLOYER';
+      const registration = requiresNewEmployment
+        ? 'B-REGISTRAR'
+        : 'A-REGISTRAR';
+      const setBrand = (tagline: string) =>
+        ds.query(`UPDATE companies SET metadata = $2::json WHERE id = $1`, [
+          co.B,
+          JSON.stringify({
+            legal: {
+              legal_name: 'Receiving employer',
+              registration_number: registration,
+            },
+            contract_branding: { tagline },
+          }),
+        ]);
+      await setBrand('Approved brand');
+      const employee = (company: number, date: string) =>
+        id(
+          `INSERT INTO employees(company_id,employee_no,first_name,last_name,gender,version,hire_date,employment_status,employment_type)
+         VALUES($1,$2,'Transfer','Fixture','female',1,$3,'active','full_time') RETURNING id`,
+          [company, `TEST-${mode}`, date],
+        );
+      const source = await employee(co.A, '2020-01-01');
+      const target = await employee(co.B, day);
+      const branch = await id(
+        'INSERT INTO branches (company_id,name) VALUES ($1,$2) RETURNING id',
+        [co.B, `Branch ${mode}`],
+      );
+      await ds.query(
+        'UPDATE employees SET primary_branch_id = $2 WHERE id = $1',
+        [target, branch],
+      );
+      const endpoint = '/api/intercompany-employment-handoffs';
+      const created = await as('hr')
+        .post(endpoint, {
+          source_employee_id: source,
+          receiving_company_id: co.B,
+          mode,
+          effective_date: day,
+          legal_employer_reference: 'A-REGISTRAR',
+          evidence_reference: 'Approved movement',
+          reason: 'Staffing',
+        })
+        .expect(201);
+      const caseId = created.body.id as number;
+      const path = `${endpoint}/${caseId}/decisions`;
+      await as('hr2')
+        .post(path, {
+          action: 'APPROVE_SOURCE',
+          evidence_reference: 'Source signoff',
+        })
+        .expect(201);
+      const acceptance = {
+        action: 'ACCEPT_RECEIVING',
+        evidence_reference: 'Receiver signoff',
+        receiving_employee_id: target,
+        legal_employer_reference: registration,
+        verified_same_person: true,
+      };
+      let separation: number | undefined;
+      let contract: number | undefined;
+      let obligationRecords:
+        | { leave: number; settlement: number; loan: number; hold: number }
+        | undefined;
+      if (requiresNewEmployment) {
+        await as('hrB').post(path, acceptance).expect(400);
+        const signatory = await id(
+          `INSERT INTO contract_signatories (company_id,employee_id,display_name,job_title,designated_by_company_user_id)
+          VALUES ($1,$2,'Receiver Signatory','Director',$3) ON CONFLICT (company_id,employee_id) DO UPDATE SET display_name=EXCLUDED.display_name RETURNING id`,
+          [co.B, emp.hrB, cu.hrB],
+        );
+        const snapshot = {
+          values: {},
+          legal: { registration_number: registration },
+          signatory_name: 'Receiver Signatory',
+        };
+        contract = await id(
+          `INSERT INTO employment_contracts(company_id,employee_id,version,contract_type,start_date,particulars,status,issued_by_company_user_id,assigned_signatory_id)
+          VALUES ($1,$2,1,'PERMANENT',$3,$4::jsonb,'SIGNED',$5,$6) RETURNING id`,
+          [
+            co.B,
+            target,
+            day,
+            JSON.stringify({ snapshot, snapshot_sha256: sha256Json(snapshot) }),
+            cu.hrB,
+            signatory,
+          ],
+        );
+        const hash = 'f'.repeat(64);
+        const document = await id(
+          `INSERT INTO documents(company_id,entity_type,entity_id,module,document_type,title,file_name,original_file_name,file_path,metadata)
+          VALUES ($1,'CONTRACT',$2,'CONTRACT','CONTRACT_FINAL','Signed','signed.pdf','signed.pdf','fixture/signed.pdf',$3::json) RETURNING id`,
+          [co.B, contract, JSON.stringify({ sha256: hash })],
+        );
+        await ds.query(
+          'UPDATE employment_contracts SET final_document_id = $2, final_sha256 = $3 WHERE id = $1',
+          [contract, document, hash],
+        );
+        await as('hrB')
+          .post(path, {
+            ...acceptance,
+            receiving_contract_id: contract,
+            evidence_document_id: document,
+          })
+          .expect(409);
+        separation = await id(
+          `INSERT INTO offboarding_requests(company_id,employee_id,offboarding_code,title,offboarding_type,reason,notice_date,last_working_date,status,version,completed_at)
+          VALUES ($1,$2,$3,'Source separation','resignation','Approved', $4,$4,'completed',1,now()) RETURNING id`,
+          [co.A, source, `${mode}-${suffix}`, priorDay],
+        );
+        await ds.query(
+          `UPDATE employees SET employment_status = 'resigned', exit_date = $2 WHERE id = $1`,
+          [source, priorDay],
+        );
+        if (mode === 'EMPLOYER_CHANGE') {
+          const sourceCalendar = await id(
+            `INSERT INTO payroll_calendars(company_id,code,name,start_date,end_date,payment_day,cutoff_day,version)
+             VALUES($1,'SOURCE-EXIT','Source calendar',$2,$2,20,15,1) RETURNING id`,
+            [co.A, priorDay],
+          );
+          const sourcePeriod = await id(
+            `INSERT INTO payroll_periods(company_id,calendar_id,sequence,code,name,start_date,end_date,cutoff_date,payment_date,version)
+             VALUES($1,$2,1,'EXIT','Source exit',$3,$3,$3,$3,1) RETURNING id`,
+            [co.A, sourceCalendar, priorDay],
+          );
+          await ds.query(
+            `INSERT INTO employee_payroll_enrollments(company_id,employee_id,calendar_id,salary_structure_code,payment_method,effective_from,effective_to,status,version)
+             VALUES($1,$2,$3,'SOURCE','BANK',$4,$4,'ENDED',1)`,
+            [co.A, source, sourceCalendar, priorDay],
+          );
+          const policy = await id(
+            `INSERT INTO payroll_exit_settlement_policies(company_id,effective_from,authority_reference,rules,prepared_by)
+             VALUES($1,$2,'Fixture policy','{}'::jsonb,$3) RETURNING id`,
+            [co.A, priorDay, cu.hr],
+          );
+          const settlement = await id(
+            `INSERT INTO payroll_exit_settlements(company_id,case_id,employee_id,policy_id,period_id,revision,reference,route,exit_date,due_date,currency,net_amount,inputs,calculation,fingerprint,prepared_by)
+             VALUES($1,$2,$3,$4,$5,1,'FIXTURE-EXIT','INDEPENDENT',$6,$6,'TZS',500000,'{}','{}',repeat('b',64),$7) RETURNING id`,
+            [co.A, separation, source, policy, sourcePeriod, priorDay, cu.hr],
+          );
+          const leaveType = await id(
+            `INSERT INTO leave_types(company_id,name,code) VALUES($1,'Fixture exit leave','TEST-X') RETURNING id`,
+            [co.A],
+          );
+          const leave = await id(
+            `INSERT INTO leave_exit_settlements(company_id,employee_id,leave_type_id,offboarding_request_id,exit_date,earned_to_exit_days,carried_forward_days,adjusted_days,used_days,deducted_days,settlement_days,status)
+             VALUES($1,$2,$3,$4,$5,3,0,0,0,0,3,'draft') RETURNING id`,
+            [co.A, source, leaveType, separation, priorDay],
+          );
+          const product = await id(
+            `INSERT INTO employee_finance_products(company_id,product_type,code,name,minimum_amount,maximum_term_months,maximum_installment_percentage,eligibility_configuration,approval_configuration,effective_from,version)
+             VALUES($1,'STAFF_LOAN','FIXTURE-LOAN','Source loan',10,12,50,'{}','{}',$2,1) RETURNING id`,
+            [co.A, priorDay],
+          );
+          const application = await id(
+            `INSERT INTO employee_finance_applications(company_id,employee_id,product_id,application_no,product_type,requested_amount,requested_term_months,purpose,eligibility_snapshot,eligibility_snapshot_hash,product_snapshot,product_snapshot_hash,employee_snapshot,created_by_company_user_id,version)
+             VALUES($1,$2,$3,'FIXTURE-APP','STAFF_LOAN',350000,2,'Test loan','{}',repeat('a',64),'{}',repeat('b',64),'{}',$4,1) RETURNING id`,
+            [co.A, source, product, cu.hr],
+          );
+          const loan = await id(
+            `INSERT INTO employee_finance_accounts(company_id,employee_id,application_id,product_id,account_no,product_type,status,principal_amount,total_payable,outstanding_principal,outstanding_total,scheduled_monthly_installment,term_months,first_repayment_date,maturity_date,product_snapshot,agreement_snapshot,version)
+             VALUES($1,$2,$3,$4,'FIXTURE-ACCOUNT','STAFF_LOAN','ACTIVE',350000,350000,350000,350000,175000,2,$5,$5,'{}','{}',1) RETURNING id`,
+            [co.A, source, application, product, priorDay],
+          );
+          const hold = await id(
+            `INSERT INTO payroll_wage_adjustments(company_id,employee_id,period_id,status,entry_mode,value,currency,reference,reason,authority_reference,requested_by,decided_by)
+             VALUES($1,$2,$3,'APPROVED','AMOUNT',20000,'TZS','FIXTURE-HOLD','Test data','Fixture authority',$4,$5) RETURNING id`,
+            [co.A, source, sourcePeriod, cu.hr, cu.financeA],
+          );
+          obligationRecords = { leave, settlement, loan, hold };
+        }
+      }
+      const accepted = await as('hrB')
+        .post(path, { ...acceptance, receiving_contract_id: contract })
+        .expect(201);
+      expect(accepted.body.receiving_placement.branch.id).toBe(branch);
+      const finance = {
+        action: 'CONFIRM_FINANCE',
+        evidence_reference: 'Finance-only approval',
+        leave_disposition: 'Source',
+        loan_advance_disposition: 'Source',
+        wage_hold_disposition: 'None',
+        payroll_disposition: 'Approved cutoff',
+      };
+      if (requiresNewEmployment)
+        await as('financeA').post(path, finance).expect(409);
+      await as('financeA')
+        .post(path, { ...finance, source_offboarding_id: separation })
+        .expect(201);
+      await as('financeB').post(path, finance).expect(201);
+      const complete = {
+        action: 'COMPLETE',
+        evidence_reference: 'Payroll cutover complete',
+      };
+      await as('financeA').post(path, complete).expect(409);
+      const calendar = await id(
+        `INSERT INTO payroll_calendars(company_id,code,name,start_date,end_date,payment_day,cutoff_day,version)
+        VALUES($1,$2,'Receiving payroll',$3,$3,20,15,1) RETURNING id`,
+        [co.B, mode, day],
+      );
+      const enrollment = await id(
+        `INSERT INTO employee_payroll_enrollments(company_id,employee_id,calendar_id,salary_structure_code,payment_method,effective_from,status,version)
+        VALUES($1,$2,$3,'TEST','BANK',$4,'APPROVED',1) RETURNING id`,
+        [co.B, target, calendar, day],
+      );
+      const overlapping = await id(
+        `INSERT INTO employee_payroll_enrollments(company_id,employee_id,calendar_id,salary_structure_code,payment_method,effective_from,status,version)
+         VALUES($1,$2,$3,'PREVIOUS','BANK',$4,'ACTIVE',1) RETURNING id`,
+        [co.B, target, calendar, priorDay],
+      );
+      await as('financeA').post(path, complete).expect(409);
+      await ds.query(
+        "UPDATE employee_payroll_enrollments SET effective_to = $2, status = 'ENDED' WHERE id = $1",
+        [overlapping, priorDay],
+      );
+      const workflowPath = `${endpoint}/${caseId}/workflows`;
+      if (obligationRecords) {
+        const { leave, settlement, loan, hold } = obligationRecords;
+        const blocked = await as('financeA').get(workflowPath).expect(200);
+        expect(blocked.body).toMatchObject({
+          can_complete: false,
+          blockers: [
+            { side: 'SOURCE', kind: 'leave' },
+            { side: 'SOURCE', kind: 'final_settlement' },
+          ],
+        });
+        expect(blocked.body.snapshot.items).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              kind: 'loan_advance',
+              status: 'RETAINED',
+              records: [expect.objectContaining({ id: loan })],
+            }),
+            expect.objectContaining({
+              kind: 'wage_hold',
+              status: 'RETAINED',
+              records: [expect.objectContaining({ id: hold })],
+            }),
+          ]),
+        );
+        expect(JSON.stringify(blocked.body)).not.toMatch(
+          /350000|500000|Fixture authority/,
+        );
+        const localOnly = await as('financeB').get(workflowPath).expect(200);
+        expect(localOnly.body.snapshot).toMatchObject({
+          company_id: co.B,
+          employee_id: target,
+        });
+        expect(localOnly.body.snapshot.items).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ kind: 'loan_advance', records: [] }),
+            expect.objectContaining({ kind: 'wage_hold', records: [] }),
+          ]),
+        );
+        await as('financeA').post(path, complete).expect(409);
+        await ds.query(
+          "UPDATE leave_exit_settlements SET status = 'final_settlement' WHERE id = $1",
+          [leave],
+        );
+        await as('financeA').post(path, complete).expect(409);
+        await ds.query(
+          "UPDATE payroll_exit_settlements SET status = 'APPROVED', approved_by = $2, approved_at = now() WHERE id = $1",
+          [settlement, cu.financeA],
+        );
+        const cleared = await as('financeA').get(workflowPath).expect(200);
+        expect(cleared.body).toMatchObject({
+          can_complete: true,
+          blockers: [],
+        });
+      }
+      await setBrand('New brand');
+      await as('financeA').post(path, complete).expect(201);
+      const receiving = await as('hrB').get(endpoint).expect(200);
+      const record = (receiving.body as { id: number }[]).find(
+        ({ id: value }) => value === caseId,
+      );
+      expect(record).toMatchObject({
+        status: 'COMPLETED',
+        employee_id: target,
+        issuer: { tagline: 'Approved brand' },
+        identity_verified: true,
+      });
+      expect(JSON.stringify(record)).not.toContain('Finance-only approval');
+      expect(
+        await ds.query(
+          'SELECT company_id,employee_id,status FROM employee_payroll_enrollments WHERE id = $1',
+          [enrollment],
+        ),
+      ).toEqual([
+        { company_id: co.B, employee_id: target, status: 'APPROVED' },
+      ]);
+      expect(
+        await ds.query(
+          'SELECT company_id,employee_no FROM employees WHERE id = $1',
+          [source],
+        ),
+      ).toEqual([{ company_id: co.A, employee_no: `TEST-${mode}` }]);
+      if (obligationRecords) {
+        const { settlement, loan, hold } = obligationRecords;
+        const archive = await as('financeA').get(workflowPath).expect(200);
+        expect(archive.body).toMatchObject({
+          archived: true,
+          snapshot: { company_id: co.A, employee_id: source },
+        });
+        await ds.query(
+          "UPDATE payroll_exit_settlements SET status = 'IN_PAYMENT' WHERE id = $1",
+          [settlement],
+        );
+        expect(
+          (await as('financeA').get(workflowPath).expect(200)).body,
+        ).toEqual(archive.body);
+        expect(
+          await ds.query(
+            'SELECT company_id, employee_id, outstanding_total FROM employee_finance_accounts WHERE id = $1',
+            [loan],
+          ),
+        ).toEqual([
+          {
+            company_id: co.A,
+            employee_id: source,
+            outstanding_total: '350000.00',
+          },
+        ]);
+        expect(
+          await ds.query(
+            'SELECT company_id, employee_id, status FROM payroll_wage_adjustments WHERE id = $1',
+            [hold],
+          ),
+        ).toEqual([
+          { company_id: co.A, employee_id: source, status: 'APPROVED' },
+        ]);
+      }
+    },
+  );
 
   it('requires independent legal review and schedules a linked return for a temporary demotion', async () => {
     await person('legalA', 'A', [

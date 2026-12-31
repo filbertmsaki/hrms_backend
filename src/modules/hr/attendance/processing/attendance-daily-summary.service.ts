@@ -87,6 +87,7 @@ import {
   NormalizedAttendanceSummaryQuery,
   normalizeAttendanceSummaryQuery,
 } from './attendance-summary-query.util';
+import { attendanceCleanupBoundary } from './attendance-cleanup-boundary';
 import { HrAccessService } from '../../shared/hr-access.service';
 import { AttendanceReportRow } from './reports/attendance-report.types';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
@@ -1961,25 +1962,19 @@ export class AttendanceDailySummaryService {
     companyId: number,
     scheduledDate?: string,
   ): Promise<number> {
-    const cutoff = scheduledDate
-      ? `((CAST(:scheduledDate AS date)::timestamp AT TIME ZONE 'Africa/Dar_es_Salaam') AT TIME ZONE current_setting('TimeZone'))`
-      : `((date_trunc('day', now() AT TIME ZONE 'Africa/Dar_es_Salaam') AT TIME ZONE 'Africa/Dar_es_Salaam') AT TIME ZONE current_setting('TimeZone'))`;
+    const cutoff = attendanceCleanupBoundary(scheduledDate);
     const result = await this.processedEventRepository
       .createQueryBuilder()
       .delete()
       .from(AttendanceProcessedEvent)
       .where('company_id = :companyId', { companyId })
+      .andWhere(
+        "EXISTS (SELECT 1 FROM companies WHERE id = :companyId AND status = 'active')",
+      )
       .andWhere('employee_id IS NULL')
       .andWhere('raw_log_id IS NOT NULL')
-      .andWhere(
-        `created_at < ${cutoff}`,
-        scheduledDate ? { scheduledDate } : {},
-      )
-      .andWhere(
-        scheduledDate
-          ? `attendance_date < CAST(:scheduledDate AS date)`
-          : `attendance_date < (now() AT TIME ZONE 'Africa/Dar_es_Salaam')::date`,
-      )
+      .andWhere(`created_at < ${cutoff.timestamp}`, cutoff.parameters)
+      .andWhere(`attendance_date < ${cutoff.date}`)
       .execute();
     return result.affected ?? 0;
   }

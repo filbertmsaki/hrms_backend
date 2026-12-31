@@ -1,9 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Cron, CronExpression } from '@nestjs/schedule';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Not, Repository } from 'typeorm';
-import { Company } from '../../../companies/entities/company.entity';
+import { Cron } from '@nestjs/schedule';
+import { CompanyOperationsService } from '../../shared/company-operations.service';
 import { LeaveBalanceService } from './leave-balance.service';
 
 @Injectable()
@@ -11,8 +9,7 @@ export class LeaveBalanceCronService implements OnModuleInit {
   private readonly logger = new Logger(LeaveBalanceCronService.name);
 
   constructor(
-    @InjectRepository(Company)
-    private readonly companyRepository: Repository<Company>,
+    private readonly operations: CompanyOperationsService,
     private readonly leaveBalanceService: LeaveBalanceService,
     private readonly configService: ConfigService,
   ) {}
@@ -31,7 +28,7 @@ export class LeaveBalanceCronService implements OnModuleInit {
     await this.generateCurrentYearBalancesForAllCompanies('startup');
   }
 
-  @Cron(CronExpression.EVERY_DAY_AT_1AM)
+  @Cron('*/15 * * * *', { waitForCompletion: true })
   async generateCurrentYearBalances(): Promise<void> {
     await this.generateCurrentYearBalancesForAllCompanies('daily-cron');
   }
@@ -39,34 +36,24 @@ export class LeaveBalanceCronService implements OnModuleInit {
   private async generateCurrentYearBalancesForAllCompanies(
     trigger: 'startup' | 'daily-cron',
   ): Promise<void> {
-    const fiscalYear = this.leaveBalanceService.getFiscalYearFromDate(
-      new Date(),
-    );
-    const companies = await this.companyRepository.find({
-      where: { status: Not('deleted') },
-      select: ['id', 'name'],
-    });
-
-    for (const company of companies) {
-      try {
+    await this.operations.runDaily(
+      'leave-balances',
+      trigger === 'startup' ? '00:00' : '01:00',
+      async ({ companyId, date }) => {
+        const fiscalYear = this.leaveBalanceService.getFiscalYearFromDate(date);
         const result =
           await this.leaveBalanceService.generateBalancesForCompany(
-            company.id,
+            companyId,
             fiscalYear,
             {
               forceRecalculate: true,
-              asOfDate: new Date().toISOString().slice(0, 10),
+              asOfDate: date,
             },
           );
         this.logger.log(
-          `Generated ${result.generated_balances} leave balances for company ${company.id} (${company.name}) in fiscal year ${fiscalYear} via ${trigger}`,
+          `Generated ${result.generated_balances} leave balances for company ${companyId} in fiscal year ${fiscalYear} via ${trigger}`,
         );
-      } catch (error) {
-        this.logger.error(
-          `Failed generating leave balances for company ${company.id} (${company.name}) via ${trigger}`,
-          error instanceof Error ? error.stack : undefined,
-        );
-      }
-    }
+      },
+    );
   }
 }

@@ -32,7 +32,12 @@ lerna-debug.log*
 !/test/*.e2e-spec.ts
 !/test/setup-e2e.ts
 !/test/helpers/
-/test/fixtures/
+!/test/company-release-switch-rehearsal.sh
+!/test/fixtures/
+/test/fixtures/*
+!/test/fixtures/company-release-rehearsal.sql
+!/test/fixtures/company-release-performance.sql
+!/test/fixtures/company-uat-recovery.sql
 
 # IDEs and editors
 /.idea

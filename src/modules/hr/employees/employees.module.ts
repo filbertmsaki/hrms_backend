@@ -170,7 +170,9 @@ import { ConditionalBullModule } from '../../../infrastructure/queues/conditiona
     EmployeeImportCleanupService,
   ],
   exports: [
+    EmployeeNumberService,
     EmployeesService,
+    EmployeeImportService,
     EmployeeAssignmentService,
     EmployeeLifecycleService,
     TypeOrmModule,

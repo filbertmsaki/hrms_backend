@@ -3,6 +3,34 @@ import { CompanyUser } from './entities/company-user.entity';
 import { PermissionScope } from '../permissions/enums/permission-scope.enum';
 
 describe('company membership access', () => {
+  it('expires assignments on the configured company date', () => {
+    const membership = {
+      company_id: 5,
+      permission_assignments: [
+        {
+          permission: {
+            name: 'access_control_sync:execute',
+            scope: PermissionScope.COMPANY,
+          },
+          scope_type: 'company',
+          valid_to: '2026-12-31',
+        },
+      ],
+    } as unknown as CompanyUser;
+    const now = new Date('2027-01-01T00:30:00Z');
+    const permissions = (timezone: string) =>
+      companyMembershipAccess(
+        { ...membership, company: { metadata: { timezone } } } as CompanyUser,
+        undefined,
+        now,
+      ).permissions;
+    expect(permissions('Africa/Dar_es_Salaam')).not.toContain(
+      'access_control_sync:execute',
+    );
+    expect(permissions('America/Los_Angeles')).toContain(
+      'access_control_sync:execute',
+    );
+  });
   it('blocks a permission and its parent across two roles and a direct grant until expiry', () => {
     const child = {
       name: 'leave_balances:read-own',

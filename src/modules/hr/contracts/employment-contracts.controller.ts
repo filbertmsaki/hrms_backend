@@ -103,6 +103,15 @@ export class EmploymentContractsController {
     return this.settings.getForActor(req.user);
   }
 
+  @Get('settings/company-profile')
+  @Permissions(MANAGE)
+  async getCompanyProfile(@Req() req: AuthedRequest) {
+    companyPermissionDecision(req.user, [[MANAGE]], 'company');
+    const { company_name, legal, contract_branding } =
+      await this.settings.getForActor(req.user);
+    return { company_name, legal, contract_branding };
+  }
+
   @Put('settings/legal')
   @PermissionsAny(MANAGE, 'companies:update')
   updateLegal(@Req() req: AuthedRequest, @Body() dto: UpdateCompanyLegalDto) {

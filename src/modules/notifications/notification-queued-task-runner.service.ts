@@ -3,6 +3,8 @@ import { Interval } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { LessThanOrEqual, Repository } from 'typeorm';
 import { MailService } from '../mail/mail.service';
+import { Company } from '../companies/entities/company.entity';
+import { CompanyUser } from '../companies/entities/company-user.entity';
 import { NotificationChannelManagementService } from './notification-channel-management.service';
 import { SmsNotificationManagementService } from '../sms/sms-notification-management.service';
 import {
@@ -23,6 +25,14 @@ import {
 } from './notification-retry';
 import { NotificationDeliveryStatusEnum } from './enums/notification-delivery-status.enum';
 
+const REMINDER_RECIPIENT_FIELDS = new Map([
+  ['sendOffboardingTaskOverdueNotification', 'assigneeCompanyUserId'],
+  ['sendOffboardingApprovalReminderNotification', 'approverCompanyUserId'],
+  ['sendOffboardingClearanceOverdueNotification', 'ownerCompanyUserId'],
+  ['sendOffboardingAssetOverdueNotification', 'ownerCompanyUserId'],
+  ['sendOffboardingSettlementOverdueNotification', 'ownerCompanyUserId'],
+]);
+
 @Injectable()
 export class NotificationQueuedTaskRunnerService {
   private readonly logger = new Logger(
@@ -37,6 +47,10 @@ export class NotificationQueuedTaskRunnerService {
     @InjectRepository(NotificationMailLog)
     private readonly mailLogRepository: Repository<NotificationMailLog>,
     private readonly locks: PostgresAdvisoryLockService,
+    @InjectRepository(Company)
+    private readonly companies: Repository<Company>,
+    @InjectRepository(CompanyUser)
+    private readonly members: Repository<CompanyUser>,
   ) {}
 
   async handle(jobName: string, data: unknown): Promise<void> {
@@ -53,11 +67,21 @@ export class NotificationQueuedTaskRunnerService {
           (data as NotificationMailJobData).mailLogId,
         );
         return;
-      case NotificationJobName.SEND_SMS_NOTIFICATION:
+      case NotificationJobName.SEND_SMS_NOTIFICATION: {
+        const { input } = data as NotificationSmsJobData;
+        if (
+          input.companyId &&
+          !(await this.companies.existsBy({
+            id: input.companyId,
+            status: 'active',
+          }))
+        )
+          return;
         await this.smsNotificationManagementService.sendConfiguredNotification(
-          (data as NotificationSmsJobData).input,
+          input,
         );
         return;
+      }
       default:
         this.logger.warn(`Ignoring unsupported notification job ${jobName}`);
     }
@@ -109,6 +133,21 @@ export class NotificationQueuedTaskRunnerService {
   }
 
   private async invokeMailMethod(mailLog: NotificationMailLog): Promise<void> {
+    if (
+      mailLog.companyId &&
+      !(await this.companies.existsBy({
+        id: mailLog.companyId,
+        status: 'active',
+      }))
+    ) {
+      await this.mailLogRepository.update(mailLog.id, {
+        status: NotificationMailLogStatusEnum.SKIPPED,
+        processedAt: new Date(),
+        errorMessage: 'The delivery company is inactive',
+        args: null,
+      });
+      return;
+    }
     const method: unknown = (
       this.mailService as unknown as Record<string, unknown>
     )[mailLog.method];
@@ -121,6 +160,17 @@ export class NotificationQueuedTaskRunnerService {
         status: NotificationMailLogStatusEnum.FAILED,
         processedAt: new Date(),
         errorMessage: 'Invalid queued email method or parameters',
+        args: null,
+      });
+      return;
+    }
+
+    if (!(await this.reminderRecipientIsCurrent(mailLog))) {
+      await this.mailLogRepository.update(mailLog.id, {
+        status: NotificationMailLogStatusEnum.SKIPPED,
+        processedAt: new Date(),
+        errorMessage:
+          'The reminder recipient or their verified email has changed',
         args: null,
       });
       return;
@@ -184,6 +234,36 @@ export class NotificationQueuedTaskRunnerService {
         errorMessage: failure.reason,
       });
     }
+  }
+
+  private async reminderRecipientIsCurrent(mailLog: NotificationMailLog) {
+    const field = REMINDER_RECIPIENT_FIELDS.get(mailLog.method);
+    if (!field) return true;
+    const event = mailLog.args?.[1];
+    if (!event || typeof event !== 'object' || !mailLog.companyId) return false;
+    const membershipId = (event as Record<string, unknown>)[field];
+    if (
+      typeof membershipId !== 'number' ||
+      !Number.isSafeInteger(membershipId) ||
+      membershipId < 1
+    )
+      return false;
+    const member = await this.members.findOne({
+      where: {
+        id: membershipId,
+        company_id: mailLog.companyId,
+        status: 'active',
+        user: { status: 'active', is_email_verified: true },
+      },
+      relations: { user: true },
+    });
+    const email = member?.user.email?.trim().toLowerCase();
+    const address = mailLog.args?.[0];
+    return (
+      !!email &&
+      typeof address === 'string' &&
+      email === address.trim().toLowerCase()
+    );
   }
 
   private isMailSendResult(

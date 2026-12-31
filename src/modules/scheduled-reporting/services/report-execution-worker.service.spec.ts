@@ -19,13 +19,20 @@ describe('ReportExecutionWorkerService email delivery', () => {
     senderEmail: 'reports@example.test',
   };
 
-  const run = async (smtpConfigurationId: number | null, found: unknown) => {
+  const run = async (
+    smtpConfigurationId: number | null,
+    found: unknown,
+    requireMember = jest.fn().mockResolvedValue(undefined),
+  ) => {
     const execution = { id: 5, companyId: 4, status: 'PENDING', retryCount: 0 };
     const store = () => ({
       create: jest.fn((value: unknown) => value),
       save: jest.fn((value: unknown) => Promise.resolve(value)),
     });
     const smtpRepository = { findOne: jest.fn().mockResolvedValue(found) };
+    const savePrivateBufferFile = jest
+      .fn()
+      .mockResolvedValue({ publicPath: 'report' });
     const service = new ReportExecutionWorkerService(
       {
         ...store(),
@@ -60,18 +67,18 @@ describe('ReportExecutionWorkerService email delivery', () => {
         }),
       } as never,
       {
-        savePrivateBufferFile: () => Promise.resolve({ publicPath: 'report' }),
+        savePrivateBufferFile,
       } as never,
       {
         requireDefinition: () =>
           Promise.resolve({ reportCode: 'MORNING_ATTENDANCE' }),
-        requireMember: () => Promise.resolve(),
+        requireMember,
         eligibleRecipientAddresses: () =>
           Promise.resolve(new Set(['hr@example.test'])),
       } as never,
     );
     await service.dispatch();
-    return { execution, smtpRepository };
+    return { execution, smtpRepository, savePrivateBufferFile };
   };
 
   beforeEach(() => {
@@ -110,5 +117,21 @@ describe('ReportExecutionWorkerService email delivery', () => {
         'require an active SMTP configuration',
       ) as string,
     });
+  });
+
+  it('discards generated content when the report owner loses access during generation', async () => {
+    const requireMember = jest
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('The report owner is no longer active'));
+    const { execution, savePrivateBufferFile } = await run(
+      null,
+      smtp,
+      requireMember,
+    );
+    expect(requireMember).toHaveBeenCalledTimes(2);
+    expect(savePrivateBufferFile).not.toHaveBeenCalled();
+    expect(mockSendMail).not.toHaveBeenCalled();
+    expect(execution).toMatchObject({ status: 'FAILED' });
   });
 });

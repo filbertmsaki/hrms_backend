@@ -24,9 +24,24 @@ export type MembershipPermissionSource = {
   grant: AccessGrant;
 };
 
+function membershipDate(membership: CompanyUser, now = new Date()) {
+  const timezone = membership.company?.metadata?.timezone;
+  if (typeof timezone !== 'string' || !timezone) return todayIsoDate(now);
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+  } catch {
+    return todayIsoDate(now);
+  }
+}
+
 export function activeCompanyRoleAssignments(
   membership: CompanyUser,
-  today = todayIsoDate(),
+  today = membershipDate(membership),
 ) {
   return (membership.role_assignments ?? []).filter(
     (assignment) =>
@@ -37,9 +52,10 @@ export function activeCompanyRoleAssignments(
 
 export function companyMembershipAccess(
   membership: CompanyUser,
-  today = todayIsoDate(),
+  today: string | undefined = undefined,
   now = new Date(),
 ) {
+  const businessDate = today ?? membershipDate(membership, now);
   const blocked = permissionBlockEffects(
     (membership.permission_denies ?? [])
       .filter(
@@ -48,7 +64,7 @@ export function companyMembershipAccess(
       )
       .map(({ permission }) => permission.name),
   );
-  const assignments = activeCompanyRoleAssignments(membership, today);
+  const assignments = activeCompanyRoleAssignments(membership, businessDate);
   const roles = assignments.map(({ role }) => role.name).filter(Boolean);
   const employeeSeed =
     roles.length && roles.every((role) => role === 'EMPLOYEE')
@@ -65,7 +81,7 @@ export function companyMembershipAccess(
       assignment.permission &&
       assignment.permission.scope !== PermissionScope.PLATFORM &&
       !blocked.has(assignment.permission.name) &&
-      isAssignmentActive(assignment, today) &&
+      isAssignmentActive(assignment, businessDate) &&
       (!employeePermissions ||
         employeePermissions.has(assignment.permission.name) ||
         (isRoleAssignmentScope(assignment.scope_type) &&

@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { LessThanOrEqual, Not, Repository } from 'typeorm';
+import { LessThanOrEqual, Repository } from 'typeorm';
 import { PostgresAdvisoryLockService } from '../../../common/database/postgres-advisory-lock.service';
 import { PAYROLL_REGISTER } from '../../analytics/services/payroll-reporting-period';
 import { ReportExecution } from '../entities/report-execution.entity';
@@ -51,7 +51,7 @@ export class ReportScheduleDispatcherService {
     const schedules = await this.scheduleRepository.find({
       where: {
         isActive: true,
-        company: { status: Not('deleted') },
+        company: { status: 'active' },
         nextRunAt: LessThanOrEqual(now),
       },
       relations: ['weekdays'],
@@ -131,7 +131,7 @@ export class ReportScheduleDispatcherService {
           : resolveReportDateRange(
               template.dateRangeStrategy,
               schedule.scheduleType,
-              now,
+              schedule.nextRunAt,
               schedule.timezone,
             );
       await this.executionRepository.save(

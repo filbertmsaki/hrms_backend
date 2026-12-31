@@ -14,6 +14,8 @@ const legacyServicePolicies: Readonly<Record<string, readonly string[]>> = {
     'revokeSession',
     'recordActivity',
     'switchCompany',
+    'listCompanyChoices',
+    'setCompanyPreference',
   ],
   OidcController: ['identity', 'linkFinish', 'link', 'unlink'],
   CompaniesController: ['getMyCompany'],

@@ -9,6 +9,7 @@ type PermissionSeed = {
 };
 
 const PLATFORM_PERMISSION_NAMES = new Set<string>([
+  'organizations:manage-access',
   'company_administrators:create',
   'companies:create',
   'companies:update',
@@ -80,6 +81,12 @@ export function resolvePermissionScope(name: string): PermissionScope {
 }
 
 export const PERMISSION_SEEDS: PermissionSeed[] = [
+  {
+    name: 'organizations:manage-access',
+    displayName: 'Manage organization access',
+    description:
+      'Appoint organization administrators and inspect organization access.',
+  },
   {
     name: 'company_users:manage-salary-approvers',
     displayName: 'Manage salary approver assignments',
@@ -1010,6 +1017,12 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     displayName: 'Record leave on behalf of employees',
     description:
       'Record, activate, edit and cancel leave for employees without the approval workflow, including past dates, balance overrides (reason required) and dates with clock-ins. Every change is audited.',
+  },
+  {
+    name: 'leave_requests:hr_record_settings',
+    displayName: 'Manage HR leave recording settings',
+    description:
+      'Decide whether HR may record their own leave without approval, and be notified each time they do.',
   },
   {
     name: 'leave_operations:read',

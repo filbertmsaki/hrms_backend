@@ -102,6 +102,15 @@ export class HrLeaveConfirmationDto extends HrLeaveFieldsDto {
   @Min(0)
   @IsOptional()
   expected_total_days?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Required (at least 5 characters) when HR records or activates their own leave. Edits and cancellations use their own reason instead.',
+  })
+  @IsString()
+  @MaxLength(1000)
+  @IsOptional()
+  own_leave_reason?: string;
 }
 
 export class PreviewHrLeaveRecordDto extends HrLeaveFieldsDto {
@@ -157,6 +166,14 @@ export class UpdateHrLeaveRecordDto extends HrLeaveConfirmationDto {
   @MinLength(5)
   @MaxLength(1000)
   change_reason: string;
+}
+
+export class UpdateHrLeaveRecordSettingsDto {
+  @ApiProperty({
+    description: 'HR may record their own leave without approval.',
+  })
+  @IsBoolean()
+  allow_own_leave: boolean;
 }
 
 export class CancelHrLeaveRecordDto {

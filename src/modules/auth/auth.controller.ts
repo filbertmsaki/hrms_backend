@@ -8,6 +8,7 @@ import {
   Headers,
   Header,
   Get,
+  Patch,
   Param,
   ParseUUIDPipe,
   Query,
@@ -85,6 +86,14 @@ export class AuthController {
           ? req.headers['x-request-id']
           : null,
     });
+  }
+
+  @Get('sign-in-brand/:companySlug')
+  @Public()
+  @Header('Cache-Control', 'private, no-store')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  signInBrand(@Param('companySlug') companySlug: string) {
+    return this.authService.signInBrand(companySlug);
   }
 
   // ────────────────────────────────
@@ -179,6 +188,28 @@ export class AuthController {
       req.user.id,
       dto.company_id,
       req.user,
+      context,
+    );
+  }
+
+  @Get('companies')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiAuthRequired()
+  listCompanyChoices(@Req() req: ExpressRequest & { user: AuthenticatedUser }) {
+    return this.authService.listCompanyChoices(req.user);
+  }
+
+  @Patch('company-preference')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiAuthRequired()
+  setCompanyPreference(
+    @Req() req: ExpressRequest & { user: AuthenticatedUser },
+    @Body() dto: SwitchCompanyDto,
+    @CurrentAuditContext() context: AuditRequestContext,
+  ) {
+    return this.authService.setCompanyPreference(
+      req.user,
+      dto.company_id,
       context,
     );
   }

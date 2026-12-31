@@ -71,6 +71,8 @@ export class NotificationAudiencesService {
     const rows = await this.database.query<{ id: number }[]>(
       `
       SELECT DISTINCT cu.id FROM company_users cu
+      JOIN companies tenant ON tenant.id = cu.company_id AND tenant.status = 'active'
+      JOIN users account ON account.id = cu.user_id AND account.status = 'active'
       LEFT JOIN employees e ON e.company_id = cu.company_id AND e.company_user_id = cu.id
         AND e.employment_status = 'active'
       WHERE cu.company_id = $1 AND cu.status = 'active'
@@ -80,12 +82,12 @@ export class NotificationAudiencesService {
             SELECT 1 FROM company_user_roles ar JOIN roles rr ON rr.id = ar.role_id
             JOIN permission_role pr ON pr."rolesId" = rr.id JOIN permissions p ON p.id = pr."permissionsId"
             WHERE ar.company_user_id = cu.id AND p.name = $4
-              AND ${activeRoleAssignmentSql('ar')} AND ${companyWideRoleAssignmentSql('ar', 'rr')}
+              AND ${activeRoleAssignmentSql('ar', 'workforce_company_today(cu.company_id)')} AND ${companyWideRoleAssignmentSql('ar', 'rr')}
           )))
           OR ($5::boolean AND EXISTS (
             SELECT 1 FROM company_user_roles ar JOIN roles rr ON rr.id = ar.role_id
             WHERE ar.company_user_id = cu.id AND upper(rr.name) = ANY($6::varchar[])
-              AND ${activeRoleAssignmentSql('ar')} AND ${companyWideRoleAssignmentSql('ar', 'rr')}
+              AND ${activeRoleAssignmentSql('ar', 'workforce_company_today(cu.company_id)')} AND ${companyWideRoleAssignmentSql('ar', 'rr')}
               AND ($4::varchar IS NULL OR EXISTS (
                 SELECT 1 FROM permission_role pr JOIN permissions p ON p.id = pr."permissionsId"
                 WHERE pr."rolesId" = rr.id AND p.name = $4

@@ -58,8 +58,8 @@ trap cleanup EXIT
 command -v tar >/dev/null
 command -v install >/dev/null
 
-if [[ -e "$RELEASE_DIR" ]]; then
-  [[ -d "$RELEASE_DIR" ]] || {
+if [[ -e "$RELEASE_DIR" || -L "$RELEASE_DIR" ]]; then
+  [[ -d "$RELEASE_DIR" && ! -L "$RELEASE_DIR" ]] || {
     echo "Existing release path is not a directory: $RELEASE_DIR" >&2
     exit 1
   }
@@ -86,6 +86,8 @@ required_files=(
   "$RELEASE_CONTENT_DIR/REVISION"
   "$RELEASE_CONTENT_DIR/dist/main.js"
   "$RELEASE_CONTENT_DIR/dist/database/data-source.js"
+  "$RELEASE_CONTENT_DIR/dist/database/company-release-preflight.js"
+  "$RELEASE_CONTENT_DIR/docs/payroll-company-ownership-check.sql"
   "$RELEASE_CONTENT_DIR/dist/scripts/drop-import-migrate-seed.js"
   "$RELEASE_CONTENT_DIR/dist/database/seeds/run-seed.js"
   "$RELEASE_CONTENT_DIR/deploy/hrms-backend/deploy.sh"

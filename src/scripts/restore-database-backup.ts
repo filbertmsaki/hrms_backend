@@ -1,10 +1,15 @@
-import * as dotenv from 'dotenv';
 import { spawn } from 'child_process';
 import { access, readdir } from 'fs/promises';
 import * as path from 'path';
 import { Client } from 'pg';
+import { applyCommandEnv } from '../database/load-command-env';
+import {
+  backupFilePrefix,
+  databaseBackupDirectory,
+  verifyBackupIntegrity,
+} from './database-backup-integrity';
 
-dotenv.config();
+applyCommandEnv();
 
 type CliOptions = {
   dryRun: boolean;
@@ -78,13 +83,6 @@ function getDatabaseName(): string {
   return process.env.DB_NAME?.trim() || 'hrms_db';
 }
 
-function getBackupDirectory(): string {
-  return path.resolve(
-    process.cwd(),
-    process.env.DB_BACKUP_DIR?.trim() || 'backups/database',
-  );
-}
-
 function quoteIdentifier(identifier: string): string {
   return `"${identifier.replace(/"/g, '""')}"`;
 }
@@ -103,24 +101,24 @@ function resolveSiblingExecutable(
     return null;
   }
 
-  return path.join(path.dirname(command), siblingName);
+  return path.join(
+    path.dirname(command),
+    process.platform === 'win32' ? `${siblingName}.exe` : siblingName,
+  );
 }
 
 function resolveRestoreCommand(format: 'custom' | 'plain'): string {
   if (format === 'custom') {
     return (
       process.env.DB_RESTORE_COMMAND?.trim() ||
-      resolveSiblingExecutable(
-        process.env.DB_BACKUP_COMMAND,
-        'pg_restore.exe',
-      ) ||
+      resolveSiblingExecutable(process.env.DB_BACKUP_COMMAND, 'pg_restore') ||
       'pg_restore'
     );
   }
 
   return (
     process.env.DB_PSQL_COMMAND?.trim() ||
-    resolveSiblingExecutable(process.env.DB_BACKUP_COMMAND, 'psql.exe') ||
+    resolveSiblingExecutable(process.env.DB_BACKUP_COMMAND, 'psql') ||
     'psql'
   );
 }
@@ -135,18 +133,27 @@ async function fileExists(targetPath: string): Promise<boolean> {
 }
 
 async function resolveLatestBackup(): Promise<string> {
-  const backupDirectory = getBackupDirectory();
+  const backupDirectory = databaseBackupDirectory();
+  const prefix = backupFilePrefix(getDatabaseName());
   const entries = await readdir(backupDirectory, { withFileTypes: true });
   const candidates = entries
     .filter((entry) => entry.isFile())
     .map((entry) => entry.name)
-    .filter((name) => name.endsWith('.dump') || name.endsWith('.sql'))
+    .filter(
+      (name) =>
+        name.startsWith(prefix) &&
+        /^\d{8}-\d{6}(?:-\d{3}-[0-9a-f-]{36})?\.(?:dump|sql)$/.test(
+          name.slice(prefix.length),
+        ),
+    )
     .sort()
     .reverse();
 
   const latest = candidates[0];
   if (!latest) {
-    throw new Error(`No backup files were found in "${backupDirectory}".`);
+    throw new Error(
+      `No backup files for "${getDatabaseName()}" were found in "${backupDirectory}".`,
+    );
   }
 
   return path.join(backupDirectory, latest);
@@ -259,9 +266,12 @@ async function restoreCustomBackup(
     database,
     '--no-owner',
     '--no-privileges',
+    '--exit-on-error',
   ];
 
-  if (!recreateDb) {
+  if (recreateDb) {
+    args.push('--single-transaction');
+  } else {
     args.push('--clean', '--if-exists');
   }
 
@@ -311,6 +321,7 @@ async function main() {
     );
   }
 
+  const integrity = await verifyBackupIntegrity(target.filePath);
   if (options.dryRun) {
     console.log(
       JSON.stringify(
@@ -321,6 +332,7 @@ async function main() {
           recreateDb: options.recreateDb,
           backupFile: target.filePath,
           backupFormat: target.format,
+          integrity,
         },
         null,
         2,
@@ -329,6 +341,10 @@ async function main() {
     return;
   }
 
+  if (integrity === 'unverified-legacy')
+    console.warn(
+      '[db:restore] Backup has no checksum manifest. Use verified archive evidence.',
+    );
   console.log(
     `[db:restore] Restoring "${target.filePath}" into database "${database}".`,
   );

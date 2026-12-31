@@ -41,6 +41,7 @@ import { Employee } from '../hr/employees/entities/employee.entity';
 import { NotificationsGateway } from './notifications.gateway';
 import { NotificationsService } from './notifications.service';
 import { ConditionalBullModule } from '../../infrastructure/queues/conditional-bull.module';
+import { Company } from '../companies/entities/company.entity';
 import { NotificationAutomationController } from './automation/notification-automation.controller';
 import { NotificationAutomationService } from './automation/notification-automation.service';
 import { NotificationAutomationSettingsService } from './automation/notification-automation-settings.service';
@@ -65,6 +66,7 @@ import { NotificationBroadcastService } from './notification-broadcast.service';
   imports: [
     TypeOrmModule.forFeature([
       AppNotification,
+      Company,
       CompanyUser,
       User,
       NotificationChannelGlobalSetting,

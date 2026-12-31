@@ -169,6 +169,9 @@ Manual database reset:
   part of CI/CD and must never be used against production without an approved
   recovery plan and a verified backup.
 
+For the multi-company release, use the [release readiness runbook](../../docs/company-release-readiness.md)
+for the migration preflight, database and storage recovery, approval gates, and rollback.
+
 Manually import an explicitly selected PostgreSQL custom-format dump:
 
 - From the active release, preview the operation with

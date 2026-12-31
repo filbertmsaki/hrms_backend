@@ -334,6 +334,22 @@ describe('EmployeeImportService (v3 template regressions)', () => {
       return workbook;
     }
 
+    it('accepts its company workbook and rejects a foreign workbook before saving a preview', async () => {
+      const workbook = await loadTemplate();
+      const issuer = workbook.getWorksheet('Import company')!;
+      expect(issuer.getCell('B1').value).toBe(10);
+      workbook.getWorksheet('Employees')!.getRow(2).values = templateRow();
+      await expect(
+        preview(Buffer.from(await workbook.xlsx.writeBuffer())),
+      ).resolves.toBeDefined();
+      issuer.getCell('B1').value = 11;
+      await expect(
+        preview(Buffer.from(await workbook.xlsx.writeBuffer())),
+      ).rejects.toThrow(
+        'This employee workbook was issued for another company',
+      );
+    });
+
     it('uses Title Case headers in personal → job → leave order', async () => {
       const workbook = await loadTemplate();
       const sheet = workbook.getWorksheet('Employees')!;

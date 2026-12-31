@@ -63,38 +63,47 @@ describe('NotificationsGateway', () => {
     expect(getRedisChannel(gateway)).toBe(expected);
   });
 
-  it('sends inbox updates only to the affected company without request details', async () => {
-    const session = {
-      findActiveSession: jest.fn().mockResolvedValue({ company_id: 10 }),
-    };
-    const gateway = createGateway({ APP_ENV: 'uat' }, session);
-    const emit = jest.fn();
-    const disconnect = jest.fn();
-    const socket = {
-      id: 'socket',
-      handshake: { auth: { token: 'token' } },
-      data: {},
-      emit,
-      disconnect,
-      join: jest.fn(),
-    };
-    const inRoom = jest
-      .fn()
-      .mockReturnValue({ fetchSockets: jest.fn().mockResolvedValue([socket]) });
-    Object.assign(gateway, { server: { local: { in: inRoom } } });
-    await gateway.handleConnection(socket as unknown as Socket);
-    await gateway.onActionInboxChanged({ companyId: 10 });
-    expect(inRoom).toHaveBeenCalledWith('company:10');
-    expect(emit).toHaveBeenCalledWith('action-inbox:changed', {});
-    inRoom.mockClear();
-    await gateway.onActionInboxChanged({ companyId: 0 });
-    expect(inRoom).not.toHaveBeenCalled();
-    emit.mockClear();
-    session.findActiveSession.mockResolvedValue(null);
-    await gateway.onActionInboxChanged({ companyId: 10 });
-    expect(disconnect).toHaveBeenCalledWith(true);
-    expect(emit).not.toHaveBeenCalled();
-  });
+  it.each([
+    { label: 'revoked', current: null },
+    {
+      label: 'switched away and back',
+      current: { company_id: 10, company_context_version: 1 },
+    },
+  ])(
+    'stops company inbox delivery when the socket session has $label',
+    async ({ current }) => {
+      const session = {
+        findActiveSession: jest.fn().mockResolvedValue({ company_id: 10 }),
+      };
+      const gateway = createGateway({ APP_ENV: 'uat' }, session);
+      const emit = jest.fn();
+      const disconnect = jest.fn();
+      const socket = {
+        id: 'socket',
+        handshake: { auth: { token: 'token' } },
+        data: {},
+        emit,
+        disconnect,
+        join: jest.fn(),
+      };
+      const inRoom = jest.fn().mockReturnValue({
+        fetchSockets: jest.fn().mockResolvedValue([socket]),
+      });
+      Object.assign(gateway, { server: { local: { in: inRoom } } });
+      await gateway.handleConnection(socket as unknown as Socket);
+      await gateway.onActionInboxChanged({ companyId: 10 });
+      expect(inRoom).toHaveBeenCalledWith('company:10');
+      expect(emit).toHaveBeenCalledWith('action-inbox:changed', {});
+      inRoom.mockClear();
+      await gateway.onActionInboxChanged({ companyId: 0 });
+      expect(inRoom).not.toHaveBeenCalled();
+      emit.mockClear();
+      session.findActiveSession.mockResolvedValue(current);
+      await gateway.onActionInboxChanged({ companyId: 10 });
+      expect(disconnect).toHaveBeenCalledWith(true);
+      expect(emit).not.toHaveBeenCalled();
+    },
+  );
 
   it('uses the configured notification channel when provided', () => {
     const gateway = createGateway({

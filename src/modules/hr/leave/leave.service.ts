@@ -40,6 +40,7 @@ import {
   hasPermission,
 } from '../../../common/utils/permission.util';
 import { CompanyUser } from '../../companies/entities/company-user.entity';
+import { companyIssuer, embeddedDocumentLogo } from '../../companies/company-issuer';
 import { Role } from '../../roles/entities/role.entity';
 import { HrAccessService } from '../shared/hr-access.service';
 import { buildPaginationMeta, normalizeDateInput } from '../shared/hr.utils';
@@ -10320,10 +10321,8 @@ export class LeaveService {
           .map(Number),
       ),
     ];
-    const earlyLogoUrl = (() => {
-      const value = (leaveRequest.company.metadata ?? {})['logo_url'];
-      return typeof value === 'string' && value.trim() ? value.trim() : null;
-    })();
+    const issuer = companyIssuer(leaveRequest.company.name, leaveRequest.company.metadata);
+    const logoUrl = issuer.logoUrl;
     const [
       { yearOf, fiscalYear, balance },
       prefetchedLogo,
@@ -10355,7 +10354,7 @@ export class LeaveService {
         });
         return { yearOf: mapper, fiscalYear: year, balance: row };
       })(),
-      earlyLogoUrl ? this.readCompanyLogoCached(earlyLogoUrl) : null,
+      logoUrl ? (logoUrl.startsWith('data:') ? embeddedDocumentLogo(logoUrl) : this.readCompanyLogoCached(logoUrl)) : null,
       this.leaveVerificationService.ensureToken(leaveRequest.id),
       delegatorIdsEarly.length
         ? this.companyUserRepository.find({
@@ -10449,16 +10448,6 @@ export class LeaveService {
       .filter((approval) => (approval.approval_cycle ?? 1) === currentCycle)
       .sort((a, b) => a.approval_level - b.approval_level || a.id - b.id);
 
-    const metadata = leaveRequest.company.metadata ?? {};
-    const metaString = (...keys: string[]): string | null => {
-      for (const key of keys) {
-        const value = metadata[key];
-        if (typeof value === 'string' && value.trim()) return value.trim();
-      }
-      return null;
-    };
-    const logoUrl = metaString('logo_url');
-    const companyLogo = logoUrl ? prefetchedLogo : null;
     const manager = leaveRequest.employee.manager;
     const verificationToken = prefetchedToken;
 
@@ -10633,14 +10622,14 @@ export class LeaveService {
       appended_page_count: appendedPages,
       employee_signature: asPdfSignature(employeeSignature),
       verification_url: verificationUrl,
-      company_name: leaveRequest.company.name,
-      company_logo: companyLogo,
-      company_address: metaString('address', 'company_address'),
-      company_phone: metaString('phone', 'company_phone'),
-      company_email: metaString('email', 'company_email'),
-      company_website: metaString('website'),
+      company_name: issuer.legalName,
+      company_logo: prefetchedLogo,
+      company_address: issuer.address,
+      company_phone: issuer.phone,
+      company_email: issuer.email,
+      company_website: issuer.website,
       timezone:
-        metaString('timezone') ??
+        issuer.timezone ??
         this.configService.get<string>('APP_TIMEZONE') ??
         'Africa/Dar_es_Salaam',
       leave_no: leaveRequest.leave_no,

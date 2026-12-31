@@ -45,6 +45,7 @@ import {
   decryptReportSmtpSecret,
   encryptReportSmtpSecret,
 } from '../utils/report-smtp-secret.util';
+import { APP_NAME_HTML } from '../../../config/app-brand';
 
 export interface SetupDailyAttendanceReportInput {
   companyId: number;
@@ -370,7 +371,7 @@ export class DailyAttendanceReportRunner {
             '<p>Regards,<br/>{{appName}}</p>',
           ].join(''),
         {
-          appName: input.appName,
+          appName: APP_NAME_HTML,
           companyName: company.name,
           reportDate: attachment.reportDate,
           recordCount: String(attachment.recordCount),

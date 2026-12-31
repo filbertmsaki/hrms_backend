@@ -89,9 +89,9 @@ export class NotificationEligibilityService {
       }[]
     >(
       `
-      SELECT company_id, source_id, event_code, source_revision, state, policy_version, slot_key
-      FROM notification_occurrences
-      WHERE recipient_company_id = $1 AND member_id = $2 AND notification_id = $3 AND id = $4
+      SELECT o.company_id, o.source_id, o.event_code, o.source_revision, o.state, o.policy_version, o.slot_key
+      FROM notification_occurrences o JOIN companies source_company ON source_company.id = o.company_id AND source_company.status = 'active'
+      WHERE o.recipient_company_id = $1 AND o.member_id = $2 AND o.notification_id = $3 AND o.id = $4
     `,
       [
         notification.company_id,
@@ -186,7 +186,7 @@ export class NotificationEligibilityService {
       LEFT JOIN employees m ON m.company_id = e.company_id AND m.id = e.reports_to
         AND m.employment_status = 'active'
       WHERE r.company_id = $1 AND r.id::text = $2 AND r.status = 'approved'
-        AND e.employment_status = 'active' AND (e.exit_date IS NULL OR e.exit_date >= CURRENT_DATE)
+        AND e.employment_status = 'active' AND (e.exit_date IS NULL OR e.exit_date >= workforce_company_today(r.company_id))
         AND r.actual_return_date IS NULL AND r.return_superseded_by_id IS NULL
         AND ($3 = m.company_user_id OR ($5 <> 'return_overdue' AND $3 = e.company_user_id))
         AND CASE $5::text

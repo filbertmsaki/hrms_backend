@@ -5,7 +5,6 @@ import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DataSource } from 'typeorm';
 import { createAppDataSourceOptions } from '../src/database/typeorm-options';
-import { Company } from '../src/modules/companies/entities/company.entity';
 import { CompanyUser } from '../src/modules/companies/entities/company-user.entity';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../src/modules/hr/employees/enums/employment-status.enum';
@@ -55,8 +54,8 @@ describe('Notification automation with PostgreSQL', () => {
   let eligibility: NotificationEligibilityService;
   let configuration: NotificationConfigurationService;
   let orchestrator: NotificationOrchestratorService;
-  let company: Company;
-  let unrelated: Company;
+  let company: { id: number };
+  let unrelated: { id: number };
   let employee: CompanyUser;
   let colleague: CompanyUser;
   let outsider: CompanyUser;
@@ -66,7 +65,7 @@ describe('Notification automation with PostgreSQL', () => {
   let fixtureDatabaseCreated = false;
   const clock = new Date('2028-02-29T05:30:00Z');
 
-  async function membership(tenant: Company, index: number) {
+  async function membership(tenant: { id: number }, index: number) {
     // The historical schema predates some columns on the current entities.
     const [user] = await db.query<{ id: number }[]>(
       `INSERT INTO users (user_no, first_name, last_name, phone, email, password)
@@ -119,14 +118,12 @@ describe('Notification automation with PostgreSQL', () => {
     );
     db.migrations.splice(0, db.migrations.length, ...baseline);
     await db.runMigrations();
-    company = await db.getRepository(Company).save({
-      name: 'Notification test',
-      slug: 'nt-' + key,
-      metadata: { timezone: 'Africa/Dar_es_Salaam' },
-    });
-    unrelated = await db
-      .getRepository(Company)
-      .save({ name: 'Unrelated test', slug: 'nt2-' + key });
+    [company, unrelated] = await db.query<{ id: number }[]>(
+      `INSERT INTO companies (name, slug, metadata)
+       VALUES ('Notification test', $1, $2), ('Unrelated test', $3, NULL)
+       RETURNING id`,
+      ['nt-' + key, { timezone: 'Africa/Dar_es_Salaam' }, 'nt2-' + key],
+    );
     await db.query(
       `INSERT INTO employee_number_sequences (company_id, prefix)
        VALUES ($1, 'NT'), ($2, 'NTX')`,

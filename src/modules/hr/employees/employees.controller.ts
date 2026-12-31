@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Headers,
   Param,
   ParseIntPipe,
@@ -294,23 +295,33 @@ export class EmployeesController {
   }
 
   @Get('import/:batchId/preview')
+  @Header('Cache-Control', 'private, no-store')
   @UseGuards(PermissionsGuard)
   @Permissions('employee_import:read-history')
   getImportPreview(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('batchId') batchId: string,
   ) {
-    return this.employeeImportService.getPreview(req.user.companyId!, batchId);
+    return this.employeeImportService.getPreview(
+      req.user.companyId!,
+      batchId,
+      req.user,
+    );
   }
 
   @Get('import/:batchId/result')
+  @Header('Cache-Control', 'private, no-store')
   @UseGuards(PermissionsGuard)
   @Permissions('employee_import:download-result')
   getImportResult(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },
     @Param('batchId') batchId: string,
   ) {
-    return this.employeeImportService.getResult(req.user.companyId!, batchId);
+    return this.employeeImportService.getResult(
+      req.user.companyId!,
+      batchId,
+      req.user,
+    );
   }
 
   @Get('import/:batchId/errors/download')
@@ -324,6 +335,7 @@ export class EmployeesController {
     const result = await this.employeeImportService.downloadResult(
       req.user.companyId!,
       batchId,
+      req.user,
     );
 
     res.setHeader(
@@ -334,6 +346,7 @@ export class EmployeesController {
       'Content-Disposition',
       `attachment; filename=${result.fileName}`,
     );
+    res.setHeader('Cache-Control', 'private, no-store');
     res.send(result.buffer);
   }
 

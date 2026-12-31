@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
   forwardRef,
@@ -49,6 +50,7 @@ import { LeaveAuditService } from './leave-audit.service';
 import { LeaveBalanceLedgerService } from './leave-balance-ledger.service';
 import { LeaveBalanceService } from './leave-balance.service';
 import { LeaveDurationCalculatorService } from './leave-duration-calculator.service';
+import { LeaveHrRecordingSettingsService } from './leave-hr-recording-settings.service';
 import { LeaveStatutoryService } from './leave-statutory.service';
 import { LeaveWorkflowService } from './leave-workflow.service';
 
@@ -104,6 +106,8 @@ export type HrLeaveBalanceImpact = {
 
 type Plan = {
   employee: Employee;
+  /** HR is acting on their own leave (the company setting allows it). */
+  ownLeave: boolean;
   leaveType: LeaveType;
   policyContext: PolicyContext;
   fields: LeaveFields;
@@ -146,6 +150,8 @@ const asText = (value: unknown): string => {
  */
 @Injectable()
 export class LeaveHrRecordingService {
+  private readonly logger = new Logger(LeaveHrRecordingService.name);
+
   constructor(
     @InjectDataSource()
     private readonly dataSource: DataSource,
@@ -157,6 +163,7 @@ export class LeaveHrRecordingService {
     private readonly leaveDurationCalculatorService: LeaveDurationCalculatorService,
     private readonly hrAccessService: HrAccessService,
     private readonly filesService: FilesService,
+    private readonly settings: LeaveHrRecordingSettingsService,
     @Inject(forwardRef(() => AttendanceDailySummaryService))
     private readonly attendanceDailySummaryService: AttendanceDailySummaryService,
     @Optional()
@@ -224,6 +231,7 @@ export class LeaveHrRecordingService {
           null,
           dto,
         );
+        this.assertOwnLeaveReason(plan, dto);
         this.assertNoOverlap(plan);
         if (activate) this.assertCanActivate(plan, dto);
 
@@ -259,6 +267,7 @@ export class LeaveHrRecordingService {
             payload: {
               status: activate ? 'active' : 'draft',
               new_values: this.auditValues(created),
+              ...this.ownLeaveAudit(plan.ownLeave, dto.own_leave_reason),
             },
           },
           manager,
@@ -278,7 +287,14 @@ export class LeaveHrRecordingService {
       },
     );
 
-    if (activate) await this.afterActivation(companyId, requestId, plan, actor);
+    if (activate)
+      await this.afterActivation(
+        companyId,
+        requestId,
+        plan,
+        actor,
+        dto.own_leave_reason,
+      );
     return this.leaveService.findOneLeaveRequest(companyId, requestId, actor);
   }
 
@@ -316,6 +332,7 @@ export class LeaveHrRecordingService {
         request,
         dto,
       );
+      this.assertOwnLeaveReason(plan, dto);
       this.assertNoOverlap(plan);
       this.assertCanActivate(plan, dto);
 
@@ -371,7 +388,13 @@ export class LeaveHrRecordingService {
       return plan;
     });
 
-    await this.afterActivation(companyId, leaveRequestId, plan, actor);
+    await this.afterActivation(
+      companyId,
+      leaveRequestId,
+      plan,
+      actor,
+      dto.own_leave_reason,
+    );
     return this.leaveService.findOneLeaveRequest(
       companyId,
       leaveRequestId,
@@ -534,6 +557,7 @@ export class LeaveHrRecordingService {
             new_values: this.auditValues(request),
             balance: await this.balanceAudit(manager, plan),
             ...this.confirmationAudit(plan, dto),
+            ...this.ownLeaveAudit(plan.ownLeave, dto.change_reason),
           },
         },
         manager,
@@ -544,6 +568,14 @@ export class LeaveHrRecordingService {
     this.notify(companyId, result.request, 'updated', actor, {
       reason: dto.change_reason.trim(),
     });
+    if (result.plan.ownLeave)
+      await this.notifyReviewers(
+        companyId,
+        result.request,
+        'updated',
+        actor,
+        dto.change_reason,
+      );
     await this.leaveActingAssignmentService?.syncAfterCommit(leaveRequestId);
     return this.leaveService.findOneLeaveRequest(
       companyId,
@@ -588,6 +620,7 @@ export class LeaveHrRecordingService {
         actor,
       );
       const before = this.auditValues(request);
+      const ownLeave = this.leaveService.isOwnLeaveRequest(employee, actor);
       const wasActive = request.status === LeaveStatusEnum.APPROVED;
       let balance: Array<Record<string, unknown>> = [];
 
@@ -702,17 +735,26 @@ export class LeaveHrRecordingService {
             old_values: before,
             new_values: this.auditValues(request),
             balance,
+            ...this.ownLeaveAudit(ownLeave, dto.reason),
           },
         },
         manager,
       );
-      return { request, wasActive };
+      return { request, wasActive, ownLeave };
     });
 
     if (cancelled.wasActive) {
       this.notify(companyId, cancelled.request, 'cancelled', actor, {
         reason: dto.reason.trim(),
       });
+      if (cancelled.ownLeave)
+        await this.notifyReviewers(
+          companyId,
+          cancelled.request,
+          'cancelled',
+          actor,
+          dto.reason,
+        );
       await this.leaveActingAssignmentService?.syncAfterCommit(leaveRequestId);
     }
     return { message: 'Leave cancelled successfully' };
@@ -859,6 +901,7 @@ export class LeaveHrRecordingService {
 
     return {
       employee,
+      ownLeave: this.leaveService.isOwnLeaveRequest(employee, actor),
       leaveType,
       policyContext,
       fields,
@@ -1127,6 +1170,7 @@ export class LeaveHrRecordingService {
           new_values: this.auditValues(request),
           balance: await this.balanceAudit(manager, plan),
           ...this.confirmationAudit(plan, confirmation),
+          ...this.ownLeaveAudit(plan.ownLeave, confirmation.own_leave_reason),
         },
       },
       manager,
@@ -1138,6 +1182,7 @@ export class LeaveHrRecordingService {
     leaveRequestId: number,
     plan: Plan,
     actor: AuthenticatedUser,
+    ownLeaveReason?: string,
   ) {
     const request = await this.dataSource
       .getRepository(LeaveRequest)
@@ -1145,10 +1190,30 @@ export class LeaveHrRecordingService {
     this.notify(companyId, request, 'activated', actor, {
       leaveTypeName: plan.leaveType.name,
     });
+    if (plan.ownLeave)
+      await this.notifyReviewers(
+        companyId,
+        request,
+        'activated',
+        actor,
+        ownLeaveReason,
+      );
     await this.leaveActingAssignmentService?.syncAfterCommit(leaveRequestId);
   }
 
   // ------------------------------------------------------------- validation
+
+  /** Edits and cancellations always carry a reason of their own. */
+  private assertOwnLeaveReason(plan: Plan, dto: HrLeaveConfirmationDto) {
+    if (
+      plan.ownLeave &&
+      (dto.own_leave_reason?.trim().length ?? 0) < MIN_REASON_LENGTH
+    ) {
+      throw new BadRequestException(
+        `This is your own leave. Say why you are recording it yourself (at least ${MIN_REASON_LENGTH} characters).`,
+      );
+    }
+  }
 
   private assertNoOverlap(plan: Plan) {
     if (!plan.overlap) return;
@@ -1258,7 +1323,10 @@ export class LeaveHrRecordingService {
       manager,
     );
     await this.hrAccessService.assertCanAccessEmployee(actor, employee);
-    if (this.leaveService.isOwnLeaveRequest(employee, actor)) {
+    if (
+      this.leaveService.isOwnLeaveRequest(employee, actor) &&
+      !(await this.settings.ownLeaveAllowed(manager, companyId))
+    ) {
       throw new ForbiddenException(
         'You cannot record, activate, edit or cancel your own leave here. Apply through self-service so it is approved by someone else.',
       );
@@ -1393,6 +1461,12 @@ export class LeaveHrRecordingService {
       clock_in_dates_confirmed: plan.clockInDates,
       manual_attendance_adjustment_dates: plan.adjustmentDates,
     };
+  }
+
+  private ownLeaveAudit(ownLeave: boolean, reason?: string) {
+    return ownLeave
+      ? { self_recorded: true, self_record_reason: reason?.trim() ?? null }
+      : {};
   }
 
   /** Balance before (from the plan) and after (as saved) per type/year. */
@@ -1588,6 +1662,7 @@ export class LeaveHrRecordingService {
       leave_request_id: existing?.id ?? null,
       current_status: existing?.status ?? null,
       employee_id: plan.employee.id,
+      own_leave: plan.ownLeave,
       leave_type_id: plan.fields.leave_type_id,
       leave_type_name: plan.leaveType.name,
       start_date: plan.fields.start_date,
@@ -1649,6 +1724,62 @@ export class LeaveHrRecordingService {
       priority: 'medium',
       metadata: { leave_request_id: request.id, leave_no: request.leave_no },
     });
+  }
+
+  /**
+   * HR changed their own leave without approval: tell the company
+   * administrators. Runs after the commit, so a failure is only logged.
+   */
+  private async notifyReviewers(
+    companyId: number,
+    request: LeaveRequest,
+    stage: 'activated' | 'updated' | 'cancelled',
+    actor: AuthenticatedUser,
+    reason?: string,
+  ) {
+    try {
+      const recipients = (await this.settings.reviewers(companyId))
+        .map((reviewer) => reviewer.id)
+        .filter((id) => id !== actor.companyMembershipId);
+      if (!recipients.length) {
+        this.logger.warn(
+          `Nobody to notify: HR changed their own leave ${request.id} in company ${companyId}`,
+        );
+        return;
+      }
+      const employee = await this.dataSource
+        .getRepository(Employee)
+        .findOneOrFail({
+          where: { id: request.employee_id, company_id: companyId },
+          select: { id: true, first_name: true, last_name: true },
+        });
+      const name = `${employee.first_name} ${employee.last_name}`.trim();
+      const action = {
+        activated: 'recorded',
+        updated: 'changed',
+        cancelled: 'cancelled',
+      }[stage];
+      const period = `${String(request.start_date).slice(0, 10)} to ${String(request.end_date).slice(0, 10)}`;
+      emitLeaveLifecycle(this.eventEmitter, {
+        companyId,
+        eventKey: 'leave.hr_record.self_recorded',
+        title: `HR ${action} their own leave`,
+        message: `${name} ${action} their own leave ${request.leave_no} (${period}, ${Number(request.total_days)} day(s)) without approval. Reason: ${reason?.trim() || '-'}`,
+        recipientCompanyUserIds: recipients,
+        senderCompanyUserId: actor.companyMembershipId ?? null,
+        entityType: 'LEAVE_REQUEST',
+        entityId: request.id,
+        actionUrl: '/dashboard/leave-management/requests',
+        dedupeKey: `leave-hr-record-own:${request.id}:${stage}:${request.calculation_version}:${request.version}`,
+        priority: 'high',
+        metadata: { leave_request_id: request.id, leave_no: request.leave_no },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Could not notify administrators about own leave ${request.id}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
   }
 
   /** Runs read work that may write (balance refresh) and rolls it back. */

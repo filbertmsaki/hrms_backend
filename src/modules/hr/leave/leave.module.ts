@@ -1,7 +1,10 @@
 import { CompaniesModule } from '../../companies/companies.module';
 import { LeaveOperationsController } from './leave-operations.controller';
+import { LeaveHrRecordSettingsController } from './leave-hr-record-settings.controller';
 import { LeaveHrRecordsController } from './leave-hr-records.controller';
+import { LeaveHrRecordingSettings } from './entities/leave-hr-recording-settings.entity';
 import { LeaveHrRecordingService } from './services/leave-hr-recording.service';
+import { LeaveHrRecordingSettingsService } from './services/leave-hr-recording-settings.service';
 import {
   LeaveSignaturesController,
   MyLeaveSignaturesController,
@@ -158,6 +161,7 @@ import { LeaveExitHistoryService } from './services/leave-exit-history.service';
       LeaveStatutoryRuleSet,
       LeaveStatutoryRule,
       LeaveStatutoryCompanySettings,
+      LeaveHrRecordingSettings,
     ]),
     FilesModule,
     NotificationsModule,
@@ -183,10 +187,12 @@ import { LeaveExitHistoryService } from './services/leave-exit-history.service';
     MyLeaveSignaturesController,
     LeaveOperationsController,
     LeaveHrRecordsController,
+    LeaveHrRecordSettingsController,
   ],
   providers: [
     LeaveService,
     LeaveHrRecordingService,
+    LeaveHrRecordingSettingsService,
     HolidayCatalogService,
     HolidayAutoLoadService,
     LeaveVerificationService,
@@ -222,6 +228,7 @@ import { LeaveExitHistoryService } from './services/leave-exit-history.service';
     LeaveSignatureService,
   ],
   exports: [
+    LeaveHrRecordingSettingsService,
     LeaveService,
     LeaveBalanceLedgerService,
     LeaveBalanceService,

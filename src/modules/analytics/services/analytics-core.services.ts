@@ -107,6 +107,7 @@ import {
   statutoryFilingPeriod,
   statutoryFilingSnapshot,
 } from './statutory-filing-report';
+import { APP_NAME } from '../../../config/app-brand';
 
 export type AnalyticsSourceDefinition = {
   code: string;
@@ -566,7 +567,7 @@ function reportCellText(value: unknown) {
 
 async function serializeXlsx(rows: Record<string, unknown>[]) {
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'HRMS Reports & Analytics';
+  workbook.creator = `${APP_NAME} Reports & Analytics`;
   workbook.created = new Date();
   const worksheet = workbook.addWorksheet('Report');
   const columns = reportColumns(rows);

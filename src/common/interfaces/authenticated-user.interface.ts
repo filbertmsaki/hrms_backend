@@ -10,6 +10,7 @@ export interface AuthenticatedUser {
   scope: AuthScope;
   userType: UserType;
   sessionId?: string;
+  companyContextVersion?: number;
   dashboardType?: DashboardType;
   companyId?: number;
   companyName?: string;

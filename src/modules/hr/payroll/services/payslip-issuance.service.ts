@@ -34,6 +34,7 @@ import {
   type PayslipPolicy,
   type PayslipPresentation,
 } from './payslip-issuance.types';
+import { APP_NAME } from '../../../../config/app-brand';
 
 export const payslipRead = [
   'payroll:payslips-read',
@@ -382,7 +383,7 @@ export class PayslipIssuanceService {
           action_url: '/dashboard/me/finance/payslips',
           event_key: 'payroll.payslip.ready',
           template_code: 'payroll.payslip.ready',
-          payload: { run_no: notice.reference, app_name: 'HRMS' },
+          payload: { run_no: notice.reference, app_name: APP_NAME },
           dedupe_key: `payroll-payslip:${id}:${revision}`,
           channels: [
             NotificationChannelEnum.IN_APP,

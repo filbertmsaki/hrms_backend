@@ -37,6 +37,8 @@
     "migration:run": "npm run typeorm migration:run",
     "migration:run:built": "node ./node_modules/typeorm/cli.js -d dist/database/data-source.js migration:run",
     "migration:show:built": "node ./node_modules/typeorm/cli.js -d dist/database/data-source.js migration:show",
+    "organization:backfill": "ts-node --transpile-only -r tsconfig-paths/register src/scripts/backfill-company-organizations.ts",
+    "organization:backfill:built": "node dist/scripts/backfill-company-organizations.js",
     "workforce:retire-legacy": "ts-node --transpile-only -r tsconfig-paths/register src/scripts/retire-workforce-legacy-storage.ts",
     "workforce:retire-legacy:built": "node dist/scripts/retire-workforce-legacy-storage.js",
     "migration:revert:built": "node ./node_modules/typeorm/cli.js -d dist/database/data-source.js migration:revert",

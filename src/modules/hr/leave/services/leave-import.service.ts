@@ -10,6 +10,7 @@ import { LeaveHalfDaySessionEnum } from '../enums/leave-half-day-session.enum';
 import { LeaveRecordStatusEnum } from '../enums/leave-record-status.enum';
 import { LeaveType } from '../entities/leave-type.entity';
 import { LeaveService } from '../leave.service';
+import { APP_NAME } from '../../../../config/app-brand';
 
 type UploadedWorkbook = {
   originalname: string;
@@ -56,7 +57,7 @@ export class LeaveImportService {
       order: { name: 'ASC' },
     });
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'HRMS';
+    workbook.creator = APP_NAME;
     workbook.created = new Date();
 
     const instructions = workbook.addWorksheet('Instructions', {

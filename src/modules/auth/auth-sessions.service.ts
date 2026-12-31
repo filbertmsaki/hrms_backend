@@ -47,6 +47,9 @@ type CreateAuthSessionInput = {
 
 type TouchAuthSessionInput = {
   companyId?: number | null;
+  expectedScope?: AuthScope;
+  expectedCompanyId?: number | null;
+  expectedCompanyContextVersion?: number;
   refreshExpiresAt?: Date;
   refreshTokenId?: string;
   context?: AuditRequestContext | null;
@@ -397,13 +400,31 @@ export class AuthSessionsService {
       last_activity_at: () =>
         'GREATEST(last_activity_at, statement_timestamp())',
     };
-    const result = await repository
+    const query = repository
       .createQueryBuilder()
       .update(AuthSession)
       .set(changes)
       .where('id = :sessionId AND user_id = :userId', { sessionId, userId })
-      .andWhere(this.activeCondition, this.limits)
-      .execute();
+      .andWhere(this.activeCondition, this.limits);
+    if (
+      input.expectedScope !== undefined &&
+      input.expectedCompanyId !== undefined &&
+      input.expectedCompanyContextVersion !== undefined
+    ) {
+      query.andWhere(
+        'scope = :expectedScope AND company_id IS NOT DISTINCT FROM :expectedCompanyId AND company_context_version = :expectedVersion',
+        {
+          expectedScope: input.expectedScope,
+          expectedCompanyId: input.expectedCompanyId,
+          expectedVersion: input.expectedCompanyContextVersion,
+        },
+      );
+      query.set({
+        ...changes,
+        company_context_version: input.expectedCompanyContextVersion + 1,
+      });
+    }
+    const result = await query.execute();
     return result.affected
       ? this.findActiveSession(userId, sessionId, manager)
       : null;
@@ -417,6 +438,7 @@ export class AuthSessionsService {
     nextId: string,
     expiresAt: Date,
     companyId?: number,
+    companyContextVersion = 0,
   ): Promise<boolean> {
     const query = this.authSessionRepository
       .createQueryBuilder()
@@ -424,13 +446,22 @@ export class AuthSessionsService {
       .set({
         current_refresh_jti: nextId,
         refresh_expires_at: expiresAt,
-        ...(companyId === undefined ? {} : { company_id: companyId }),
       })
       .where('id = :sessionId AND user_id = :userId AND revoked_at IS NULL', {
         sessionId,
         userId,
       })
       .andWhere(this.activeCondition, this.limits);
+    if (companyId !== undefined) {
+      query.andWhere(
+        'scope = :scope AND company_id = :companyId AND company_context_version = :companyContextVersion',
+        {
+          scope: 'company',
+          companyId,
+          companyContextVersion,
+        },
+      );
+    }
     if (previousId) {
       query.andWhere('current_refresh_jti = :previousId', { previousId });
     } else {
@@ -557,9 +588,10 @@ export class AuthSessionsService {
     sessionId: string,
     reason: string,
     manager?: EntityManager,
+    companyContext?: { companyId: number; version: number },
   ): Promise<boolean> {
     const repository = this.getRepository(manager);
-    const result = await repository
+    const query = repository
       .createQueryBuilder()
       .update(AuthSession)
       .set({
@@ -568,8 +600,14 @@ export class AuthSessionsService {
       })
       .where('id = :sessionId', { sessionId })
       .andWhere('user_id = :userId', { userId })
-      .andWhere('revoked_at IS NULL')
-      .execute();
+      .andWhere('revoked_at IS NULL');
+    if (companyContext) {
+      query.andWhere(
+        'company_id = :companyId AND company_context_version = :version',
+        companyContext,
+      );
+    }
+    const result = await query.execute();
 
     return (result.affected ?? 0) > 0;
   }

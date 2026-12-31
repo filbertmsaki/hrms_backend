@@ -10,6 +10,7 @@ import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user
 import { companyPermissionDecision } from '../../../common/authorization/company-action-authorization';
 import { FilesService } from '../../files/files.service';
 import { Company } from '../../companies/entities/company.entity';
+import { companyIssuer } from '../../companies/company-issuer';
 import { Document } from '../documents/entities/document.entity';
 import { DocumentEntityTypeEnum } from '../documents/enums/document-entity-type.enum';
 import { DocumentModuleEnum } from '../documents/enums/document-module.enum';
@@ -417,16 +418,17 @@ export class EmploymentLettersService {
     template: EmploymentLetterTemplate,
   ) {
     const company = await this.companyRepository.findOneBy({ id: companyId });
+    const companyName = company ? companyIssuer(company.name, company.metadata).legalName : '';
     return {
       template,
       person,
       company,
       body: renderEmploymentLetterBody(template.body, {
         ...person,
-        company_name: company?.name ?? '',
+        company_name: companyName,
         issue_date: new Date().toISOString().slice(0, 10),
       }),
-      companyName: company?.name ?? '',
+      companyName,
     };
   }
 

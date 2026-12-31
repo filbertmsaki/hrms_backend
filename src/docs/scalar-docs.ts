@@ -1,6 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { OpenAPIObject } from '@nestjs/swagger';
 import { apiReference } from '@scalar/nestjs-api-reference';
+import { APP_NAME } from '../config/app-brand';
 
 export const SCALAR_DOCS_PATH = '/api-documentation';
 
@@ -20,8 +21,8 @@ export function setupScalarDocumentation(
   app.use(
     SCALAR_DOCS_PATH,
     apiReference({
-      pageTitle: 'HRMS API Documentation',
-      title: 'HRMS API Reference',
+      pageTitle: `${APP_NAME} API Documentation`,
+      title: `${APP_NAME} API Reference`,
       content: document,
       theme: 'bluePlanet',
       layout: 'modern',
@@ -82,7 +83,7 @@ export function setupScalarDocumentation(
       documentDownloadType: 'both',
       withDefaultFonts: true,
       metaData: {
-        title: 'HRMS API Documentation',
+        title: `${APP_NAME} API Documentation`,
         description:
           'Interactive documentation for HRMS backend modules and workflows.',
       },

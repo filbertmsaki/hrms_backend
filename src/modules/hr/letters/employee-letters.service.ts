@@ -1224,6 +1224,7 @@ export class EmployeeLettersService {
         phone: context.phone,
         email: context.email,
         website: context.website,
+        identifiers: context.identifiers,
       },
       logoUrl: context.logoUrl,
       timezone: tz,

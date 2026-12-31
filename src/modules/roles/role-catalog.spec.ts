@@ -101,6 +101,14 @@ describe('segregation of duties in company roles', () => {
     expect(role('HR_ADMIN').has('leave_requests:override')).toBe(true);
   });
 
+  it('lets only company administrators decide if HR may record their own leave', () => {
+    const permission = 'leave_requests:hr_record_settings';
+    expect(role('COMPANY_ADMIN').has(permission)).toBe(true);
+    for (const seed of COMPANY_ROLE_SEEDS)
+      if (seed.name !== 'COMPANY_ADMIN')
+        expect(seed.permissionNames).not.toContain(permission);
+  });
+
   it('lists each permission once per role', () => {
     for (const seed of COMPANY_ROLE_SEEDS) {
       expect(new Set(seed.permissionNames).size).toBe(

@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   type INestApplication,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DataSource } from 'typeorm';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
 import { LeaveBalanceService } from '../src/modules/hr/leave/services/leave-balance.service';
@@ -17,6 +18,7 @@ import { LeaveApprovalActionTypeEnum } from '../src/modules/hr/leave/enums/leave
 import { LeaveApproverTypeEnum } from '../src/modules/hr/leave/enums/leave-approver-type.enum';
 import { LeaveDayCountingMethod } from '../src/modules/hr/leave/enums/leave-day-counting-method.enum';
 import { LeaveService } from '../src/modules/hr/leave/leave.service';
+import { LeaveHrRecordingSettingsService } from '../src/modules/hr/leave/services/leave-hr-recording-settings.service';
 import { LeaveHrRecordingService } from '../src/modules/hr/leave/services/leave-hr-recording.service';
 import { calculateAvailableLeaveDays } from '../src/modules/hr/leave/utils/leave-balance-rules.util';
 import { leaveBusinessDate } from '../src/modules/hr/leave/utils/leave-request-execution.util';
@@ -556,5 +558,145 @@ describe('HR-recorded leave in PostgreSQL', () => {
         actor,
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('lets HR record their own leave once the company allows it, with a reason, audit and notice to administrators', async () => {
+    const settings = app.get(LeaveHrRecordingSettingsService);
+    expect(await settings.get(companyId)).toEqual({
+      allow_own_leave: false,
+      reviewers: [],
+    });
+    const insert = async (sql: string, values: unknown[]) =>
+      (await dataSource.query<{ id: number }[]>(sql, values))[0].id;
+    const suffix = Date.now();
+    const adminUserId = await insert(
+      `INSERT INTO users (user_no, first_name, last_name, phone, email, password, status)
+       VALUES ($1, 'Ada', 'Admin', $2, $3, 'unused', 'active') RETURNING id`,
+      [`AD${suffix}`, `+3${suffix}`, `admin-${suffix}@example.test`],
+    );
+    const adminMembershipId = await insert(
+      `INSERT INTO company_users (company_id, user_id, status) VALUES ($1, $2, 'active') RETURNING id`,
+      [companyId, adminUserId],
+    );
+    const roleId = await insert(
+      `INSERT INTO roles (company_id, name, display_name, default_scope_type)
+       VALUES ($1, 'COMPANY_ADMIN', 'Company admin', 'company') RETURNING id`,
+      [companyId],
+    );
+    await dataSource.query(
+      `INSERT INTO permission_role ("rolesId", "permissionsId")
+       SELECT $1, id FROM permissions WHERE name = 'leave_requests:hr_record_settings'`,
+      [roleId],
+    );
+    // HR holds the role too: they must never be notified as their own reviewer.
+    for (const id of [adminMembershipId, actor.companyMembershipId])
+      await dataSource.query(
+        'INSERT INTO company_user_roles (company_user_id, role_id) VALUES ($1, $2)',
+        [id, roleId],
+      );
+
+    const enabled = await settings.update(companyId, true, actor);
+    expect(enabled.allow_own_leave).toBe(true);
+    expect(enabled.reviewers).toHaveLength(2);
+    expect(enabled.reviewers).toContainEqual({
+      company_user_id: adminMembershipId,
+      name: 'Ada Admin',
+    });
+    await settings.update(companyId, true, actor); // no change, no audit row
+    const changes = await dataSource.query<unknown[]>(
+      `SELECT id FROM leave_audit_logs
+        WHERE company_id = $1 AND action = 'leave_settings.hr_own_leave_changed'`,
+      [companyId],
+    );
+    expect(changes).toHaveLength(1);
+
+    const own = {
+      employee_id: ownEmployeeId,
+      leave_type_id: leaveTypeId,
+      start_date: day(-3),
+      end_date: day(-3),
+      reason,
+    };
+    expect(await hr.preview(companyId, own, actor)).toMatchObject({
+      own_leave: true,
+      can_activate: true,
+    });
+    for (const status of ['draft', 'active'] as const)
+      await expect(
+        hr.create(companyId, { ...own, status }, actor),
+      ).rejects.toThrow(/your own leave/);
+    expect(
+      await dataSource
+        .getRepository(LeaveRequest)
+        .countBy({ employee_id: ownEmployeeId }),
+    ).toBe(0);
+
+    const emit = jest.spyOn(app.get(EventEmitter2), 'emit');
+    const notices = () =>
+      emit.mock.calls
+        .map((call) => (call[1] as { input?: { eventKey: string } })?.input)
+        .filter((input) => input?.eventKey === 'leave.hr_record.self_recorded');
+
+    // A draft has no effect, so nobody is told until it is activated.
+    const ownReason = 'Only HR in the company';
+    const draft = await hr.create(
+      companyId,
+      { ...own, status: 'draft', own_leave_reason: ownReason },
+      actor,
+    );
+    expect(notices()).toHaveLength(0);
+    await expect(hr.activate(companyId, draft.id, {}, actor)).rejects.toThrow(
+      /your own leave/,
+    );
+    const active = await hr.activate(
+      companyId,
+      draft.id,
+      { own_leave_reason: ownReason, balance_override_reason: override },
+      actor,
+    );
+    expect(active.status).toBe('approved');
+    await hr.update(
+      companyId,
+      draft.id,
+      {
+        end_date: day(-2),
+        change_reason: 'Stayed one more day',
+        balance_override_reason: override,
+      },
+      actor,
+    );
+    await hr.cancel(companyId, draft.id, { reason: 'Did not go' }, actor);
+
+    expect(notices()).toHaveLength(3);
+    for (const notice of notices())
+      expect(notice).toMatchObject({
+        recipientCompanyUserIds: [adminMembershipId],
+      });
+    emit.mockRestore();
+    const audit = await dataSource.query<
+      Array<{ action: string; payload: Record<string, unknown> }>
+    >(
+      `SELECT action, payload FROM leave_audit_logs
+        WHERE leave_request_id = $1 AND action LIKE 'leave_request.hr_%' ORDER BY id`,
+      [draft.id],
+    );
+    expect(
+      audit.map((row) => [
+        row.action,
+        row.payload.self_recorded,
+        row.payload.self_record_reason,
+      ]),
+    ).toEqual([
+      ['leave_request.hr_recorded', true, ownReason],
+      ['leave_request.hr_activated', true, ownReason],
+      ['leave_request.hr_updated', true, 'Stayed one more day'],
+      ['leave_request.hr_cancelled', true, 'Did not go'],
+    ]);
+
+    // Switching it off restores the rule.
+    await settings.update(companyId, false, actor);
+    await expect(hr.preview(companyId, own, actor)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
   });
 });

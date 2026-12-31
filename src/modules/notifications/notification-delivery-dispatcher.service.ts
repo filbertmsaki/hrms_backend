@@ -191,7 +191,9 @@ export class NotificationDeliveryDispatcherService {
       where: { id: deliveryId },
       relations: {
         notification: {
+          company: true,
           receiver_company_user: { user: true },
+          sender_company_user: { user: true },
         },
       },
     });
@@ -224,19 +226,38 @@ export class NotificationDeliveryDispatcherService {
 
     const notification = delivery.notification;
     const receiver = notification?.receiver_company_user;
+    const sender = notification?.sender_company_user;
     const sendBy = notification?.metadata?.delivery_window_ends_at;
     if (
       !receiver ||
+      notification.company?.status !== 'active' ||
       receiver.status !== 'active' ||
       receiver.user?.status !== 'active' ||
       receiver.company_id !== notification.company_id ||
+      (notification.sender_company_user_id != null &&
+        (!sender ||
+          sender.company_id !== notification.company_id ||
+          sender.status !== 'active' ||
+          sender.user?.status !== 'active')) ||
       (notification.expires_at && notification.expires_at <= new Date()) ||
       (typeof sendBy === 'string' && Date.parse(sendBy) <= Date.now())
     ) {
       await this.finishDelivery(
         delivery,
         NotificationDeliveryStatusEnum.CANCELLED,
-        'Recipient is inactive or the notification has expired',
+        'The company, sender, recipient or delivery window is no longer eligible',
+      );
+      return;
+    }
+
+    if (
+      delivery.channel === NotificationChannelEnum.EMAIL &&
+      !receiver.user.is_email_verified
+    ) {
+      await this.finishDelivery(
+        delivery,
+        NotificationDeliveryStatusEnum.CANCELLED,
+        'The recipient account has no verified email address',
       );
       return;
     }
@@ -363,39 +384,38 @@ export class NotificationDeliveryDispatcherService {
               'action_label',
             ) ?? 'View details';
           const actionUrl = delivery.notification.action_url;
-          const mailResult =
-            secured || delivery.notification.metadata?.use_company_smtp === true
-              ? await this.companySmtp.sendCompanyEmail(
-                  delivery.notification.company_id,
-                  {
-                    to: recipientEmail,
-                    subject: emailSubject,
-                    sourceModule: 'notifications',
-                    requireTls: true,
-                    ...(secured && { attachments: [secured.attachment] }),
-                    ...this.mailService.renderGenericNotificationEmail(
-                      emailBody,
-                      actionUrl,
-                      label,
-                    ),
-                  },
-                )
-              : await this.mailService.sendGenericNotificationEmail(
-                  recipientEmail,
-                  emailSubject,
-                  emailBody,
-                  actionUrl,
-                  label,
-                );
+          const useCompanySmtp =
+            !!secured ||
+            delivery.notification.metadata?.use_company_smtp === true;
+          const mailResult = useCompanySmtp
+            ? await this.companySmtp.sendCompanyEmail(
+                delivery.notification.company_id,
+                {
+                  to: recipientEmail,
+                  subject: emailSubject,
+                  sourceModule: 'notifications',
+                  requireTls: true,
+                  ...(secured && { attachments: [secured.attachment] }),
+                  ...this.mailService.renderGenericNotificationEmail(
+                    emailBody,
+                    actionUrl,
+                    label,
+                  ),
+                },
+              )
+            : await this.mailService.sendGenericNotificationEmail(
+                recipientEmail,
+                emailSubject,
+                emailBody,
+                actionUrl,
+                label,
+              );
           delivery.status = NotificationDeliveryStatusEnum.ACCEPTED;
           delivery.acceptedAt = new Date();
           delivery.providerMessageId = mailResult.messageId;
           delivery.metadata = {
             ...(delivery.metadata ?? {}),
-            provider_code:
-              delivery.notification.metadata?.use_company_smtp === true
-                ? 'COMPANY_SMTP'
-                : 'PLATFORM_MAIL',
+            provider_code: useCompanySmtp ? 'COMPANY_SMTP' : 'PLATFORM_MAIL',
           };
           delivery.lastError = null;
         }
@@ -620,9 +640,7 @@ export class NotificationDeliveryDispatcherService {
       return (
         delivery.notification?.receiver_company_user?.user?.email
           ?.trim()
-          .toLowerCase() ??
-        delivery.recipientAddress ??
-        null
+          .toLowerCase() ?? null
       );
     }
 
@@ -630,9 +648,7 @@ export class NotificationDeliveryDispatcherService {
       return (
         normalizeTanzaniaPhone(
           delivery.notification?.receiver_company_user?.user?.phone ?? null,
-        ) ??
-        delivery.recipientAddress ??
-        null
+        ) ?? null
       );
     }
 

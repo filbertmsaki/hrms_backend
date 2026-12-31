@@ -11,7 +11,7 @@ html(lang="en")
           table(role="presentation" width="640" cellspacing="0" cellpadding="0" border="0" style="width:100%; max-width:640px; background:#ffffff; border:1px solid #e1dfdd; border-radius:12px; overflow:hidden;")
             tr
               td(style="padding:28px 36px 22px; text-align:center; border-bottom:1px solid #edebe9;")
-                div(style="font-size:26px; line-height:32px; font-weight:700; color:#242424;") #{appName}
+                div(style="font-size:26px; line-height:32px; font-weight:700; color:#242424;") !{appNameHtml}
                 div(style="padding-top:12px; font-size:0;")
                   span(style="display:inline-block; width:10px; height:10px; margin:0 5px; border-radius:50%; background:#4f6bed;")
                   span(style="display:inline-block; width:10px; height:10px; margin:0 5px; border-radius:50%; background:#10b981;")
@@ -48,5 +48,5 @@ html(lang="en")
             tr
               td(style="padding:22px 36px; text-align:center; background:#faf9f8; border-top:1px solid #edebe9;")
                 p(style="margin:0 0 6px; color:#616161; font-size:12px; line-height:18px;") This email was sent to #{recipientEmail}.
-                p(style="margin:0; color:#8a8886; font-size:12px; line-height:18px;") © #{year} #{appName} · Need help? #{supportEmail}
+                p(style="margin:0; color:#8a8886; font-size:12px; line-height:18px;") © #{year} !{appNameHtml} · Need help? #{supportEmail}
 

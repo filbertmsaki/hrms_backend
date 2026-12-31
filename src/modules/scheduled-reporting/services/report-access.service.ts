@@ -168,7 +168,11 @@ export class ReportAccessService {
     if (!emails.length) return new Set<string>();
     const members = await this.memberships
       .createQueryBuilder('member')
-      .innerJoinAndSelect('member.user', 'account', 'account.status = :active')
+      .innerJoinAndSelect(
+        'member.user',
+        'account',
+        'account.status = :active AND account.is_email_verified',
+      )
       .innerJoinAndSelect(
         'member.company',
         'company',

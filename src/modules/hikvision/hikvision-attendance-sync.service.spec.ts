@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { ForbiddenException, Logger } from '@nestjs/common';
 jest.mock('./hikvision-access-control.service', () => ({
   HikvisionAccessControlService: class HikvisionAccessControlService {},
 }));
@@ -106,6 +106,7 @@ describe('HikvisionAttendanceSyncService', () => {
   };
   let attendanceSyncJobRepository: { findOne: jest.Mock };
   let hikvisionHelper: { findHikvisionDeviceOrFail: jest.Mock };
+  let jobAccess: { requireRequester: jest.Mock };
 
   beforeEach(() => {
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
@@ -123,6 +124,7 @@ describe('HikvisionAttendanceSyncService', () => {
     };
     attendanceSyncJobRepository = { findOne: jest.fn() };
     hikvisionHelper = { findHikvisionDeviceOrFail: jest.fn() };
+    jobAccess = { requireRequester: jest.fn().mockResolvedValue(undefined) };
     service = new HikvisionAttendanceSyncService(
       {} as Repository<AttendanceDevice>,
       attendanceLogRepository as unknown as Repository<HikvisionAttendanceLog>,
@@ -134,6 +136,14 @@ describe('HikvisionAttendanceSyncService', () => {
       hikvisionHelper as unknown as HikvisionHelperService,
       attendanceEmployeeResolver as unknown as AttendanceEmployeeResolverService,
       attendanceRecalculationService as unknown as AttendanceRecalculationService,
+      { get: jest.fn().mockReturnValue(true) } as never,
+      jobAccess as never,
+      {
+        runWithLock: async (_key: string, run: () => Promise<unknown>) => ({
+          acquired: true,
+          result: await run(),
+        }),
+      } as never,
     );
     internals = service as unknown as HikvisionAttendanceSyncServiceInternals;
   });
@@ -274,6 +284,8 @@ describe('HikvisionAttendanceSyncService', () => {
         companyId: 7,
         deviceId: 44,
         requestedByCompanyUserId: null,
+        syncStartTime: '2026-10-21T00:00:00+03:00',
+        syncEndTime: '2026-10-21T23:59:59+03:00',
         activeJobKey: 'device-lock',
       }),
       save: jest.fn().mockImplementation((value) => Promise.resolve(value)),
@@ -319,6 +331,8 @@ describe('HikvisionAttendanceSyncService', () => {
         companyId: 7,
         deviceId: 44,
         requestedByCompanyUserId: null,
+        syncStartTime: '2026-10-21T00:00:00+03:00',
+        syncEndTime: '2026-10-21T23:59:59+03:00',
         activeJobKey: 'device-lock',
       }),
       save: jest.fn().mockImplementation((value) => Promise.resolve(value)),
@@ -353,6 +367,47 @@ describe('HikvisionAttendanceSyncService', () => {
         status: 'FAILED',
         errorMessage: 'permanent device failure',
       }),
+    );
+  });
+
+  it('does not contact a device after the queued requester loses authorization', async () => {
+    const syncJob = {
+      id: 5,
+      companyId: 7,
+      deviceId: 44,
+      status: 'PENDING',
+      requestedByUserId: 9,
+      requestedByCompanyUserId: 16,
+      syncStartTime: '2026-10-21T00:00:00+03:00',
+      syncEndTime: '2026-10-21T23:59:59+03:00',
+    };
+    const repository = {
+      findOne: jest.fn().mockResolvedValue(syncJob),
+      save: jest.fn().mockResolvedValue(syncJob),
+    };
+    Object.assign(service, { attendanceSyncJobRepository: repository });
+    jobAccess.requireRequester.mockRejectedValue(
+      new ForbiddenException('Access expired'),
+    );
+    const syncAttendance = jest.spyOn(service, 'syncAttendance');
+
+    await expect(
+      service.runQueuedAttendanceSync(
+        {
+          companyId: 7,
+          deviceId: 44,
+          attendanceSyncJobId: 5,
+          requestedByUserId: 10,
+          requestedByCompanyUserId: 17,
+          requestedAt: '2026-10-21T00:00:00Z',
+        },
+        { attemptsMade: 0, attempts: 3 },
+      ),
+    ).rejects.toThrow('Access expired');
+    expect(jobAccess.requireRequester).toHaveBeenCalledWith(syncJob);
+    expect(syncAttendance).not.toHaveBeenCalled();
+    expect(repository.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 5, status: 'FAILED', activeJobKey: null }),
     );
   });
 

@@ -2,12 +2,13 @@ import { Injectable } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { ActionItemTypeEnum } from '../../action-inbox/enums/action-item-type.enum';
 import { ActionItemsService } from '../../action-inbox/action-items.service';
 import { Employee } from '../../employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../../employees/enums/employment-status.enum';
 import { Department } from '../../departments/entities/department.entity';
+import { CompanyOperationsService } from '../../shared/company-operations.service';
 import { DailyActivityReport } from '../entities/daily-activity.entities';
 import { FieldFollowUp, FieldVisit } from '../entities/field-visit.entities';
 import { ActivityPolicyService } from './activity-policy.service';
@@ -35,6 +36,7 @@ export class WorkActivityReminderService {
     private readonly visitRepository: Repository<FieldVisit>,
     @InjectRepository(FieldFollowUp)
     private readonly followUpRepository: Repository<FieldFollowUp>,
+    private readonly operations: CompanyOperationsService,
   ) {}
 
   private localDateTime(date: Date, timeZone: string) {
@@ -193,10 +195,12 @@ export class WorkActivityReminderService {
   @Cron(process.env.ACTIVITY_REMINDER_CRON || '0 */15 * * * *')
   async sendSubmissionReminders(companyId?: number) {
     const now = new Date();
+    const companies = await this.activeCompanyIds(companyId);
+    if (!companies.length) return 0;
     const activeEmployees = await this.employeeRepository.find({
       where: {
         employment_status: EmploymentStatusEnum.ACTIVE,
-        ...(companyId ? { company_id: companyId } : {}),
+        company_id: companyId ?? In(companies),
       },
       select: [
         'id',
@@ -336,10 +340,15 @@ export class WorkActivityReminderService {
 
   @Cron(process.env.ACTIVITY_ESCALATION_CRON || '0 30 21 * * *')
   async sendReviewAndFollowUpReminders(companyId?: number) {
-    await this.actionItemsService.cancelBySourcePrefix(
-      'daily-activity:missing-escalation:',
-      companyId,
-    );
+    const companies = await this.activeCompanyIds(companyId);
+    if (!companies.length) return 0;
+    for (const activeCompanyId of companies) {
+      await this.actionItemsService.cancelBySourcePrefix(
+        'daily-activity:missing-escalation:',
+        activeCompanyId,
+      );
+    }
+    const company = companyId ?? In(companies);
     const fallbackManagerReviewDueHours = this.configService.get<number>(
       'ACTIVITY_MANAGER_REVIEW_DUE_HOURS',
       24,
@@ -351,7 +360,7 @@ export class WorkActivityReminderService {
     const pendingReports = await this.reportRepository.find({
       where: {
         status: DailyActivityReportStatusEnum.MANAGER_REVIEW_PENDING,
-        ...(companyId ? { companyId } : {}),
+        companyId: company,
       },
       take: 100,
       order: { submittedAt: 'ASC', id: 'ASC' },
@@ -359,7 +368,7 @@ export class WorkActivityReminderService {
     const pendingVisits = await this.visitRepository.find({
       where: {
         status: FieldVisitStatusEnum.MANAGER_REVIEW_PENDING,
-        ...(companyId ? { companyId } : {}),
+        companyId: company,
       },
       take: 100,
       order: { checkOutAt: 'ASC', id: 'ASC' },
@@ -367,7 +376,7 @@ export class WorkActivityReminderService {
     const overdueFollowUps = await this.followUpRepository.find({
       where: {
         status: FieldFollowUpStatusEnum.OPEN,
-        ...(companyId ? { companyId } : {}),
+        companyId: company,
       },
       take: 100,
       order: { dueDate: 'ASC', id: 'ASC' },
@@ -501,7 +510,10 @@ export class WorkActivityReminderService {
     // Missing rows and drafts are also pending submissions. Route these using
     // the same policy cutoff and escalation intervals as submitted work.
     const employees = await this.employeeRepository.find({
-      where: { employment_status: EmploymentStatusEnum.ACTIVE },
+      where: {
+        employment_status: EmploymentStatusEnum.ACTIVE,
+        company_id: company,
+      },
       select: [
         'id',
         'company_id',
@@ -890,5 +902,11 @@ export class WorkActivityReminderService {
     }
 
     return created;
+  }
+
+  private async activeCompanyIds(companyId?: number) {
+    return (await this.operations.activeClocks())
+      .map((clock) => clock.companyId)
+      .filter((id) => companyId === undefined || companyId === id);
   }
 }

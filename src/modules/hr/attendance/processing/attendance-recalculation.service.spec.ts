@@ -103,7 +103,7 @@ describe('AttendanceRecalculationService', () => {
     );
   });
 
-  it('deletes only successful jobs created and completed before Dar es Salaam today', async () => {
+  it('deletes only successful jobs created and completed before the company business day', async () => {
     const builder = {
       delete: jest.fn().mockReturnThis(),
       from: jest.fn().mockReturnThis(),
@@ -127,7 +127,12 @@ describe('AttendanceRecalculationService', () => {
     expect(builder.andWhere).toHaveBeenCalledWith(
       expect.stringContaining('processed_at <'),
     );
-    expect(builder.andWhere.mock.calls[1][0]).toContain('Africa/Dar_es_Salaam');
+    expect(
+      builder.andWhere.mock.calls.some(
+        ([sql]) =>
+          typeof sql === 'string' && sql.includes('workforce_company_today'),
+      ),
+    ).toBe(true);
   });
 
   it('claims a pending job before processing it', async () => {

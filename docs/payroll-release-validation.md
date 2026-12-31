@@ -70,6 +70,36 @@ The fictional November 2026 PostgreSQL rehearsal provides the following referenc
 
 Local verification on 17 December 2026 applied reporting migration `1799000160000` in the isolated database, which has 357 applied migrations. Backend and frontend TypeScript checks passed. The payroll and statutory-reporting unit suites passed 235 tests. PostgreSQL scenarios passed for reporting, enrollment and the ledger, including a fictional statutory acceptance and archived workbook download. Chromium passed the two-company selection, report preview, and CSV download with fixture API responses. Jest reported the existing Redis open-handle warning after the PostgreSQL tests.
 
+## Phase 5 payroll and financial readiness
+
+Migration `1799000430000` validates employer ownership on payroll calendars, periods, runs, enrollment source records, period inputs and published payslips. Compensation and bank details on an enrollment must also belong to its employee. The migration keeps nullable links and validates existing rows in the migration transaction. Run the read-only ownership check on an approved pre-migration snapshot first. All eleven counts must be zero. Record counts by relationship and have Finance and the data owner resolve exceptions before applying the migration. [Ownership preflight](payroll-company-ownership-preflight.sql) · [Migration](../src/database/migrations/1799000430000-EnforcePayrollCompanyOwnership.ts)
+
+### PostgreSQL replay
+
+The same-organization fixture uses the same employee number, bank-file reference and bank receipt reference for both employers. Each has a separate calendar, fiscal year, pay currency, staff roles and funding account. The test submits, approves and activates each enrollment, opens and calculates both periods, and verifies that only one concurrent calculation succeeds for the same period. Each employer independently approves and locks payroll, releases a synthetic bank file, imports the simulated result, posts accrual and cash journals, marks the payslip paid, closes the period and exports its workbook. It checks rejection of cross-company requests and foreign database references, and verifies that payment retries create one settlement.
+
+| Synthetic employer | Fiscal year starts | Gross pay | Employee deductions | Confirmed net pay | Employer contributions |
+| --- | --- | ---: | ---: | ---: | ---: |
+| TZS monthly | January | 500,000.00 | 95,000.00 | 405,000.00 | 52,500.00 |
+| USD weekly | July | 700.00 | 133.00 | 567.00 | 73.50 |
+
+The accrual journal debits and credits were TZS 647,500.00 and USD 906.50. The cash journal debits and credits matched confirmed net pay for each employer. The PostgreSQL checks passed 56 tests across 15 suites. The existing suites separately exercised opening balances and obligations, hold placement and release, staff loans and recoveries, final settlements, and currency-separated reporting. The 47-test baseline also passed before the ownership migration. [Two-employer replay](../test/payroll-company-readiness-postgres.e2e-spec.ts) · [Opening obligations](../test/payroll-opening-obligation-postgres.e2e-spec.ts) · [Wage adjustments](../test/payroll-wage-adjustments-postgres.e2e-spec.ts) · [Staff finance](../test/employee-finance-servicing.e2e-spec.ts) · [Payroll reporting](../test/payroll-reporting-postgres.e2e-spec.ts)
+
+### Archive reconciliation
+
+On 30 December 2026, the local review counted payroll and staff finance rows across 15 pre-rebuild PostgreSQL dumps, then selectively restored the most recent UAT and local dumps in isolation. Both restored archives had zero rows in the nine tables in the comparison. Statutory remittances and closure archives were absent from the restored schemas.
+
+| Restored archive | Employers | Last recorded migration |
+| --- | ---: | ---: |
+| `hrms_uat_db-20261123-080332.dump` | 2 | `1797900100000` |
+| `hrms_db-20261125-163849.dump` | 1 | `1797900220000` |
+
+The comparison covered payroll periods, runs, employee results, payslips, bank and journal batches, final settlements, and staff finance accounts and installments. The available dumps establish the state of those backups. Historical amounts and live output parity require a representative, approved live snapshot or another verified archive. Preserve approved payroll files, settlement and bank references, and ledger evidence alongside the database for that comparison.
+
+### Employer acceptance evidence
+
+For each pilot employer, compare the most recent closed period and the first scheduled period on a sanitized snapshot before enabling processing. Capture the source release and migration ledger, employer and currency, calendar and fiscal year, opening items, payslip counts and totals, confirmed bank receipts and outstanding amounts, and balanced payroll accrual and cash journals. Include held wages, loan and advance recoveries, statutory balances, leaver payments, and late adjustments where applicable. Reconcile by employer, period and currency with stable references. Finance approval is pending for live parity, employer policy differences and consolidated reporting definitions. Keep combined reports partitioned by currency until Finance has approved any conversion and rollup policy.
+
 ## Deployment and recovery
 
 Deploy the backend migration before the frontend that calls the new reconciliation endpoints. Keep the pre-release backup and verify the database and application release identifiers in deployment logs. The migration blocks a downgrade once report snapshots or settlement data are present. After payroll activity begins, use a forward fix or reconcile and preserve the newly recorded data before restoring a backup.

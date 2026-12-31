@@ -30,6 +30,11 @@ import { SecurityEventsService } from '../../modules/security/security-events.se
 import { SecurityEventType } from '../../modules/security/enums/security-event-type.enum';
 import { SecurityEventOutcome } from '../../modules/security/enums/security-event-outcome.enum';
 import { getRouteTemplate } from '../utils/route-template.util';
+import { OrganizationAccessGuard } from '../../modules/companies/organization-access.guard';
+import {
+  ORGANIZATION_ACTION,
+  type OrganizationAction,
+} from '../../modules/companies/organization-access.policy';
 
 @Injectable()
 export class CompanyActionGuard implements CanActivate {
@@ -57,8 +62,15 @@ export class CompanyActionGuard implements CanActivate {
       'kpi_permissions',
       targets,
     );
+    const organizationAction = this.reflector.get<OrganizationAction>(
+      ORGANIZATION_ACTION,
+      handler,
+    );
     if (publicRoute) {
-      return !action && !permissions.length && !kpiPermissions?.length
+      return !action &&
+        !permissions.length &&
+        !kpiPermissions?.length &&
+        !organizationAction
         ? { type: 'public' as const }
         : null;
     }
@@ -67,6 +79,14 @@ export class CompanyActionGuard implements CanActivate {
         GUARDS_METADATA,
         targets,
       ) ?? [];
+    if (organizationAction) {
+      return !action &&
+        !permissions.length &&
+        !kpiPermissions?.length &&
+        guards.includes(OrganizationAccessGuard)
+        ? { type: 'organization' as const }
+        : null;
+    }
     if (action) return { type: 'action' as const, action };
     if (permissions.length && guards.includes(PermissionsGuard)) {
       const companyWide = this.reflector.getAllAndOverride<boolean>(

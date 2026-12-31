@@ -37,6 +37,7 @@ describe('AuthService', () => {
   let companiesService: {
     listUserCompanies: jest.Mock;
     setActiveMembership: jest.Mock;
+    findActiveCompanyBySlug: jest.Mock;
   };
   let twoFaService: {
     getTwoFactorStatus: jest.Mock;
@@ -62,7 +63,10 @@ describe('AuthService', () => {
     findActiveSession: jest.Mock;
     getPolicy: jest.Mock;
   };
-  let notificationQueueService: { enqueueMailMethod: jest.Mock };
+  let notificationQueueService: {
+    enqueueMailMethod: jest.Mock;
+    enqueueSmsConfiguredNotification: jest.Mock;
+  };
 
   beforeEach(() => {
     usersService = {
@@ -86,6 +90,7 @@ describe('AuthService', () => {
     companiesService = {
       listUserCompanies: jest.fn(),
       setActiveMembership: jest.fn(),
+      findActiveCompanyBySlug: jest.fn(),
     };
     twoFaService = {
       getTwoFactorStatus: jest.fn(),
@@ -128,6 +133,7 @@ describe('AuthService', () => {
     };
     notificationQueueService = {
       enqueueMailMethod: jest.fn().mockResolvedValue(undefined),
+      enqueueSmsConfiguredNotification: jest.fn().mockResolvedValue(undefined),
     };
 
     service = new AuthService(
@@ -166,6 +172,103 @@ describe('AuthService', () => {
       smsNotificationManagementService as unknown as SmsNotificationManagementService,
       notificationQueueService as never,
       authSessionsService as unknown as AuthSessionsService,
+    );
+  });
+
+  it('publishes approved sign-in branding and keeps the target company through two-factor sign-in', async () => {
+    const company = {
+      id: 24,
+      name: 'East office',
+      metadata: {
+        legal: { legal_name: 'East Services Limited', tin: 'PRIVATE-TIN' },
+        sign_in_branding: {
+          enabled: true,
+          logo_url: '/uploads/companies/east.png',
+        },
+      },
+    };
+    companiesService.findActiveCompanyBySlug
+      .mockResolvedValueOnce({ ...company, metadata: {} })
+      .mockResolvedValue(company);
+    await expect(service.signInBrand('east')).rejects.toMatchObject({
+      status: 404,
+    });
+    await expect(service.signInBrand('east')).resolves.toEqual({
+      name: 'East office',
+      legalName: 'East Services Limited',
+      logoUrl: '/uploads/companies/east.png',
+      supportEmail: null,
+    });
+
+    jest.spyOn(service, 'validateUser').mockResolvedValue({
+      id: 9,
+      email: 'staff@example.com',
+      status: 'active',
+      user_type: 'COMPANY_USER',
+      is_email_verified: true,
+    } as never);
+    companiesService.listUserCompanies.mockResolvedValue([
+      { companyId: 12, isDefault: true },
+    ]);
+    const credentials = {
+      email: 'staff@example.com',
+      password: 'fixture-password',
+      company_slug: 'east',
+    };
+    await expect(service.login(credentials)).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(jwtService.sign).not.toHaveBeenCalled();
+
+    companiesService.listUserCompanies.mockResolvedValue([
+      { companyId: 12, isDefault: true },
+      { companyId: 24 },
+    ]);
+    twoFaService.getTwoFactorStatus.mockResolvedValue({
+      fullyConfigured: true,
+    });
+    await expect(service.login(credentials)).resolves.toMatchObject({
+      requires2FA: true,
+    });
+    expect(jwtService.sign).toHaveBeenCalledWith(
+      expect.objectContaining({ companyId: 24, type: '2fa-temp' }),
+      expect.any(Object),
+    );
+  });
+
+  it('attributes branded password recovery only to a company the account can enter', async () => {
+    usersService.findByEmail.mockResolvedValue({
+      id: 9,
+      email: 'staff@example.com',
+      first_name: 'Amina',
+      user_type: 'COMPANY_USER',
+    });
+    companiesService.findActiveCompanyBySlug.mockResolvedValue({
+      id: 24,
+      name: 'East office',
+      metadata: { sign_in_branding: { enabled: true } },
+    });
+    companiesService.listUserCompanies.mockResolvedValue([
+      { companyId: 12, isDefault: true },
+    ]);
+    const request = { email: 'staff@example.com', company_slug: 'east' };
+    const reply = await service.forgotPassword(request);
+    expect(notificationQueueService.enqueueMailMethod).not.toHaveBeenCalled();
+
+    companiesService.listUserCompanies.mockResolvedValue([
+      { companyId: 12, isDefault: true },
+      { companyId: 24 },
+    ]);
+    await expect(service.forgotPassword(request)).resolves.toEqual(reply);
+    expect(notificationQueueService.enqueueMailMethod).toHaveBeenCalledWith(
+      'sendPasswordResetEmail',
+      [
+        'staff@example.com',
+        'Amina',
+        expect.stringMatching(/&company=east$/),
+        24,
+      ],
+      { companyId: 24 },
     );
   });
 

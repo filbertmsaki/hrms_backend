@@ -5,6 +5,7 @@ import {
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 import type { KpiReportDocument } from './kpi-report.service';
+import { APP_BRAND, APP_NAME } from '../../../config/app-brand';
 
 function reportDate(value: string): string {
   const date = new Date(value);
@@ -81,7 +82,7 @@ export function reportCsv(report: KpiReportDocument): string {
 
 export async function reportXlsx(report: KpiReportDocument): Promise<Buffer> {
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'HRMS KPI Management';
+  workbook.creator = `${APP_NAME} KPI Management`;
   const sheet = workbook.addWorksheet('KPI report', {
     views: [{ state: 'frozen', ySplit: 5 }],
   });
@@ -268,16 +269,15 @@ export async function reportPdf(report: KpiReportDocument): Promise<Buffer> {
     pdf.switchToPage(page);
     const savedBottom = pdf.page.margins.bottom;
     pdf.page.margins.bottom = 0;
-    pdf
-      .font('Helvetica')
-      .fontSize(8)
-      .fillColor('#64748b')
-      .text(
-        `HRMS KPI Management  •  ${page + 1} / ${count}`,
-        left,
-        pdf.page.height - PDF_PAGE_MARGIN - 10,
-        { width, align: 'right', lineBreak: false },
-      );
+    // Right-aligned by hand: only the first word of the product name is bold.
+    const y = pdf.page.height - PDF_PAGE_MARGIN - 10;
+    const rest = ` ${APP_BRAND.secondary} KPI Management  •  ${page + 1} / ${count}`;
+    pdf.fontSize(8).fillColor('#64748b').font('Helvetica');
+    const restX = left + width - pdf.widthOfString(rest);
+    pdf.text(rest, restX, y, { lineBreak: false });
+    pdf.font('Helvetica-Bold');
+    const brandX = restX - pdf.widthOfString(APP_BRAND.primary);
+    pdf.text(APP_BRAND.primary, brandX, y, { lineBreak: false });
     pdf.page.margins.bottom = savedBottom;
   }
   pdf.end();

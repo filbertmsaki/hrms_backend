@@ -43,6 +43,7 @@ import {
   createFilingTemplateWorkbook,
   type FilingRegistration,
 } from './statutory-filing-template';
+import { APP_NAME } from '../../../config/app-brand';
 
 type Employer = NonNullable<
   Awaited<ReturnType<StatutoryFilingExportService['getEmployer']>>
@@ -392,7 +393,7 @@ export function createFilingWorkbook(input: {
 }) {
   const { rows, employer, kind, month, runNo, registration } = input;
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'HRMS';
+  workbook.creator = APP_NAME;
   const cover = sheet(workbook, 'Filing details', ['Field', 'Value']);
   cover.getColumn(2).width = 66;
   cover.addRows([

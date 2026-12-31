@@ -177,7 +177,8 @@ export type LeaveLifecycleEventKey =
   | 'leave.acting.cancelled'
   | 'leave.hr_record.activated'
   | 'leave.hr_record.updated'
-  | 'leave.hr_record.cancelled';
+  | 'leave.hr_record.cancelled'
+  | 'leave.hr_record.self_recorded';
 
 export const LEAVE_LIFECYCLE_EVENT_KEYS: LeaveLifecycleEventKey[] = [
   'leave.end_early',
@@ -209,6 +210,7 @@ export const LEAVE_LIFECYCLE_EVENT_KEYS: LeaveLifecycleEventKey[] = [
   'leave.hr_record.activated',
   'leave.hr_record.updated',
   'leave.hr_record.cancelled',
+  'leave.hr_record.self_recorded',
 ];
 
 export class LeaveLifecycleNotificationEvent {

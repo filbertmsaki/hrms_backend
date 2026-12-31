@@ -2,14 +2,13 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, MoreThanOrEqual, Not, Repository } from 'typeorm';
-import { PostgresAdvisoryLockService } from '../../../../common/database/postgres-advisory-lock.service';
 import { AuthenticatedUser } from '../../../../common/interfaces/authenticated-user.interface';
 import { NotificationCategoryEnum } from '../../../notifications/enums/notification-category.enum';
 import { NotificationChannelEnum } from '../../../notifications/enums/notification-channel.enum';
 import { NotificationsService } from '../../../notifications/notifications.service';
 import { AttendanceHoliday } from '../../attendance/holidays/entities/holiday.entity';
 import { findHrAlertRecipients } from '../../notifications/notification-recipient.util';
-import { formatDateInTimeZone } from '../../shared/hr.utils';
+import { CompanyOperationsService } from '../../shared/company-operations.service';
 import { LeaveStatusEnum } from '../enums/leave-status.enum';
 import { LeaveService } from '../leave.service';
 import { LeaveAuditService } from '../services/leave-audit.service';
@@ -25,9 +24,6 @@ import {
 } from './holiday-catalog.rules';
 import { HolidayCatalogService } from './holiday-catalog.service';
 
-const SCHEDULE_TIME_ZONE = 'Africa/Dar_es_Salaam';
-const YEARLY_LOCK_KEY = 'holiday-auto-load:yearly';
-const WEEKLY_LOCK_KEY = 'holiday-auto-load:estimated-dates';
 const NOTIFICATION_TYPE = 'HOLIDAY_CALENDAR_UPDATED';
 const HOLIDAYS_URL = '/dashboard/leave-management/holidays';
 /** Leave requests whose day count may need review when a holiday is added or moved. */
@@ -79,11 +75,14 @@ export class HolidayAutoLoadService {
     private readonly leaveService: LeaveService,
     private readonly leaveAuditService: LeaveAuditService,
     private readonly notificationsService: NotificationsService,
-    private readonly advisoryLockService: PostgresAdvisoryLockService,
+    private readonly operations: CompanyOperationsService,
   ) {}
 
   async getSettings(companyId: number) {
-    return this.view(await this.settingRepository.findOneBy({ companyId }));
+    return this.view(
+      await this.settingRepository.findOneBy({ companyId }),
+      await this.operations.companyDate(companyId),
+    );
   }
 
   async updateSettings(
@@ -91,7 +90,8 @@ export class HolidayAutoLoadService {
     dto: { enabled: boolean; country: HolidayImportCountry },
     actor: AuthenticatedUser,
   ) {
-    const year = this.currentYear();
+    const today = await this.operations.companyDate(companyId);
+    const year = Number(today.slice(0, 4));
     const setting =
       (await this.settingRepository.findOneBy({ companyId })) ??
       this.settingRepository.create({
@@ -119,46 +119,40 @@ export class HolidayAutoLoadService {
       actor,
       payload: { enabled: dto.enabled, country: dto.country },
     });
-    return this.view(saved);
+    return this.view(saved, today);
   }
 
-  @Cron('0 30 0 * * *', { timeZone: SCHEDULE_TIME_ZONE })
+  @Cron('*/30 * * * *', { waitForCompletion: true })
   async runYearlyLoads(): Promise<void> {
-    const { acquired } = await this.advisoryLockService.runWithLock(
-      YEARLY_LOCK_KEY,
-      async () => {
-        const year = this.currentYear();
-        const due = (
-          await this.settingRepository.findBy({ enabled: true })
-        ).filter((setting) => (setting.lastLoadedYear ?? 0) < year);
-        for (const setting of due) {
-          await this.safely(
-            `yearly holiday load for company ${setting.companyId}`,
-            () => this.loadYear(setting, year),
-          );
-        }
+    await this.operations.runDaily(
+      'holiday-yearly-load',
+      '00:30',
+      async ({ companyId, date }) => {
+        const setting = await this.settingRepository.findOneBy({
+          companyId,
+          enabled: true,
+        });
+        const year = Number(date.slice(0, 4));
+        if (setting && (setting.lastLoadedYear ?? 0) < year)
+          await this.loadYear(setting, year);
       },
     );
-    if (!acquired) this.logger.log('Skipped yearly holiday load: lock held');
   }
 
-  @Cron('0 0 3 * * 1', { timeZone: SCHEDULE_TIME_ZONE })
+  @Cron('*/30 * * * *', { waitForCompletion: true })
   async runEstimatedDateChecks(): Promise<void> {
-    const { acquired } = await this.advisoryLockService.runWithLock(
-      WEEKLY_LOCK_KEY,
-      async () => {
-        for (const setting of await this.settingRepository.findBy({
+    await this.operations.runDaily(
+      'holiday-estimated-dates',
+      '03:00',
+      async ({ companyId, date }) => {
+        if (new Date(date + 'T00:00:00Z').getUTCDay() !== 1) return;
+        const setting = await this.settingRepository.findOneBy({
+          companyId,
           enabled: true,
-        })) {
-          await this.safely(
-            `estimated holiday check for company ${setting.companyId}`,
-            () => this.checkEstimatedDates(setting),
-          );
-        }
+        });
+        if (setting) await this.checkEstimatedDates(setting, date);
       },
     );
-    if (!acquired)
-      this.logger.log('Skipped estimated holiday check: lock held');
   }
 
   /** Adds the year's holidays that are not in the calendar yet. */
@@ -242,10 +236,9 @@ export class HolidayAutoLoadService {
   }
 
   /** Moves or confirms estimated dates from Google's holiday calendar. */
-  async checkEstimatedDates(setting: HolidayAutoLoadSetting) {
+  async checkEstimatedDates(setting: HolidayAutoLoadSetting, today: string) {
     const country = holidayCatalogCountry(setting.countryCode);
     if (!country) return;
-    const today = this.today();
     const rows = await this.holidayRepository.find({
       select: { id: true, name: true, date: true },
       where: {
@@ -461,19 +454,8 @@ export class HolidayAutoLoadService {
     await this.settingRepository.save(current);
   }
 
-  private async safely(label: string, run: () => Promise<void>) {
-    try {
-      await run();
-    } catch (error) {
-      this.logger.error(
-        `Failed ${label}`,
-        error instanceof Error ? error.stack : String(error),
-      );
-    }
-  }
-
-  private view(setting: HolidayAutoLoadSetting | null) {
-    const year = this.currentYear();
+  private view(setting: HolidayAutoLoadSetting | null, today: string) {
+    const year = Number(today.slice(0, 4));
     const nextYear = setting?.enabled
       ? (setting.lastLoadedYear ?? year - 1) + 1
       : null;
@@ -486,19 +468,11 @@ export class HolidayAutoLoadService {
           ? null
           : nextYear > year
             ? `${nextYear}-01-01`
-            : this.today(),
+            : today,
       last_loaded_year: setting?.lastLoadedYear ?? null,
       last_loaded_at: setting?.lastLoadedAt ?? null,
       last_checked_at: setting?.lastCheckedAt ?? null,
       last_result: setting?.lastResult ?? null,
     };
-  }
-
-  private today() {
-    return formatDateInTimeZone(new Date(), SCHEDULE_TIME_ZONE);
-  }
-
-  private currentYear() {
-    return Number(this.today().slice(0, 4));
   }
 }

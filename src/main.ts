@@ -176,6 +176,7 @@ async function bootstrap(): Promise<void> {
       'Accept',
       'X-Request-Id',
       'X-Company-Id',
+      'Idempotency-Key',
     ],
     exposedHeaders: ['Content-Disposition', 'Content-Length', 'X-Request-Id'],
     maxAge: 86400,

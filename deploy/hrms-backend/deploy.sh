@@ -22,10 +22,7 @@ CURRENT_LINK="$BASE_DIR/current"
 
 DEPLOY_LOCK_FILE="${DEPLOY_LOCK_FILE:-$SHARED_DIR/deploy.lock}"
 
-PREVIOUS_RELEASE="$(
-  readlink -f "$CURRENT_LINK" 2>/dev/null || true
-)"
-
+PREVIOUS_RELEASE=''
 CURRENT_SWITCHED=0
 
 
@@ -55,6 +52,19 @@ show_logs() {
     --nostream || true
 }
 
+wait_for_health() {
+  local attempt code
+  for attempt in {1..30}; do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 10 "$HEALTH_URL" || true)"
+    if [[ "$code" == 200 ]]; then
+      return 0
+    fi
+    log "Health attempt $attempt/30 returned HTTP $code."
+    sleep 2
+  done
+  return 1
+}
+
 
 rollback() {
   if [[ "$CURRENT_SWITCHED" != "1" ]]; then
@@ -66,8 +76,8 @@ rollback() {
   if [[ -n "$PREVIOUS_RELEASE" && -d "$PREVIOUS_RELEASE" ]]; then
     log "Rolling back to previous release: $PREVIOUS_RELEASE"
 
-    ln -sfn "$PREVIOUS_RELEASE" "$CURRENT_LINK.next"
-    mv -Tf "$CURRENT_LINK.next" "$CURRENT_LINK"
+    ln -sfn "$PREVIOUS_RELEASE" "$CURRENT_LINK.next" || return 1
+    mv -Tf "$CURRENT_LINK.next" "$CURRENT_LINK" || return 1
 
     export BASE_DIR
     export PM2_APP_NAME
@@ -78,13 +88,19 @@ rollback() {
     pm2 startOrReload \
       "$SHARED_DIR/ecosystem.config.js" \
       --only "$PM2_APP_NAME" \
-      --update-env || true
+      --update-env || return 1
 
-    pm2 save || true
+    wait_for_health || return 1
+    pm2 save || return 1
 
     log "Application rollback completed."
   else
-    log "No previous release exists for rollback."
+    log "Stopping the failed first deployment."
+    local stop_failed=0
+    pm2 stop "$PM2_APP_NAME" || stop_failed=1
+    rm -f -- "$CURRENT_LINK" || return 1
+    pm2 save || return 1
+    return "$stop_failed"
   fi
 }
 
@@ -92,12 +108,15 @@ rollback() {
 on_error() {
   local status=$?
   local line_number="${1:-unknown}"
+  trap - ERR
 
   log "Deployment failed at line $line_number."
   log "Exit status: $status"
 
   show_logs
-  rollback
+  if ! rollback; then
+    log "Automatic application rollback failed. Check the active release and service health."
+  fi
 
   exit "$status"
 }
@@ -151,12 +170,6 @@ mkdir -p \
   "$SHARED_DIR/logs"
 
 
-if [[ -e "$CURRENT_LINK" && ! -L "$CURRENT_LINK" ]]; then
-  log "$CURRENT_LINK exists but is not a symbolic link."
-  exit 1
-fi
-
-
 exec 9>"$DEPLOY_LOCK_FILE"
 
 if ! flock -n 9; then
@@ -164,6 +177,24 @@ if ! flock -n 9; then
   exit 1
 fi
 
+if [[ -e "$CURRENT_LINK" && ! -L "$CURRENT_LINK" ]]; then
+  log "$CURRENT_LINK exists but is not a symbolic link."
+  exit 1
+fi
+
+if [[ ! -d "$RELEASE_DIR" || -L "$RELEASE_DIR" ]]; then
+  log "The candidate must be an installed release directory."
+  exit 1
+fi
+
+if [[ -L "$CURRENT_LINK" ]]; then
+  PREVIOUS_RELEASE="$(readlink -f "$CURRENT_LINK")"
+  RELEASES_ROOT="$(readlink -f "$RELEASES_DIR")"
+  if [[ "$PREVIOUS_RELEASE" != "$RELEASES_ROOT"/* || ! -f "$PREVIOUS_RELEASE/dist/main.js" ]]; then
+    log "Current release is not a usable backend release in this environment."
+    exit 1
+  fi
+fi
 
 required_files=(
   "$RELEASE_DIR/package.json"
@@ -171,6 +202,8 @@ required_files=(
   "$RELEASE_DIR/REVISION"
   "$RELEASE_DIR/dist/main.js"
   "$RELEASE_DIR/dist/database/data-source.js"
+  "$RELEASE_DIR/dist/database/company-release-preflight.js"
+  "$RELEASE_DIR/docs/payroll-company-ownership-check.sql"
   "$RELEASE_DIR/dist/scripts/drop-import-migrate-seed.js"
   "$RELEASE_DIR/dist/database/seeds/run-seed.js"
   "$RELEASE_DIR/deploy/hrms-backend/register-src-alias.cjs"
@@ -239,6 +272,9 @@ if [[ "$APP_ENV" == "uat" ]]; then
   NODE_ENV=production APP_ENV=uat node dist/database/kpi-uat-preflight.js
 fi
 
+log "Checking company migration history and payroll ownership."
+NODE_ENV=production APP_ENV="$APP_ENV" node dist/database/company-release-preflight.js
+
 if [[ "$BACKUP_BEFORE_MIGRATION" == "true" ]]; then
   require_package_script 'db:backup:built'
 
@@ -246,6 +282,8 @@ if [[ "$BACKUP_BEFORE_MIGRATION" == "true" ]]; then
 
   NODE_ENV=production \
   APP_ENV="$APP_ENV" \
+  DB_BACKUP_BASE_DIR="$SHARED_DIR" \
+  DB_BACKUP_RELEASES_DIR="$RELEASES_DIR" \
   npm run db:backup:built
 fi
 
@@ -256,6 +294,8 @@ NODE_ENV=production \
 APP_ENV="$APP_ENV" \
 npm run migration:run:built
 
+log "Verifying applied company migrations and ownership constraints."
+NODE_ENV=production APP_ENV="$APP_ENV" node dist/database/company-release-preflight.js --after-migration
 
 require_package_script 'seed:avatars:built'
 
@@ -264,11 +304,6 @@ log "Ensuring built-in default avatar files exist in persistent storage."
 NODE_ENV=production \
 APP_ENV="$APP_ENV" \
 npm run seed:avatars:built
-
-
-if [[ -n "$PREVIOUS_RELEASE" ]]; then
-  printf '%s\n' "$PREVIOUS_RELEASE" > "$SHARED_DIR/previous-release"
-fi
 
 
 log "Switching current release."
@@ -293,56 +328,23 @@ pm2 startOrReload \
   --only "$PM2_APP_NAME" \
   --update-env
 
-pm2 save
-
-
 log "Checking health: $HEALTH_URL"
 
-HEALTH_OK=0
-
-for attempt in {1..30}; do
-
-  HEALTH_CODE="$(
-    curl \
-      -sS \
-      -o /dev/null \
-      -w '%{http_code}' \
-      --connect-timeout 3 \
-      --max-time 10 \
-      "$HEALTH_URL" \
-      || true
-  )"
-
-  if [[ "$HEALTH_CODE" == "200" ]]; then
-    HEALTH_OK=1
-    log "Health check passed."
-    break
-  fi
-
-  log "Health attempt $attempt/30 returned HTTP $HEALTH_CODE."
-
-  sleep 2
-done
-
-
-if [[ "$HEALTH_OK" != "1" ]]; then
+if ! wait_for_health; then
   log "Health check failed."
-
-  # An explicit exit does not fire the ERR trap, so surface the crash
-  # output and restore the previous release here.
-  show_logs
-  rollback
-
-  exit 1
+  false
 fi
+log "Health check passed."
+pm2 save
 
+CURRENT_RELEASE="$(readlink -f "$CURRENT_LINK")"
+if [[ -n "$PREVIOUS_RELEASE" && "$PREVIOUS_RELEASE" != "$CURRENT_RELEASE" ]]; then
+  printf '%s\n' "$PREVIOUS_RELEASE" > "$SHARED_DIR/previous-release.next"
+  mv -f -- "$SHARED_DIR/previous-release.next" "$SHARED_DIR/previous-release"
+fi
+trap - ERR
 
 log "Keeping newest $KEEP_RELEASES releases."
-
-CURRENT_RELEASE="$(
-  readlink -f "$CURRENT_LINK"
-)"
-
 
 find "$RELEASES_DIR" \
   -mindepth 1 \
@@ -375,8 +377,6 @@ find "$RELEASES_DIR" \
       rm -rf -- "$old_release"
     done
 
-
-trap - ERR
 
 log "HRMS backend deployment completed successfully."
 log "Release: $RELEASE_ID"

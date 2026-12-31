@@ -18,6 +18,19 @@ export function findHrAlertRecipients(
   manager: EntityManager,
   companyId: number,
 ) {
+  return findCompanyPermissionRecipients(
+    manager,
+    companyId,
+    HR_NOTIFICATION_PERMISSION,
+  );
+}
+
+/** Active users holding the permission through a company-wide role. */
+export function findCompanyPermissionRecipients(
+  manager: EntityManager,
+  companyId: number,
+  permission: string,
+) {
   return manager.query<Array<UserLike & { id: number }>>(
     `SELECT DISTINCT membership.id, account.first_name, account.last_name, account.email
      FROM company_users membership
@@ -30,7 +43,7 @@ export function findHrAlertRecipients(
        AND ${permissionNotBlockedSql('membership.id', 'permission.name')}
        AND ${activeRoleAssignmentSql('assignment')}
        AND ${companyWideRoleAssignmentSql('assignment', 'role')}`,
-    [companyId, HR_NOTIFICATION_PERMISSION],
+    [companyId, permission],
   );
 }
 

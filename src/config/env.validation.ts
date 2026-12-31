@@ -12,6 +12,7 @@ import {
 import { normalizeAllowedOriginPattern } from '../common/utils/allowed-origin.util';
 import { resolveDebugMode } from '../common/utils/debug-mode.util';
 import { isIP } from 'node:net';
+import { APP_NAME } from './app-brand';
 
 type Env = Record<string, string | undefined>;
 
@@ -155,7 +156,6 @@ export function validateEnv(env: Env) {
     'APP_ENV',
     NODE_ENV,
   );
-  const APP_NAME = optionalString(env, 'APP_NAME', 'Alliance HRMS');
   const APP_HOST = optionalString(env, 'APP_HOST', '0.0.0.0');
   const APP_PORT = optionalInt(env, 'APP_PORT', 8888);
   const APP_GLOBAL_PREFIX = optionalString(

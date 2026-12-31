@@ -29,6 +29,7 @@ type JwtAccessPayload = {
   dashboardType?: 'admin' | 'employee';
   sessionId?: string;
   companyId?: number;
+  companyContextVersion?: number;
   companyName?: string;
   companySlug?: string;
   membershipId?: number;
@@ -188,7 +189,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         activeSession &&
         (activeSession.scope !== payload.scope ||
           (payload.scope === 'company' &&
-            activeSession.company_id !== payload.companyId))
+            (activeSession.company_id !== payload.companyId ||
+              (activeSession.company_context_version ?? 0) !==
+                (payload.companyContextVersion ?? 0))))
       )
         throw new UnauthorizedException('The active company changed.');
 
@@ -254,6 +257,14 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         payload.sub,
         payload.companyId,
       );
+      if (
+        payload.membershipId !== undefined &&
+        payload.membershipId !== companyContext.membershipId
+      ) {
+        throw new UnauthorizedException(
+          'Company access is no longer available',
+        );
+      }
 
       const twoFactorRecommended =
         user.force_two_factor ||
@@ -267,6 +278,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         sessionId: payload.sessionId,
         dashboardType: this.resolveDashboardType(companyContext.permissions),
         companyId: companyContext.companyId,
+        companyContextVersion: payload.companyContextVersion ?? 0,
         companyName: companyContext.companyName,
         companySlug: companyContext.companySlug,
         companyMembershipId: companyContext.membershipId,

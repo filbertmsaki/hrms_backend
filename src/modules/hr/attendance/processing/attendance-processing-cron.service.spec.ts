@@ -108,6 +108,12 @@ describe('AttendanceProcessingCronService', () => {
       cleanupMonitor as unknown as AttendanceCleanupMonitorService,
       { applyDueEdits: jest.fn() } as never,
       devicePull as never,
+      {
+        activeClocks: jest.fn().mockResolvedValue([
+          { companyId: 3, date: '2026-06-22' },
+          { companyId: 4, date: '2026-06-21' },
+        ]),
+      } as never,
     );
   });
 

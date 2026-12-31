@@ -14,6 +14,7 @@ import { User } from '../users/entities/user.entity';
 import { Permission } from '../permissions/entities/permission.entity';
 import {
   EntityManager,
+  In,
   IsNull,
   Not,
   QueryFailedError,
@@ -56,6 +57,8 @@ import { allocateUserNumber } from '../users/user-number';
 import { AddCompanyUserDto } from './dtos/add-company-user.dto';
 import { AssignCompanyUserPermissionDto } from './dtos/assign-company-user-permission.dto';
 import { UpdateCompanyDto } from './dtos/update-company.dto';
+import type { CompanySignInBrandingDto } from './dtos/company-sign-in-branding.dto';
+import { publicCompanySignInBrand } from './company-issuer';
 import { CreateCompanyDto } from './dtos/create-company.dto';
 import { UpdateCompanyModulesDto } from './dtos/update-company-modules.dto';
 import {
@@ -500,10 +503,17 @@ export class CompaniesService {
     requestedSlug?: string,
     metadata?: Record<string, unknown> | null,
     manager?: EntityManager,
+    organizationId?: number,
   ): Promise<Company> {
     if (!manager) {
       return this.companyRepository.manager.transaction((transaction) =>
-        this.createCompany(name, requestedSlug, metadata, transaction),
+        this.createCompany(
+          name,
+          requestedSlug,
+          metadata,
+          transaction,
+          organizationId,
+        ),
       );
     }
     this.assertValidTimezoneMetadata(metadata);
@@ -512,15 +522,15 @@ export class CompaniesService {
     const normalizedMetadata = this.buildNormalizedCompanyMetadata(metadata);
     delete normalizedMetadata.bank_directory_initialized;
 
-    if (requestedSlug?.trim()) {
-      const uniqueSlug = await this.ensureUniqueProvidedCompanySlug(
-        requestedSlug,
-        manager,
-      );
+    if (requestedSlug?.trim() || organizationId !== undefined) {
+      const uniqueSlug = requestedSlug?.trim()
+        ? await this.ensureUniqueProvidedCompanySlug(requestedSlug, manager)
+        : await this.generateUniqueCompanySlug(normalizedName, manager);
       const company = companyRepository.create({
         name: normalizedName,
         slug: uniqueSlug,
         status: 'active',
+        organization_id: organizationId ?? null,
         metadata: normalizedMetadata,
       });
 
@@ -538,6 +548,7 @@ export class CompaniesService {
         name: normalizedName,
         slug: uniqueSlug,
         status: 'active',
+        organization_id: organizationId ?? null,
         metadata: normalizedMetadata,
       });
 
@@ -573,7 +584,24 @@ export class CompaniesService {
     );
   }
 
-  async createCompanyWithAdministrator(createCompanyDto: CreateCompanyDto) {
+  async createCompanyWithAdministrator(
+    createCompanyDto: CreateCompanyDto,
+    manager?: EntityManager,
+    organizationId?: number,
+  ) {
+    if (!manager) {
+      return this.companyRepository.manager.transaction((transaction) =>
+        this.provisionCompany(createCompanyDto, transaction, organizationId),
+      );
+    }
+    return this.provisionCompany(createCompanyDto, manager, organizationId);
+  }
+
+  private async provisionCompany(
+    createCompanyDto: CreateCompanyDto,
+    manager: EntityManager,
+    organizationId?: number,
+  ) {
     const {
       company_name,
       company_slug,
@@ -585,80 +613,89 @@ export class CompaniesService {
       metadata,
     } = createCompanyDto;
 
-    return this.companyRepository.manager.transaction(async (manager) => {
-      const userRepository = this.getUserRepository(manager);
-      const normalizedAdminPhone = normalizeTanzaniaOrUgandaPhone(admin_phone);
+    const userRepository = this.getUserRepository(manager);
+    const normalizedAdminPhone = normalizeTanzaniaOrUgandaPhone(admin_phone);
 
-      if (!normalizedAdminPhone) {
-        throw new BadRequestException(
-          'Administrator phone number must be a valid Tanzanian (+255) or Ugandan (+256) number',
-        );
-      }
+    if (!normalizedAdminPhone) {
+      throw new BadRequestException(
+        'Administrator phone number must be a valid Tanzanian (+255) or Ugandan (+256) number',
+      );
+    }
 
-      const existingUser = await userRepository.findOne({
-        where: [{ email: admin_email }, { phone: normalizedAdminPhone }],
-      });
+    const existingUser = organizationId
+      ? await userRepository
+          .createQueryBuilder('account')
+          .where('lower(account.email) = :email OR account.phone = :phone', {
+            email: admin_email.toLowerCase(),
+            phone: normalizedAdminPhone,
+          })
+          .getOne()
+      : await userRepository.findOne({
+          where: [{ email: admin_email }, { phone: normalizedAdminPhone }],
+        });
 
-      if (existingUser) {
-        throw new ConflictException(
-          existingUser.email === admin_email
+    if (existingUser) {
+      throw new ConflictException(
+        organizationId
+          ? 'Choose unused sign-in details for the first company administrator'
+          : existingUser.email === admin_email
             ? 'Administrator email already exists'
             : 'Administrator phone number already exists',
-        );
-      }
-
-      const company = await this.createCompany(
-        company_name,
-        company_slug,
-        metadata,
-        manager,
       );
-      const hashedPassword = await hashPassword(admin_password);
-      const userNo = await allocateUserNumber(manager);
+    }
 
-      const administrator = await userRepository.save(
-        userRepository.create({
-          user_no: userNo,
-          first_name: admin_first_name,
-          last_name: admin_last_name,
-          phone: normalizedAdminPhone,
-          email: admin_email,
-          password: hashedPassword,
-          status: 'active',
-          user_type: 'COMPANY_USER',
-          is_email_verified: true,
-        }),
-      );
+    const company = await this.createCompany(
+      company_name,
+      company_slug,
+      metadata,
+      manager,
+      organizationId,
+    );
+    const hashedPassword = await hashPassword(admin_password);
+    const userNo = await allocateUserNumber(manager);
 
-      const companyContext = await this.addUserToCompany(
-        administrator.id,
-        company.id,
-        {
-          isDefault: true,
-          roleNames: ['COMPANY_ADMIN'],
+    const administrator = await userRepository.save(
+      userRepository.create({
+        user_no: userNo,
+        first_name: admin_first_name,
+        last_name: admin_last_name,
+        phone: normalizedAdminPhone,
+        email: admin_email,
+        password: hashedPassword,
+        status: 'active',
+        user_type: 'COMPANY_USER',
+        is_email_verified: true,
+      }),
+    );
+
+    const companyContext = await this.addUserToCompany(
+      administrator.id,
+      company.id,
+      {
+        isDefault: true,
+        roleNames: ['COMPANY_ADMIN'],
+      },
+      manager,
+    );
+
+    return {
+      message: 'Company and first administrator created successfully',
+      data: {
+        company: this.buildCompanyResponse(company),
+        administrator: {
+          id: administrator.id,
+          user_no: administrator.user_no,
+          first_name: administrator.first_name,
+          last_name: administrator.last_name,
+          phone: administrator.phone,
+          email: administrator.email,
+          status: administrator.status,
+          user_type: administrator.user_type,
+          roles: companyContext.roles,
+          permissions: companyContext.permissions,
         },
-        manager,
-      );
-
-      return {
-        message: 'Company and first administrator created successfully',
-        data: {
-          company: this.buildCompanyResponse(company),
-          administrator: {
-            id: administrator.id,
-            user_no: administrator.user_no,
-            first_name: administrator.first_name,
-            last_name: administrator.last_name,
-            phone: administrator.phone,
-            email: administrator.email,
-            status: administrator.status,
-            user_type: administrator.user_type,
-            roles: companyContext.roles,
-            permissions: companyContext.permissions,
-          },
-        },
-      };
-    });
+      },
+    };
   }
 
   async findActiveCompanyBySlug(
@@ -727,6 +764,7 @@ export class CompaniesService {
   async listUserCompanies(
     userId: number,
     manager?: EntityManager,
+    companyIds?: number[],
   ): Promise<CompanySummary[]> {
     const companyUserRepository = this.getCompanyUserRepository(manager);
 
@@ -734,6 +772,9 @@ export class CompaniesService {
       where: {
         user_id: userId,
         status: 'active',
+        ...(companyIds
+          ? { company_id: In(companyIds), user: { status: 'active' } }
+          : {}),
       },
       relations: {
         company: true,
@@ -750,9 +791,9 @@ export class CompaniesService {
       },
       order: {
         is_default: 'DESC',
-        last_accessed_at: 'DESC',
         company: {
           name: 'ASC',
+          id: 'ASC',
         },
       },
     });
@@ -870,15 +911,64 @@ export class CompaniesService {
     );
 
     await companyUserRepository.update(
-      { user_id: userId, status: 'active' },
-      { is_default: false },
+      { id: membership.membershipId, status: 'active' },
+      { last_accessed_at: new Date() },
     );
-    await companyUserRepository.update(membership.membershipId, {
-      is_default: true,
-      last_accessed_at: new Date(),
-    });
 
     return this.getMembershipContext(userId, companyId, manager);
+  }
+
+  async setPreferredCompany(
+    actor: AuthenticatedUser,
+    companyId: number,
+    context: AuditRequestContext,
+  ) {
+    return this.companyUserRepository.manager.transaction(async (manager) => {
+      await manager.getRepository(User).findOneOrFail({
+        where: { id: actor.id, status: 'active' },
+        select: { id: true },
+        lock: { mode: 'pessimistic_write' },
+      });
+      const membership = await this.getMembershipContext(
+        actor.id,
+        companyId,
+        manager,
+      );
+      const repository = manager.getRepository(CompanyUser);
+      const previous = await repository.find({
+        where: { user_id: actor.id, is_default: true },
+        select: { company_id: true },
+        order: { company_id: 'ASC' },
+      });
+      if (previous.length === 1 && previous[0].company_id === companyId) {
+        return { company_id: companyId };
+      }
+      await repository.update(
+        { user_id: actor.id, is_default: true },
+        { is_default: false },
+      );
+      const result = await repository.update(
+        { id: membership.membershipId, status: 'active' },
+        { is_default: true },
+      );
+      if (!result.affected)
+        throw new NotFoundException('Active company membership not found');
+      await this.securityEventsService.log(
+        {
+          eventType: SecurityEventType.COMPANY_PREFERENCE_CHANGED,
+          outcome: SecurityEventOutcome.SUCCESS,
+          actor,
+          companyId,
+          oldValues: {
+            is_default: previous.some((item) => item.company_id === companyId),
+          },
+          newValues: { is_default: true },
+          context,
+        },
+        manager,
+      );
+      return { company_id: companyId };
+    });
   }
 
   async addUserToCompany(
@@ -924,6 +1014,7 @@ export class CompaniesService {
     const user = await userRepository.findOne({
       where: { id: userId },
       select: ['id', 'user_type'],
+      lock: { mode: 'pessimistic_write' },
     });
 
     if (!user) {
@@ -1280,6 +1371,27 @@ export class CompaniesService {
       : this.companyUserRepository.manager.transaction(edit);
   }
 
+  private async activeCompanyAccessEditor(
+    manager: EntityManager,
+    actor: AuthenticatedUser,
+    companyId: number,
+    userId: number,
+  ) {
+    const membership = await this.getMembershipContext(
+      actor.id,
+      companyId,
+      manager,
+    );
+    const current = {
+      ...actor,
+      roles: membership.roles,
+      permissions: membership.permissions,
+      grants: membership.grants,
+    };
+    assertCompanyAccessEditor(current, companyId, userId);
+    return current;
+  }
+
   private async applyRoleChanges(
     manager: EntityManager,
     companyId: number,
@@ -1291,7 +1403,17 @@ export class CompaniesService {
     if (actor?.scope === 'company') {
       assertCompanyAccessEditor(actor, companyId, userId);
     }
-    if (!dto.preview) await lockCompanyAccess(manager, companyId);
+    if (!dto.preview) {
+      await lockCompanyAccess(manager, companyId);
+      if (actor?.scope === 'company') {
+        actor = await this.activeCompanyAccessEditor(
+          manager,
+          actor,
+          companyId,
+          userId,
+        );
+      }
+    }
     const membership = await manager.findOne(CompanyUser, {
       where: { company_id: companyId, user_id: userId, status: 'active' },
       ...(dto.preview ? {} : { lock: { mode: 'pessimistic_write' as const } }),
@@ -1547,6 +1669,12 @@ export class CompaniesService {
       );
     }
     await lockCompanyAccess(manager, companyId);
+    actor = await this.activeCompanyAccessEditor(
+      manager,
+      actor,
+      companyId,
+      userId,
+    );
     const repository = manager.getRepository(CompanyUser);
     const membership = await repository.findOne({
       where: {
@@ -1728,6 +1856,85 @@ export class CompaniesService {
       message: 'Company updated successfully',
       data: this.buildCompanyResponse(saved),
     };
+  }
+
+  async getSignInBranding(companyId: number) {
+    return this.companyRepository.manager.transaction('REPEATABLE READ', async (manager) => {
+      const company = await manager.findOne(Company, { where: { id: companyId, status: Not('deleted') } });
+      if (!company) throw new NotFoundException('Company not found');
+      return this.signInBranding(company, await this.signInBrandingVersion(manager, companyId));
+    });
+  }
+
+  private async signInBrandingVersion(manager: EntityManager, id: number) {
+    const [row] = await manager.query<{ version: string }[]>(
+      'SELECT EXTRACT(EPOCH FROM updated_at)::text AS version FROM companies WHERE id = $1',
+      [id],
+    );
+    return row.version;
+  }
+
+  private signInBranding(company: Company, version: string) {
+    const settings = company.metadata?.sign_in_branding as Partial<CompanySignInBrandingDto> | undefined;
+    return {
+      version,
+      enabled: settings?.enabled === true,
+      logo_url: typeof settings?.logo_url === 'string' ? settings.logo_url : '',
+      support_email: typeof settings?.support_email === 'string' ? settings.support_email : '',
+    };
+  }
+
+  async updateSignInBranding(
+    companyId: number,
+    dto: CompanySignInBrandingDto,
+    actor: AuthenticatedUser,
+    context: AuditRequestContext,
+  ) {
+    return this.companyRepository.manager.transaction(async (manager) => {
+      const company = await this.findManagedCompany(companyId, manager);
+      const current = this.signInBranding(company, await this.signInBrandingVersion(manager, companyId));
+      if (current.version !== dto.version) {
+        throw new ConflictException('Company settings have changed. Reload them before saving.');
+      }
+      const settings = {
+        enabled: dto.enabled,
+        logo_url: dto.logo_url,
+        support_email: dto.support_email,
+      };
+      const changedFields = (Object.keys(settings) as (keyof typeof settings)[])
+        .filter((field) => settings[field] !== current[field]);
+      if (!changedFields.length) return current;
+      if (dto.logo_url && changedFields.includes('logo_url') &&
+          (!/^\/uploads\/(?:[\w-]+\/)*[\w.-]+\.(?:png|jpe?g|webp)$/i.test(dto.logo_url) || dto.logo_url.includes('..'))) {
+        throw new BadRequestException('Use a public PNG, JPEG, or WebP path under /uploads/.');
+      }
+      const candidate = publicCompanySignInBrand(company.name, {
+        sign_in_branding: { ...settings, enabled: true },
+      });
+      if (dto.support_email && !candidate?.supportEmail) {
+        throw new BadRequestException('Enter a valid public support email.');
+      }
+      await manager.query(
+        `UPDATE companies SET updated_at=clock_timestamp(),
+           metadata=((CASE WHEN jsonb_typeof(metadata::jsonb)='object' THEN metadata::jsonb ELSE '{}'::jsonb END)
+             || jsonb_build_object('sign_in_branding', $2::jsonb))::json
+           WHERE id=$1`,
+        [companyId, JSON.stringify(settings)],
+      );
+      await this.securityEventsService.log({
+        eventType: SecurityEventType.COMPANY_SIGN_IN_BRANDING_UPDATED,
+        outcome: SecurityEventOutcome.SUCCESS,
+        actor,
+        companyId,
+        resourceType: 'company',
+        resourceId: companyId,
+        oldValues: { enabled: current.enabled },
+        newValues: { enabled: settings.enabled },
+        metadata: { changedFields, reason: dto.reason },
+        context,
+      }, manager);
+      return { ...settings, version: await this.signInBrandingVersion(manager, companyId) };
+    });
   }
 
   async findCompanyModules(companyId: number) {

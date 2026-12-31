@@ -54,11 +54,12 @@ export async function renderSystemLetterPdf(
   const now = letter.now ?? new Date();
   return new LetterPdfService(filesService ?? undefined).render({
     branding: {
-      companyName,
+      companyName: brand.companyName,
       address: brand.address,
       phone: brand.phone,
       email: brand.email,
       website: brand.website,
+      identifiers: brand.identifiers,
     },
     logoUrl: brand.logoUrl,
     timezone,
@@ -81,7 +82,7 @@ export async function renderSystemLetterPdf(
     closing: letter.closing ?? 'Yours sincerely,',
     signatoryName: letter.signatoryName?.trim() || 'Authorised Signatory',
     signatoryTitle:
-      letter.signatoryTitle?.trim() || `For and on behalf of ${companyName}`,
+      letter.signatoryTitle?.trim() || `For and on behalf of ${brand.companyName}`,
     includeAcknowledgement: letter.includeAcknowledgement ?? false,
     verificationUrl: null,
     final: true,

@@ -345,6 +345,7 @@ describe('Offboarding access termination (e2e, real Postgres)', () => {
           callback: () => Promise<unknown>,
         ) => ({ acquired: true, result: await callback() }),
       } as never,
+      { activeClocks: async () => [{ companyId, time: '08:00' }] } as never,
     );
 
     await cronService.handleOffboardingEscalations();

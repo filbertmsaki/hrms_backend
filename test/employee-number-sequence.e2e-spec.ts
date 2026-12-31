@@ -614,6 +614,24 @@ describe('Employee number sequence (e2e, real Postgres)', () => {
       slug: `number-origin-${companyId}`,
       status: 'active',
     });
+    const [group] = await dataSource.query<{ id: number }[]>(
+      `INSERT INTO organizations(name,slug) VALUES ($1,$1) RETURNING id`,
+      [`number-transfer-${companyId}`],
+    );
+    const companies = dataSource.getRepository(Company);
+    const receivingCompany = await companies.findOneByOrFail({ id: companyId });
+    const legal = {
+      legal_name: 'Fixture Employer',
+      registration_number: 'FIXTURE',
+    };
+    await companies.update(origin.id, {
+      organization_id: group.id,
+      metadata: { legal },
+    });
+    await companies.update(companyId, {
+      organization_id: group.id,
+      metadata: { ...receivingCompany.metadata, legal },
+    });
     const employeeEmail = `number.transfer.${companyId}@example.com`;
     const person = await dataSource.getRepository(User).save({
       user_no: `NUMBER-XFER-${companyId}`,
@@ -643,9 +661,16 @@ describe('Employee number sequence (e2e, real Postgres)', () => {
     });
     const [{ id }] = await dataSource.query<{ id: number }[]>(
       `INSERT INTO intercompany_employment_handoffs (source_company_id,receiving_company_id,source_employee_id,
-        mode,status,effective_date,source_employer_reference,requested_by_user_id)
-       VALUES ($1,$2,$3,'SAME_EMPLOYER','SOURCE_APPROVED',current_date,'FIXTURE',$4) RETURNING id`,
-      [origin.id, companyId, original.id, person.id],
+        mode,status,effective_date,source_employer_reference,requested_by_user_id, organization_id, reason, source_issuer)
+       VALUES ($1,$2,$3,'SAME_EMPLOYER','SOURCE_APPROVED',current_date,'FIXTURE',$4,$5,'Placement',$6::jsonb) RETURNING id`,
+      [
+        origin.id,
+        companyId,
+        original.id,
+        person.id,
+        group.id,
+        JSON.stringify({ legal }),
+      ],
     );
     try {
       const response = await api
@@ -680,7 +705,14 @@ describe('Employee number sequence (e2e, real Postgres)', () => {
       );
       await dataSource.getRepository(Employee).delete(original.id);
       await membershipRepository.delete(source.id);
-      await dataSource.getRepository(Company).delete(origin.id);
+      await companies.delete(origin.id);
+      await companies.update(companyId, {
+        organization_id: receivingCompany.organization_id,
+        metadata: receivingCompany.metadata,
+      });
+      await dataSource.query('DELETE FROM organizations WHERE id = $1', [
+        group.id,
+      ]);
     }
   });
 });
