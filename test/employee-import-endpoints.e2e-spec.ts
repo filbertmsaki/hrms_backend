@@ -184,6 +184,7 @@ describe('Employee Import Endpoints (e2e)', () => {
     expect(employeeImportService.getPreview).toHaveBeenCalledWith(
       10,
       'IMPORT-20260730-PREVIEW',
+      currentUser,
     );
     expect(response.body).toEqual(
       expect.objectContaining({
@@ -208,6 +209,7 @@ describe('Employee Import Endpoints (e2e)', () => {
     expect(employeeImportService.getResult).toHaveBeenCalledWith(
       10,
       'IMPORT-20260730-RESULT',
+      currentUser,
     );
     expect(body.batchId).toBe('IMPORT-20260730-RESULT');
     expect(body.summary.successfullyImported).toBe(1);
@@ -223,6 +225,7 @@ describe('Employee Import Endpoints (e2e)', () => {
     expect(employeeImportService.downloadResult).toHaveBeenCalledWith(
       10,
       'IMPORT-20260730-RESULT',
+      currentUser,
     );
     expect(response.headers['content-type']).toContain(
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

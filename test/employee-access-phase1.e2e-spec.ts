@@ -613,10 +613,19 @@ describe('Employee access safeguards (PostgreSQL)', () => {
     }
   });
 
-  it('keeps the last administrator active and retains their role', async () => {
+  it("blocks role revocation outside the editor's grants and preserves the last administrator", async () => {
+    const updatePermission = await db
+      .getRepository(Permission)
+      .findOneByOrFail({ name: 'company_users:update' });
+    await db.getRepository(CompanyUserPermission).save({
+      company_user_id: first.id,
+      permission_id: updatePermission.id,
+      scope_type: 'company',
+    });
+
     await expect(
       companies.revokeRole(company.id, second.user_id, adminRole.id, actor),
-    ).rejects.toThrow(/last.*administrator/i);
+    ).rejects.toThrow('You may only delegate permissions available to you');
     await expect(
       companies.removeUserFromCompany(company.id, second.user_id, actor),
     ).rejects.toThrow(/last.*administrator/i);
