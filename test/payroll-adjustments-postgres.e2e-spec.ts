@@ -956,12 +956,13 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
         companyId: company.id,
         code: 'STR001',
       });
-    await manager
-      .getRepository(SalaryStructure)
-      .update(
-        { companyId: company.id, code: In(['STR001', 'STR003']) },
-        { status: SalaryStructureStatusEnum.ACTIVE },
-      );
+    await manager.getRepository(SalaryStructure).update(
+      { companyId: company.id, code: In(['STR001', 'STR003']) },
+      {
+        status: SalaryStructureStatusEnum.ACTIVE,
+        effectiveFrom: original.startDate,
+      },
+    );
     const originalSalary = await manager
       .getRepository(EmployeeCompensationVersion)
       .save({
@@ -1048,9 +1049,10 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
         companyId: company.id,
         code: 'STR001',
       });
-    await manager
-      .getRepository(SalaryStructure)
-      .update(structure.id, { status: SalaryStructureStatusEnum.ACTIVE });
+    await manager.getRepository(SalaryStructure).update(structure.id, {
+      status: SalaryStructureStatusEnum.ACTIVE,
+      effectiveFrom: original.startDate,
+    });
     const salary = await manager
       .getRepository(EmployeeCompensationVersion)
       .save({
@@ -1749,7 +1751,7 @@ describe('Payroll arrears and recovery ledger (Postgres)', () => {
       code: 'DEDUCTIONS-FUTURE',
       name: 'Transferred payroll',
       startDate: `${year}-02-01`,
-      endDate: `${year}-02-28`,
+      endDate: new Date(Date.UTC(year, 2, 0)).toISOString().slice(0, 10),
       isDefault: false,
     });
     const [newPeriod] = await manager.getRepository(PayrollPeriod).save(

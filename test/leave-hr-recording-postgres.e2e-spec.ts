@@ -36,12 +36,19 @@ describe('HR-recorded leave in PostgreSQL', () => {
   let leaveTypeId: number;
   let actor: AuthenticatedUser;
   const today = leaveBusinessDate();
-  const day = (offset: number) => addDaysToDateOnly(today, offset);
+  // Leave is charged to the year it falls in. Early in a year the past dates
+  // below would cross into the previous one, so count back from its last day.
+  const earliestOffset = -80;
+  const anchor =
+    addDaysToDateOnly(today, earliestOffset).slice(0, 4) === today.slice(0, 4)
+      ? today
+      : `${Number(today.slice(0, 4)) - 1}-12-31`;
+  const leaveYear = anchor.slice(0, 4);
+  const day = (offset: number) => addDaysToDateOnly(anchor, offset);
   const reason = 'Leave taken but never recorded';
   const override = 'Agreed with the line manager';
 
   const available = async () => {
-    const year = today.slice(0, 4);
     const employee = await dataSource
       .getRepository(Employee)
       .findOneByOrFail({ id: employeeId });
@@ -51,7 +58,7 @@ describe('HR-recorded leave in PostgreSQL', () => {
       .ensureBalancesForEmployeeYear(
         companyId,
         employee,
-        year,
+        leaveYear,
         undefined,
         leaveTypeId,
       );
@@ -504,7 +511,7 @@ describe('HR-recorded leave in PostgreSQL', () => {
       .findOneByOrFail({
         employee_id: employeeId,
         leave_type_id: leaveTypeId,
-        fiscal_year: today.slice(0, 4),
+        fiscal_year: leaveYear,
       });
     expect(Number(balance.pending_days)).toBe(0);
     const approvals = await dataSource.query<Array<{ status: string }>>(
@@ -543,7 +550,7 @@ describe('HR-recorded leave in PostgreSQL', () => {
       `INSERT INTO attendance_periods
          (company_id, start_date, end_date, status, snapshot_version, approved_by, approved_at, locked_at)
        VALUES ($1, $2, $3, 'LOCKED', 1, $4, now(), now())`,
-      [companyId, day(-80), day(-70), actor.id],
+      [companyId, day(earliestOffset), day(-70), actor.id],
     );
     const preview = await hr.preview(
       companyId,

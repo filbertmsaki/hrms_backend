@@ -268,8 +268,8 @@ describe('Payroll opening obligations (real PostgreSQL)', () => {
       [company.id],
     );
     await db.query(
-      `UPDATE salary_structures SET status='ACTIVE' WHERE (company_id,code)=($1,'STR001')`,
-      [company.id],
+      `UPDATE salary_structures SET status='ACTIVE',effective_from=$2 WHERE (company_id,code)=($1,'STR001')`,
+      [company.id, period.startDate],
     );
     await db.query(
       `UPDATE statutory_schemes SET is_active=true WHERE company_id=$1 AND code<>'PSSSF'`,
