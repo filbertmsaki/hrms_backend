@@ -1003,14 +1003,15 @@ describe('LeaveService', () => {
   it('normalizes ISO datetime inputs when creating leave requests', async () => {
     const overlapBuilder = createQueryBuilderMock();
     overlapBuilder.getOne.mockResolvedValue(null);
+    const normalizedDate = '2026-06-10';
     const savedDraft = {
       id: 90,
       company_id: 10,
       employee_id: 501,
       leave_type_id: 4,
       leave_no: 'LV-2026-000090',
-      start_date: '2026-07-09',
-      end_date: '2026-07-09',
+      start_date: normalizedDate,
+      end_date: normalizedDate,
       total_days: '1.00',
       reason: 'jkdjjkd',
       current_approval_level: 0,
@@ -1130,19 +1131,25 @@ describe('LeaveService', () => {
       {
         employee_id: 501,
         leave_type_id: 4,
-        start_date: '2026-07-09T00:00:00',
-        end_date: '2026-07-09T00:00:00',
+        start_date: `${normalizedDate}T00:00:00`,
+        end_date: `${normalizedDate}T00:00:00`,
         reason: 'jkdjjkd',
         submit: false,
       },
       actor,
     );
 
+    expect(leaveDurationCalculatorService.calculate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        startDate: normalizedDate,
+        endDate: normalizedDate,
+      }),
+    );
     expect(managerLeaveRequestRepository.save).toHaveBeenCalledWith(
       expect.objectContaining({
-        leave_no: 'LV-2026-000001',
-        start_date: '2026-07-09',
-        end_date: '2026-07-09',
+        leave_no: expect.stringMatching(/^LV-\d{4}-000001$/),
+        start_date: normalizedDate,
+        end_date: normalizedDate,
         total_days: '1.00',
       }),
     );

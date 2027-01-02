@@ -48,6 +48,10 @@ describe('ManagerSelfServiceService dashboard employee scope', () => {
     const leaveQuery = makeQueryBuilder({}, 2);
     const correctionQuery = makeQueryBuilder({}, 1);
     const hrAccessService = {
+      ensureActorCompanyId: jest.fn().mockReturnValue(10),
+      resolveTeamAttendanceAccess: jest.fn().mockResolvedValue({
+        access: { type: 'department', department_id: 12 },
+      }),
       getAccessibleEmployeeSqlScope: jest.fn().mockResolvedValue({
         companyWide: false,
         actorEmployeeId: null,
@@ -112,6 +116,10 @@ describe('ManagerSelfServiceService dashboard employee scope', () => {
     });
     expect(result.approvals.pending_attendance_corrections).toBe(1);
     expect(hrAccessService.getAccessibleEmployeeIds).not.toHaveBeenCalled();
+    expect(hrAccessService.resolveTeamAttendanceAccess).toHaveBeenCalledWith(
+      actor,
+      'manager_self_service:read',
+    );
     expect(service['dashboardDateService'].resolve).toHaveBeenCalledWith(
       { date_from: '2026-10-01', date_to: '2026-10-28' },
       10,
@@ -126,6 +134,11 @@ describe('ManagerSelfServiceService dashboard employee scope', () => {
       expect(query.andWhere).toHaveBeenCalledWith(
         expect.stringContaining('SELECT employee_scope.id'),
       );
+    }
+    expect(attendanceQuery.setParameters).toHaveBeenCalledWith(
+      expect.objectContaining({ scopeCompanyId: 10, filterDepartmentId: 12 }),
+    );
+    for (const query of [leaveQuery, correctionQuery]) {
       expect(query.setParameters).toHaveBeenCalledWith(
         expect.objectContaining({
           scopeCompanyId: 10,
