@@ -1000,7 +1000,7 @@ describe('LeaveService', () => {
     expect(leaveTypeRepository.findOne).not.toHaveBeenCalled();
   });
 
-  it('normalizes ISO datetime inputs when creating leave requests', async () => {
+  it('normalizes ISO datetime inputs and an omitted reason when creating a leave request', async () => {
     const overlapBuilder = createQueryBuilderMock();
     overlapBuilder.getOne.mockResolvedValue(null);
     const normalizedDate = '2026-06-10';
@@ -1013,7 +1013,7 @@ describe('LeaveService', () => {
       start_date: normalizedDate,
       end_date: normalizedDate,
       total_days: '1.00',
-      reason: 'jkdjjkd',
+      reason: '',
       current_approval_level: 0,
       status: LeaveStatusEnum.DRAFT,
       rejection_reason: null,
@@ -1133,7 +1133,6 @@ describe('LeaveService', () => {
         leave_type_id: 4,
         start_date: `${normalizedDate}T00:00:00`,
         end_date: `${normalizedDate}T00:00:00`,
-        reason: 'jkdjjkd',
         submit: false,
       },
       actor,
@@ -1151,6 +1150,7 @@ describe('LeaveService', () => {
         start_date: normalizedDate,
         end_date: normalizedDate,
         total_days: '1.00',
+        reason: '',
       }),
     );
   });

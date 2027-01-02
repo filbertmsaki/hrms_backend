@@ -61,7 +61,6 @@ export class HrLeaveFieldsDto {
 
   @ApiPropertyOptional()
   @IsString()
-  @MinLength(1)
   @MaxLength(2000)
   @IsOptional()
   reason?: string;

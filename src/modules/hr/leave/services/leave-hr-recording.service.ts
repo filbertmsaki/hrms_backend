@@ -213,7 +213,6 @@ export class LeaveHrRecordingService {
         throw new BadRequestException(`${field} is required`);
     }
 
-    const reason = this.requireLeaveReason(dto.reason);
     const activate = dto.status === 'active';
     const { requestId, plan } = await this.dataSource.transaction(
       async (manager) => {
@@ -239,7 +238,7 @@ export class LeaveHrRecordingService {
               companyId,
               manager,
             ),
-            ...this.requestColumns(plan, reason),
+            ...this.requestColumns(plan, dto.reason),
             calculation_version: 1,
             current_approval_level: 0,
             status: LeaveStatusEnum.DRAFT,
@@ -327,7 +326,6 @@ export class LeaveHrRecordingService {
         request,
         dto,
       );
-      const reason = this.requireLeaveReason(dto.reason ?? request.reason);
       this.assertOwnLeaveReason(plan, dto);
       this.assertNoOverlap(plan);
       this.assertCanActivate(plan, dto);
@@ -364,7 +362,10 @@ export class LeaveHrRecordingService {
         request.approval_cycle += 1;
       }
 
-      Object.assign(request, this.requestColumns(plan, reason));
+      Object.assign(
+        request,
+        this.requestColumns(plan, dto.reason ?? request.reason),
+      );
       request.calculation_version += 1;
       request.status = LeaveStatusEnum.DRAFT;
       request.current_approval_level = 0;
@@ -427,12 +428,11 @@ export class LeaveHrRecordingService {
         request,
         dto,
       );
-      const reason = this.requireLeaveReason(dto.reason ?? request.reason);
       this.assertNoOverlap(plan);
       this.assertCanActivate(plan, dto);
 
       const before = this.auditValues(request);
-      const columns = this.requestColumns(plan, reason);
+      const columns = this.requestColumns(plan, dto.reason ?? request.reason);
       const editable = [
         'leave_type_id',
         'start_date',
@@ -1399,13 +1399,7 @@ export class LeaveHrRecordingService {
       .map(([, balance]) => balance);
   }
 
-  private requireLeaveReason(value: string | null | undefined): string {
-    const reason = value?.trim();
-    if (!reason) throw new BadRequestException('reason is required');
-    return reason;
-  }
-
-  private requestColumns(plan: Plan, reason: string) {
+  private requestColumns(plan: Plan, reason?: string) {
     return {
       leave_type_id: plan.fields.leave_type_id,
       start_date: plan.fields.start_date,
@@ -1418,7 +1412,7 @@ export class LeaveHrRecordingService {
       total_days: this.leaveBalanceService.toDecimal(plan.totalDays),
       calculation_snapshot: plan.calculation.snapshot,
       calculation_hash: plan.calculation.hash,
-      reason,
+      reason: reason?.trim() ?? '',
       event_date: plan.fields.event_date,
     };
   }

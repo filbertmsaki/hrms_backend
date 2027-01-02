@@ -6508,10 +6508,7 @@ export class LeaveService {
    */
   async previewLeaveRequest(
     companyId: number,
-    dto: Omit<CreateLeaveRequestDto, 'reason'> & {
-      reason?: string;
-      ignore_request_id?: number;
-    },
+    dto: CreateLeaveRequestDto & { ignore_request_id?: number },
     actor: AuthenticatedUser,
   ) {
     const issues: string[] = [];
@@ -6869,7 +6866,7 @@ export class LeaveService {
           calculation_snapshot: calculation.snapshot,
           calculation_hash: calculation.hash,
           calculation_version: 1,
-          reason: dto.reason.trim(),
+          reason: dto.reason?.trim() ?? '',
           current_approval_level: 0,
           status: LeaveStatusEnum.DRAFT,
           rejection_reason: null,
@@ -7470,7 +7467,7 @@ export class LeaveService {
       current.calculation_snapshot = calculation.snapshot;
       current.calculation_hash = calculation.hash;
       current.calculation_version = (current.calculation_version ?? 0) + 1;
-      if (dto.reason !== undefined) current.reason = dto.reason.trim();
+      if (dto.reason !== undefined) current.reason = dto.reason?.trim() ?? '';
       if (dto.notice_override_reason !== undefined)
         current.notice_override_reason =
           dto.notice_override_reason?.trim() || null;

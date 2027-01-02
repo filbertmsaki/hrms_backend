@@ -61,9 +61,11 @@ export class CreateLeaveRequestDto {
   @IsOptional()
   evidence_document_id?: number;
 
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
   @MaxLength(2000)
-  reason: string;
+  reason?: string;
 
   @ApiPropertyOptional({
     description:

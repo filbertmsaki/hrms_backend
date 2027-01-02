@@ -128,15 +128,14 @@ describe('Employee leave documents (e2e)', () => {
     expect(addDocument).not.toHaveBeenCalled();
   });
 
-  it('accepts half-day and short-leave fields on employee request creation', async () => {
+  it('accepts half-day and short-leave fields with or without a reason', async () => {
     const halfDay = {
       leave_type_id: 7,
       duration_type: 'HALF_DAY',
       half_day_session: 'SECOND_HALF',
       start_date: '2026-10-12',
       end_date: '2026-10-12',
-      reason: 'Appointment',
-      submit: false,
+      submit: true,
     };
     await request(app.getHttpServer() as App)
       .post('/me/leave/requests')

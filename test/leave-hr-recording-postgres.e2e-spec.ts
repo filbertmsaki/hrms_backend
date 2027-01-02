@@ -216,7 +216,7 @@ describe('HR-recorded leave in PostgreSQL', () => {
     await app?.close();
   });
 
-  it('saves a draft without touching the balance or attendance', async () => {
+  it('saves a draft with a blank reason without touching the balance or attendance', async () => {
     const before = await available();
     const newLeave = await hr.preview(
       companyId,
@@ -229,15 +229,12 @@ describe('HR-recorded leave in PostgreSQL', () => {
       actor,
     );
     expect(newLeave).toMatchObject({ total_days: 2, can_save_draft: true });
-    await expect(
-      create(-25, -24, { status: 'draft', reason: '   ' }),
-    ).rejects.toThrow('reason is required');
-    const draft = await create(-25, -24, { status: 'draft' });
+    const draft = await create(-25, -24, { status: 'draft', reason: '   ' });
 
     expect(draft).toMatchObject({
       status: 'draft',
       total_days: '2.00',
-      reason,
+      reason: '',
     });
     expect(await ledgerFor(draft.id)).toHaveLength(0);
     expect(await available()).toBe(before);
@@ -286,7 +283,10 @@ describe('HR-recorded leave in PostgreSQL', () => {
       create(-20, -16, { balance_override_reason: undefined }),
     ).rejects.toThrow(/below zero/);
 
-    const active = await create(-20, -16, { expected_total_days: 5 });
+    const active = await create(-20, -16, {
+      expected_total_days: 5,
+      reason: undefined,
+    });
     expect(active).toMatchObject({ status: 'approved', total_days: '5.00' });
     expect(await available()).toBe(before - 5);
 
@@ -295,6 +295,7 @@ describe('HR-recorded leave in PostgreSQL', () => {
       .findOneByOrFail({ id: active.id });
     expect(saved).toMatchObject({
       entry_mode: 'hr_recorded',
+      reason: '',
       balance_override_reason: override,
       activated_by_company_user_id: actor.companyMembershipId,
     });
