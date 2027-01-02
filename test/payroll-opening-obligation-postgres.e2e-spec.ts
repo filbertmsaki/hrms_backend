@@ -22,6 +22,7 @@ import {
   PayrollCalendar,
   PayrollPeriod,
 } from '../src/modules/hr/payroll/entities/payroll-calendar.entities';
+import { PayrollPolicy } from '../src/modules/hr/payroll/entities/payroll-policy.entity';
 import type {
   OpeningObligationBatchDto,
   OpeningObligationLineDto,
@@ -241,9 +242,8 @@ describe('Payroll opening obligations (real PostgreSQL)', () => {
       identification_number: '999000777',
       is_verified: true,
     });
-    const calendar = await db
-      .getRepository(PayrollCalendar)
-      .findOneByOrFail({ companyId: company.id });
+    const calendars = db.getRepository(PayrollCalendar);
+    const calendar = await calendars.findOneByOrFail({ companyId: company.id });
     await db.getRepository(PayrollPeriod).delete({ companyId: company.id });
     const [dates] = generateMonthlyPeriods({
       startDate: '2026-11-01',
@@ -251,6 +251,14 @@ describe('Payroll opening obligations (real PostgreSQL)', () => {
       paymentDay: 25,
       cutoffDay: 20,
     });
+    // The template uses the current year, but this scenario replays November 2026.
+    await calendars.update(calendar.id, {
+      startDate: dates.startDate,
+      endDate: dates.endDate,
+    });
+    await db
+      .getRepository(PayrollPolicy)
+      .update({ companyId: company.id }, { effectiveFrom: dates.startDate });
     const period = await db.getRepository(PayrollPeriod).save({
       ...dates,
       companyId: company.id,
