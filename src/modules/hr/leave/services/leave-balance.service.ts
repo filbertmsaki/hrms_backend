@@ -36,7 +36,10 @@ import {
 } from '../utils/leave-balance-rules.util';
 import { isPolicyEffectiveOn } from '../utils/leave-policy-version.util';
 import { allocatedDatesInYear } from '../utils/leave-period-allocation.util';
-import { carryForwardDaysFor } from '../utils/leave-policy-calculations.util';
+import {
+  carryForwardDaysFor,
+  daysTakenOnBalances,
+} from '../utils/leave-policy-calculations.util';
 import {
   LeaveCycle,
   LeaveCycleConfig,
@@ -954,6 +957,56 @@ export class LeaveBalanceService {
   }
 
   /**
+   * Days of a per-period entitlement (sick leave) already taken or awaiting
+   * approval before this leave year but still inside the reference period.
+   * Net reductions on earlier balances count too: an imported opening balance
+   * records sick days taken before the system that way.
+   */
+  private async daysTakenEarlierInPeriod(
+    employeeId: number,
+    leaveTypeId: number,
+    windowStart: string,
+    cycleStart: string,
+    manager?: EntityManager,
+  ): Promise<number> {
+    if (windowStart >= cycleStart) return 0;
+    const lastDay = new Date(`${cycleStart}T00:00:00Z`);
+    lastDay.setUTCDate(lastDay.getUTCDate() - 1);
+    const lastDayIso = lastDay.toISOString().slice(0, 10);
+    const requests = await this.getLeaveRequestRepository(manager).find({
+      where: {
+        employee_id: employeeId,
+        leave_type_id: leaveTypeId,
+        status: In([
+          LeaveStatusEnum.APPROVED,
+          LeaveStatusEnum.PENDING_DEPARTMENT_MANAGER,
+          LeaveStatusEnum.PENDING_HR,
+          LeaveStatusEnum.IN_REVIEW,
+        ]),
+      },
+      select: [
+        'total_days',
+        'start_date',
+        'end_date',
+        'requested_minutes',
+        'calculation_snapshot',
+      ],
+    });
+    const balances = await this.getBalanceRepository(manager).find({
+      where: { employee_id: employeeId, leave_type_id: leaveTypeId },
+    });
+    const taken = requests.reduce(
+      (total, request) =>
+        total +
+        this.getRequestDaysWithinRange(request, windowStart, lastDayIso),
+      0,
+    );
+    return roundLeaveDays(
+      taken + daysTakenOnBalances(balances, windowStart, lastDayIso),
+    );
+  }
+
+  /**
    * Approved leave of this type taken in the balance's leave year strictly
    * before `beforeDate`, excluding `excludeRequestId` (the request being
    * printed). Uses the same per-date counting as `used_days` (snapshot
@@ -1268,8 +1321,45 @@ export class LeaveBalanceService {
           manager,
         )
       : null;
-    const entitlementDays =
-      statutoryMinimum && statutoryMinimum.days > policyEntitlementDays
+    const cycle = this.cycleForLabel(
+      this.effectiveAccrual(assignment),
+      normalizedFiscalYear,
+      employee,
+    );
+    // Sick leave under an active statutory rule is one entitlement per
+    // reference period (126 days in 36 months), so this year only gets what
+    // earlier sick days in the period have left.
+    const today = accrualOptions.asOfDate ?? this.todayIso();
+    const sickAsOf =
+      today < cycle.startDate
+        ? cycle.startDate
+        : today > cycle.endDate
+          ? cycle.endDate
+          : today;
+    const sickCycle = this.leaveStatutoryService
+      ? await this.leaveStatutoryService.sickCycle(
+          companyId,
+          { ...employee, company_id: companyId },
+          leaveTypeId,
+          sickAsOf,
+          manager,
+        )
+      : null;
+    const entitlementDays = sickCycle
+      ? Math.max(
+          0,
+          roundLeaveDays(
+            Math.max(policyEntitlementDays, sickCycle.statutoryDays ?? 0) -
+              (await this.daysTakenEarlierInPeriod(
+                employee.id,
+                leaveTypeId,
+                sickCycle.windowStart,
+                cycle.startDate,
+                manager,
+              )),
+          ),
+        )
+      : statutoryMinimum && statutoryMinimum.days > policyEntitlementDays
         ? statutoryMinimum.days
         : policyEntitlementDays;
 
@@ -1289,17 +1379,14 @@ export class LeaveBalanceService {
       balance.carry_forward_locked_days !== null &&
       balance.carry_forward_locked_days !== undefined
         ? this.toNumber(balance.carry_forward_locked_days)
-        : this.calculateCarryForwardDays(
-            previousBalance,
-            leaveType,
-            assignment,
-            employee,
-          );
-    const cycle = this.cycleForLabel(
-      this.effectiveAccrual(assignment),
-      normalizedFiscalYear,
-      employee,
-    );
+        : sickCycle
+          ? 0 // unused days are already in the reference-period entitlement
+          : this.calculateCarryForwardDays(
+              previousBalance,
+              leaveType,
+              assignment,
+              employee,
+            );
     const usage = await this.summarizeLeaveUsage(
       companyId,
       employee,

@@ -30,11 +30,12 @@ export type AnnualLeaveStatutorySettings = {
 
 export type SickLeavePayStage = { days: number; pay_percent: number };
 export type SickLeaveStatutorySettings = {
-  /** Window (months) over which sick days are counted for the stages. */
+  /** Window (months) over which sick days count for the balance and stages. */
   reference_period_months: number;
   /** Ordered pay stages, e.g. N days at 100% then M days at 50%. */
   stages: SickLeavePayStage[];
   certificate_required_after_days?: number;
+  /** Months of service before sick days are paid; earlier days are unpaid. */
   eligibility_months?: number;
 };
 

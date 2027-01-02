@@ -44,6 +44,34 @@ export function splitPayTiers(
   return result;
 }
 
+/**
+ * Days taken that exist only as a reduction on a leave balance, not as a
+ * leave request: an imported opening balance records them that way. Counts
+ * the net reduction of each leave year that overlaps `from`–`to`.
+ */
+export function daysTakenOnBalances(
+  balances: ReadonlyArray<{
+    fiscal_year: string;
+    leave_year_start_date?: string | null;
+    leave_year_end_date?: string | null;
+    adjusted_days?: string | null;
+  }>,
+  from: string,
+  to: string,
+): number {
+  return balances
+    .reduce((total, row) => {
+      const start = row.leave_year_start_date ?? `${row.fiscal_year}-01-01`;
+      const end = row.leave_year_end_date ?? `${row.fiscal_year}-12-31`;
+      if (String(end).slice(0, 10) < from || String(start).slice(0, 10) > to)
+        return total;
+      return total.plus(
+        Decimal.max(0, new Decimal(row.adjusted_days ?? 0).negated()),
+      );
+    }, new Decimal(0))
+    .toNumber();
+}
+
 /** Allocate consumption to the oldest credit first, without mutating inputs. */
 export function allocateOldestCredits(
   credits: ReadonlyArray<{

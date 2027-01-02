@@ -136,6 +136,111 @@ describe('LeaveBalanceService', () => {
     expect(service.calculateAvailableDays(result)).toBe(46);
   });
 
+  describe('sick leave per 36-month period', () => {
+    const sickDates = (from: string, count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        new Date(Date.parse(`${from}T00:00:00Z`) + index * 86_400_000)
+          .toISOString()
+          .slice(0, 10),
+      );
+    const sickRequest = (from: string, count: number) => {
+      const dates = sickDates(from, count);
+      return {
+        status: 'approved',
+        total_days: count.toFixed(2),
+        start_date: dates[0],
+        end_date: dates[count - 1],
+        calculation_snapshot: { included_dates: dates },
+      };
+    };
+    const balanceFor = async (
+      requests: unknown[],
+      earlierBalances: unknown[] = [],
+      cycle: unknown = { statutoryDays: 126, windowStart: '2024-06-01' },
+    ) => {
+      Object.assign(service, {
+        leaveStatutoryService: {
+          annualMinimum: jest.fn().mockResolvedValue(null),
+          sickCycle: jest.fn().mockResolvedValue(cycle),
+        },
+      });
+      leaveTypeRepository.findOne.mockResolvedValue({
+        id: 9,
+        company_id: 10,
+        code: 'SICK',
+        max_days_per_year: '126.00',
+        is_carry_forward_allowed: false,
+        max_carry_forward_days: '0.00',
+      });
+      leavePolicyRepository.find.mockResolvedValue([
+        {
+          company_id: 10,
+          status: LeaveRecordStatusEnum.ACTIVE,
+          leave_types: [{ leave_type_id: 9, annual_quota_days: '126.00' }],
+        },
+      ]);
+      balanceRepository.findOne.mockResolvedValue(null);
+      balanceRepository.find.mockResolvedValue(earlierBalances);
+      leaveRequestRepository.find.mockResolvedValue(requests);
+      return service.ensureBalanceForEmployee(
+        10,
+        {
+          id: 501,
+          primary_department_id: 2,
+          primary_position_id: 3,
+          primary_branch_id: 1,
+        },
+        9,
+        '2027',
+        undefined,
+        { asOfDate: '2027-06-01' },
+      );
+    };
+
+    it('deducts sick days from earlier years in the period', async () => {
+      const result = await balanceFor([
+        sickRequest('2026-02-01', 80),
+        sickRequest('2027-01-10', 6),
+      ]);
+      expect(result.entitlement_days).toBe('46.00');
+      expect(result.used_days).toBe('6.00');
+      expect(service.calculateAvailableDays(result)).toBe(40);
+    });
+
+    it('ignores sick days that have left the period', async () => {
+      // 25 May – 3 June 2024: only 1–3 June are still in the window.
+      const result = await balanceFor([sickRequest('2024-05-25', 10)]);
+      expect(result.entitlement_days).toBe('123.00');
+    });
+
+    it('counts days recorded through an imported opening balance', async () => {
+      const result = await balanceFor(
+        [],
+        [
+          { fiscal_year: '2026', adjusted_days: '-46.00' },
+          { fiscal_year: '2025', adjusted_days: '10.00' },
+          { fiscal_year: '2023', adjusted_days: '-20.00' },
+          { fiscal_year: '2027', adjusted_days: '-5.00' },
+        ],
+      );
+      expect(result.entitlement_days).toBe('80.00');
+    });
+
+    it('never goes below zero', async () => {
+      const result = await balanceFor([sickRequest('2025-01-01', 200)]);
+      expect(result.entitlement_days).toBe('0.00');
+    });
+
+    it('keeps the yearly quota when no sick-leave rule is active', async () => {
+      const result = await balanceFor(
+        [sickRequest('2026-02-01', 80)],
+        [],
+        null,
+      );
+      expect(result.entitlement_days).toBe('126.00');
+    });
+  });
+
   it('applies attendance-based annual leave deductions from attendance summaries', async () => {
     leaveTypeRepository.findOne.mockResolvedValue({
       id: 7,

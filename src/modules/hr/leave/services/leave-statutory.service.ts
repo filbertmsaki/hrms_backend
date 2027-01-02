@@ -15,6 +15,7 @@ import { Branch } from '../../branches/entities/branch.entity';
 import { EmployeeCompensationVersion } from '../../employee-movements/entities/employee-compensation-version.entity';
 import { Employee } from '../../employees/entities/employee.entity';
 import { lockPayrollLifecycle } from '../../payroll/services/payroll-change-window';
+import { LeaveBalance } from '../entities/leave-balance.entity';
 import { LeaveRequest } from '../entities/leave-request.entity';
 import { LeaveStatutoryCompanySettings } from '../entities/leave-statutory-company-settings.entity';
 import {
@@ -32,7 +33,11 @@ import {
   LeaveStatutoryRuleSet,
 } from '../entities/leave-statutory-rule-set.entity';
 import { LeaveStatusEnum } from '../enums/leave-status.enum';
-import { splitPayTiers } from '../utils/leave-policy-calculations.util';
+import { cycleAnniversary } from '../utils/leave-cycle.util';
+import {
+  daysTakenOnBalances,
+  splitPayTiers,
+} from '../utils/leave-policy-calculations.util';
 import { dayBefore } from '../utils/leave-policy-version.util';
 import { LeaveAuditService } from './leave-audit.service';
 
@@ -858,15 +863,66 @@ export class LeaveStatutoryService {
   }
 
   /**
+   * First day the employee has the service a rule needs; null when the rule
+   * has no service requirement or no hire date is recorded.
+   */
+  private eligibleFrom(
+    employee: EmployeeLike,
+    eligibilityMonths: number | undefined,
+  ): string | null {
+    if (!eligibilityMonths || !employee.hire_date) return null;
+    return cycleAnniversary(
+      String(employee.hire_date).slice(0, 10),
+      eligibilityMonths,
+    );
+  }
+
+  /**
+   * Sick leave is granted per reference period (e.g. 36 months), not per
+   * leave year. Returns the statutory days for the period (null before the
+   * employee has the needed service) and the first day that still counts.
+   */
+  async sickCycle(
+    companyId: number,
+    employee: EmployeeLike,
+    leaveTypeId: number,
+    asOf: string,
+    manager?: EntityManager,
+  ): Promise<{ statutoryDays: number | null; windowStart: string } | null> {
+    const found = await this.ruleFor<SickLeaveStatutorySettings>(
+      companyId,
+      employee,
+      'sick_leave',
+      asOf,
+      manager,
+    );
+    if (!found || found.rule.leave_type_id !== leaveTypeId) return null;
+    const { stages, reference_period_months, eligibility_months } =
+      found.settings;
+    const eligibleFrom = this.eligibleFrom(employee, eligibility_months);
+    return {
+      statutoryDays:
+        eligibleFrom && asOf < eligibleFrom
+          ? null
+          : stages.reduce((total, stage) => total + stage.days, 0),
+      windowStart: cycleAnniversary(asOf, -reference_period_months),
+    };
+  }
+
+  /**
    * Sick-leave pay stages for a request: earlier approved sick days in the
    * reference period count first, then this request's days fall into the
-   * remaining full/partial pay stages (unpaid beyond the last stage).
+   * remaining full/partial pay stages (unpaid beyond the last stage). Days
+   * before the employee has the service the rule needs are unpaid; they still
+   * count as sick days taken in the period. So do sick days brought in through
+   * an imported balance, which have no request of their own.
    */
   async sickPayBreakdown(
     companyId: number,
     employee: EmployeeLike,
     leaveTypeId: number,
-    request: Pick<LeaveRequest, 'id' | 'start_date' | 'total_days'>,
+    request: Pick<LeaveRequest, 'id' | 'start_date' | 'total_days'> &
+      Partial<Pick<LeaveRequest, 'calculation_snapshot'>>,
     manager?: EntityManager,
   ): Promise<LeaveRequest['pay_breakdown']> {
     const startDate = String(request.start_date).slice(0, 10);
@@ -900,19 +956,49 @@ export class LeaveStatutoryService {
       })
       .andWhere('request.start_date < :to', { to: startDate })
       .getRawOne<{ days: string }>();
+    const balances = await (manager ?? this.dataSource.manager)
+      .getRepository(LeaveBalance)
+      .find({
+        where: { employee_id: employee.id, leave_type_id: leaveTypeId },
+      });
+    const earlierDays =
+      Number(earlier?.days ?? 0) +
+      daysTakenOnBalances(
+        balances,
+        windowStart.toISOString().slice(0, 10),
+        startDate,
+      );
     let through = 0;
     const tiers = found.settings.stages.map((stage) => {
       through += stage.days;
       return { throughDays: through, payRate: stage.pay_percent / 100 };
     });
-    const bands = splitPayTiers(
-      Number(earlier?.days ?? 0),
-      Number(request.total_days),
-      tiers,
-    ).map((band) => ({
-      days: band.days,
-      pay_percent: Math.round(band.payRate * 10000) / 100,
-    }));
+    const totalDays = Number(request.total_days);
+    const eligibleFrom = this.eligibleFrom(
+      employee,
+      found.settings.eligibility_months,
+    );
+    let ineligibleDays = 0;
+    if (eligibleFrom && startDate < eligibleFrom) {
+      const dates = request.calculation_snapshot?.included_dates;
+      ineligibleDays = Array.isArray(dates)
+        ? Math.min(
+            totalDays,
+            dates.filter((date) => String(date) < eligibleFrom).length,
+          )
+        : totalDays;
+    }
+    const bands = [
+      ...(ineligibleDays > 0 ? [{ days: ineligibleDays, pay_percent: 0 }] : []),
+      ...splitPayTiers(
+        earlierDays + ineligibleDays,
+        totalDays - ineligibleDays,
+        tiers,
+      ).map((band) => ({
+        days: band.days,
+        pay_percent: Math.round(band.payRate * 10000) / 100,
+      })),
+    ];
     return {
       rule_set_id: found.set.id,
       rule_type: 'sick_leave',
