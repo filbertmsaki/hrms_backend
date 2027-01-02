@@ -5,8 +5,9 @@ import type { HrAccessService } from './hr-access.service';
 export async function resolveTeamAttendanceScope(
   hrAccess: HrAccessService,
   actor: AuthenticatedUser,
-  permission: 'team_attendance:read' | 'manager_self_service:read' =
-    'team_attendance:read',
+  permission:
+    | 'team_attendance:read'
+    | 'manager_self_service:read' = 'team_attendance:read',
 ) {
   const companyId = hrAccess.ensureActorCompanyId(actor);
   const scope = await hrAccess.resolveTeamAttendanceAccess(actor, permission);

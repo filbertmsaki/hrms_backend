@@ -68,7 +68,9 @@ describe('HrAccessService', () => {
         },
       ],
     };
-    employeeRepository.findOne!.mockResolvedValue({ primary_department_id: 12 });
+    employeeRepository.findOne!.mockResolvedValue({
+      primary_department_id: 12,
+    });
 
     await expect(
       service.resolveTeamAttendanceAccess(actor, 'team_attendance:read'),

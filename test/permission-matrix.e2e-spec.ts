@@ -1643,19 +1643,47 @@ describe('Permission matrix (e2e, real Postgres)', () => {
       ),
       companyId,
     );
-    const employeeRole = await roles.findOneByOrFail({ company_id: companyId, name: 'EMPLOYEE' });
-    const managerRole = await roles.findOneByOrFail({ company_id: companyId, name: 'MANAGER' });
-    const hrRole = await roles.findOneByOrFail({ company_id: companyId, name: 'HR_ADMIN' });
-    await roleAssignments.save({ company_user_id: companyUserId, role_id: employeeRole.id });
+    const employeeRole = await roles.findOneByOrFail({
+      company_id: companyId,
+      name: 'EMPLOYEE',
+    });
+    const managerRole = await roles.findOneByOrFail({
+      company_id: companyId,
+      name: 'MANAGER',
+    });
+    const hrRole = await roles.findOneByOrFail({
+      company_id: companyId,
+      name: 'HR_ADMIN',
+    });
+    await roleAssignments.save({
+      company_user_id: companyUserId,
+      role_id: employeeRole.id,
+    });
 
-    const [finance, operations] = await dataSource.getRepository(Department).save([
-      { company_id: companyId, name: 'Finance' },
-      { company_id: companyId, name: 'Operations' },
-    ]);
+    const [finance, operations] = await dataSource
+      .getRepository(Department)
+      .save([
+        { company_id: companyId, name: 'Finance' },
+        { company_id: companyId, name: 'Operations' },
+      ]);
     const employees = dataSource.getRepository(Employee);
     const [peer, outsider] = await employees.save([
-      { company_id: companyId, primary_department_id: finance.id, employee_no: 'FIN-1', first_name: 'Finance', last_name: 'Peer', gender: 'female' },
-      { company_id: companyId, primary_department_id: operations.id, employee_no: 'OPS-1', first_name: 'Operations', last_name: 'Peer', gender: 'female' },
+      {
+        company_id: companyId,
+        primary_department_id: finance.id,
+        employee_no: 'FIN-1',
+        first_name: 'Finance',
+        last_name: 'Peer',
+        gender: 'female',
+      },
+      {
+        company_id: companyId,
+        primary_department_id: operations.id,
+        employee_no: 'OPS-1',
+        first_name: 'Operations',
+        last_name: 'Peer',
+        gender: 'female',
+      },
     ]);
     await employees.update(employeeId, { primary_department_id: finance.id });
     const date = '2026-10-12';
@@ -1673,8 +1701,15 @@ describe('Permission matrix (e2e, real Postgres)', () => {
     const auth = { Authorization: 'Bearer ' + token };
     const dates = { date_from: date, date_to: date };
     const expectTeam = async (expectedIds: number[]) => {
-      for (const route of ['/api/manager/team/attendance', '/api/me/team/attendance']) {
-        const response = await http.get(route).set(auth).query(dates).expect(200);
+      for (const route of [
+        '/api/manager/team/attendance',
+        '/api/me/team/attendance',
+      ]) {
+        const response = await http
+          .get(route)
+          .set(auth)
+          .query(dates)
+          .expect(200);
         const result = response.body as {
           data: Array<{ employee_id: number }>;
           meta: { total: number };
@@ -1685,7 +1720,10 @@ describe('Permission matrix (e2e, real Postgres)', () => {
     };
 
     await expectTeam([peer.id]);
-    for (const route of ['/api/manager/team/attendance', '/api/me/team/attendance']) {
+    for (const route of [
+      '/api/manager/team/attendance',
+      '/api/me/team/attendance',
+    ]) {
       await http
         .get(route)
         .set(auth)
@@ -1698,8 +1736,14 @@ describe('Permission matrix (e2e, real Postgres)', () => {
       scope_type: 'company',
     });
     await expectTeam([peer.id]);
-    const dashboard = await http.get('/api/manager/dashboard').set(auth).query(dates).expect(200);
-    expect(dashboard.body).toMatchObject({ attendance: { total_records: 1, present: 1 } });
+    const dashboard = await http
+      .get('/api/manager/dashboard')
+      .set(auth)
+      .query(dates)
+      .expect(200);
+    expect(dashboard.body).toMatchObject({
+      attendance: { total_records: 1, present: 1 },
+    });
 
     await employees.update(employeeId, { primary_department_id: null });
     await expectTeam([]);
@@ -1711,7 +1755,10 @@ describe('Permission matrix (e2e, real Postgres)', () => {
       scope_ids: [operations.id],
     });
     await expectTeam([outsider.id]);
-    await roleAssignments.update(hrAssignment.id, { scope_type: 'company', scope_ids: null });
+    await roleAssignments.update(hrAssignment.id, {
+      scope_type: 'company',
+      scope_ids: null,
+    });
     await expectTeam([peer.id, outsider.id]);
   });
 

@@ -227,7 +227,11 @@ describe('HR-recorded leave in PostgreSQL', () => {
     ).rejects.toThrow('reason is required');
     const draft = await create(-25, -24, { status: 'draft' });
 
-    expect(draft).toMatchObject({ status: 'draft', total_days: '2.00', reason });
+    expect(draft).toMatchObject({
+      status: 'draft',
+      total_days: '2.00',
+      reason,
+    });
     expect(await ledgerFor(draft.id)).toHaveLength(0);
     expect(await available()).toBe(before);
     expect(await summary(day(-25))).toBeNull();

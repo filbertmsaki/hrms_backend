@@ -260,7 +260,9 @@ describe('ManagerSelfServiceService', () => {
       companyId: 10,
     });
     expect(qb.andWhere).toHaveBeenCalledWith(
-      expect.stringContaining('employee_scope.primary_department_id = :filterDepartmentId'),
+      expect.stringContaining(
+        'employee_scope.primary_department_id = :filterDepartmentId',
+      ),
     );
     expect(qb.setParameters).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -288,7 +290,9 @@ describe('ManagerSelfServiceService', () => {
     expect(result.data).toEqual([]);
     expect(result.meta.total).toBe(0);
     expect(qb.andWhere).toHaveBeenCalledWith(
-      expect.stringContaining('employee_scope.company_id = :scopeCompanyId AND FALSE'),
+      expect.stringContaining(
+        'employee_scope.company_id = :scopeCompanyId AND FALSE',
+      ),
     );
   });
 
