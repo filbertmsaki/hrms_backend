@@ -1216,9 +1216,16 @@ export class LeaveService {
         });
       }
 
+      // The employee's department attendance grant carries no leave access.
       if (
         actor.roles.includes('MANAGER') ||
-        actor.permissions.includes('team_attendance:read')
+        (actor.permissions.includes('team_attendance:read') &&
+          (!actor.grants?.length ||
+            actor.grants.some(
+              (grant) =>
+                grant.role !== 'EMPLOYEE' &&
+                hasPermission(grant.permissions, 'team_attendance:read'),
+            )))
       ) {
         const reportingLineIds = await this.findReportingLineEmployeeIds(
           actorEmployeeId,

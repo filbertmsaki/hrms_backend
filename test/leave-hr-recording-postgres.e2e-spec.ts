@@ -211,9 +211,23 @@ describe('HR-recorded leave in PostgreSQL', () => {
 
   it('saves a draft without touching the balance or attendance', async () => {
     const before = await available();
+    const newLeave = await hr.preview(
+      companyId,
+      {
+        employee_id: employeeId,
+        leave_type_id: leaveTypeId,
+        start_date: day(-25),
+        end_date: day(-24),
+      },
+      actor,
+    );
+    expect(newLeave).toMatchObject({ total_days: 2, can_save_draft: true });
+    await expect(
+      create(-25, -24, { status: 'draft', reason: '   ' }),
+    ).rejects.toThrow('reason is required');
     const draft = await create(-25, -24, { status: 'draft' });
 
-    expect(draft).toMatchObject({ status: 'draft', total_days: '2.00' });
+    expect(draft).toMatchObject({ status: 'draft', total_days: '2.00', reason });
     expect(await ledgerFor(draft.id)).toHaveLength(0);
     expect(await available()).toBe(before);
     expect(await summary(day(-25))).toBeNull();

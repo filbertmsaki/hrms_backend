@@ -16,6 +16,8 @@ import { CompanyUser } from '../src/modules/companies/entities/company-user.enti
 import { CompanyUserPermission } from '../src/modules/companies/entities/company-user-permission.entity';
 import { CompanyUserRole } from '../src/modules/companies/entities/company-user-role.entity';
 import { Employee } from '../src/modules/hr/employees/entities/employee.entity';
+import { Department } from '../src/modules/hr/departments/entities/department.entity';
+import { AttendanceDailySummary } from '../src/modules/hr/attendance/processing/entities/attendance-daily-summary.entity';
 import { Permission } from '../src/modules/permissions/entities/permission.entity';
 import { User } from '../src/modules/users/entities/user.entity';
 import { Role } from '../src/modules/roles/entities/role.entity';
@@ -1628,6 +1630,89 @@ describe('Permission matrix (e2e, real Postgres)', () => {
         .get(path)
         .set('Authorization', 'Bearer ' + token)
         .expect(403);
+  });
+
+  it('uses the current profile department on both team attendance routes and honors scoped attendance administration', async () => {
+    const roles = dataSource.getRepository(Role);
+    const roleAssignments = dataSource.getRepository(CompanyUserRole);
+    await provisionRoleCatalog(
+      roles,
+      dataSource.getRepository(Permission),
+      COMPANY_ROLE_SEEDS.filter(({ name }) =>
+        ['EMPLOYEE', 'MANAGER', 'HR_ADMIN'].includes(name),
+      ),
+      companyId,
+    );
+    const employeeRole = await roles.findOneByOrFail({ company_id: companyId, name: 'EMPLOYEE' });
+    const managerRole = await roles.findOneByOrFail({ company_id: companyId, name: 'MANAGER' });
+    const hrRole = await roles.findOneByOrFail({ company_id: companyId, name: 'HR_ADMIN' });
+    await roleAssignments.save({ company_user_id: companyUserId, role_id: employeeRole.id });
+
+    const [finance, operations] = await dataSource.getRepository(Department).save([
+      { company_id: companyId, name: 'Finance' },
+      { company_id: companyId, name: 'Operations' },
+    ]);
+    const employees = dataSource.getRepository(Employee);
+    const [peer, outsider] = await employees.save([
+      { company_id: companyId, primary_department_id: finance.id, employee_no: 'FIN-1', first_name: 'Finance', last_name: 'Peer', gender: 'female' },
+      { company_id: companyId, primary_department_id: operations.id, employee_no: 'OPS-1', first_name: 'Operations', last_name: 'Peer', gender: 'female' },
+    ]);
+    await employees.update(employeeId, { primary_department_id: finance.id });
+    const date = '2026-10-12';
+    await dataSource.getRepository(AttendanceDailySummary).save(
+      [peer.id, outsider.id].map((employee) => ({
+        companyId,
+        employeeId: employee,
+        attendanceDate: date,
+        attendanceStatus: 'PRESENT',
+        scheduleSource: 'NONE',
+      })),
+    );
+
+    const http = request(app.getHttpServer() as App);
+    const auth = { Authorization: 'Bearer ' + token };
+    const dates = { date_from: date, date_to: date };
+    const expectTeam = async (expectedIds: number[]) => {
+      for (const route of ['/api/manager/team/attendance', '/api/me/team/attendance']) {
+        const response = await http.get(route).set(auth).query(dates).expect(200);
+        const result = response.body as {
+          data: Array<{ employee_id: number }>;
+          meta: { total: number };
+        };
+        expect(result.data.map((row) => row.employee_id)).toEqual(expectedIds);
+        expect(result.meta.total).toBe(expectedIds.length);
+      }
+    };
+
+    await expectTeam([peer.id]);
+    for (const route of ['/api/manager/team/attendance', '/api/me/team/attendance']) {
+      await http
+        .get(route)
+        .set(auth)
+        .query({ ...dates, department_id: operations.id })
+        .expect(400);
+    }
+    await roleAssignments.save({
+      company_user_id: companyUserId,
+      role_id: managerRole.id,
+      scope_type: 'company',
+    });
+    await expectTeam([peer.id]);
+    const dashboard = await http.get('/api/manager/dashboard').set(auth).query(dates).expect(200);
+    expect(dashboard.body).toMatchObject({ attendance: { total_records: 1, present: 1 } });
+
+    await employees.update(employeeId, { primary_department_id: null });
+    await expectTeam([]);
+
+    const hrAssignment = await roleAssignments.save({
+      company_user_id: companyUserId,
+      role_id: hrRole.id,
+      scope_type: 'department',
+      scope_ids: [operations.id],
+    });
+    await expectTeam([outsider.id]);
+    await roleAssignments.update(hrAssignment.id, { scope_type: 'company', scope_ids: null });
+    await expectTeam([peer.id, outsider.id]);
   });
 
   it('denies access to a protected resource when the required permission is missing', async () => {

@@ -21,6 +21,7 @@ import { CreateAttendanceCorrectionRequestDto } from './dtos/create-attendance-c
 import { QuerySelfServiceRequestDto } from './dtos/query-self-service-request.dto';
 import { CreateProfileUpdateRequestDto } from './dtos/create-profile-update-request.dto';
 import { TeamAttendanceQueryDto } from './dtos/team-attendance-query.dto';
+import { resolveTeamAttendanceScope } from '../shared/team-attendance-scope';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { UsersService } from '../../users/users.service';
 import { EmployeesService } from '../employees/employees.service';
@@ -2271,29 +2272,20 @@ export class EmployeeSelfServiceService {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
 
-    const accessibleEmployeeIds =
-      await this.hrAccessService.getAccessibleEmployeeIds(actor);
-
-    if (accessibleEmployeeIds !== null && accessibleEmployeeIds.length === 0) {
-      return {
-        data: [],
-        meta: this.buildSelfServicePaginationMeta(0, page, limit),
-      };
-    }
+    const employeeScope = await resolveTeamAttendanceScope(
+      this.hrAccessService,
+      actor,
+    );
 
     const qb = this.attendanceDailySummaryRepository
       .createQueryBuilder('s')
       .where('s.companyId = :companyId', { companyId })
+      .andWhere(`s.employeeId IN (${employeeScope.sql})`)
+      .setParameters(employeeScope.params)
       .orderBy('s.attendanceDate', 'DESC')
       .addOrderBy('s.employeeId', 'ASC')
       .skip((page - 1) * limit)
       .take(limit);
-
-    if (accessibleEmployeeIds !== null) {
-      qb.andWhere('s.employeeId IN (:...employeeIds)', {
-        employeeIds: accessibleEmployeeIds,
-      });
-    }
 
     if (query.date_from) {
       qb.andWhere('s.attendanceDate >= :dateFrom', {
@@ -2331,7 +2323,7 @@ export class EmployeeSelfServiceService {
     const totalPages = Math.ceil(total / limit);
     return {
       total,
-      count: Math.min(limit, total - (page - 1) * limit),
+      count: Math.max(0, Math.min(limit, total - (page - 1) * limit)),
       limit,
       page,
       total_pages: totalPages,

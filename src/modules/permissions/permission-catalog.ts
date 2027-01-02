@@ -1496,7 +1496,7 @@ export const PERMISSION_SEEDS: PermissionSeed[] = [
     name: 'team_attendance:read',
     displayName: 'Read team attendance',
     description:
-      'Allow viewing attendance summaries for direct reports and scoped teams',
+      'View attendance for the employee’s department or the assigned attendance administration scope',
   },
   {
     name: 'manager_self_service:read',

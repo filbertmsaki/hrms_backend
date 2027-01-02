@@ -41,6 +41,79 @@ describe('HrAccessService', () => {
     );
   });
 
+  it('uses the signed-in membership profile for team attendance even with an unrelated wide grant', async () => {
+    const actor: AuthenticatedUser = {
+      id: 10,
+      email: 'scope@example.test',
+      scope: 'company',
+      userType: 'COMPANY_USER',
+      companyId: 3,
+      companyMembershipId: 8,
+      roles: ['EMPLOYEE', 'SYSTEM_ADMIN'],
+      permissions: ['team_attendance:read', 'data_scope:company'],
+      grants: [
+        {
+          role: 'EMPLOYEE',
+          permissions: ['team_attendance:read'],
+          scopes: ['self'],
+          branchIds: null,
+          departmentIds: null,
+        },
+        {
+          role: 'SYSTEM_ADMIN',
+          permissions: ['attendance_devices:read'],
+          scopes: ['company'],
+          branchIds: null,
+          departmentIds: null,
+        },
+      ],
+    };
+    employeeRepository.findOne!.mockResolvedValue({ primary_department_id: 12 });
+
+    await expect(
+      service.resolveTeamAttendanceAccess(actor, 'team_attendance:read'),
+    ).resolves.toEqual({ access: { type: 'department', department_id: 12 } });
+    expect(employeeRepository.findOne).toHaveBeenCalledWith({
+      where: {
+        company_id: 3,
+        company_user_id: 8,
+        primary_department: { company_id: 3 },
+      },
+      select: { id: true, primary_department_id: true },
+    });
+  });
+
+  it('preserves an attendance administrator’s assigned department scope', async () => {
+    const actor: AuthenticatedUser = {
+      id: 10,
+      email: 'scope@example.test',
+      scope: 'company',
+      userType: 'COMPANY_USER',
+      companyId: 3,
+      companyMembershipId: 8,
+      roles: ['HR_ADMIN'],
+      permissions: ['team_attendance:read', 'attendance_processing:read'],
+      grants: [
+        {
+          role: 'HR_ADMIN',
+          permissions: ['team_attendance:read', 'attendance_processing:read'],
+          scopes: ['department'],
+          departmentIds: [15],
+          branchIds: null,
+        },
+      ],
+    };
+    departmentRepository.find!.mockResolvedValue([{ id: 15 }]);
+
+    await expect(
+      service.resolveTeamAttendanceAccess(actor, 'team_attendance:read'),
+    ).resolves.toMatchObject({
+      access: { type: 'assigned' },
+      employeeScope: { companyWide: false, departmentIds: [15] },
+    });
+    expect(employeeRepository.findOne).not.toHaveBeenCalled();
+  });
+
   it('limits direct reports to the immediate company reporting line in record and SQL access', async () => {
     const actor: AuthenticatedUser = {
       id: 10,

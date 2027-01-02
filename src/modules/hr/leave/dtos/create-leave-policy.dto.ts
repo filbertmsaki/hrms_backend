@@ -73,11 +73,12 @@ export class CreateLeavePolicyDto {
   @IsOptional()
   accrual_rate?: number;
 
+  @ApiPropertyOptional({ type: Number, minimum: 1, nullable: true })
   @Type(() => Number)
   @IsInt()
   @Min(1)
   @IsOptional()
-  max_consecutive_days?: number;
+  max_consecutive_days?: number | null;
 
   @Type(() => Number)
   @IsInt()

@@ -997,7 +997,7 @@ export class EmployeeSelfServiceController {
   @UseGuards(PermissionsGuard)
   @Permissions('team_attendance:read')
   @ApiOperation({
-    summary: "Get my direct reports' attendance (manager view)",
+    summary: 'Get attendance within my authorized department or role scope',
   })
   getMyTeamAttendance(
     @Req() req: ExpressRequest & { user: AuthenticatedUser },

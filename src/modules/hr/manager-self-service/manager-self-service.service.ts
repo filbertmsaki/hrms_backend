@@ -8,12 +8,14 @@ import { Between, In, Repository } from 'typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { AuthenticatedUser } from '../../../common/interfaces/authenticated-user.interface';
 import { HrAccessService } from '../shared/hr-access.service';
+import { resolveTeamAttendanceScope } from '../shared/team-attendance-scope';
 import { buildDashboardEmployeeSubquery } from '../dashboards/dashboard-employee-scope';
 import { DashboardDateService } from '../dashboards/dashboard-date.service';
 import { Employee } from '../employees/entities/employee.entity';
 import { EmploymentStatusEnum } from '../employees/enums/employment-status.enum';
 import { AttendanceDailySummary } from '../attendance/processing/entities/attendance-daily-summary.entity';
 import { AttendanceCorrectionRequest } from '../self-service/entities/attendance-correction-request.entity';
+import type { TeamAttendanceQueryDto } from '../self-service/dtos/team-attendance-query.dto';
 import { SelfServiceRequestStatusEnum } from '../self-service/enums/self-service-request-status.enum';
 import { LeaveRequest } from '../leave/entities/leave-request.entity';
 import { LeaveStatusEnum } from '../leave/enums/leave-status.enum';
@@ -197,18 +199,16 @@ export class ManagerSelfServiceService {
 
   async getTeamAttendance(
     actor: AuthenticatedUser,
-    query: {
-      page?: number;
-      limit?: number;
-      date_from?: string;
-      date_to?: string;
-    },
+    query: TeamAttendanceQueryDto,
   ) {
     const companyId = this.ensureCompanyId(actor);
     const page = query.page ?? 1;
     const limit = Math.min(query.limit ?? 20, 100);
 
-    const employeeScope = await this.resolveEmployeeSqlScope(actor);
+    const employeeScope = await resolveTeamAttendanceScope(
+      this.hrAccessService,
+      actor,
+    );
 
     const qb = this.attendanceDailySummaryRepository
       .createQueryBuilder('s')
@@ -234,40 +234,55 @@ export class ManagerSelfServiceService {
     const [items, total] = await qb.getManyAndCount();
 
     const employeeIds = [...new Set(items.map((s) => s.employeeId))];
+    const { access } = employeeScope;
     const employees = employeeIds.length
       ? await this.employeeRepository.find({
-          where: { company_id: companyId, id: In(employeeIds) },
+          where: {
+            company_id: companyId,
+            id: In(employeeIds),
+            ...(access.type === 'department' && access.department_id !== null
+              ? { primary_department_id: access.department_id }
+              : {}),
+          },
         })
       : [];
     const employeeById = new Map(employees.map((e) => [e.id, e]));
-    const nameOf = (id: number) => {
-      const e = employeeById.get(id);
-      return e
-        ? [e.first_name, e.middle_name, e.last_name].filter(Boolean).join(' ')
-        : null;
-    };
 
     return {
-      data: items.map((s) => ({
-        id: s.id,
-        employee_id: s.employeeId,
-        employee_no: employeeById.get(s.employeeId)?.employee_no ?? null,
-        employee_name: nameOf(s.employeeId),
-        profile_photo_url:
-          employeeById.get(s.employeeId)?.profile_photo_url ?? null,
-        attendance_date: s.attendanceDate,
-        status: s.attendanceStatus,
-        primary_status: s.primaryStatus,
-        punch_status: s.punchStatus,
-        arrival_status: s.arrivalStatus,
-        departure_status: s.departureStatus,
-        is_provisional: s.isProvisional,
-        leave_type_name: s.leaveTypeName,
-        check_in_at: s.checkInAt,
-        check_out_at: s.checkOutAt,
-        late_minutes: s.lateMinutes,
-        early_departure_minutes: s.earlyDepartureMinutes,
-      })),
+      scope: access,
+      data: items.flatMap((summary) => {
+        const employee = employeeById.get(summary.employeeId);
+        if (!employee) return [];
+
+        return [
+          {
+            id: summary.id,
+            employee_id: summary.employeeId,
+            employee_no: employee.employee_no ?? null,
+            employee_name: [
+              employee.first_name,
+              employee.middle_name,
+              employee.last_name,
+            ]
+              .filter(Boolean)
+              .join(' '),
+            department_id: employee.primary_department_id ?? null,
+            profile_photo_url: employee.profile_photo_url ?? null,
+            attendance_date: summary.attendanceDate,
+            status: summary.attendanceStatus,
+            primary_status: summary.primaryStatus,
+            punch_status: summary.punchStatus,
+            arrival_status: summary.arrivalStatus,
+            departure_status: summary.departureStatus,
+            is_provisional: summary.isProvisional,
+            leave_type_name: summary.leaveTypeName,
+            check_in_at: summary.checkInAt,
+            check_out_at: summary.checkOutAt,
+            late_minutes: summary.lateMinutes,
+            early_departure_minutes: summary.earlyDepartureMinutes,
+          },
+        ];
+      }),
       meta: { page, limit, total, total_pages: Math.ceil(total / limit) },
     };
   }
@@ -698,6 +713,11 @@ export class ManagerSelfServiceService {
       {},
       await this.hrAccessService.getAccessibleEmployeeSqlScope(actor),
     );
+    const attendanceScope = await resolveTeamAttendanceScope(
+      this.hrAccessService,
+      actor,
+      'manager_self_service:read',
+    );
 
     const [
       teamEmployeeCount,
@@ -712,8 +732,8 @@ export class ManagerSelfServiceService {
       this.actionItemsService.countOpen(companyId, actor.companyMembershipId!),
       this.getTeamAttendanceSummary(
         companyId,
-        employeeScope.sql,
-        employeeScope.params,
+        attendanceScope.sql,
+        attendanceScope.params,
         dateFrom,
         dateTo,
       ),

@@ -10,7 +10,10 @@ import {
   companyPermissionDecision,
   resolveActionEmployeeIds,
 } from '../../../common/authorization/company-action-authorization';
-import { hasCombinedPermissionScope } from '../../../common/utils/access-grants.util';
+import {
+  hasCombinedPermissionScope,
+  narrowActorToPermissions,
+} from '../../../common/utils/access-grants.util';
 import { hasPermission } from '../../../common/utils/permission.util';
 import { CompanyUserBranchAccess } from '../branches/entities/company-user-branch-access.entity';
 import { Branch } from '../branches/entities/branch.entity';
@@ -26,6 +29,10 @@ export type AccessibleEmployeeSqlScope = {
   managerEmployeeId: number | null;
   employeeIds?: number[];
 };
+
+type TeamAttendanceAccess =
+  | { access: { type: 'department'; department_id: number | null } }
+  | { access: { type: 'assigned' }; employeeScope: AccessibleEmployeeSqlScope };
 
 @Injectable()
 export class HrAccessService {
@@ -413,6 +420,51 @@ export class HrAccessService {
       managerEmployeeId: this.hasManagerTeamAccess(actor)
         ? (actor.employeeId ?? null)
         : null,
+    };
+  }
+
+  async resolveTeamAttendanceAccess(
+    actor: AuthenticatedUser,
+    entryPermission: 'team_attendance:read' | 'manager_self_service:read',
+  ): Promise<TeamAttendanceAccess> {
+    this.assertCompanyScopedActor(actor);
+
+    const processingPermission = 'attendance_processing:read';
+    const administrativeGrants = (actor.grants ?? []).filter(
+      (grant) =>
+        grant.scopes.length > 0 &&
+        hasPermission(grant.permissions, entryPermission) &&
+        hasPermission(grant.permissions, processingPermission),
+    );
+    if (
+      administrativeGrants.length &&
+      hasPermission(actor.permissions, processingPermission)
+    ) {
+      // Both permissions must belong to an attendance grant. An unrelated
+      // wide role or a self-service attendance grant cannot expand its reach.
+      const scopedActor = narrowActorToPermissions(
+        { ...actor, grants: administrativeGrants },
+        [entryPermission],
+      );
+      return {
+        access: { type: 'assigned' },
+        employeeScope: await this.getAccessibleEmployeeSqlScope(scopedActor),
+      };
+    }
+
+    const profile = await this.employeeRepository.findOne({
+      where: {
+        company_id: actor.companyId,
+        company_user_id: actor.companyMembershipId,
+        primary_department: { company_id: actor.companyId },
+      },
+      select: { id: true, primary_department_id: true },
+    });
+    return {
+      access: {
+        type: 'department',
+        department_id: profile?.primary_department_id ?? null,
+      },
     };
   }
 

@@ -82,7 +82,6 @@ type LeaveFields = {
   half_day_session: LeaveHalfDaySessionEnum | null;
   start_time: string | null;
   end_time: string | null;
-  reason: string;
   event_date: string | null;
 };
 
@@ -209,16 +208,12 @@ export class LeaveHrRecordingService {
     dto: CreateHrLeaveRecordDto,
     actor: AuthenticatedUser,
   ) {
-    for (const field of [
-      'leave_type_id',
-      'start_date',
-      'end_date',
-      'reason',
-    ] as const) {
+    for (const field of ['leave_type_id', 'start_date', 'end_date'] as const) {
       if (dto[field] === undefined || dto[field] === null || dto[field] === '')
         throw new BadRequestException(`${field} is required`);
     }
 
+    const reason = this.requireLeaveReason(dto.reason);
     const activate = dto.status === 'active';
     const { requestId, plan } = await this.dataSource.transaction(
       async (manager) => {
@@ -244,7 +239,7 @@ export class LeaveHrRecordingService {
               companyId,
               manager,
             ),
-            ...this.requestColumns(plan),
+            ...this.requestColumns(plan, reason),
             calculation_version: 1,
             current_approval_level: 0,
             status: LeaveStatusEnum.DRAFT,
@@ -332,6 +327,7 @@ export class LeaveHrRecordingService {
         request,
         dto,
       );
+      const reason = this.requireLeaveReason(dto.reason ?? request.reason);
       this.assertOwnLeaveReason(plan, dto);
       this.assertNoOverlap(plan);
       this.assertCanActivate(plan, dto);
@@ -368,7 +364,7 @@ export class LeaveHrRecordingService {
         request.approval_cycle += 1;
       }
 
-      Object.assign(request, this.requestColumns(plan));
+      Object.assign(request, this.requestColumns(plan, reason));
       request.calculation_version += 1;
       request.status = LeaveStatusEnum.DRAFT;
       request.current_approval_level = 0;
@@ -431,11 +427,12 @@ export class LeaveHrRecordingService {
         request,
         dto,
       );
+      const reason = this.requireLeaveReason(dto.reason ?? request.reason);
       this.assertNoOverlap(plan);
       this.assertCanActivate(plan, dto);
 
       const before = this.auditValues(request);
-      const columns = this.requestColumns(plan);
+      const columns = this.requestColumns(plan, reason);
       const editable = [
         'leave_type_id',
         'start_date',
@@ -952,10 +949,9 @@ export class LeaveHrRecordingService {
     const leaveTypeId = changes.leave_type_id ?? existing?.leave_type_id;
     const startDate = changes.start_date ?? existing?.start_date;
     const endDate = changes.end_date ?? existing?.end_date;
-    const reason = (changes.reason ?? existing?.reason ?? '').trim();
-    if (!leaveTypeId || !startDate || !endDate || !reason) {
+    if (!leaveTypeId || !startDate || !endDate) {
       throw new BadRequestException(
-        'leave_type_id, start_date, end_date and reason are required',
+        'leave_type_id, start_date and end_date are required',
       );
     }
     return {
@@ -975,7 +971,6 @@ export class LeaveHrRecordingService {
         durationType === LeaveDurationTypeEnum.SHORT_LEAVE
           ? pick(changes.end_time, existing?.end_time ?? null)
           : null,
-      reason,
       event_date: pick(changes.event_date, existing?.event_date ?? null)
         ? String(pick(changes.event_date, existing?.event_date)).slice(0, 10)
         : null,
@@ -1404,7 +1399,13 @@ export class LeaveHrRecordingService {
       .map(([, balance]) => balance);
   }
 
-  private requestColumns(plan: Plan) {
+  private requireLeaveReason(value: string | null | undefined): string {
+    const reason = value?.trim();
+    if (!reason) throw new BadRequestException('reason is required');
+    return reason;
+  }
+
+  private requestColumns(plan: Plan, reason: string) {
     return {
       leave_type_id: plan.fields.leave_type_id,
       start_date: plan.fields.start_date,
@@ -1417,7 +1418,7 @@ export class LeaveHrRecordingService {
       total_days: this.leaveBalanceService.toDecimal(plan.totalDays),
       calculation_snapshot: plan.calculation.snapshot,
       calculation_hash: plan.calculation.hash,
-      reason: plan.fields.reason,
+      reason,
       event_date: plan.fields.event_date,
     };
   }

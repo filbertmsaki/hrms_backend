@@ -1326,19 +1326,19 @@ const RAW_COMPANY_ROLE_SEEDS: CompanyRoleSeed[] = [
 
   // ───────────────────────────────────────────────
   // 6. EMPLOYEE
-  // Self-service only. Views their own profile,
-  // submits leave/attendance/shift change requests.
-  // All data is further scoped to own records in services.
+  // Self-service for own records and read-only attendance for the employee's
+  // primary department.
   // ───────────────────────────────────────────────
   {
     name: 'EMPLOYEE',
     displayName: 'Employee',
     description:
-      'Self-service role. Can view profile, attendance, leave balance, and submit requests. Data is scoped to own records.',
+      'Self-service role. Can view profile, attendance, leave balance, and submit requests. Team Attendance is scoped to the employee’s department.',
     defaultScope: 'self',
     permissionNames: [
       // KPI (permission-based)
       'kpi:self-service',
+      ...TEAM_ATTENDANCE_PERMISSIONS,
       ...SELF_SERVICE_PERMISSIONS.filter(
         (permission) =>
           !['users:update', 'company_data:read'].includes(permission),

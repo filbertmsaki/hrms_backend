@@ -20,10 +20,13 @@ import {
 describe('ManagerSelfServiceService', () => {
   let service: ManagerSelfServiceService;
   let hrAccessService: {
+    ensureActorCompanyId: jest.Mock;
     getAccessibleEmployeeIds: jest.Mock;
     getAccessibleEmployeeSqlScope: jest.Mock;
+    resolveTeamAttendanceAccess: jest.Mock;
+    assertCanAccessEmployee: jest.Mock;
   };
-  let employeeRepository: { createQueryBuilder: jest.Mock };
+  let employeeRepository: { createQueryBuilder: jest.Mock; findOne: jest.Mock };
   let attendanceDailySummaryRepository: { createQueryBuilder: jest.Mock };
   let correctionRequestRepository: { createQueryBuilder: jest.Mock };
   let leaveRequestRepository: { createQueryBuilder: jest.Mock };
@@ -102,13 +105,10 @@ describe('ManagerSelfServiceService', () => {
 
   beforeEach(() => {
     hrAccessService = {
+      ensureActorCompanyId: jest.fn().mockReturnValue(actor.companyId),
       getAccessibleEmployeeIds: jest.fn(),
-      getAccessibleEmployeeSqlScope: jest.fn().mockResolvedValue({
-        companyWide: true,
-        actorEmployeeId: null,
-        branchIds: [],
-        departmentIds: [],
-        managerEmployeeId: null,
+      resolveTeamAttendanceAccess: jest.fn().mockResolvedValue({
+        access: { type: 'department', department_id: 7 },
       }),
       getAccessibleEmployeeSqlScope: jest.fn().mockResolvedValue({
         companyWide: true,
@@ -131,6 +131,7 @@ describe('ManagerSelfServiceService', () => {
     };
     employeeRepository = {
       createQueryBuilder: jest.fn().mockReturnValue(buildQueryBuilder([])),
+      findOne: jest.fn(),
     };
     attendanceDailySummaryRepository = {
       createQueryBuilder: jest.fn().mockReturnValue(buildCountQueryBuilder()),
@@ -244,14 +245,7 @@ describe('ManagerSelfServiceService', () => {
     );
   });
 
-  it('constrains team attendance to company, accessible employees and requested dates', async () => {
-    hrAccessService.getAccessibleEmployeeSqlScope.mockResolvedValue({
-      companyWide: false,
-      actorEmployeeId: null,
-      branchIds: [],
-      departmentIds: [],
-      managerEmployeeId: 30,
-    });
+  it('constrains team attendance to the profile department, company and requested dates', async () => {
     const qb = buildQueryBuilder([]);
     attendanceDailySummaryRepository.createQueryBuilder.mockReturnValue(qb);
 
@@ -266,12 +260,12 @@ describe('ManagerSelfServiceService', () => {
       companyId: 10,
     });
     expect(qb.andWhere).toHaveBeenCalledWith(
-      expect.stringContaining('s.employeeId IN (SELECT employee_scope.id'),
+      expect.stringContaining('employee_scope.primary_department_id = :filterDepartmentId'),
     );
     expect(qb.setParameters).toHaveBeenCalledWith(
       expect.objectContaining({
         scopeCompanyId: 10,
-        scopeManagerEmployeeId: 30,
+        filterDepartmentId: 7,
       }),
     );
     expect(qb.andWhere).toHaveBeenCalledWith('s.attendanceDate >= :dateFrom', {
@@ -282,13 +276,9 @@ describe('ManagerSelfServiceService', () => {
     });
   });
 
-  it('applies an empty SQL employee scope to team attendance without expanding IDs', async () => {
-    hrAccessService.getAccessibleEmployeeSqlScope.mockResolvedValue({
-      companyWide: false,
-      actorEmployeeId: null,
-      branchIds: [],
-      departmentIds: [],
-      managerEmployeeId: null,
+  it('returns an empty scope for employees without a department', async () => {
+    hrAccessService.resolveTeamAttendanceAccess.mockResolvedValue({
+      access: { type: 'department', department_id: null },
     });
     const qb = buildQueryBuilder([]);
     attendanceDailySummaryRepository.createQueryBuilder.mockReturnValue(qb);
@@ -298,7 +288,7 @@ describe('ManagerSelfServiceService', () => {
     expect(result.data).toEqual([]);
     expect(result.meta.total).toBe(0);
     expect(qb.andWhere).toHaveBeenCalledWith(
-      expect.stringContaining('s.employeeId IN (SELECT employee_scope.id'),
+      expect.stringContaining('employee_scope.company_id = :scopeCompanyId AND FALSE'),
     );
   });
 
